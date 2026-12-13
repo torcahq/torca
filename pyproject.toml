@@ -1,0 +1,145 @@
+[project]
+name = "torca"
+dynamic = ["version"]
+description = "Ticket orchestration for AI coding agents, built on Prefect."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.27",
+    "prefect==3.9.8",
+    "pydantic>=2",
+    "pyyaml>=6",
+    "tomli-w>=1",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+keyring = ["keyring>=25"]
+
+[project.scripts]
+torca = "torca.cli.main:app"
+
+[project.urls]
+Repository = "https://github.com/torcahq/torca"
+Issues = "https://github.com/torcahq/torca/issues"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6",
+    "jsonschema>=4",
+    # Same range as the `keyring` extra, so that types and tests see it after a plain `uv sync`.
+    "keyring>=25",
+    "mypy>=1.14",
+    "pytest>=8",
+    "pytest-cov>=6",
+    "pytest-repeat>=0.9",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
+    "respx>=0.22",
+    "ruff>=0.9",
+    "towncrier>=24.8",
+    "types-jsonschema>=4",
+    "types-pyyaml>=6",
+]
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+# Used when building from a source tree that has no git metadata.
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torca"]
+
+[tool.hatch.build.targets.sdist]
+# An explicit list, so that untracked local files can never end up in a release.
+include = [
+    "/src",
+    "/tests",
+    "/changes",
+    "/CHANGELOG.md",
+    "/CODE_OF_CONDUCT.md",
+    "/CONTRIBUTING.md",
+    "/SECURITY.md",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "ANN"]
+# Throwaway Prefect experiments, not shipped.
+"spike/**" = ["S", "ANN"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
+strict = true
+plugins = ["pydantic.mypy"]
+
+# Tests are type-checked, but not strictly.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+check_untyped_defs = true
+disallow_any_generics = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_untyped_decorators = false
+disallow_untyped_defs = false
+warn_return_any = false
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+# A plain `pytest` runs unit and conformance tests. A `-m` on the command line replaces this one.
+addopts = [
+    "--import-mode=importlib",
+    "--strict-config",
+    "--strict-markers",
+    "-m",
+    "not integration and not chaos and not live",
+]
+xfail_strict = true
+markers = [
+    "integration: needs a real local Prefect server",
+    "chaos: integration tests with fault injection",
+    "live: talks to real external services (opt-in)",
+    "quarantine: intermittently failing test, excluded from the required CI check",
+]
+
+[tool.towncrier]
+name = "torca"
+directory = "changes"
+filename = "CHANGELOG.md"
+issue_format = "{issue}"
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+showcontent = true
