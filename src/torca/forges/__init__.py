@@ -1,0 +1,1 @@
+"""Forge (result publisher) adapters."""
