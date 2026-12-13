@@ -5,7 +5,7 @@ agent of your choice on your own machines: once per ticket, in a clean checkout,
 [Prefect](https://www.prefect.io/)## What it does
 
 ```
-tickets (Docket, or GitHub Issues) ──► Bridge (controller) ──► job queue ──► workers on your machines
+tickets (Docket, or GitHub Issues) ──► torca bridge (controller) ──► job queue ──► workers on your machines
         ▲                                                                                     │
         └──── status, summary, result branch or pull request ◄──── report ◄───────────────────┘
 ```
@@ -28,9 +28,10 @@ tickets (Docket, or GitHub Issues) ──► Bridge (controller) ──► job q
 
 | Name | What it is |
 |---|---|
-| **Bridge** | The controller: the always-on machine that decides what runs next |
+| **torca bridge** | The controller: the always-on machine that decides what runs next |
+| **torca worker** | The program `torca worker join` installs on each worker machine |
 | **Docket** | The built-in tracker (SQLite); GitHub Issues is the other tracker |
-| **Cove** | The built-in code store on the Bridge, where result branches arrive for review |
+| **Cove** | The built-in code store on the torca bridge, where result branches arrive for review |
 | **Watchkeeper** | The health checker on each worker; it stops the worker taking jobs when something is wrong |
 
 Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner, gateway.
