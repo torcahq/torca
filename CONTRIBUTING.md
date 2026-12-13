@@ -22,3 +22,70 @@ This project follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Security issues
 
 Please report security problems privately, as described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## Development setup
+
+You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer.
+
+```sh
+uv sync
+uv run ruff check
+uv run ruff format --check
+uv run mypy
+uv run pytest
+```
+
+- A plain `pytest` runs the unit and conformance tests. Use `-m integration`, `-m chaos` or `-m live` for the others.
+  Tests under `tests/integration/` and `tests/chaos/` are marked automatically.
+- `mypy` is strict on `src/` and relaxed on `tests/`.
+- The version comes from git tags, so build from a full clone.
+- Optional: `uvx pre-commit install` runs ruff and gitleaks before each commit.
+
+## Stories
+
+Planned work is split into stories with IDs such as `M1-E2-S1`, one pull request per story. A story names its scope
+and numbered acceptance criteria. Anything outside the scope is not part of it; if a story cannot be finished without
+breaking its scope, say so in the pull request instead of widening it.
+
+## Definition of done
+
+A pull request is mergeable only when all of these hold:
+
+1. **Acceptance criteria:** every numbered criterion has a passing test (with the test name the story gives, if it
+   gives one) or the evidence it asks for in the PR description. None is dropped silently; changing a wrong one needs
+   the reviewer's agreement, noted in the PR.
+2. **Tests:** `uv run pytest` passes. Changes to flows, Prefect calls, the supervisor or the CLI also pass
+   `uv run pytest -m integration`, and chaos work passes `-m chaos`. New code in `src/` has unit tests; aim for at
+   least 85 % coverage of changed lines (`uv run pytest --cov=torca`; reported, not enforced).
+3. **Types and lint:** `ruff check`, `ruff format --check` and `mypy` are clean. A new `type: ignore` needs an error
+   code and a reason; a `noqa` needs a rule code.
+4. **Scope:** only the files in scope (plus tests, fixtures and the story's own docs) change. Deviations from the
+   specification are listed in the PR.
+5. **Docs:** user-visible behaviour (CLI, config keys, outcomes, notifications) is documented, or described in the PR
+   for a later docs story. Public functions and Protocol methods have docstrings.
+6. **Changelog:** one fragment `changes/<story-id>.<added|changed|fixed|security>.md`, one line, written for users.
+7. **No secrets or personal data** (see below).
+8. **Dependencies:** no new runtime or development dependency unless the story allows it; `uv.lock` changes only then.
+9. **CI:** required checks pass, the branch is up to date with `main`, and the squash commit is titled
+   `<story-id>: <title>`.
+
+## Parallel work
+
+Several stories are often in progress at once. To avoid merge conflicts:
+
+1. **Stub first, fill later.** One early story creates each shared registry complete (entry points in
+   `pyproject.toml`, CLI command groups, flow entrypoints). Later stories edit only the module they own.
+2. `model.py` has a single owner story. New types go in the module that uses them; two stories that both add fields to
+   `model.py` must not run in parallel.
+3. `prefect_io.py` gains functions only when a story's scope names them.
+4. No re-exports from package `__init__.py` files; the only exception is `torca.__version__`.
+5. The root `tests/conftest.py` is shared; put story fixtures in a `conftest.py` in a sub-directory.
+
+## Public repository hygiene
+
+- No real host names, IP addresses, e-mail addresses, user names or organisations. Use `example.org`,
+  `example.internal`, `example-org/api`, `host-a` and `host-b`, and the users `octo-maintainer` and `drive-by-user`.
+- Tests that need an address use loopback only; mock the resolver for "public address" checks.
+- Fake secrets contain the literal `FAKE` (for example `ghp_FAKE0000000000000000000000000000000000`). Build them at
+  runtime where a scanner might still match them. Tests in CI never need real credentials.
+- `gitleaks detect` must pass. `.gitleaks.toml` allows only tokens that contain `FAKE`.

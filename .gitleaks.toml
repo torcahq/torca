@@ -1,0 +1,12 @@
+# gitleaks configuration: the default rules plus one allow-list entry for test tokens.
+title = "torca"
+
+[extend]
+useDefault = true
+
+# Fake secrets in tests and docs must contain the literal FAKE (see CONTRIBUTING.md). Only the matched
+# secret itself is checked, so FAKE elsewhere on the line or in the file name allows nothing.
+[[allowlists]]
+description = "Test tokens that contain the literal FAKE"
+regexTarget = "secret"
+regexes = ['''FAKE''']

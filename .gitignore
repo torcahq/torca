@@ -26,3 +26,13 @@ htmlcov/
 .idea/
 .vscode/
 .DS_Store
+.hypothesis/
+.coverage.*
+coverage.xml
+
+# Local tools, scratch state and private working files
+.tools/
+.spike-prefect/
+.spec/
+PR_DESCRIPTION.md
+*.log
