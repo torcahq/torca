@@ -122,3 +122,4 @@ Several stories are often in progress at once. To avoid merge conflicts:
 - Fake secrets contain the literal `FAKE` (for example `ghp_FAKE0000000000000000000000000000000000`). Build them at
   runtime where a scanner might still match them. Tests in CI never need real credentials.
 - `gitleaks detect` must pass. `.gitleaks.toml` allows only tokens that contain `FAKE`.
+
