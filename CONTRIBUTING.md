@@ -41,6 +41,39 @@ uv run pytest
 - The version comes from git tags, so build from a full clone.
 - Optional: `uvx pre-commit install` runs ruff and gitleaks before each commit.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main`:
+
+| Job | Checks |
+|---|---|
+| `lint` | `ruff check` and `ruff format --check` |
+| `types` | `mypy` |
+| `unit` | unit and conformance tests on Python 3.12 and 3.13, without tests marked `quarantine` |
+| `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
+| `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
+| `ci-ok` | fails if any job above failed or was cancelled |
+
+A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
+only people with triage access can set. Adding or removing a label starts a new run.
+
+A new job must be added to the `needs` list of `ci-ok`. Actions are pinned to a full commit SHA, with the version in
+a comment.
+
+### Branch protection (maintainers)
+
+Do this once, after the workflow is on `main`:
+
+1. Create the label `no-changelog` (**Issues → Labels → New label**).
+2. Open **Settings → Branches** and add or edit the protection rule for `main`.
+3. Enable **Require a pull request before merging**.
+4. Enable **Require status checks to pass before merging** and **Require branches to be up to date before merging**.
+5. Search for `ci-ok`, choose GitHub Actions as its source and make it the only required check. The search only
+   offers checks that ran recently.
+6. Enable **Do not allow bypassing the above settings** and save.
+
+Do not require the other jobs one by one: `ci-ok` covers them, so the rule never changes when jobs are added.
+
 ## Stories
 
 Planned work is split into stories with IDs such as `M1-E2-S1`, one pull request per story. A story names its scope
