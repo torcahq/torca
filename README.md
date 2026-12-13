@@ -1,35 +1,38 @@
 # torca
 
-**Ticket orchestration for AI coding agents.** torca pulls work from your tracker, runs it as coding-agent jobs on
-your own machines, and reports the results back. Built on [Prefect](https://www.prefect.io/).
-
-> **Status: design stage.** Nothing is implemented yet.
-
-## What it does
+**Ticket orchestration for AI coding agents.** torca turns tickets into branches or pull requests by running a coding
+agent of your choice on your own machines: once per ticket, in a clean checkout, within quota and budget. Built on
+[Prefect](https://www.prefect.io/)## What it does
 
 ```
-tracker (GitHub Issues, …) ──► torca intake ──► Prefect work pool ──► workers on your machines
-        ▲                                                                   │
-        └──────────── PR link, status, summary ◄──── torca report ◄────────┘
+tickets (built-in local tracker, or GitHub Issues) ──► torca controller ──► job queue ──► workers on your machines
+        ▲                                                                                     │
+        └──── status, summary, result branch or pull request ◄──── report ◄───────────────────┘
 ```
 
-- **Pull-based pool.** Machines join by running a worker (`torca worker install`). Each worker takes jobs when it has
-  room; nobody names a host. Losing a machine never loses work.
+- **Works with nothing else installed.** `torca up` starts everything on one machine (including an embedded Prefect
+  server); `torca ticket add "Fix the login bug" --repo ~/code/myapp` queues work; the result comes back as a branch
+  for you to review. GitHub Issues and pull requests are an opt-in (`torca connect github`).
+- **Pull-based pool.** Another machine joins with `torca worker join <controller-url>`. Workers only make outgoing
+  connections, so no VPN is required. Each worker takes jobs when it has room; nobody names a host, and losing a
+  machine never loses work.
 - **Capability routing.** Jobs that need a GPU, lots of RAM or a given OS go only to hosts that have it.
-- **Tracker- and agent-agnostic.** Adapters for trackers (GitHub Issues first), agent CLIs (Claude Code first, then
-  others), forges and notifiers.
-- **Quota-aware.** When a provider's quota or rate limit runs out, torca pauses the affected work and resumes later.
-  It never marks a ticket failed because of quota.
-- **Safe by default.** Tickets are claimed exactly once; agents never see push or tracker tokens; workspaces are
-  cleaned up after each job.
+- **Agent-agnostic.** The first runner uses the Claude Agent SDK with the login each machine already has; any other
+  agent (a script, an agent built with another framework) plugs in through a small runner contract.
+- **Quota-aware.** torca can leave headroom on a subscription, pauses when quota runs out and resumes later. It never
+  marks a ticket failed because of quota.
+- **Safe by default.** Tickets are claimed exactly once; torca stores no agent credentials; agents never see push or
+  tracker tokens; workspaces are cleaned up after each job.
 
-## Planned milestones
+## Planned releases
 
-| Milestone | Scope |
+| Release | Scope |
 |---|---|
-| M0, spike | Verify the Prefect 3 behaviours the design relies on |
-| M1, MVP | GitHub Issues + file queue trackers, Claude Code + shell runners, one pool with routes, quota pause, CLI, systemd workers |
-| M2, v1 | Fair share, budgets, more trackers/forges/runners, merge gate, sandboxing, WSL2 and macOS workers |
+| M0, spike | Verify the Prefect 3 and Claude Agent SDK behaviours the design relies on |
+| Release 1 (`v0.1.0`) | Local tracker (default) and GitHub Issues (opt-in), local branches or GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
+| Release 2 (`v1.0.0`) | Gateway with per-machine tokens, fair share and budgets, more trackers, forges and runners, merge gate, sandboxing, WSL2 and macOS services, PyPI |
+
+1 | Fair share, budgets, more trackers/forges/runners, merge gate, sandboxing, WSL2 and macOS workers |
 
 ## License
 
