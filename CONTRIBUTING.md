@@ -65,12 +65,12 @@ a comment.
 Do this once, after the workflow is on `main`:
 
 1. Create the label `no-changelog` (**Issues → Labels → New label**).
-2. Open **Settings → Branches** and add or edit the protection rule for `main`.
+2. Open **Settings → Rules → Rulesets** and edit the ruleset that targets the default branch (or create one).
 3. Enable **Require a pull request before merging**.
-4. Enable **Require status checks to pass before merging** and **Require branches to be up to date before merging**.
-5. Search for `ci-ok`, choose GitHub Actions as its source and make it the only required check. The search only
+4. Enable **Require status checks to pass** and, under it, **Require branches to be up to date before merging**.
+5. Add the check `ci-ok` with GitHub Actions as its source and make it the only required check. The search only
    offers checks that ran recently.
-6. Enable **Do not allow bypassing the above settings** and save.
+6. Leave the bypass list empty and save.
 
 Do not require the other jobs one by one: `ci-ok` covers them, so the rule never changes when jobs are added.
 
