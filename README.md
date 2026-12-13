@@ -31,7 +31,7 @@ tickets (Docket, or GitHub Issues) ──► torca bridge (controller) ──►
 | **torca bridge** | The controller: the always-on machine that decides what runs next |
 | **torca worker** | The program `torca worker join` installs on each worker machine |
 | **Docket** | The built-in tracker (SQLite); GitHub Issues is the other tracker |
-| **Cove** | The built-in code store on the torca bridge, where result branches arrive for review |
+| **Cove** | The built-in code store on the torca bridge, where result branches arrive for review; it never pushes, and `torca promote` sends reviewed branches to GitHub as pull requests |
 | **Watchkeeper** | The health checker on each worker; it stops the worker taking jobs when something is wrong |
 
 Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner, gateway.
@@ -41,8 +41,8 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 | Release | Scope |
 |---|---|
 | M0, spike | Verify the Prefect 3 and Claude Agent SDK behaviours the design relies on |
-| Release 1 (`v0.1.0`) | Docket (default) and GitHub Issues (opt-in), branches in the Cove or GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
-| Release 2 (`v1.0.0`) | Gateway with per-machine tokens, fair share and budgets, more trackers, forges and runners, merge gate, sandboxing, WSL2 and macOS services, PyPI |
+| Release 1 (`v0.1.0`) | Docket (default) and GitHub Issues (opt-in), branches in the Cove or GitHub pull requests, promotion of Cove branches to GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
+| Release 2 (`v1.0.0`) | Gateway with per-machine tokens, fair share and budgets, more trackers, forges and runners, batch promotion, merge gate, sandboxing, WSL2 and macOS services, PyPI |
 
 1 | Fair share, budgets, more trackers/forges/runners, merge gate, sandboxing, WSL2 and macOS workers |
 
