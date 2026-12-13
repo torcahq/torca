@@ -5,7 +5,7 @@ agent of your choice on your own machines: once per ticket, in a clean checkout,
 [Prefect](https://www.prefect.io/)## What it does
 
 ```
-tickets (built-in local tracker, or GitHub Issues) ──► torca controller ──► job queue ──► workers on your machines
+tickets (Docket, or GitHub Issues) ──► Bridge (controller) ──► job queue ──► workers on your machines
         ▲                                                                                     │
         └──── status, summary, result branch or pull request ◄──── report ◄───────────────────┘
 ```
@@ -13,7 +13,7 @@ tickets (built-in local tracker, or GitHub Issues) ──► torca controller �
 - **Works with nothing else installed.** `torca up` starts everything on one machine (including an embedded Prefect
   server); `torca ticket add "Fix the login bug" --repo ~/code/myapp` queues work; the result comes back as a branch
   for you to review. GitHub Issues and pull requests are an opt-in (`torca connect github`).
-- **Pull-based pool.** Another machine joins with `torca worker join <controller-url>`. Workers only make outgoing
+- **Pull-based pool.** Another machine joins with `torca worker join <bridge-url>`. Workers only make outgoing
   connections, so no VPN is required. Each worker takes jobs when it has room; nobody names a host, and losing a
   machine never loses work.
 - **Capability routing.** Jobs that need a GPU, lots of RAM or a given OS go only to hosts that have it.
@@ -24,12 +24,23 @@ tickets (built-in local tracker, or GitHub Issues) ──► torca controller �
 - **Safe by default.** Tickets are claimed exactly once; torca stores no agent credentials; agents never see push or
   tracker tokens; workspaces are cleaned up after each job.
 
+## Names you will meet
+
+| Name | What it is |
+|---|---|
+| **Bridge** | The controller: the always-on machine that decides what runs next |
+| **Docket** | The built-in tracker (SQLite); GitHub Issues is the other tracker |
+| **Cove** | The built-in code store on the Bridge, where result branches arrive for review |
+| **Watchkeeper** | The health checker on each worker; it stops the worker taking jobs when something is wrong |
+
+Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner, gateway.
+
 ## Planned releases
 
 | Release | Scope |
 |---|---|
 | M0, spike | Verify the Prefect 3 and Claude Agent SDK behaviours the design relies on |
-| Release 1 (`v0.1.0`) | Local tracker (default) and GitHub Issues (opt-in), local branches or GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
+| Release 1 (`v0.1.0`) | Docket (default) and GitHub Issues (opt-in), branches in the Cove or GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
 | Release 2 (`v1.0.0`) | Gateway with per-machine tokens, fair share and budgets, more trackers, forges and runners, merge gate, sandboxing, WSL2 and macOS services, PyPI |
 
 1 | Fair share, budgets, more trackers/forges/runners, merge gate, sandboxing, WSL2 and macOS workers |
