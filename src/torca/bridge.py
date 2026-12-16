@@ -7,7 +7,10 @@ pool, queue or second worker of its own; only the ``job`` deployment lives on th
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import contextlib
+import fcntl
+import os
+from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -24,6 +27,48 @@ PREFECT_HOME_DIR = "prefect-client"
 
 #: The control flows, by the name their deployment has on the server.
 CONTROL_FLOWS = ("intake", "reconcile", "report")
+
+#: File (in the data folder) that a running Bridge holds an exclusive ``flock`` on.
+LOCK_NAME = "bridge.lock"
+
+
+class BridgeRunning(Exception):
+    """The Bridge lock is held by another process."""
+
+
+@contextlib.contextmanager
+def bridge_lock(data_dir: Path) -> Iterator[None]:
+    """Hold the Bridge lock of ``data_dir``; raise :class:`BridgeRunning` if it is taken.
+
+    The OS releases the lock when the process dies, so the file stays and is never stale.
+    """
+    data_dir.mkdir(parents=True, exist_ok=True)
+    handle = os.open(data_dir / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BridgeRunning(
+                f"another Bridge is running (it holds {data_dir / LOCK_NAME})"
+            ) from None
+        yield
+    finally:
+        os.close(handle)
+
+
+def bridge_running(data_dir: Path) -> bool:
+    """Whether the Bridge lock of ``data_dir`` is held. Creates nothing."""
+    try:
+        handle = os.open(data_dir / LOCK_NAME, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(handle)
+    return False
 
 
 def prefect_home(cfg: TorcaConfig) -> Path:

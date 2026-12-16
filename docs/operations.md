@@ -107,6 +107,22 @@ weekday:
 
 Keep `torca.toml` and `projects/` under version control too.
 
+### Restore
+
+`torca restore DIR` restores the store from a backup folder (`store.sqlite3`, `config.tar.gz` and
+`manifest.json`; not the single file of the cron line above). Stop the service, restore, start it again:
+
+```sh
+systemctl --user stop torca-bridge.service
+torca restore ~/torca-backups/<time>          # checks the backup and says what it would do
+torca restore ~/torca-backups/<time> --yes
+systemctl --user start torca-bridge.service
+```
+
+Do not run other `torca` commands that change tickets meanwhile. The old store is kept next to the new one as
+`torca.db.before-restore-<time>`. The config is not unpacked: the command prints where `config.tar.gz` is and the
+`tar` command to restore it. The Prefect server's database is not part of this.
+
 ## Linux worker
 
 The worker runs the agent with no sandbox, so **its Linux user is the only boundary**. Give it a dedicated user
