@@ -73,6 +73,40 @@ jobs:
           uv run --no-sync pytest -n auto
           -m "not integration and not chaos and not live and not quarantine"
 
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - run: uv sync --locked
+      # Each test module starts its own Prefect server (own port, own temp dir), so modules can
+      # run in parallel. `-m` replaces the one in pyproject.toml.
+      - run: >-
+          uv run --no-sync pytest -n 2 -m "integration and not chaos and not quarantine"
+          tests/integration
+      # Server and worker logs of every module with a failed test (see tests/integration/conftest.py).
+      - name: Upload server and worker logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: integration-logs-py${{ matrix.python-version }}
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -137,7 +171,7 @@ jobs:
   # The only check that branch protection requires. Every other job must be listed in `needs`.
   ci-ok:
     if: always()
-    needs: [lint, types, unit, secrets, changelog]
+    needs: [lint, types, unit, integration, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

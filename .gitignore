@@ -36,3 +36,7 @@ coverage.xml
 .spec/
 PR_DESCRIPTION.md
 *.log
+
+# Integration test logs (uploaded by CI on failure)
+test-logs/
+.tools/
