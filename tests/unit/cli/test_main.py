@@ -17,7 +17,7 @@ from torca.control import (
 from torca.control import config as control
 
 GROUPS = ["bridge", "worker", "ticket", "pause", "resume", "status", "intake", "dev", "config"]
-STUBS = [name for name in GROUPS if name not in ("config", "dev")]
+STUBS = ["bridge", "worker", "ticket", "status", "intake"]
 
 EXCEPTIONS = [
     (ConfigError(Path("torca.toml"), [("", "broken")]), 2),
