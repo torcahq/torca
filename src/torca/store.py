@@ -20,19 +20,21 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from torca.model import ItemState, check_item_transition
+from torca.model import ItemState, TicketOverrides, check_item_transition
 from torca.paths import data_dir
 from torca.redact import redact
 
 __all__ = [
     "DB_NAME",
     "MIGRATIONS",
+    "DependencyCycle",
     "Event",
     "Store",
     "StoreError",
     "Ticket",
     "TicketEvent",
     "TicketEventKind",
+    "UnknownPrerequisite",
 ]
 
 DB_NAME = "torca.db"
@@ -98,11 +100,23 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE INDEX tickets_updated_at ON tickets (updated_at)",
         "CREATE INDEX ticket_events_ticket ON ticket_events (ticket_id, kind)",
     ),
+    (
+        "ALTER TABLE tickets ADD COLUMN after_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE tickets ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '{}'",
+    ),
 )
 
 
 class StoreError(Exception):
     """The store file cannot be used (for example it was written by a newer torca)."""
+
+
+class UnknownPrerequisite(ValueError):
+    """A ticket names a prerequisite (an id or an ``external_ref``) that no ticket has."""
+
+
+class DependencyCycle(ValueError):
+    """A ticket's prerequisites would make it wait for itself."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +144,8 @@ class Ticket:
     created_by: str
     created_at: datetime
     updated_at: datetime
+    after: tuple[int, ...]
+    overrides: TicketOverrides
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,10 +197,47 @@ def _redacted(value: Any) -> Any:  # noqa: ANN401 - walks arbitrary JSON data
 def _ticket(row: sqlite3.Row) -> Ticket:
     values = dict(row)
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
+    values["after"] = tuple(json.loads(values.pop("after_json")))
+    values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
     values["state"] = ItemState(values["state"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
     return Ticket(**values)
+
+
+def _overrides(given: TicketOverrides | Mapping[str, Any] | None) -> TicketOverrides:
+    overrides = TicketOverrides.model_validate({} if given is None else given)
+    for name in ("model", "route", "runner"):
+        value = getattr(overrides, name)
+        if value is not None and not value.strip():
+            raise ValueError(f"{name} override must not be empty")
+    return overrides
+
+
+def _prerequisites(
+    db: sqlite3.Connection, after: Sequence[int | str], external_ref: str | None
+) -> list[int]:
+    """The ticket ids named by ``after`` (ids or external refs), in order, without repeats."""
+    found: dict[int, None] = {}
+    for wanted in after:
+        # A new ticket has no dependents yet, so the only cycle it can close is on itself.
+        if external_ref is not None and wanted == external_ref:
+            raise DependencyCycle(f"ticket {external_ref!r} cannot come after itself")
+        if isinstance(wanted, str):
+            column, known = "external_ref", True
+        elif isinstance(wanted, int) and not isinstance(wanted, bool):
+            column, known = "id", 0 < wanted < 2**63  # larger numbers do not fit SQLite
+        else:
+            raise ValueError(f"a prerequisite is a ticket id or an external ref, got {wanted!r}")
+        row = None
+        if known:
+            # `column` is one of the two constants above.
+            query = f"SELECT id FROM tickets WHERE {column} = ?"  # noqa: S608
+            row = db.execute(query, (wanted,)).fetchone()
+        if row is None:
+            raise UnknownPrerequisite(f"unknown prerequisite: {wanted!r}")
+        found[row["id"]] = None
+    return list(found)
 
 
 class Store:
@@ -308,11 +361,19 @@ class Store:
         external_ref: str | None = None,
         start_ref: str | None = None,
         push_to: str | None = None,
+        after: Sequence[int | str] = (),
+        overrides: TicketOverrides | Mapping[str, Any] | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ``ready`` ticket and return ``(ticket, True)``.
 
         If a ticket with ``external_ref`` exists, return it unchanged with ``False``.
         ``created_by`` records who added it (for example ``cli:<user>@<host>``).
+
+        ``after`` lists prerequisites as ticket ids (``int``) or external refs (``str``); they are
+        stored as ids, so a later change of refs has no effect. An unknown one raises
+        :class:`UnknownPrerequisite` and a ticket naming its own ``external_ref`` raises
+        :class:`DependencyCycle`; neither adds anything. ``overrides`` holds the fields of
+        :class:`~torca.model.TicketOverrides`.
         """
         for name, value in (("project", project), ("title", title), ("created_by", created_by)):
             if not value.strip():
@@ -321,6 +382,9 @@ class Store:
             raise ValueError("external_ref must not be empty")
         if not 0 <= priority <= 100:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        if isinstance(after, str):
+            raise ValueError("after must be a list of prerequisites, not one string")
+        own = _overrides(overrides)
         with self.transaction() as db:
             if external_ref is not None:
                 row = db.execute(
@@ -328,11 +392,13 @@ class Store:
                 ).fetchone()
                 if row is not None:
                     return _ticket(row), False
+            prerequisites = _prerequisites(db, after, external_ref)
             now = _stamp(self.clock())
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
-                " external_ref, start_ref, push_to, created_by, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
+                " after_json, overrides_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -347,6 +413,8 @@ class Store:
                     created_by,
                     now,
                     now,
+                    json.dumps(prerequisites),
+                    own.model_dump_json(exclude_none=True),
                 ),
             )
             row = db.execute("SELECT * FROM tickets WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -370,13 +438,27 @@ class Store:
             return [_ticket(row) for row in db.execute(query, params)]
 
     def list_tickets(
-        self, states: Collection[ItemState] | None = None, *, limit: int | None = None
+        self,
+        states: Collection[ItemState] | None = None,
+        *,
+        limit: int | None = None,
+        unblocked: bool = False,
     ) -> list[Ticket]:
-        """Tickets in ``states`` (default: all), highest priority first, then oldest first."""
+        """Tickets in ``states`` (default: all), highest priority first, then oldest first.
+
+        ``unblocked`` leaves out tickets with a prerequisite that is not ``done``.
+        """
         where, params = "1", list[object]()
         if states is not None:
             where = f"t.state IN ({', '.join('?' * len(states))})"
             params = [ItemState(s).value for s in states]
+        if unblocked:
+            # A prerequisite with no row counts as not done.
+            where += (
+                " AND NOT EXISTS (SELECT 1 FROM json_each(t.after_json) a"
+                " LEFT JOIN tickets p ON p.id = a.value WHERE p.state IS NOT ?)"
+            )
+            params.append(ItemState.DONE.value)
         tail = "ORDER BY t.priority DESC, t.created_at, t.id"
         if limit is not None:
             tail += " LIMIT ?"

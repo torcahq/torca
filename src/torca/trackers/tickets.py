@@ -12,6 +12,9 @@ How the write methods behave when called again, or late:
   move it to ``blocked``.
 * ``set_state`` to the current state does nothing.
 
+A ticket with prerequisites (``after``) is listed as ready only once all of them are ``done``. Its
+overrides travel on the :class:`~torca.plugins.WorkItem`, where job resolution applies them.
+
 A change that the state machine does not allow raises :class:`~torca.plugins.TrackerError`; a locked
 database raises :class:`~torca.plugins.TrackerUnavailable`.
 """
@@ -89,9 +92,10 @@ class TicketsTracker:
     # ------------------------------------------------------------------------------------ reading
 
     def list_ready(self, limit: int) -> list[WorkItem]:
-        """``ready`` tickets, highest priority first, then oldest first."""
+        """``ready`` tickets whose prerequisites are all ``done``, by priority, then age."""
         with _errors():
-            return [self._item(t) for t in self.store.list_tickets([ItemState.READY], limit=limit)]
+            ready = self.store.list_tickets([ItemState.READY], limit=limit, unblocked=True)
+            return [self._item(t) for t in ready]
 
     def list_claimed(self) -> list[WorkItem]:
         """Claimed, running and in-review tickets; ``extra["claim_id"]`` is None once released."""
@@ -290,6 +294,7 @@ class TicketsTracker:
             state=t.state,
             start_ref=t.start_ref,
             push_to=t.push_to,
+            overrides=t.overrides,
             extra={
                 "claim_id": t.claim_id,
                 "branch": t.branch,

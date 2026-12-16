@@ -80,7 +80,14 @@ def test_migrations_from_empty_and_old(tmp_path: Path, monkeypatch: pytest.Monke
     old = tmp_path / "old" / DB_NAME
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:1])
-        add(Store(old), "from version 1")
+        # Plain SQL: `add_ticket` writes columns that a version 1 file does not have.
+        with Store(old).transaction() as db:
+            db.execute(
+                "INSERT INTO tickets (project, title, body, labels_json, priority, state,"
+                " created_by, created_at, updated_at) VALUES ('api', 'from version 1', '', '[]',"
+                " 50, 'ready', 'cli:octo-maintainer', '2026-01-01T00:00:00Z',"
+                " '2026-01-01T00:00:00Z')"
+            )
     assert version_and_tables(old)[0] == 1
 
     upgraded = Store(old)
