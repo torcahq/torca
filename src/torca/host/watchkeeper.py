@@ -37,6 +37,7 @@ the job flow kills its agent itself (``docs/prefect-notes.md``).
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import logging
@@ -82,7 +83,9 @@ __all__ = [
     "BACKOFF_START_S",
     "CHECK_INTERVAL_S",
     "CLEANUP_INTERVAL_S",
+    "INSTANCE_LOCK",
     "STABLE_AFTER_S",
+    "AlreadyRunning",
     "Child",
     "Clock",
     "JobMeta",
@@ -539,6 +542,14 @@ def _default_probe(name: str, cfg: RunnerConfig, state_dir: Path) -> Callable[[]
     return probe
 
 
+INSTANCE_LOCK = "watchkeeper.lock"
+"""File in the state folder that one running Watchkeeper holds an ``flock`` on."""
+
+
+class AlreadyRunning(RuntimeError):
+    """Another Watchkeeper holds this host's instance lock."""
+
+
 class Watchkeeper:
     """One host's Watchkeeper. Drive it with :meth:`run` (or :meth:`start` and :meth:`tick`).
 
@@ -620,11 +631,41 @@ class Watchkeeper:
         self._next_cleanup = 0.0
         self._clock_offset: float | None = None
         self._routes_known = False
+        self._lock_fd: int | None = None
 
     # --------------------------------------------------------------------------------- start
 
+    def acquire_instance_lock(self) -> None:
+        """Hold ``<state_dir>/watchkeeper.lock`` (an ``flock``) for the life of this object.
+
+        Start-up kills the process groups of unfinished jobs and sets this host's runs to
+        Crashed; a second Watchkeeper on the host would do that to the first one's live jobs.
+        Raises :class:`AlreadyRunning` when another process holds the lock."""
+        if self._lock_fd is not None:
+            return
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        path = self.state_dir / INSTANCE_LOCK
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise AlreadyRunning(
+                f"another Watchkeeper is running on this host (lock {path})"
+            ) from None
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+        self._lock_fd = fd
+
+    def release_instance_lock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
     def start(self) -> None:
-        """Start-up: kill survivors, orphan sweep, clean-up stage 2, compute routes."""
+        """Start-up: take the instance lock, kill survivors, orphan sweep, clean-up stage 2,
+        compute routes."""
+        self.acquire_instance_lock()
         self.kill_survivors()
         self.sweep_orphans()
         self.cleanup_stage2()
@@ -1025,8 +1066,11 @@ class Watchkeeper:
     def run_once(self) -> HostReport | None:
         """Start-up, one check and one report; no child is started (``worker run --once``)."""
         self.start()
-        self.check()
-        return self.publish()
+        try:
+            self.check()
+            return self.publish()
+        finally:
+            self.release_instance_lock()
 
     def run(self, stop: threading.Event, tick_s: float = TICK_S) -> None:
         """Run until ``stop`` is set, then shut down cleanly."""
@@ -1037,6 +1081,7 @@ class Watchkeeper:
                 stop.wait(tick_s)
         finally:
             self.shutdown()
+            self.release_instance_lock()
 
     def shutdown(self) -> None:
         """Stop the child and publish a last report that says the host is not accepting."""

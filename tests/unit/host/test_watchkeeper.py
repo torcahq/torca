@@ -21,6 +21,7 @@ from torca.host.watchkeeper import (
     BACKOFF_MAX_S,
     BACKOFF_START_S,
     STABLE_AFTER_S,
+    AlreadyRunning,
     Watchkeeper,
     auth_flag_at,
     clear_auth_flag,
@@ -444,6 +445,30 @@ def test_start_kills_recorded_pgids_and_marks_jobs_lost(
     assert read_meta(live)["phase"] == "lost"
     assert read_meta(no_pgid)["phase"] == "lost"
     assert read_meta(done)["phase"] == "reported"
+
+
+def test_second_watchkeeper_refuses_and_kills_nothing(
+    keeper: Watchkeeper,
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+) -> None:
+    """Start-up kills unfinished jobs' groups and sweeps runs: a second instance must not."""
+    keeper.start()
+    scratch = tmp_path / "scratch"
+    live = write_meta(scratch, "live", phase="agent_running", pgid=5555)
+    second_killed: list[int] = []
+    second = make(tmp_path, fake, clock, spawner, checks, second_killed)
+    with pytest.raises(AlreadyRunning, match="another Watchkeeper"):
+        second.start()
+    assert second_killed == []
+    assert read_meta(live)["phase"] == "agent_running"
+
+    keeper.release_instance_lock()
+    second.start()  # free again once the first one is gone
+    assert second_killed == [5555]
 
 
 def test_start_skips_pgid_from_before_boot(

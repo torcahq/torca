@@ -11,10 +11,10 @@ from typing import Annotated
 import typer
 
 from torca import paths, prefect_io
-from torca.cli.common import emit_json, options
+from torca.cli.common import CliOptions, emit_json, options
 from torca.config.load import load_config, load_host_config
-from torca.control import PrefectUnavailable
-from torca.host.watchkeeper import Watchkeeper
+from torca.control import PolicyRefused, PrefectUnavailable
+from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
 
 app = typer.Typer(help="Run this machine as a worker.", no_args_is_help=True)
 
@@ -54,6 +54,13 @@ def run(
     """Run the Watchkeeper: keep a Prefect worker running while this host is healthy."""
     chosen = options(ctx)
     keeper = build_watchkeeper(chosen.config, chosen.host_config)
+    try:
+        _run(keeper, chosen, once=once)
+    except AlreadyRunning as exc:
+        raise PolicyRefused(str(exc)) from None
+
+
+def _run(keeper: Watchkeeper, chosen: CliOptions, *, once: bool) -> None:
     if once:
         report = keeper.run_once()
         if report is None:
