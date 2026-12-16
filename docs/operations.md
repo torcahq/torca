@@ -118,6 +118,12 @@ oldest backup folders beyond `--keep` in the target folder, and nothing else the
 Only the config folder is archived. A `torca.toml` named with `--config` or `TORCA_CONFIG`, and secret files outside
 the config folder, are not in the backup.
 
+For every [torca repos](repos.md) entry in `<data dir>/repos` that has result branches, the backup also holds
+`repos/<entry>.bundle`: a git bundle of those branches and the base branch, listed in `manifest.json` like the other
+files. Entries without result branches are skipped, and a bundle that cannot be written fails the whole backup.
+`torca restore` does not unpack bundles; after restoring, it prints one `git fetch` command per bundle, to run in a
+fresh entry.
+
 The Prefect server's own database is **not** included. It holds run history only; torca's tickets do not depend on
 it.
 
