@@ -20,6 +20,7 @@ import pytest
 
 from tests.chaos.conftest import ChaosStack
 from torca import prefect_io
+from torca.model import job_key
 
 pytestmark = [
     pytest.mark.chaos,
@@ -78,7 +79,15 @@ def test_c4_quota_pause_resume(chaos_stack: ChaosStack) -> None:
     assert "blocked" not in states, states
     moves = _state_moves(stack, ticket)
     assert not [m for m in moves if "blocked" in m], moves
-    assert done["runs"] == 2, done
+    # r1 hit the quota and the last run succeeded. A run in between may have been declined by the
+    # host's pause guard: the report flow puts the ticket back to `ready` before it writes the
+    # pause, so an intake pass can claim it in that gap. A decline uses no attempt.
+    assert done["runs"] >= 2, done
+    for run in range(2, done["runs"]):
+        found = prefect_io.find_runs(
+            [prefect_io.key_tag(job_key("e2e", "tickets", str(ticket), run))]
+        )
+        assert [r.state.name if r.state else None for r in found] == ["Declined"], (run, found)
     assert done["attempts"] == 1, done
     assert done["infra_failures"] == 0, done
     assert [p["head"] for p in stack.forge.pull_requests()] == [done["branch"]]
