@@ -2770,7 +2770,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "keyring", marker = "extra == 'keyring'", specifier = ">=25" },
-    { name = "prefect", specifier = "==3.9.8" },
+    { name = "prefect", specifier = ">=3.9.8,<3.10" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "tomli-w", specifier = ">=1" },
