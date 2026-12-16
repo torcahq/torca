@@ -26,7 +26,7 @@ from pydantic import (
 from torca import prefect_io
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
-from torca.config.schema import TorcaConfig
+from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.control import ControlError, NotFound, ViewModel
 from torca.model import ItemState, TicketOverrides
 from torca.paths import data_dir, installation_id, state_dir
@@ -409,9 +409,12 @@ def _ticket_runs(ctx: _Context, runs: JobRuns, ticket_id: int) -> list[prefect_i
     return [r for r in found if any(tag.startswith(own) for tag in r.tags)]
 
 
-def _run_url(api_url: str, run_id: str) -> str:
-    parts = urlsplit(api_url)
-    path = parts.path.rstrip("/").removesuffix("/api")
+def _run_url(prefect: PrefectConfig, run_id: str) -> str:
+    """The UI page of a run: under ``ui_url`` when set, else under ``api_url`` without ``/api``."""
+    parts = urlsplit(prefect.ui_url or prefect.api_url)
+    path = parts.path.rstrip("/")
+    if not prefect.ui_url:
+        path = path.removesuffix("/api")
     host = parts.netloc.rpartition("@")[2]  # never show credentials
     return urlunsplit((parts.scheme, host, f"{path}/runs/flow-run/{run_id}", "", ""))
 
@@ -432,7 +435,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_error = str(error)
         else:
             if found:
-                run_url = _run_url(ctx.config.prefect.api_url, found[-1].id)
+                run_url = _run_url(ctx.config.prefect, found[-1].id)
                 run_state = found[-1].state.name if found[-1].state else None
     return redact_model(
         TicketDetailView(
