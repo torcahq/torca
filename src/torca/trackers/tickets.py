@@ -57,6 +57,7 @@ def tracker_name(config: TorcaConfig) -> str:
     names = sorted(n for n, t in config.trackers.items() if t.type == "tickets")
     return names[0] if names else DEFAULT_NAME
 
+
 _CLAIMABLE = (ItemState.READY, ItemState.RETRY)
 _CLAIMED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW)
 #: States a run that ends no longer decides: ``release`` leaves them alone.
