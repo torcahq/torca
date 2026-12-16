@@ -89,6 +89,11 @@ def test_dangling_references(tmp_path, text, path, kind):
     assert message == f'unknown {kind} "{target}": there is no [{kind}s.{target}] table'
 
 
+def test_fake_publisher_needs_no_table(tmp_path):
+    text = PROJECT.format(name="api").replace("github", "fake")
+    assert load_config(write(tmp_path / "torca.toml", text)).projects["api"].publisher == "fake"
+
+
 def test_projects_dir_merge(tmp_path):
     main = write(tmp_path / "torca.toml", PUBLISHER + PROJECT.format(name="api"))
     write(tmp_path / "projects" / "web.toml", PROJECT.format(name="web"))

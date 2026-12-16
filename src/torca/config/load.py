@@ -99,6 +99,11 @@ def _name_files(
     return named
 
 
+def _publisher_names(config: TorcaConfig) -> set[str]:
+    """Declared publishers plus ``fake``, the test publisher that needs no table or secret."""
+    return {*config.publishers, "fake"}
+
+
 def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     references: list[tuple[str, str, str, Container[str]]] = [
         ("defaults.runner", "runner", config.defaults.runner, config.runners),
@@ -107,7 +112,7 @@ def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     for name, project in config.projects.items():
         prefix = f"projects.{name}"
         references.append(
-            (f"{prefix}.publisher", "publisher", project.publisher, config.publishers)
+            (f"{prefix}.publisher", "publisher", project.publisher, _publisher_names(config))
         )
         if project.runner is not None:
             references.append((f"{prefix}.runner", "runner", project.runner, config.runners))
