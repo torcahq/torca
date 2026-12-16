@@ -65,7 +65,7 @@ def test_join_writes_host_toml(
     scratch = tmp_path / "scratch"
     result = _join(
         "--name", "worker-1", "--scratch", str(scratch), "--limit", "3",
-        "--capability", "gpu", "--capability", "kanbo", "--routes", "gpu",
+        "--capability", "gpu", "--capability", "docker", "--routes", "gpu",
     )  # fmt: skip
     assert result.exit_code == 0, result.output
     data = _host_toml(config_folder)
@@ -73,7 +73,7 @@ def test_join_writes_host_toml(
         "name": "worker-1",
         "scratch": str(scratch),
         "limit": 3,
-        "capabilities": ["gpu", "kanbo"],
+        "capabilities": ["gpu", "docker"],
         "routes": ["gpu"],
         "bridge": {"api_url": f"{URL}/api"},
     }
