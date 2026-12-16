@@ -220,6 +220,7 @@ def test_env_scrubbed(
     )  # fmt: skip
     seen = json.loads(result.stdout_tail)
     seen.pop("LC_CTYPE", None)  # Python's own locale coercion (PEP 538) may add it
+    seen.pop("__CF_USER_TEXT_ENCODING", None)  # macOS adds it to every process it starts
     for name in ("GITHUB_TOKEN", "SSH_AUTH_SOCK", "UNRELATED", "NOT_IN_BASE"):
         assert name not in seen
     assert not [k for k in seen if k.startswith("PREFECT_")]
