@@ -1,0 +1,306 @@
+"""The ``github`` publisher, host side (SPEC §5.3, §10.2; R31 F15, F19).
+
+A worker pushes the run branch through :meth:`Workspace.push` (so the push rules apply) and then
+finds or opens the pull request through the GitHub REST API. The token is repo-scoped, comes from
+the ``file:`` (or ``env:``) secret named in ``[publishers.<name>] token`` and is only ever handed to
+git through the workspace's askpass helper and to GitHub as an ``Authorization`` header. The Bridge
+uses the same class with ``read_token`` for :meth:`find_pr` and :meth:`pr_state`.
+
+Credential failures (HTTP 401/403, or git refusing the token) raise
+:class:`~torca.plugins.PublisherAuthError` whose message starts with
+:data:`torca.policy.PUBLISHER_AUTH_DETAIL`, so the job flow can copy it into ``JobResult.detail``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from torca.config.secrets import SecretError, SecretResolver, SecretValue
+from torca.contracts.jobspec import RepoRef
+from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused
+from torca.plugins import (
+    CheckResult,
+    PublisherAuthError,
+    PublisherError,
+    PublishRequest,
+    PublishResult,
+    PullRequest,
+    PullRequestState,
+)
+from torca.policy import PUBLISHER_AUTH_DETAIL
+
+if TYPE_CHECKING:
+    from torca.host.workspace import Workspace
+
+__all__ = ["GithubPublisher"]
+
+DEFAULT_API_URL = "https://api.github.com"
+API_VERSION = "2022-11-28"
+_AUTH_GIT = re.compile(
+    r"authentication failed|could not read (username|password)|permission denied"
+    r"|\b(401|403)\b|invalid credentials|requested url returned error: 40[13]",
+    re.IGNORECASE,
+)
+_SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+
+
+def _auth_error(what: str) -> PublisherAuthError:
+    return PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} {what}")
+
+
+class GithubPublisher:
+    """Pushes the result branch and opens pull requests on GitHub.
+
+    ``token`` and ``read_token`` are secret references (``file:`` or ``env:``), resolved at the
+    moment of use. ``read_token`` falls back to ``token``. ``api_url`` is for GitHub Enterprise.
+    """
+
+    def __init__(
+        self,
+        *,
+        token: str = "",
+        read_token: str = "",
+        api_url: str = DEFAULT_API_URL,
+        resolver: SecretResolver | None = None,
+        client: httpx.Client | None = None,
+        timeout_s: float = 30.0,
+    ) -> None:
+        self.type = "github"
+        self._token_ref = token
+        self._read_ref = read_token or token
+        self._api_url = api_url.rstrip("/")
+        self._resolver = resolver or SecretResolver()
+        self._client = client or httpx.Client(timeout=timeout_s)
+
+    # ------------------------------------------------------------------------------------ secrets
+
+    def _secret(self, ref: str, what: str) -> SecretValue:
+        if not ref:
+            raise _auth_error(f"no {what} is configured for this publisher")
+        try:
+            return self._resolver.resolve(ref)
+        except SecretError as e:
+            raise _auth_error(f"cannot resolve {what}: {e}") from e
+
+    def git_auth(self, repo: RepoRef) -> SecretValue | None:
+        """The write token for git over HTTPS (handed to git through the askpass helper)."""
+        return self._secret(self._token_ref, "token")
+
+    # --------------------------------------------------------------------------------------- HTTP
+
+    @staticmethod
+    def _owner_repo(repo: RepoRef) -> tuple[str, str]:
+        path = urlsplit(repo.url).path
+        m = _SLUG.fullmatch(path)
+        if not m:
+            raise PublisherError(f"cannot find owner and repository in {repo.url!r}")
+        return m.group(1), m.group(2)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        secret: SecretValue,
+        *,
+        params: dict[str, str] | None = None,
+        json: Any = None,  # noqa: ANN401 - JSON body
+        ok_statuses: Sequence[int] = (),
+    ) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {secret.get_secret_value()}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": API_VERSION,
+            "User-Agent": "torca",
+        }
+        try:
+            resp = self._client.request(
+                method, self._api_url + path, headers=headers, params=params, json=json
+            )
+        except httpx.HTTPError as e:
+            raise PublisherError(f"GitHub is unreachable: {type(e).__name__}") from e
+        status = resp.status_code
+        if status < 300 or status in ok_statuses:
+            return resp
+        if status == 401 or (status == 403 and not _rate_limited(resp)):
+            raise _auth_error(f"GitHub answered {status} for {method} {path}")
+        raise PublisherError(f"GitHub answered {status} for {method} {path}: {_message(resp)}")
+
+    # ------------------------------------------------------------------------------------ publish
+
+    def publish(
+        self,
+        req: PublishRequest,
+        *,
+        workspace: Workspace | None = None,
+        fence: Callable[[], bool] = lambda: True,
+        branch_prefix: str = "torca",
+        deny_globs: Sequence[str] = DEFAULT_DENY_GLOBS,
+    ) -> PublishResult:
+        """Push the result branch, then find or open the pull request (idempotent per head).
+
+        With ``req.push_to`` the result is fast-forwarded onto that branch and no pull request is
+        opened; the existing one, if any, is reported. The push rules (F19) are checked before
+        any HTTP call.
+        """
+        if workspace is None:
+            raise PublisherError("publish() needs the job's workspace")
+        ref = req.push_to or req.branch
+        workspace.check_push_ref(
+            ref, branch_prefix=branch_prefix, push_to=req.push_to, base_branch=req.base
+        )
+        secret = self._secret(self._token_ref, "token")
+        try:
+            commit = workspace.push(
+                ref,
+                secret,
+                fence=fence,
+                branch_prefix=branch_prefix,
+                push_to=req.push_to,
+                base_branch=req.base,
+                deny_globs=deny_globs,
+            )
+        except PushRefused as e:
+            if _AUTH_GIT.search(str(e)):
+                raise _auth_error("git push was refused for the token") from e
+            raise
+        except GitError as e:
+            if _AUTH_GIT.search(str(e)):
+                raise _auth_error("git did not accept the token") from e
+            raise
+        if req.push_to is not None or not req.open_pr:
+            existing = self.find_pr(req.repo, ref, _secret=secret)
+            return PublishResult(
+                branch=ref, commit=commit, pr_url=existing.url if existing else None
+            )
+        pr_url = self._ensure_pr(req, secret)
+        return PublishResult(branch=ref, commit=commit, pr_url=pr_url)
+
+    def _ensure_pr(self, req: PublishRequest, secret: SecretValue) -> str:
+        existing = self._open_pr(req.repo, req.branch, secret)
+        if existing is None:
+            owner, name = self._owner_repo(req.repo)
+            body = {
+                "title": req.title,
+                "head": req.branch,
+                "base": req.base,
+                "body": req.body_md,
+                "draft": req.draft,
+            }
+            resp = self._request(
+                "POST", f"/repos/{owner}/{name}/pulls", secret, json=body, ok_statuses=(422,)
+            )
+            if resp.status_code == 422:
+                # Someone else opened it between our lookup and now: use that one.
+                existing = self._open_pr(req.repo, req.branch, secret)
+                if existing is None:
+                    raise PublisherError(f"GitHub refused the pull request: {_message(resp)}")
+                return existing.url
+            data = resp.json()
+            url = str(data["html_url"])
+            if req.labels:
+                self._request(
+                    "POST",
+                    f"/repos/{owner}/{name}/issues/{data['number']}/labels",
+                    secret,
+                    json={"labels": list(req.labels)},
+                )
+            return url
+        return existing.url
+
+    # ----------------------------------------------------------------------------------- lookups
+
+    def _list(self, repo: RepoRef, head: str, state: str, secret: SecretValue) -> list[PullRequest]:
+        owner, name = self._owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{owner}/{name}/pulls",
+            secret,
+            params={"head": f"{owner}:{head}", "state": state, "per_page": "30"},
+        )
+        found = []
+        for item in resp.json():
+            if item.get("head", {}).get("ref") != head:
+                continue
+            if item.get("merged_at"):
+                st: PullRequestState = "merged"
+            elif item.get("state") == "open":
+                st = "open"
+            else:
+                st = "closed"
+            found.append(
+                PullRequest(
+                    url=str(item["html_url"]),
+                    number=item.get("number"),
+                    head=head,
+                    state=st,
+                    updated_at=item.get("updated_at"),
+                )
+            )
+        return found
+
+    def _open_pr(self, repo: RepoRef, head: str, secret: SecretValue) -> PullRequest | None:
+        found = self._list(repo, head, "open", secret)
+        return found[0] if found else None
+
+    def find_pr(
+        self, repo: RepoRef, head: str, *, _secret: SecretValue | None = None
+    ) -> PullRequest | None:
+        """The pull request of ``head``: the open one, else a merged one, else the latest closed."""
+        secret = _secret or self._secret(self._read_ref, "read_token")
+        found = self._list(repo, head, "all", secret)
+        if not found:
+            return None
+        rank = {"open": 0, "merged": 1, "closed": 2}
+        return min(found, key=lambda p: rank[p.state])
+
+    def pr_state(self, repo: RepoRef, head: str) -> PullRequestState:
+        """``open``, ``merged`` (any merge method), ``closed`` (unmerged) or ``none`` (F15)."""
+        pr = self.find_pr(repo, head)
+        return pr.state if pr else "none"
+
+    # ------------------------------------------------------------------------------- healthcheck
+
+    def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
+        """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        try:
+            secret = self._secret(self._token_ref, "token")
+            self._request("GET", "/user", secret)
+            if repo is None:
+                return CheckResult(ok=True, detail="token is valid")
+            owner, name = self._owner_repo(repo)
+            data = self._request("GET", f"/repos/{quote(owner)}/{quote(name)}", secret).json()
+        except PublisherAuthError as e:
+            return CheckResult(ok=False, detail=str(e))
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
+        perms = data.get("permissions") or {}
+        if not (perms.get("push") or perms.get("admin") or perms.get("maintain")):
+            return CheckResult(ok=False, detail=f"the token cannot push to {owner}/{name}")
+        if perms.get("admin"):
+            return CheckResult(
+                ok=True,
+                detail=f"warning: the token has admin rights on {owner}/{name}; "
+                "use a token limited to contents and pull requests",
+            )
+        return CheckResult(ok=True, detail=f"token can push to {owner}/{name}")
+
+
+def _rate_limited(resp: httpx.Response) -> bool:
+    return resp.headers.get("x-ratelimit-remaining") == "0" or "rate limit" in resp.text.lower()
+
+
+def _message(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp.text[:200]
+    if isinstance(data, dict):
+        msg = str(data.get("message", ""))[:200]
+        errs = data.get("errors")
+        return f"{msg} {errs}"[:300] if errs else msg
+    return str(data)[:200]
