@@ -1,0 +1,525 @@
+"""The report pass (SPEC §3.3, §3.5, §4.6 T4-T8, §9.1, F16): real tickets store, fake Prefect."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from torca.config.resolve import resolve_job
+from torca.config.schema import TorcaConfig
+from torca.contracts.jobresult import JobResult
+from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, Usage
+from torca.core.report import (
+    INTAKE_DEPLOYMENT,
+    MAX_FLAGS,
+    ReportDeps,
+    ReportOutcome,
+    extract_flags,
+    parse_job_key,
+    report_pass,
+    requeue_claim_id,
+)
+from torca.model import ItemState, Outcome, PauseReason, WorkItem, job_key
+from torca.plugins import TrackerUnavailable
+from torca.policy import HOST_LOST_DETAIL
+from torca.prefect_io import StateType
+from torca.store import DB_NAME, Store
+from torca.testing.fake_notifier import FakeNotifier
+from torca.testing.fake_prefect_io import FakePrefectIO
+from torca.trackers.tickets import TicketsTracker
+
+INST = "ut01"
+NOW = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+PR = "https://example.com/example-org/api/pull/7"
+
+
+def _config(**extra: Any) -> TorcaConfig:
+    data: dict[str, Any] = {
+        "bridge": {"installation": INST},
+        "projects": {
+            "api": {"repo": "https://example.com/example-org/api.git", "publisher": "github"}
+        },
+        "publishers": {"github": {"type": "github"}},
+    }
+    data.update(extra)
+    return TorcaConfig.model_validate(data)
+
+
+@dataclass
+class Env:
+    store: Store
+    tracker: TicketsTracker
+    io: FakePrefectIO
+    notifier: FakeNotifier
+    deps: ReportDeps
+    clock: list[datetime]
+
+    def item(self, ticket_id: int = 1) -> WorkItem:
+        found = self.tracker.get(ItemRef(tracker="tickets", id=str(ticket_id)))
+        assert found is not None
+        return found
+
+    def kinds(self, ticket_id: int = 1, kind: str | None = None) -> list[str]:
+        events = self.store.ticket_events(ticket_id)
+        return [e.kind for e in events if kind is None or e.kind == kind]
+
+    def job_runs(self) -> list[str]:
+        return sorted(
+            r.idempotency_key or "" for r in self.io.runs.values() if r.deployment == "job/pool"
+        )
+
+    def intake_runs(self) -> int:
+        return sum(1 for r in self.io.runs.values() if r.deployment == INTAKE_DEPLOYMENT)
+
+    def report(self, result: JobResult) -> ReportOutcome:
+        return report_pass(result, self.deps)
+
+
+def _env(tmp_path: Path, config: TorcaConfig | None = None, **ticket: Any) -> Env:
+    clock = [NOW]
+    store = Store(tmp_path / DB_NAME, clock=lambda: clock[0])
+    tracker = TicketsTracker(store=store)
+    io = FakePrefectIO(installation=INST, clock=lambda: clock[0])
+    io.add_deployment(INTAKE_DEPLOYMENT)
+    notifier = FakeNotifier(tmp_path / "notices.json")
+    cfg = config or _config()
+    deps = ReportDeps(
+        config=cfg,
+        tracker=tracker,
+        store=store,
+        prefect=io,
+        clock=lambda: clock[0],
+        notifiers={"fake": notifier},
+    )
+    env = Env(store, tracker, io, notifier, deps, clock)
+    store.add_ticket(project="api", title="Fix login", created_by="cli:tester", **ticket)
+    _start_run(env, 1)
+    return env
+
+
+def _start_run(env: Env, run: int, claim_id: str | None = None) -> None:
+    """What intake does: claim run ``run`` and submit its job run."""
+    item = env.item()
+    assert env.tracker.claim(item, claim_id or f"intake-{run}", run).ok
+    env.io.submit_job(resolve_job(env.item(), "api", env.deps.config, run, INST))
+
+
+def _key(run: int = 1, ticket_id: int = 1) -> str:
+    return job_key(INST, "tickets", str(ticket_id), run)
+
+
+def _result(outcome: Outcome, run: int = 1, **kw: Any) -> JobResult:
+    kw.setdefault("host", "worker-1")
+    return JobResult(job_key=_key(run), outcome=outcome, **kw)
+
+
+# ------------------------------------------------------------------------------- criterion 1
+
+QUOTA = QuotaSignal(kind=QuotaKind.USAGE_WINDOW, resets_at=NOW + timedelta(hours=2))
+CASES: list[tuple[Outcome, dict[str, Any], ItemState, int]] = [
+    # outcome, result fields, ticket state after, runs after
+    (Outcome.SUCCESS, {"pr_url": PR, "branch": "torca/1-fix-login/r1"}, ItemState.IN_REVIEW, 1),
+    (Outcome.NO_CHANGES, {}, ItemState.BLOCKED, 1),
+    (Outcome.TASK_FAILED, {"detail": "verify failed"}, ItemState.BLOCKED, 1),
+    (Outcome.TIMEOUT, {}, ItemState.BLOCKED, 1),
+    (Outcome.INFRA_FAILURE, {"detail": "clone failed"}, ItemState.CLAIMED, 2),
+    (Outcome.QUOTA_EXHAUSTED, {"quota": QUOTA}, ItemState.READY, 1),
+    (Outcome.AUTH_EXPIRED, {}, ItemState.READY, 1),
+    (Outcome.DECLINED, {"detail": "guard disk_free"}, ItemState.CLAIMED, 2),
+    (Outcome.CANCELLED, {}, ItemState.CANCELLED, 1),
+]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "fields", "state", "runs"), CASES, ids=[c[0].value for c in CASES]
+)
+def test_outcome_to_ticket_state(
+    tmp_path: Path, outcome: Outcome, fields: dict[str, Any], state: ItemState, runs: int
+) -> None:
+    env = _env(tmp_path)
+    assert env.item().state is ItemState.CLAIMED  # The job flow does not report T2.
+
+    out = env.report(_result(outcome, **fields))
+
+    item = env.item()
+    assert (out.state, item.state, item.runs) == (state, state, runs)
+    assert len(env.kinds(kind="comment")) == 1
+    if state is ItemState.CLAIMED:
+        assert item.extra["claim_id"] == requeue_claim_id(_key(1))
+        assert out.next_job_key == _key(2)
+    else:
+        assert item.extra["claim_id"] is None
+        assert out.next_job_key is None
+    counted_attempt = outcome in (
+        Outcome.SUCCESS,
+        Outcome.NO_CHANGES,
+        Outcome.TASK_FAILED,
+        Outcome.TIMEOUT,
+    )
+    assert item.attempts == (1 if counted_attempt else 0)
+    assert item.infra_failures == (1 if outcome is Outcome.INFRA_FAILURE else 0)
+
+
+def test_success_without_pr_is_done_and_stores_result(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    usage = Usage(cost_usd=1.25)
+    env.report(_result(Outcome.SUCCESS, branch="torca/1-fix-login/r1", usage=usage))
+    item = env.item()
+    assert item.state is ItemState.DONE
+    assert (item.extra["branch"], item.extra["cost_usd"]) == ("torca/1-fix-login/r1", 1.25)
+
+
+def test_success_links_pr_and_stores_cost(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.SUCCESS, pr_url=PR, usage=Usage(cost_usd=0.5)))
+    item = env.item()
+    assert (item.extra["pr_url"], item.extra["cost_usd"]) == (PR, 0.5)
+    comment = env.store.ticket_events(1)
+    assert any(PR in e.body for e in comment if e.kind == "comment")
+
+
+def test_no_changes_done_when_project_says_so(tmp_path: Path) -> None:
+    cfg = _config(
+        projects={
+            "api": {
+                "repo": "https://example.com/example-org/api.git",
+                "publisher": "github",
+                "on_no_changes": "done",
+            }
+        }
+    )
+    env = _env(tmp_path, cfg)
+    assert env.report(_result(Outcome.NO_CHANGES)).state is ItemState.DONE
+
+
+def test_outcome_on_running_ticket_needs_no_t2(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.tracker.set_state(env.item().ref, ItemState.RUNNING)
+    assert env.report(_result(Outcome.SUCCESS, pr_url=PR)).state is ItemState.IN_REVIEW
+
+
+def test_result_of_cancelled_ticket_changes_no_state(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.tracker.cancel(env.item().ref, "not wanted")
+    out = env.report(_result(Outcome.INFRA_FAILURE))
+    assert out.state is ItemState.CANCELLED
+    assert env.job_runs() == [_key(1)]
+
+
+def test_missing_ticket_does_nothing(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    result = JobResult(job_key=_key(1, ticket_id=99), outcome=Outcome.SUCCESS)
+    out = env.report(result)
+    assert out.state is None
+    assert env.intake_runs() == 0
+
+
+# ------------------------------------------------------------------------------- criterion 2
+
+REPLAY_SUMMARY = "Changed the login form.\nDECIDE: keep the old endpoint?\nGAP: no test for SSO\n"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "fields"),
+    [
+        (Outcome.INFRA_FAILURE, {"detail": "push failed"}),
+        (Outcome.TASK_FAILED, {}),
+        (Outcome.SUCCESS, {"pr_url": PR, "usage": Usage(cost_usd=2.0)}),
+        (Outcome.QUOTA_EXHAUSTED, {"quota": QUOTA}),
+    ],
+    ids=["infra", "task_failed", "success", "quota"],
+)
+def test_replay_is_idempotent(tmp_path: Path, outcome: Outcome, fields: dict[str, Any]) -> None:
+    env = _env(tmp_path)
+    result = _result(outcome, summary_md=REPLAY_SUMMARY, **fields)
+
+    first = env.report(result)
+    events_before = env.store.ticket_events(1)
+    pauses_before = env.io.read_pauses()
+    env.clock[0] = NOW + timedelta(minutes=5)  # A flow retry comes later.
+    second = env.report(result)
+
+    assert (first.replayed, second.replayed) == (False, True)
+    assert second.state is first.state
+    assert env.store.ticket_events(1) == events_before
+    assert len(env.kinds(kind="comment")) == 1
+    assert len(env.kinds(kind="release")) == 1
+    assert len(env.kinds(kind="flag")) == 2
+    assert env.io.read_pauses() == pauses_before
+    item = env.item()
+    if outcome is Outcome.INFRA_FAILURE:
+        assert env.job_runs() == [_key(1), _key(2)]
+        assert (item.runs, item.infra_failures) == (2, 0 + 1)
+    else:
+        assert env.job_runs() == [_key(1)]
+    if outcome is Outcome.SUCCESS:
+        assert item.extra["cost_usd"] == 2.0
+    finished = [e for e in env.store.list_events(1) if e.type == "job.finished"]
+    assert len(finished) == 1
+    assert len(env.notifier.sent()) == len({n.dedup_key for n in env.notifier.sent()})
+
+
+def test_replay_after_crash_between_release_and_claim_finishes_requeue(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    result = _result(Outcome.INFRA_FAILURE)
+    real_claim = env.tracker.claim
+    env.tracker.claim = _raise(TrackerUnavailable("store is busy"))  # type: ignore[method-assign]
+    with pytest.raises(TrackerUnavailable):
+        env.report(result)
+    assert env.item().state is ItemState.RETRY
+
+    env.tracker.claim = real_claim  # type: ignore[method-assign]
+    out = env.report(result)
+    assert out.next_job_key == _key(2)
+    assert env.item().state is ItemState.CLAIMED
+    assert env.job_runs() == [_key(1), _key(2)]
+    assert len(env.kinds(kind="release")) == 1
+
+
+def test_stale_result_of_an_old_run_changes_no_state(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.INFRA_FAILURE))  # r1 → r2 claimed and submitted
+    out = env.report(_result(Outcome.TASK_FAILED, run=1, host="other"))  # replayed r1 key
+    assert out.state is ItemState.CLAIMED
+    assert env.item().runs == 2
+
+
+# ------------------------------------------------------------------------------- criterion 3
+
+
+def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.QUOTA_EXHAUSTED, quota=QUOTA))
+
+    pauses = env.io.read_pauses().pauses
+    assert len(pauses) == 1
+    pause = pauses[0]
+    assert (str(pause.scope), pause.reason, pause.until) == (
+        "runner:claude",
+        PauseReason.QUOTA,
+        NOW + timedelta(hours=2),
+    )
+    assert pause.auto_resume
+
+    # The same result again, and another run on the same runner hitting the limit.
+    env.report(_result(Outcome.QUOTA_EXHAUSTED, quota=QUOTA))
+    _start_run(env, 2)
+    env.clock[0] = NOW + timedelta(minutes=1)
+    env.report(_result(Outcome.QUOTA_EXHAUSTED, run=2, quota=QUOTA))
+
+    assert len(env.io.read_pauses().pauses) == 1
+    quota_notices = [n for n in env.notifier.sent() if n.kind == "quota_pause"]
+    assert len(quota_notices) == 1
+    assert "runner:claude" in quota_notices[0].title
+    item = env.item()
+    assert (item.state, item.attempts) == (ItemState.READY, 0)
+
+
+def test_quota_without_reset_time_uses_default_pause(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.QUOTA_EXHAUSTED))
+    (pause,) = env.io.read_pauses().pauses
+    assert pause.until == NOW + timedelta(seconds=env.deps.config.quota.default_pause)
+
+
+def test_blocked_and_auth_notices(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.TASK_FAILED, detail="tests red"))
+    assert [n.kind for n in env.notifier.sent()] == ["blocked"]
+
+    env2 = _env(tmp_path / "second")
+    env2.report(_result(Outcome.AUTH_EXPIRED))
+    (notice,) = env2.notifier.sent()
+    assert (notice.kind, notice.dedup_key) == ("auth_expired", "auth_expired:worker-1:claude")
+    assert env2.io.read_pauses().pauses == []
+
+
+def test_host_lost_requeues_now_and_notifies(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    out = env.report(_result(Outcome.INFRA_FAILURE, detail=f"{HOST_LOST_DETAIL} worker-1"))
+    assert out.next_job_key == _key(2)
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    assert run.expected_start_time == NOW
+    assert [n.kind for n in env.notifier.sent()] == ["host_offline"]
+
+
+# ------------------------------------------------------------------------------- criterion 4
+
+
+def test_infra_requeue_next_run_with_backoff(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    out = env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
+
+    assert out.next_job_key == _key(2)
+    assert out.next_job_key.endswith(":r2")
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    first_backoff = env.deps.config.retry.infra_backoff[0]
+    assert run.expected_start_time >= NOW + timedelta(seconds=first_backoff)
+    assert run.state.type is StateType.SCHEDULED
+    spec: Any = run.parameters["spec"]
+    assert spec["run"] == 2
+    assert spec["branch"].endswith("/r2")
+    item = env.item()
+    assert (item.state, item.runs, item.infra_failures) == (ItemState.CLAIMED, 2, 1)
+    # The ticket never passed through `ready` (T7).
+    moves = [e.data.get("to") for e in env.store.ticket_events(1) if "to" in e.data]
+    assert "ready" not in moves[1:]
+
+
+def test_second_infra_failure_uses_second_backoff(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.INFRA_FAILURE))
+    env.report(_result(Outcome.INFRA_FAILURE, run=2))
+    run = env.io.run_by_key(_key(3))
+    assert run is not None
+    assert run.expected_start_time == NOW + timedelta(seconds=300)
+
+
+def test_declined_stays_claimed_with_next_run(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    out = env.report(_result(Outcome.DECLINED, detail="guard memory_free"))
+    item = env.item()
+    assert (item.state, item.runs, item.attempts, item.infra_failures) == (
+        ItemState.CLAIMED,
+        2,
+        0,
+        0,
+    )
+    assert out.next_job_key == _key(2)
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    delay = env.deps.config.retry.decline_delay_s
+    assert NOW + timedelta(seconds=delay * 0.7 - 1) <= run.expected_start_time
+    assert run.expected_start_time <= NOW + timedelta(seconds=delay * 1.3 + 1)
+
+
+def test_declines_become_infra_after_max(tmp_path: Path) -> None:
+    cfg = _config(retry={"max_declines": 2})
+    env = _env(tmp_path, cfg)
+    env.report(_result(Outcome.DECLINED))
+    env.report(_result(Outcome.DECLINED, run=2))
+    item = env.item()
+    # The second decline is the second in a row: treated as an infra failure.
+    assert (item.state, item.runs, item.infra_failures) == (ItemState.CLAIMED, 3, 1)
+
+
+# ------------------------------------------------------------------------------- criterion 5
+
+
+def test_flag_lines_extracted(tmp_path: Path) -> None:
+    summary = "\n".join(
+        [
+            "Did the work.",
+            "DECIDE: rename the module?",
+            "  DECIDE: indented, not a flag",
+            "- GAP: in a list, not a flag",
+            "Note: GAP: in the middle, not a flag",
+            "decide: lower case, not a flag",
+            "GAP: no load test",
+            "DECIDE: rename the module?",  # the same line again
+            *[f"GAP: gap {i}" for i in range(15)],
+        ]
+    )
+    flags = extract_flags(summary)
+    assert flags[:2] == ["DECIDE: rename the module?", "GAP: no load test"]
+    assert len(flags) == MAX_FLAGS
+    assert all(f.startswith(("DECIDE:", "GAP:")) for f in flags)
+
+    env = _env(tmp_path)
+    out = env.report(_result(Outcome.SUCCESS, pr_url=PR, summary_md=summary))
+    rows = [e for e in env.store.ticket_events(1) if e.kind == "flag"]
+    assert [r.body for r in rows] == flags
+    assert out.flags == tuple(flags)
+    assert [t.id for t in env.store.tickets_needing_attention()] == [1]
+    flag_notices = [n for n in env.notifier.sent() if n.kind == "flag"]
+    assert len(flag_notices) == 1
+
+
+def test_no_flags_no_attention(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.SUCCESS, pr_url=PR, summary_md="All good.\nDecide later."))
+    assert env.kinds(kind="flag") == []
+    assert env.store.tickets_needing_attention() == []
+    assert env.notifier.sent() == []
+
+
+# ------------------------------------------------------------------------------- criterion 6
+
+
+def _raise(exc: Exception) -> Callable[..., Any]:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise exc
+
+    return fail
+
+
+@pytest.mark.parametrize("method", ["get", "comment", "release", "set_state"])
+def test_tracker_unavailable_raises_for_flow_retry(tmp_path: Path, method: str) -> None:
+    env = _env(tmp_path)
+    result = _result(Outcome.SUCCESS, pr_url=PR)
+    original = getattr(env.tracker, method)
+    setattr(env.tracker, method, _raise(TrackerUnavailable("tracker is down")))
+    with pytest.raises(TrackerUnavailable):
+        env.report(result)
+
+    # The flow retry, once the tracker is back, finishes the job exactly once.
+    setattr(env.tracker, method, original)
+    out = env.report(result)
+    assert out.state is ItemState.IN_REVIEW
+    assert len(env.kinds(kind="comment")) == 1
+    assert len(env.kinds(kind="release")) == 1
+
+
+def test_prefect_unavailable_raises(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.io.unavailable = True
+    with pytest.raises(env.io.PrefectUnavailable):
+        env.report(_result(Outcome.INFRA_FAILURE))
+
+
+# ------------------------------------------------------------------------------- criterion 7
+
+
+def test_triggers_intake(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.SUCCESS, pr_url=PR))
+    assert env.intake_runs() == 1
+    (run,) = [r for r in env.io.runs.values() if r.deployment == INTAKE_DEPLOYMENT]
+    assert run.idempotency_key is None
+    assert run.expected_start_time == NOW
+
+
+def test_missing_intake_deployment_is_not_fatal(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.io.deployments.discard(INTAKE_DEPLOYMENT)
+    assert env.report(_result(Outcome.SUCCESS, pr_url=PR)).state is ItemState.IN_REVIEW
+
+
+# ----------------------------------------------------------------------------------- helpers
+
+
+def test_parse_job_key() -> None:
+    key = parse_job_key("torca:ut01:tickets:12:r3")
+    assert (key.installation, key.tracker, key.id, key.run) == ("ut01", "tickets", "12", 3)
+    assert parse_job_key("torca:ut01:gh:org:42:r1").id == "org:42"
+    for bad in ("torca:ut01:tickets:12", "x:ut01:tickets:12:r1", "torca:ut01:tickets:12:rx"):
+        with pytest.raises(ValueError, match="not a job key"):
+            parse_job_key(bad)
+
+
+def test_intake_deployment_is_prefect_io_constant() -> None:
+    """One home for the served deployment names (M1-E3-S2): the report triggers that one."""
+    from torca import prefect_io
+    from torca.core import report as report_mod
+
+    assert report_mod.INTAKE_DEPLOYMENT is prefect_io.INTAKE_DEPLOYMENT
+    assert report_mod.ReportDeps.__dataclass_fields__["intake_deployment"].default == (
+        prefect_io.INTAKE_DEPLOYMENT
+    )
