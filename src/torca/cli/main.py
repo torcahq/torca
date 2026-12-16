@@ -8,7 +8,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
-from torca.cli import bridge, config, dev, intake, pause, resume, status, ticket, worker
+from torca.cli import backup, bridge, config, dev, intake, pause, resume, status, ticket, worker
 from torca.cli.common import CliOptions
 from torca.config.load import ConfigError
 from torca.control import (
@@ -122,5 +122,6 @@ for _name, _module in {
     "intake": intake,
     "dev": dev,
     "config": config,
+    "backup": backup,
 }.items():
     app.add_typer(_module.app, name=_name)
