@@ -1,7 +1,7 @@
 """Run M0 spike scripts: ``uv run python spike/run.py V1 V2 ...``.
 
 ``V<n>`` maps to the single file ``spike/v<nn>_*.py`` (found by name, no registration list). Each
-script runs in its own subprocess with a 300 s timeout; this prints ``V<n>: <last stdout line>``.
+script runs in its own subprocess with a 600 s timeout; this prints ``V<n>: <last stdout line>``.
 The exit code is 0 whatever the verdicts are; it is non-zero only for usage errors.
 """
 
@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 SPIKE_DIR = Path(__file__).resolve().parent
-TIMEOUT_S = 300
+TIMEOUT_S = 600  # V4 runs four cases in sequence and takes about 5 min on a busy machine
 USAGE = "usage: python spike/run.py V<n> [V<n> ...]   (for example: V1 V2 V4)"
 
 

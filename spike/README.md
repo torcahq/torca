@@ -13,7 +13,7 @@ uv run python spike/run.py V1 V2 V4 V5 V6 V7 V11 V16
 ```
 
 `run.py` maps `V<n>` to the single file `spike/v<nn>_*.py`, runs each script in its own
-subprocess with a 300 s timeout, and prints `V<n>: <last line>`, where the last line is
+subprocess with a 600 s timeout (V4 alone takes about 5 minutes on a busy machine), and prints `V<n>: <last line>`, where the last line is
 `CONFIRMED` or `FAILED: <evidence>`. It exits 0 whatever the verdicts (2 only for a usage error).
 Each script also rewrites `spike/results/V<n>.md`. A full run takes about ten minutes; V7 and V11
 wait for real timeouts (worker OFFLINE, crash detection).
