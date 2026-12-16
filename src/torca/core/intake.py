@@ -42,7 +42,7 @@ from torca.plugins import TrackerAdapter, TrackerError, TrackerUnavailable, Work
 from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
 from torca.store import Store
 from torca.testing import faults
-from torca.trackers.tickets import TicketsTracker
+from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
     "AFTER_CLAIM",
@@ -123,8 +123,7 @@ def default_deps(config: TorcaConfig) -> IntakeDeps:
     from torca import prefect_io
 
     store = Store.in_data_dir(config.bridge.data_dir)
-    names = sorted(n for n, t in config.trackers.items() if t.type == "tickets")
-    tracker = TicketsTracker(name=names[0] if names else "tickets", store=store)
+    tracker = TicketsTracker(name=tracker_name(config), store=store)
     return IntakeDeps(config=config, tracker=tracker, prefect=prefect_io, store=store)
 
 
