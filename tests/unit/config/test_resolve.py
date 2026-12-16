@@ -290,3 +290,19 @@ def test_resolution_deterministic():
 @pytest.mark.parametrize(("given", "expected"), [(50, 50), (0, 0), (100, 100)])
 def test_effective_priority(given, expected):
     assert effective_priority(make_item(priority=given)) == expected
+
+
+def test_runner_options_carry_repo_settings_and_permission_mode():
+    options = spec().runner.options
+    assert options["permission_mode"] == "bypassPermissions"
+    assert options["repo_settings"] == "ignore"  # project unset: the runner's value
+    cfg = make_cfg(
+        projects__api={"repo_settings": "instructions_only"},
+        runners__claude={"permission_mode": "acceptEdits", "options": {"max_thinking": 1}},
+    )
+    options = spec(cfg=cfg).runner.options
+    assert options == {
+        "permission_mode": "acceptEdits",
+        "repo_settings": "instructions_only",
+        "max_thinking": 1,
+    }

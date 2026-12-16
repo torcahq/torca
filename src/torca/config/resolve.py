@@ -190,7 +190,12 @@ def resolve_job(
         type=runner_cfg.type,
         model=pick(over.model, proj.model, base.model),
         limits=limits,
-        options=dict(runner_cfg.options),
+        # The worker needs these to start the agent; the raw ``options`` table may override them.
+        options={
+            "permission_mode": runner_cfg.permission_mode,
+            "repo_settings": proj.repo_settings or runner_cfg.repo_settings,
+            **runner_cfg.options,
+        },
     )
 
     max_body = cfg.intake.max_body_bytes
