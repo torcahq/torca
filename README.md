@@ -1,50 +1,90 @@
+<p align="center"><img src="docs/assets/banner.png" alt="torca: tickets in, pull requests out. Tickets go to torca, free workers pull them and run Claude, and each result comes back as a pull request waiting for your review." width="100%"></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
+  <a href="https://github.com/torcahq/torca/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/torcahq/torca/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Python 3.12 and 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-06222e">
+  <img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-ff2e7e">
+</p>
+
 # torca
 
-**Ticket orchestration for AI coding agents.** torca turns tickets into branches or pull requests by running a coding
-agent of your choice on your own machines: once per ticket, in a clean checkout, within quota and budget. Built on
-[Prefect](https://www.prefect.io/)## What it does
+**Ticket orchestration for AI coding agents.** torca (Ticket ORChestrAtor) turns tickets into pull requests by
+running a coding agent on a pool of your own machines: once per ticket, in a fresh checkout, within your quota. You
+write what you want; a free machine does it with Claude; you review the result. Built on
+[Prefect 3](https://www.prefect.io/) and the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
 
-```
-tickets (torca tickets, or GitHub Issues) ──► torca bridge (controller) ──► job queue ──► workers on your machines
-        ▲                                                                                     │
-        └──── status, summary, result branch or pull request ◄──── report ◄───────────────────┘
+> **Status: in development.** Nothing is released yet. The groundwork spikes are under way and Release 1
+> (`v0.1.0`) is being built in the open, one pull request per step. Commands below show the planned interface and
+> may change before the release.
+
+## How it works
+
+![One ticket's journey: you write a ticket, torca queues it, a free machine pulls it and runs Claude with your tests, and you review the pull request.](docs/assets/how-it-works.png)
+
+- **Machines pull work; nobody pushes it.** Each machine runs a torca worker that asks for a job when it has room.
+  You never name a host, a switched-off machine never blocks anything, and a job lost with a machine is retried on
+  another one.
+- **Tickets can wait for each other.** A ticket can depend on others (`--after`), so a chain runs in the right order.
+- **Routing by machine tags.** A ticket that needs a GPU, a Mac or lots of RAM goes only to a machine that has it.
+- **Quota is a pause, not a failure.** When a usage limit is hit, torca stops handing out work and resumes after the
+  reset. Quota never marks a ticket as failed.
+- **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
+  and ends as a pull request. torca never merges and never pushes to your base branch.
+- **No stored AI credentials.** Each machine uses the Claude login already on it. The agent's environment holds no
+  forge or tracker tokens.
+
+## A first look (planned)
+
+```bash
+# On the always-on machine (the torca bridge), next to its own Prefect server
+torca bridge run
+
+# On each worker machine
+torca worker join http://<bridge>:4210 --capability gpu
+
+# Add tickets: one by one, or as JSON lines copied from the tracker you already use
+torca ticket add "Add CSV export to the reports page"
+torca ticket add "Document the CSV export" --after 1
+my-tracker-export | torca ticket add --json -
+
+# Watch
+torca status
+torca ticket show 1
 ```
 
-- **Works with nothing else installed.** `torca up` starts everything on one machine (including an embedded Prefect
-  server); `torca ticket add "Fix the login bug" --repo ~/code/myapp` queues work; the result comes back as a branch
-  for you to review. GitHub Issues and pull requests are an opt-in (`torca connect github`).
-- **Pull-based pool.** Another machine joins with `torca worker join <bridge-url>`. Workers only make outgoing
-  connections, so no VPN is required. Each worker takes jobs when it has room; nobody names a host, and losing a
-  machine never loses work.
-- **Capability routing.** Jobs that need a GPU, lots of RAM or a given OS go only to hosts that have it.
-- **Agent-agnostic.** The first runner uses the Claude Agent SDK with the login each machine already has; any other
-  agent (a script, an agent built with another framework) plugs in through a small runner contract.
-- **Quota-aware.** torca can leave headroom on a subscription, pauses when quota runs out and resumes later. It never
-  marks a ticket failed because of quota.
-- **Safe by default.** Tickets are claimed exactly once; torca stores no agent credentials; agents never see push or
-  tracker tokens; workspaces are cleaned up after each job.
+`ticket add --json -` never adds the same ticket twice when it carries an `external_ref`, so a small script can keep
+torca in step with GitHub, Linear, Jira or your own tracker.
 
 ## Names you will meet
 
 | Name | What it is |
 |---|---|
-| **torca bridge** | The controller: the always-on machine that decides what runs next |
-| **torca worker** | The program `torca worker join` installs on each worker machine |
-| **torca tickets** | The built-in tracker (SQLite); GitHub Issues is the other tracker |
-| **torca repos** | The built-in code store on the torca bridge, where result branches arrive for review; it never pushes, and `torca promote` sends reviewed branches to GitHub as pull requests |
-| **Watchkeeper** | The health checker on each worker; it stops the worker taking jobs when something is wrong |
+| **torca bridge** | The controller: the always-on machine that holds the queue and decides what runs next |
+| **torca worker** | The program each worker machine runs; it asks the bridge for work |
+| **torca tickets** | The built-in tracker (SQLite) and the run queue |
+| **Watchkeeper** | The health checker on each worker (memory, disk, Claude login); it stops the machine taking work when something is wrong |
 
 Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner, gateway.
 
-## Planned releases
+## Releases
 
 | Release | Scope |
 |---|---|
-| M0, spike | Verify the Prefect 3 and Claude Agent SDK behaviours the design relies on |
-| Release 1 (`v0.1.0`) | torca tickets (default) and GitHub Issues (opt-in), branches in torca repos or GitHub pull requests, promotion of torca repos branches to GitHub pull requests, Claude Agent SDK and shell runners, `torca up` with an embedded Prefect server, `worker join`, capability routing, quota pause and reserve, review flow, remote CLI over SSH |
-| Release 2 (`v1.0.0`) | Gateway with per-machine tokens, fair share and budgets, more trackers, forges and runners, batch promotion, merge gate, sandboxing, WSL2 and macOS services, PyPI |
+| **M0** | Spikes that check the Prefect 3 and Claude Agent SDK behaviour the design relies on |
+| **Release 1** (`v0.1.0`) | Claude through the Agent SDK; torca tickets as the queue, with dependencies and batch import; GitHub pull requests as results; routing by machine tags; quota pause and resume; health checks and clean-up on each worker; systemd, tmux or a Windows scheduled task (WSL2) |
+| **Release 1.1** | torca repos (result branches kept on your own machines, then promoted to GitHub), `torca up` with an embedded Prefect server, remote CLI over SSH, `doctor`, backup, quota reserve, tiers and sizes that pick the model, story files, GitHub Issues as a tracker |
+| **Release 2** (`v1.0.0`) | Other agents (any shell command, Codex, Gemini CLI, Aider, OpenHands), `torca mcp` for planning agents, a gateway for machines outside your network, budgets and fair share, sandboxing, more forges and trackers, PyPI |
 
-1 | Fair share, budgets, more trackers/forges/runners, merge gate, sandboxing, WSL2 and macOS workers |
+## Built with the agents it runs
+
+Each step of Release 1 is one pull request written by a Claude agent running headless on the maintainer's machines
+and reviewed before it is merged. Once Release 1 runs real tickets, the rest of torca is built with torca.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Security reports:
+[SECURITY.md](SECURITY.md).
 
 ## License
 
