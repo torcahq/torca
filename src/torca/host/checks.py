@@ -6,13 +6,18 @@ never disagree about what a healthy host is.
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
+import httpx
+
 from torca import paths
 from torca.config.schema import HostConfig
+from torca.config.secrets import SecretError, SecretResolver, SecretValue
+from torca.core.repo_allow import entry_ids
 from torca.host.guards import (
     DiskFreeGuard,
     Guard,
@@ -27,7 +32,14 @@ from torca.host.guards import (
 from torca.model import Pause
 from torca.plugins import CheckResult, RunnerProbe
 
-__all__ = ["HostCheck", "accepting", "blocked_runners", "host_checks"]
+__all__ = ["HostCheck", "accepting", "blocked_runners", "forge_tokens", "host_checks"]
+
+_GITHUB_ID = "https:github.com/"
+_GITHUB_SLUG = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
+# What can go into an HTTP header: printable ASCII without spaces.
+_HEADER_TOKEN = re.compile(r"[!-~]+")
+_GITHUB_TIMEOUT_S = 5.0
+_GITHUB_SECRET_PREFIX = "github"  # noqa: S105 - a secret name prefix, not a secret
 
 
 class HostCheck(CheckResult):
@@ -75,6 +87,91 @@ def _from_guard(result: GuardResult, runner: str | None = None) -> HostCheck:
     return HostCheck(
         name=result.name, ok=result.ok, detail=result.detail, hard=result.hard, runner=runner
     )
+
+
+def _github_repos(allowed_repos: Iterable[str]) -> list[str]:
+    """``owner/name`` of every entry that allows a GitHub repository over HTTPS, once each."""
+    found: dict[str, None] = {}
+    for entry in allowed_repos:
+        for rid in entry_ids(entry):
+            slug = rid.removeprefix(_GITHUB_ID)
+            if (
+                slug != rid
+                and _GITHUB_SLUG.fullmatch(slug)
+                and {".", ".."}.isdisjoint(slug.split("/"))
+            ):
+                found[slug] = None
+    return list(found)
+
+
+def _tokens(refs: Mapping[str, str], resolver: SecretResolver) -> dict[str, SecretValue]:
+    """The secrets that resolve to something usable as a token, by name."""
+    tokens: dict[str, SecretValue] = {}
+    for name, ref in refs.items():
+        # Only GitHub secrets (named like a github publisher, or github_token) go to GitHub.
+        if not name.startswith(_GITHUB_SECRET_PREFIX):
+            continue
+        try:
+            secret = resolver.resolve(ref)
+        except SecretError:
+            continue
+        # Anything else would make the HTTP library raise an error that quotes the value.
+        if _HEADER_TOKEN.fullmatch(secret.get_secret_value()):
+            tokens[name] = secret
+    return tokens
+
+
+def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None) -> HostCheck:
+    """Soft check: each GitHub repository in ``allowed_repos`` is readable with some secret.
+
+    Every ``[secrets]`` value whose name starts with ``github`` (``github_token``, or named like
+    a ``github`` publisher) is sent to ``api.github.com``; other secrets never are. Only read
+    access is checked. The detail names secrets, never their values.
+    """
+
+    def result(ok: bool, detail: str) -> HostCheck:
+        return HostCheck(name="forge_tokens", ok=ok, detail=detail, hard=False)
+
+    repos = _github_repos(host_cfg.allowed_repos)
+    if not repos or not host_cfg.secrets:
+        return result(True, "nothing to check")
+    tokens = _tokens(host_cfg.secrets, resolver or SecretResolver())
+
+    ok = True
+    lines: list[str] = []
+    with httpx.Client(
+        base_url="https://api.github.com", timeout=_GITHUB_TIMEOUT_S, follow_redirects=True
+    ) as client:
+        for repo in repos:
+            readers: list[str] = []
+            unanswered: int | None = None
+            for name, secret in tokens.items():
+                headers = {
+                    "Authorization": f"Bearer {secret.get_secret_value()}",
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "torca",
+                }
+                try:
+                    response = client.get(f"/repos/{repo}", headers=headers)
+                except httpx.HTTPError as exc:
+                    return result(False, f"could not reach GitHub ({type(exc).__name__})")
+                status = response.status_code
+                if status == 200:
+                    readers.append(name)
+                elif (
+                    status == 429
+                    or status >= 500
+                    or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0")
+                ):
+                    unanswered = status
+            if readers:
+                lines.append(f"{repo}: readable with {', '.join(readers)}")
+                continue
+            if unanswered is not None:
+                return result(False, f"could not reach GitHub (HTTP {unanswered})")
+            ok = False
+            lines.append(f"{repo}: no token can read it")
+    return result(ok, "; ".join(lines))
 
 
 def host_checks(
