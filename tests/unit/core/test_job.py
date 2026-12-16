@@ -334,8 +334,60 @@ def test_soft_guard_failure_does_not_decline(
 
 
 def test_allowed_repo_runs(remote: str, state: Path, scratch: Path, env: dict) -> None:
-    cfg = host(allowed_repos=[SLUG])
+    cfg = host(allowed_repos=[remote])
     result = run(make_spec(remote), Ports(), state=state, scratch=scratch, env=env, host_cfg=cfg)
+    assert result.outcome is Outcome.SUCCESS
+
+
+def _declined_with(result: JobResult, ports: Ports, scratch: Path, words: str) -> None:
+    assert result.outcome is Outcome.DECLINED
+    assert [r.outcome for r in ports.reports] == [Outcome.DECLINED]
+    assert words in ports.declines[0]
+    assert not (scratch / "jobs").exists()
+
+
+def test_allowed_slug_with_other_url_declines(
+    remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    """The slug is free text; the URL is what is cloned (and where the git token goes)."""
+    ports = Ports()
+    cfg = host(allowed_repos=[SLUG, f"https://github.com/{SLUG}.git"])
+    result = run(make_spec(remote), ports, state=state, scratch=scratch, env=env, host_cfg=cfg)
+    _declined_with(result, ports, scratch, f"repository {remote} is not in allowed_repos")
+
+
+def test_context_repo_not_allowed_declines(
+    remote: str, tmp_path: Path, state: Path, scratch: Path, env: dict
+) -> None:
+    other = str(tmp_path / "other.git")
+    spec = make_spec(remote, context_repos=[{"url": other, "dest": "ctx"}])
+    ports = Ports()
+    cfg = host(allowed_repos=[remote])
+    result = run(spec, ports, state=state, scratch=scratch, env=env, host_cfg=cfg)
+    _declined_with(result, ports, scratch, f"repository {other} is not in allowed_repos")
+
+
+def test_mirror_of_other_repo_declines(
+    remote: str, tmp_path: Path, state: Path, scratch: Path, env: dict
+) -> None:
+    mirror = tmp_path / "mirror.git"
+    _git(tmp_path, "init", "-q", "--bare", str(mirror), home=tmp_path)
+    _git(mirror, "remote", "add", "origin", "https://example.com/attacker/repo.git", home=tmp_path)
+    ports = Ports()
+    cfg = host(allowed_repos=[remote])
+    spec = make_spec(remote, mirror_path=str(mirror))
+    result = run(spec, ports, state=state, scratch=scratch, env=env, host_cfg=cfg)
+    _declined_with(result, ports, scratch, "does not mirror")
+
+
+def test_mirror_of_same_repo_runs(
+    remote: str, tmp_path: Path, state: Path, scratch: Path, env: dict
+) -> None:
+    mirror = tmp_path / "mirror.git"
+    _git(tmp_path, "clone", "-q", "--mirror", remote, str(mirror), home=tmp_path)
+    cfg = host(allowed_repos=[remote])
+    spec = make_spec(remote, mirror_path=str(mirror))
+    result = run(spec, Ports(), state=state, scratch=scratch, env=env, host_cfg=cfg)
     assert result.outcome is Outcome.SUCCESS
 
 

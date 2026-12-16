@@ -9,8 +9,10 @@ one set, :mod:`torca.core.job_local` another for ``torca dev run-job``).
 Steps:
 
 1. Validate the JobSpec (an unknown contract major or an invalid spec is ``declined``), check
-   ``host.toml`` ``allowed_repos`` (SPEC §10.4 S6), run ``ports.guards()``. Any failure calls
-   ``ports.decline(reason)`` and reports ``declined`` before any work (J2).
+   ``host.toml`` ``allowed_repos`` against every URL the job will clone or fetch (main repo,
+   context repos, the mirror's origin; :mod:`torca.core.repo_allow`, SPEC §10.4 S6), run
+   ``ports.guards()``. Any failure calls ``ports.decline(reason)`` and reports ``declined``
+   before any work (J2).
 2. Take the first free slot lock ``<state_dir>/slots/<n>.lock`` for ``n`` in ``0…limit-1`` (R31
    F8); none free is ``declined``. The lock is an ``flock``, so a crashed job frees its slot.
 3. Create the workspace and clone (three tries on :class:`TransientGitError`, with the local mirror
@@ -64,6 +66,7 @@ from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
+from torca.core.repo_allow import disallowed
 from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.workspace import (
@@ -368,12 +371,6 @@ def scratch_path(host_cfg: HostConfig) -> Path:
     if host_cfg.scratch:
         return Path(host_cfg.scratch).expanduser()
     return data_dir() / "work"
-
-
-def _repo_allowed(spec: JobSpec, allowed: Sequence[str]) -> bool:
-    if not allowed:
-        return True
-    return any(c in allowed for c in (spec.repo.slug, spec.repo.url) if c)
 
 
 def _no_space(exc: BaseException) -> bool:
@@ -694,9 +691,14 @@ class _Job:
             return self._decline(_raw_job_key(raw), f"invalid JobSpec: {_brief(exc)}")
         self.spec = spec
 
-        if not _repo_allowed(spec, self.host_cfg.allowed_repos):
-            what = spec.repo.slug or spec.repo.url
-            return self._decline(spec.job_key, f"repository {what} is not in allowed_repos")
+        refused = disallowed(
+            spec.repo.url,
+            [c.url for c in spec.context_repos],
+            spec.mirror_path,
+            self.host_cfg.allowed_repos,
+        )
+        if refused:
+            return self._decline(spec.job_key, refused)
         try:
             results = list(self.ports.guards())
         except Exception as exc:
