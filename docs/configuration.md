@@ -24,6 +24,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[bridge]` | `data_dir` | `~/.local/share/torca` | holds `torca.db` |
 | torca `[bridge]` | `state_dir` | `~/.local/state/torca` | lock and state files |
 | torca `[prefect]` | `api_url` | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
+| torca `[prefect]` | `ui_url` | `api_url` without `/api` | the Prefect UI as you open it, used for run links, e.g. `"https://prefect.example.com"` |
 | torca `[prefect]` | `pool` | `torca` | work pool name; workers need the same value |
 | torca `[defaults]` | `model` | `sonnet` | model, unless the project or ticket says otherwise |
 | torca `[defaults]` | `timeout_s` | `2h` | time limit of a job |
