@@ -1,17 +1,48 @@
-"""Guard interface of the pool host (SPEC §5.5). Types only; the guards come in M1-E4-S3."""
+"""Guards of the pool host (SPEC §5.5): the interface and the Release 1 implementations.
+
+A guard is local, fast and free of side effects. :func:`run_guards` runs them with a time limit and
+turns a guard that raises or runs over time into a hard failure, so a stuck guard stops intake
+instead of letting work through.
+"""
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.schema import HostConfig
+from torca.contracts.base import CONTRACT_MAJOR, ContractVersionError, check_schema
 from torca.contracts.jobspec import JobSpec
 from torca.model import Pause
+from torca.plugins import RunnerProbe
 
-__all__ = ["Guard", "GuardContext", "GuardResult"]
+__all__ = [
+    "DiskFreeGuard",
+    "Guard",
+    "GuardContext",
+    "GuardResult",
+    "MemoryFreeGuard",
+    "PauseGuard",
+    "RunnerAuthGuard",
+    "SchemaGuard",
+    "clear_auth_failed",
+    "default_guards",
+    "mark_auth_failed",
+    "run_guards",
+]
+
+_GB = 1024**3
+AUTH_FAILED_FILE = "auth_failed.json"
+PROBE_CACHE_FILE = "runner_probes.json"
 
 
 class GuardContext(BaseModel):
@@ -48,3 +79,301 @@ class Guard(Protocol):
     def check(self, ctx: GuardContext) -> GuardResult:
         """Run the check."""
         ...
+
+
+def _result(name: str, ok: bool, detail: str) -> GuardResult:
+    return GuardResult(name=name, ok=ok, detail=detail)
+
+
+# ------------------------------------------------------------------------------------- disk_free
+
+
+class DiskFreeGuard:
+    """Free space on scratch and on every ``guards.extra_disk_paths`` (for example the Windows
+    drive under WSL2) must be at least ``min_free_disk_gb``."""
+
+    name = "disk_free"
+
+    def __init__(self, free_bytes: Callable[[Path], int] | None = None) -> None:
+        self._free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
+
+    def check(self, ctx: GuardContext) -> GuardResult:
+        limit = ctx.host.guards.min_free_disk_gb
+        paths = [ctx.scratch_path, *(Path(p) for p in ctx.host.guards.extra_disk_paths)]
+        low: list[str] = []
+        for path in paths:
+            try:
+                free = self._free_bytes(_existing_parent(path)) / _GB
+            except OSError as exc:
+                return _result(self.name, False, f"cannot read free space of {path}: {exc}")
+            if free < limit:
+                low.append(f"{path}: {free:.1f} GB free, need {limit:g}")
+        if low:
+            return _result(self.name, False, "; ".join(low))
+        return _result(self.name, True, f"{len(paths)} path(s) have at least {limit:g} GB free")
+
+
+def _existing_parent(path: Path) -> Path:
+    """The path itself or its nearest existing parent (scratch may not exist yet)."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+# ----------------------------------------------------------------------------------- memory_free
+
+
+def mem_available_gb(meminfo: str) -> float | None:
+    """``MemAvailable`` of a ``/proc/meminfo`` text in GiB, or ``None`` if it has none."""
+    for line in meminfo.splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1]) / (1024 * 1024)
+    return None
+
+
+class MemoryFreeGuard:
+    """``MemAvailable`` must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7)."""
+
+    name = "memory_free"
+
+    def __init__(self, meminfo: Callable[[], str] | None = None) -> None:
+        self._meminfo = meminfo or (lambda: Path("/proc/meminfo").read_text(encoding="utf-8"))
+
+    def check(self, ctx: GuardContext) -> GuardResult:
+        limit = ctx.host.guards.min_free_ram_gb
+        try:
+            available = mem_available_gb(self._meminfo())
+        except OSError as exc:
+            return _result(self.name, False, f"cannot read /proc/meminfo: {exc}")
+        if available is None:
+            return _result(self.name, False, "MemAvailable not found in /proc/meminfo")
+        if available < limit:
+            return _result(self.name, False, f"{available:.1f} GB available, need {limit:g}")
+        return _result(self.name, True, f"{available:.1f} GB available, need {limit:g}")
+
+
+# ----------------------------------------------------------------------------------- runner_auth
+
+
+def _read_json(path: Path) -> dict[str, object]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json(path: Path, data: Mapping[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def mark_auth_failed(state_dir: Path, runner: str, *, now: datetime | None = None) -> None:
+    """Set the sticky auth flag of ``runner`` (an ``auth_expired`` outcome, SPEC §9.1)."""
+    path = state_dir / AUTH_FAILED_FILE
+    flags = _read_json(path)
+    flags[runner] = (now or datetime.now(UTC)).isoformat()
+    _write_json(path, flags)
+
+
+def clear_auth_failed(state_dir: Path, runner: str) -> None:
+    """Clear the sticky auth flag of ``runner`` (after a login and a good probe)."""
+    path = state_dir / AUTH_FAILED_FILE
+    flags = _read_json(path)
+    if flags.pop(runner, None) is not None:
+        _write_json(path, flags)
+
+
+def auth_failed_at(state_dir: Path, runner: str) -> str | None:
+    """When the sticky flag of ``runner`` was set, or ``None``."""
+    value = _read_json(state_dir / AUTH_FAILED_FILE).get(runner)
+    return value if isinstance(value, str) else None
+
+
+def cached_probe(
+    state_dir: Path,
+    runner: str,
+    probe: Callable[[], RunnerProbe],
+    *,
+    ttl_s: float,
+    now: Callable[[], float] = time.time,
+) -> RunnerProbe:
+    """The probe of ``runner``, cached in ``state_dir`` for ``ttl_s`` seconds."""
+    path = state_dir / PROBE_CACHE_FILE
+    cache = _read_json(path)
+    entry = cache.get(runner)
+    if isinstance(entry, dict):
+        at = entry.get("at")
+        if isinstance(at, int | float) and 0 <= now() - at < ttl_s:
+            try:
+                return RunnerProbe.model_validate(entry.get("probe"))
+            except ValueError:
+                pass
+    fresh = probe()
+    cache[runner] = {"at": now(), "probe": fresh.model_dump(mode="json")}
+    _write_json(path, cache)
+    return fresh
+
+
+class RunnerAuthGuard:
+    """Every configured runner must be present and logged in; fails while the sticky auth flag is
+    set. Probes are cached per runner for ``guards.probe_ttl_s`` in a file in ``state_dir``.
+
+    With ``runners`` empty the guard passes. The failure is hard for the whole host only through
+    :func:`torca.host.checks.host_checks`, which reports one result per runner.
+    """
+
+    name = "runner_auth"
+
+    def __init__(
+        self,
+        state_dir: Path,
+        probes: Mapping[str, Callable[[], RunnerProbe]],
+        *,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self._state_dir = state_dir
+        self._probes = probes
+        self._now = now
+
+    def probe(self, runner: str, ctx: GuardContext) -> RunnerProbe:
+        """The (cached) probe of ``runner``."""
+        return cached_probe(
+            self._state_dir,
+            runner,
+            self._probes[runner],
+            ttl_s=ctx.host.guards.probe_ttl_s,
+            now=self._now,
+        )
+
+    def check_runner(self, runner: str, ctx: GuardContext) -> GuardResult:
+        """The verdict for one runner, named ``runner_auth:<runner>``."""
+        name = f"{self.name}:{runner}"
+        failed = auth_failed_at(self._state_dir, runner)
+        if failed is not None:
+            return _result(name, False, f"login of {runner} failed at {failed}; log in again")
+        probe = self.probe(runner, ctx)
+        if not probe.available:
+            return _result(name, False, f"runner {runner} is not available: {probe.detail}")
+        if probe.authenticated is False:
+            return _result(name, False, f"runner {runner} is not logged in: {probe.detail}")
+        return _result(name, True, probe.detail or "ok")
+
+    def check(self, ctx: GuardContext) -> GuardResult:
+        job = ctx.job
+        names = [job.runner.name] if job is not None else list(self._probes)
+        names = [n for n in names if n in self._probes]
+        bad = [r for r in (self.check_runner(n, ctx) for n in names) if not r.ok]
+        if bad:
+            return _result(self.name, False, "; ".join(r.detail for r in bad))
+        return _result(self.name, True, f"{len(names)} runner(s) usable")
+
+
+# ----------------------------------------------------------------------------------------- pause
+
+
+class PauseGuard:
+    """No active pause may cover this host, one of its runners, or the job's project.
+
+    Scopes: ``all``; ``host:<this host's name>``; ``runner:<r>`` for a runner of the job (or, in
+    the periodic check, any of ``runners``); ``project:<p>`` for the job's project.
+    """
+
+    name = "pause"
+
+    def __init__(
+        self, runners: Iterable[str] = (), *, now: Callable[[], datetime] | None = None
+    ) -> None:
+        self._runners = frozenset(runners)
+        self._now = now or (lambda: datetime.now(UTC))
+
+    def check(self, ctx: GuardContext) -> GuardResult:
+        now = self._now()
+        job = ctx.job
+        runners = {job.runner.name} if job is not None else set(self._runners)
+        for pause in ctx.pauses:
+            if not pause.active_at(now):
+                continue
+            scope = pause.scope
+            hit = (
+                scope.kind == "all"
+                or (scope.kind == "host" and scope.value == ctx.host.name)
+                or (scope.kind == "runner" and scope.value in runners)
+                or (scope.kind == "project" and job is not None and scope.value == job.project)
+            )
+            if hit:
+                return _result(self.name, False, f"paused ({scope}): {pause.reason}")
+        return _result(self.name, True, "no active pause applies")
+
+
+# ---------------------------------------------------------------------------------------- schema
+
+
+class SchemaGuard:
+    """The job's ``schema`` major must be one this torca speaks (job pre-flight only)."""
+
+    name = "schema"
+
+    def check(self, ctx: GuardContext) -> GuardResult:
+        if ctx.job is None:
+            return _result(self.name, True, f"contract major {CONTRACT_MAJOR}")
+        try:
+            check_schema(ctx.job.schema_, "jobspec")
+        except ContractVersionError as exc:
+            return _result(self.name, False, str(exc))
+        except ValueError as exc:
+            return _result(self.name, False, str(exc))
+        return _result(self.name, True, f"contract major {CONTRACT_MAJOR}")
+
+
+# -------------------------------------------------------------------------------------- running
+
+
+def default_guards(
+    state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
+) -> list[Guard]:
+    """The Release 1 guards, in report order."""
+    probes = probes or {}
+    return [
+        DiskFreeGuard(),
+        MemoryFreeGuard(),
+        RunnerAuthGuard(state_dir, probes),
+        PauseGuard(probes),
+        SchemaGuard(),
+    ]
+
+
+def run_guards(
+    ctx: GuardContext, guards: Iterable[Guard], timeout_s: float = 2
+) -> list[GuardResult]:
+    """Run every guard and return one result each, in order.
+
+    A guard that raises, or does not answer within ``timeout_s``, is a hard failure. A timed-out
+    guard keeps running in a daemon thread; it is side-effect-free, so that is harmless.
+    """
+    guards = list(guards)
+    slots: list[GuardResult | None] = [None] * len(guards)
+
+    def work(i: int, guard: Guard) -> None:
+        try:
+            slots[i] = guard.check(ctx)
+        except Exception as exc:
+            slots[i] = _result(guard.name, False, f"guard raised {type(exc).__name__}: {exc}")
+
+    threads = [
+        threading.Thread(target=work, args=(i, g), daemon=True, name=f"guard-{g.name}")
+        for i, g in enumerate(guards)
+    ]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + timeout_s
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    out: list[GuardResult] = []
+    for guard, slot in zip(guards, slots, strict=True):
+        out.append(slot or _result(guard.name, False, f"guard timed out after {timeout_s:g} s"))
+    return out

@@ -1,0 +1,113 @@
+"""Host capabilities: detected facts plus declared ones (SPEC §4.4).
+
+Release 1 detects ``os:``, ``arch:``, ``cpu:``, ``ram_gb:`` and ``wsl``. Declared capabilities come
+from ``host.toml``. The rule grammar for derived classes (``large-ram``) is Release 2.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import sys
+from collections.abc import Collection, Iterable
+from pathlib import Path
+from typing import Protocol
+
+from torca.config.schema import HostConfig
+
+__all__ = [
+    "FactSource",
+    "LinuxFactSource",
+    "capabilities_of",
+    "detect",
+    "missing",
+    "satisfies",
+]
+
+_MEM_TOTAL = re.compile(r"^MemTotal:\s+(\d+)\s*kB", re.MULTILINE)
+
+
+class FactSource(Protocol):
+    """Where detection reads its facts from; tests inject a fake."""
+
+    def system(self) -> str:
+        """Lower-case OS name (``linux``, ``darwin``, ``windows``)."""
+        ...
+
+    def machine(self) -> str:
+        """CPU architecture (``x86_64``, ``aarch64``)."""
+        ...
+
+    def cpu_count(self) -> int:
+        """Number of logical CPUs."""
+        ...
+
+    def read_text(self, path: str) -> str | None:
+        """Text of a file such as ``/proc/meminfo``, or ``None`` if it cannot be read."""
+        ...
+
+
+class LinuxFactSource:
+    """The real source. ``root`` re-bases ``/proc`` paths, so fixtures can stand in for them."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+
+    def system(self) -> str:
+        return sys.platform if sys.platform != "win32" else "windows"
+
+    def machine(self) -> str:
+        return platform.machine()
+
+    def cpu_count(self) -> int:
+        return os.cpu_count() or 1
+
+    def read_text(self, path: str) -> str | None:
+        target = self._root / path.lstrip("/") if self._root is not None else Path(path)
+        try:
+            return target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+
+def _is_wsl(source: FactSource) -> bool:
+    for path in ("/proc/sys/kernel/osrelease", "/proc/version"):
+        text = source.read_text(path)
+        if text is not None and re.search(r"microsoft|wsl", text, re.IGNORECASE):
+            return True
+    return False
+
+
+def detect(source: FactSource | None = None) -> set[str]:
+    """Detected capabilities, for example ``{"os:linux", "arch:x86_64", "cpu:8", "ram_gb:15"}``.
+
+    ``ram_gb`` is ``MemTotal`` rounded to the nearest whole GiB. ``wsl`` is added under WSL.
+    """
+    source = source or LinuxFactSource()
+    system = source.system()
+    system = "linux" if system.startswith("linux") else system
+    found = {f"os:{system}", f"arch:{source.machine()}", f"cpu:{source.cpu_count()}"}
+    meminfo = source.read_text("/proc/meminfo")
+    match = _MEM_TOTAL.search(meminfo) if meminfo else None
+    if match:
+        found.add(f"ram_gb:{round(int(match.group(1)) / (1024 * 1024))}")
+    if system == "linux" and _is_wsl(source):
+        found.add("wsl")
+    return found
+
+
+def capabilities_of(host: HostConfig, source: FactSource | None = None) -> set[str]:
+    """Detected plus declared capabilities of ``host``."""
+    return detect(source) | set(host.capabilities)
+
+
+def missing(requires: Iterable[str], caps: Collection[str]) -> list[str]:
+    """What ``requires`` asks for that ``caps`` lacks, in the order asked."""
+    have = set(caps)
+    return [item for item in requires if item not in have]
+
+
+def satisfies(requires: Iterable[str], caps: Collection[str]) -> bool:
+    """True if every required capability is present (set inclusion)."""
+    return not missing(requires, caps)
