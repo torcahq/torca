@@ -38,6 +38,8 @@ from typing import Any, Self
 import httpx
 from prefect.client.orchestration import PrefectClient
 
+from torca import paths
+
 # Ports other Prefect servers on a shared machine may use (Prefect default, torca default, a dev
 # server). Never bind them.
 FORBIDDEN_PORTS = frozenset({4200, 4210, 4300})
@@ -89,13 +91,18 @@ def build_env(
 ) -> dict[str, str]:
     """The environment of a started process.
 
-    Every ``PREFECT_*`` variable of ``parent`` (default: ``os.environ``) is dropped first, so that
+    Every ``PREFECT_*`` variable of ``parent`` (default: ``os.environ``) and ``TORCA_STATE_DIR``
+    are dropped first, so that
     a planted API URL or profile never reaches a child. Then torca's settings are set.
     ``extra_env`` is applied last and must not set ``PREFECT_*`` variables of its own except
     ``PREFECT_*`` tuning knobs a test chooses on purpose.
     """
     source = os.environ if parent is None else parent
-    env = {k: v for k, v in source.items() if not k.startswith("PREFECT_")}
+    # Nor the state folder a `prefect_io.configure` in this process exported: two workers would
+    # share it (and its Watchkeeper lock).
+    env = {
+        k: v for k, v in source.items() if not k.startswith("PREFECT_") and k != paths.STATE_DIR_VAR
+    }
     env.update(BASE_SETTINGS)
     env["PREFECT_API_URL"] = api_url
     env["PREFECT_HOME"] = str(home)

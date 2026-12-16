@@ -2,7 +2,8 @@
 
 import os
 import tomllib
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,11 @@ def _name_files(
     return named
 
 
+def _publisher_names(config: TorcaConfig) -> set[str]:
+    """Declared publishers plus ``fake``, the test publisher that needs no table or secret."""
+    return {*config.publishers, "fake"}
+
+
 def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     references: list[tuple[str, str, str, Container[str]]] = [
         ("defaults.runner", "runner", config.defaults.runner, config.runners),
@@ -107,7 +113,7 @@ def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     for name, project in config.projects.items():
         prefix = f"projects.{name}"
         references.append(
-            (f"{prefix}.publisher", "publisher", project.publisher, config.publishers)
+            (f"{prefix}.publisher", "publisher", project.publisher, _publisher_names(config))
         )
         if project.runner is not None:
             references.append((f"{prefix}.runner", "runner", project.runner, config.runners))
@@ -127,7 +133,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     in the config folder. Only the last may be absent, which gives the built-in defaults.
     ``projects/*.toml`` next to the file are merged in. Raises :class:`ConfigError`.
     """
-    named = path or os.environ.get("TORCA_CONFIG")
+    named = path or os.environ.get(CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "torca.toml"
     data = _read_toml(source) if named or source.exists() else {}
     origins = _merge_projects(data, source.parent / "projects", source)
@@ -141,7 +147,35 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
 
 
 def load_host_config(path: str | os.PathLike[str] | None = None) -> HostConfig:
-    """Load ``host.toml``: ``path``, else the one in the config folder, else the defaults."""
-    source = Path(path).expanduser() if path else config_dir() / "host.toml"
-    data = _read_toml(source) if path or source.exists() else {}
+    """Load ``host.toml``: ``path`` (``--host-config``), else ``TORCA_HOST_CONFIG``, else the one
+    in the config folder, else the defaults."""
+    named = path or os.environ.get(HOST_CONFIG_VAR)
+    source = Path(named).expanduser() if named else config_dir() / "host.toml"
+    data = _read_toml(source) if named or source.exists() else {}
     return _validate(HostConfig, data, source)
+
+
+CONFIG_VAR = "TORCA_CONFIG"
+HOST_CONFIG_VAR = "TORCA_HOST_CONFIG"
+
+
+@contextmanager
+def config_paths_for_children(
+    config: str | os.PathLike[str] | None, host_config: str | os.PathLike[str] | None = None
+) -> Iterator[None]:
+    """Export ``--config`` / ``--host-config`` as ``TORCA_CONFIG`` / ``TORCA_HOST_CONFIG`` while a
+    long-running command runs, so the flow-run processes it starts (``bridge run``'s served flows,
+    ``worker run``'s jobs) read the same files; the environment is restored afterwards."""
+    chosen = {CONFIG_VAR: config, HOST_CONFIG_VAR: host_config}
+    saved = {name: os.environ.get(name) for name in chosen}
+    try:
+        for name, value in chosen.items():
+            if value is not None:
+                os.environ[name] = str(Path(value).expanduser().resolve())
+        yield
+    finally:
+        for name, old in saved.items():
+            if old is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old

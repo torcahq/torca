@@ -10,7 +10,9 @@ The script is chosen by a line ``torca-fake: <script>`` in the prompt, or by an 
 ``quota(resets_in=<s>)``    a usage window is used up (``QuotaSignal(kind="usage_window")``)
 ``auth_expired``            the login is gone (``error_kind="authentication_failed"``)
 ``hang(<seconds>)``         runs ``fake_agent`` that sleeps, so the timeout has to stop it
-``crash(exit=<code>)``      runs ``fake_agent`` that exits with ``code`` (default 137)
+``crash(exit=<code>)``      runs ``fake_agent`` that exits with ``code`` (default 137);
+                            ``crash(exit=<code>, runs=<n>)`` crashes only in runs ``r1`` to ``r<n>``
+                            of a ticket and succeeds in later ones
 ``emit_secret``             runs ``fake_agent`` that prints a token (``options["token"]``) to both
                             streams, commits, and succeeds
 
@@ -49,6 +51,12 @@ SUBPROCESS = ("hang", "crash", "emit_secret")
 _PROMPT_LINE = re.compile(r"^[ \t]*torca-fake:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
 _CALL = re.compile(r"^(?P<name>[a-z_]+)(?:\((?P<args>.*)\))?$", re.DOTALL)
 _POSITIONAL = {"quota": "resets_in", "hang": "seconds", "crash": "exit", "success": "decide"}
+
+
+def _run_number(job_key: str) -> int:
+    """The ``<n>`` of a job key that ends in ``:r<n>`` (1 if it does not)."""
+    tail = job_key.rsplit(":", 1)[-1]
+    return int(tail[1:]) if tail[:1] == "r" and tail[1:].isdigit() else 1
 
 
 @dataclass(frozen=True)
@@ -111,6 +119,11 @@ class FakeRunner:
             script = script_for(req)
         except ValueError as exc:
             return self._result(Outcome.INFRA_FAILURE, str(exc), req, error_kind="bad_script")
+        if (
+            script.name == "crash"
+            and _run_number(req.job_key) > int(script.args.get("runs", 0)) > 0
+        ):
+            script = Script("success")
         ctx.emit("progress", {"script": script.name})
         if script.name in SUBPROCESS:
             return self._run_child(script, req, ctx)
