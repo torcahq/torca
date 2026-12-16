@@ -24,6 +24,8 @@ from torca.host.workspace import (
     WorkspaceError,
     claude_project_slug,
     job_dir_name,
+    mirror_config_problem,
+    mirror_git_dir,
 )
 from torca.model import JobPhase, Outcome
 
@@ -705,3 +707,45 @@ def test_cleanup_stage1_before_clone_and_transcript(tmp_path: Path, ws: Workspac
 
 def test_claude_project_slug():
     assert claude_project_slug(Path("/srv/jobs/a_b.c/repo")) == "-srv-jobs-a-b-c-repo"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("http.sslVerify", "false"),
+        ("core.sshCommand", "ssh -o ProxyCommand=nc"),
+        ("http.proxy", "http://proxy.invalid:3128"),
+        ("include.path", "other.gitconfig"),
+    ],
+)
+def test_mirror_with_unknown_config_key_is_not_refreshed(
+    tmp_path: Path, new_ws, remote, git: Git, key: str, value: str
+):
+    """Only known-safe keys may sit in a mirror that is fetched with the token."""
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "config", key, value)
+    assert mirror_config_problem(mirror) == f"its config sets {key.lower()}"
+    ws = new_ws()
+    ws.clone(remote["url"], TOKEN, "main", mirror=mirror)
+    assert (
+        " fetch "
+        not in (ws.logs / "git.log").read_text().replace("\n", " ").split("--reference-if-able")[0]
+    )
+
+
+def test_mirror_git_dir_refuses_gitfile_and_non_repos(tmp_path: Path, remote, git: Git):
+    bare = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(bare))
+    assert mirror_git_dir(bare) == bare
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    assert mirror_git_dir(work) == work / ".git"
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {bare}\n")
+    assert mirror_git_dir(linked) is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "config").write_text("[core]\n")
+    assert mirror_git_dir(plain) is None
