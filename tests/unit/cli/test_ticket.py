@@ -1,0 +1,342 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from torca.cli.main import app
+from torca.control import tickets as control
+from torca.model import ItemState
+from torca.plugins import ItemRef
+from torca.prefect_io import StateType
+from torca.store import Store
+from torca.testing.fake_prefect_io import FakePrefectIO
+from torca.trackers.tickets import TicketsTracker
+
+CONFIG = """
+[bridge]
+installation = "inst"
+
+[publishers.github]
+type = "github"
+
+[projects.api]
+repo = "https://example.org/example-org/api.git"
+publisher = "github"
+"""
+
+
+@pytest.fixture(autouse=True)
+def bridge(config_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (config_folder / "torca.toml").write_text(CONFIG)
+    data = tmp_path / "data"
+    monkeypatch.setenv("TORCA_DATA_DIR", str(data))
+    return data
+
+
+@pytest.fixture(autouse=True)
+def prefect(monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
+    fake = FakePrefectIO()
+    monkeypatch.setattr(control, "connect", lambda *_: fake)
+    return fake
+
+
+@pytest.fixture
+def store(bridge: Path) -> Store:
+    return Store.in_data_dir()
+
+
+def run(*arguments: str, stdin: str | bytes | None = None) -> Result:
+    return CliRunner().invoke(app, ["ticket", *arguments], input=stdin)
+
+
+def ok(*arguments: str, stdin: str | bytes | None = None) -> str:
+    result = run(*arguments, stdin=stdin)
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def add(title: str = "Add export", *arguments: str) -> None:
+    ok("add", title, "--repo", "api", *arguments)
+
+
+def batch(*lines: dict[str, Any] | str) -> tuple[int, list[dict[str, Any]]]:
+    text = "".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines)
+    result = run("add", "--json", "-", stdin=text)
+    return result.exit_code, [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def line(title: str = "t", **keys: Any) -> dict[str, Any]:
+    return {"title": title, "repo": "api", **keys}
+
+
+def start_run(store: Store, prefect: FakePrefectIO, ticket_id: int, installation: str) -> str:
+    """Claim the ticket and give it a Running job run, as intake and a worker would."""
+    tracker = TicketsTracker(store=store)
+    item = tracker.get(ItemRef(tracker="tickets", id=str(ticket_id)))
+    assert item is not None
+    assert tracker.claim(item, f"claim-{ticket_id}-{installation}", 1).ok
+    info = prefect._create(
+        prefect.JOB_DEPLOYMENT,
+        parameters={},
+        idempotency_key=f"torca:{installation}:tickets:{ticket_id}:r1",
+        name=None,
+        tags=[
+            "torca",
+            f"torca-ticket:tickets/{ticket_id}",
+            f"torca-key:torca:{installation}:tickets:{ticket_id}:r1",
+        ],
+        work_queue_name="default",
+        scheduled_time=None,
+    )
+    prefect.set_run_state(info.id, StateType.RUNNING)
+    return info.id
+
+
+def test_ticket_roundtrip(store: Store, prefect: FakePrefectIO) -> None:
+    add("Add export", "--body", "As CSV.", "--label", "ui", "--priority", "70")
+    assert "Add export" in ok("list")
+
+    run_id = start_run(store, prefect, 1, "inst")
+    tracker = TicketsTracker(store=store)
+    ref = ItemRef(tracker="tickets", id="1")
+    store.set_result(1, dedup_key="job-1", branch="torca/1-add-export", cost_usd=1.25)
+    tracker.link_pr(ref, "https://example.org/example-org/api/pull/1")
+    tracker.comment(ref, "Exports work.", "result:job-1")
+    store.add_ticket_event(1, "flag", body="DECIDE: which separator?")
+
+    view = json.loads(ok("show", "1", "--json"))
+    assert view["state"] == "claimed"
+    assert (view["runs"], view["attempts"]) == (1, 0)
+    assert view["branch"] == "torca/1-add-export"
+    assert view["cost_usd"] == 1.25
+    assert view["summary"] == "Exports work."
+    assert view["flags"] == ["DECIDE: which separator?"]
+    assert view["run_url"] == f"http://127.0.0.1:4210/runs/flow-run/{run_id}"
+    assert view["run_state"] == "Running"
+    assert view["created_by"].startswith("cli:")
+
+    text = ok("show", "1")
+    for wanted in ("state: claimed", "cost: 1.25 USD", "pull request: https://", run_id, "As CSV."):
+        assert wanted in text
+
+
+def test_show_without_prefect_still_shows_the_ticket(store: Store, prefect: FakePrefectIO) -> None:
+    add()
+    start_run(store, prefect, 1, "inst")
+    prefect.unavailable = True
+    view = json.loads(ok("show", "1", "--json"))
+    assert view["run_url"] is None
+    assert "unavailable" in view["run_error"]
+
+
+def test_add_options_and_body_file(store: Store, tmp_path: Path) -> None:
+    add("first", "--external-ref", "ws:a")
+    add("second")
+    body = tmp_path / "body.md"
+    body.write_text("From a file.")
+    add(
+        "third",
+        "-F", str(body),
+        "--after", "ref:ws:a",
+        "--after", "2",
+        "--model", "opus",
+        "--timeout", "60",
+        "--max-turns", "5",
+        "--route", "default",
+    )  # fmt: skip
+    ticket = store.get_ticket(3)
+    assert ticket is not None
+    assert (ticket.body, ticket.after) == ("From a file.", (1, 2))
+    assert ticket.overrides.model_dump(exclude_none=True) == {
+        "model": "opus",
+        "timeout_s": 60,
+        "max_turns": 5,
+        "route": "default",
+    }
+    ok("add", "fourth", "--repo", "api", "-F", "-", stdin="From stdin.")
+    fourth = store.get_ticket(4)
+    assert fourth is not None
+    assert fourth.body == "From stdin."
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        (["add", "t"], 2),
+        (["add", "--repo", "api"], 2),
+        (["add", "t", "--repo", "nope"], 6),
+        (["add", "t", "--repo", "api", "--route", "nope"], 6),
+        (["add", "t", "--repo", "api", "--after", "99"], 1),
+        (["add", "t", "--repo", "api", "--after", "x"], 2),
+        (["add", "t", "--repo", "api", "--priority", "101"], 1),
+        (["add", "t", "--repo", "api", "--push-to=--force"], 1),
+        (["add", "t", "--repo", "api", "--body", "a", "-F", "b"], 2),
+        (["add", "t", "--json", "-"], 2),
+        (["add", "--json", "file"], 2),
+        (["show", "9"], 6),
+        (["cancel", "9"], 6),
+        (["requeue", "9"], 6),
+        (["list", "--since", "yesterday"], 2),
+    ],
+)
+def test_refusals(arguments: list[str], code: int, store: Store) -> None:
+    result = run(*arguments)
+    assert result.exit_code == code, result.output
+    assert store.list_tickets() == []
+
+
+def test_add_json_lines(store: Store) -> None:
+    code, out = batch(line("one"), line("two", priority=200), line("three"))
+    assert code == 7
+    assert out[0] == {"line": 1, "id": 1, "created": True}
+    assert out[1]["line"] == 2
+    assert "priority" in out[1]["error"]
+    assert "id" not in out[1]
+    assert out[2] == {"line": 3, "id": 2, "created": True}
+    assert [t.title for t in store.list_tickets()] == ["one", "three"]
+
+
+def test_add_json_bad_lines_fail_alone(store: Store) -> None:
+    text = b'not json\n[1]\n\n{"title": "\xff"}\n' + json.dumps(line(colour="x")).encode()
+    text += b"\n" + json.dumps(line("good")).encode()
+    result = run("add", "--json", "-", stdin=text)
+    assert result.exit_code == 7
+    out = [json.loads(x) for x in result.stdout.splitlines()]
+    assert [x["line"] for x in out] == [1, 2, 4, 5, 6]
+    assert [("error" in x) for x in out] == [True, True, True, True, False]
+    assert [t.title for t in store.list_tickets()] == ["good"]
+
+
+def test_external_ref_twice_one_ticket(store: Store) -> None:
+    same = line(external_ref="ws:a:s1")
+    assert batch(same) == (0, [{"line": 1, "id": 1, "created": True}])
+    assert batch(same) == (0, [{"line": 1, "id": 1, "created": False}])
+    assert batch(same, same)[1][1] == {"line": 2, "id": 1, "created": False}
+    assert len(store.list_tickets()) == 1
+
+
+def test_start_ref_push_to_stored(store: Store) -> None:
+    add("cli", "--start-ref", "feature/a", "--push-to", "feature/b")
+    batch(line("json", start_ref="feature/c", push_to="feature/d"))
+    stored = [(t.start_ref, t.push_to) for t in store.list_tickets()]
+    assert stored == [("feature/a", "feature/b"), ("feature/c", "feature/d")]
+
+
+def test_list_since_json(bridge: Path) -> None:
+    moments = iter([datetime(2026, 1, day, tzinfo=UTC) for day in (1, 3)])
+    old = Store.in_data_dir(clock=lambda: next(moments))
+    for title in ("old", "new"):
+        old.add_ticket(project="api", title=title, created_by="test", external_ref=title)
+    for since in ("2026-01-02T00:00:00Z", "2026-01-02", "2026-01-03T00:00:00+00:00"):
+        view = json.loads(ok("list", "--since", since, "--json"))
+        assert [t["external_ref"] for t in view["tickets"]] == ["new"]
+    assert len(json.loads(ok("list", "--json"))["tickets"]) == 2
+    assert json.loads(ok("list", "--state", "done", "--json"))["tickets"] == []
+
+
+def test_list_attention(store: Store) -> None:
+    for title in ("fine", "blocked", "flagged", "answered"):
+        add(title)
+    tracker = TicketsTracker(store=store)
+    # Flags from before a requeue are gone; one recorded just before blocking still shows.
+    store.add_ticket_event(2, "flag", body="GAP: no test data")
+    tracker.set_state(ref_of(2), ItemState.CANCELLED)
+    tracker.requeue(ref_of(2))
+    item = tracker.get(ref_of(2))
+    assert item is not None
+    assert tracker.claim(item, "c2", 1).ok
+    tracker.set_state(ref_of(2), ItemState.RUNNING)
+    store.add_ticket_event(2, "flag", body="GAP: no schema")
+    tracker.release(ref_of(2), "c2", "blocked", "failed", "attempt")
+    store.add_ticket_event(3, "flag", body="DECIDE: which\nname?")
+    store.add_ticket_event(4, "flag", body="DECIDE: old")
+    tracker.set_state(ref_of(4), ItemState.CANCELLED)
+
+    assert ok("list", "--attention").splitlines() == [
+        "#2  blocked  blocked  [GAP: no schema]",
+        "#3  ready  flagged  [DECIDE: which name?]",
+    ]
+
+
+def ref_of(ticket_id: int) -> ItemRef:
+    return ItemRef(tracker="tickets", id=str(ticket_id))
+
+
+def test_cancel_running_cancels_run(store: Store, prefect: FakePrefectIO) -> None:
+    add()
+    run_id = start_run(store, prefect, 1, "inst")
+    other = start_run_of_other_installation(prefect)
+    assert "cancelled 1 run(s)" in ok("cancel", "1")
+    assert prefect.get_run(run_id).state.type is StateType.CANCELLING  # type: ignore[union-attr]
+    assert prefect.get_run(other).state.type is StateType.SCHEDULED  # type: ignore[union-attr]
+    ticket = store.get_ticket(1)
+    assert ticket is not None
+    assert (ticket.state, ticket.claim_id) == (ItemState.CANCELLED, None)
+
+
+def start_run_of_other_installation(prefect: FakePrefectIO) -> str:
+    return prefect._create(
+        prefect.JOB_DEPLOYMENT,
+        parameters={},
+        idempotency_key="torca:other:tickets:1:r1",
+        name=None,
+        tags=["torca-ticket:tickets/1", "torca-key:torca:other:tickets:1:r1"],
+        work_queue_name="default",
+        scheduled_time=None,
+    ).id
+
+
+def test_cancel_with_prefect_down_can_be_repeated(store: Store, prefect: FakePrefectIO) -> None:
+    add()
+    run_id = start_run(store, prefect, 1, "inst")
+    prefect.unavailable = True
+    assert run("cancel", "1").exit_code == 3
+    assert store.get_ticket(1).state is ItemState.CANCELLED  # type: ignore[union-attr]
+    prefect.unavailable = False
+    assert json.loads(ok("cancel", "1", "--json"))["cancelled_runs"] == [run_id]
+
+
+def test_cancel_ready_needs_no_prefect_and_requeue(store: Store, prefect: FakePrefectIO) -> None:
+    add()
+    prefect.unavailable = True
+    ok("cancel", "1")
+    assert json.loads(ok("requeue", "1", "--reset", "--json")) == {"id": 1, "state": "ready"}
+
+
+def test_requeue_and_cancel_refuse_wrong_states(store: Store) -> None:
+    add()
+    tracker = TicketsTracker(store=store)
+    item = tracker.get(ref_of(1))
+    assert item is not None
+    assert tracker.claim(item, "c", 1).ok
+    tracker.set_state(ref_of(1), ItemState.RUNNING)
+    result = run("requeue", "1")
+    assert result.exit_code == 1
+    assert "cannot requeue" in result.stderr
+    tracker.release(ref_of(1), "c", "blocked", "no", "attempt")
+    assert run("cancel", "1").exit_code == 1
+
+
+def test_json_batch_chain_by_ref(store: Store) -> None:
+    first = line("one", external_ref="ws:a:s1")
+    second = line("two", external_ref="ws:a:s2", after=["ws:a:s1"])
+    assert batch(first, second)[0] == 0
+    assert store.get_ticket(2).after == (1,)  # type: ignore[union-attr]
+    assert [t.id for t in store.list_tickets(unblocked=True)] == [1]
+
+
+def test_json_batch_failed_prerequisite(store: Store) -> None:
+    code, out = batch(
+        line("one", external_ref="ws:a:s1", priority=-1),
+        line("two", external_ref="ws:a:s2", after=["ws:a:s1"]),
+        line("three", after=["ws:a:s2"]),
+        line("four", after=["ws:unknown"]),
+    )
+    assert code == 7
+    assert out[1]["error"] == "prerequisite line 1 failed"
+    assert out[2]["error"] == "prerequisite line 2 failed"
+    assert "unknown prerequisite" in out[3]["error"]
+    assert store.list_tickets() == []
