@@ -6,22 +6,29 @@ from pathlib import Path
 
 import pytest
 
-from torca.core.repo_allow import disallowed, entry_id, repo_id, url_allowed
+from torca.core.repo_allow import disallowed, entry_ids, repo_id, same_repo, url_allowed
 
 
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://github.com/Example-Org/Api.git", "github.com/example-org/api"),
-        ("https://github.com/example-org/api/", "github.com/example-org/api"),
-        ("http://GitHub.com:8443/example-org/api", "github.com/example-org/api"),
-        ("ssh://git@github.com:22/example-org/api.git", "github.com/example-org/api"),
-        ("git@github.com:example-org/api.git", "github.com/example-org/api"),
-        ("https://example.com/group/sub/proj.git", "example.com/group/sub/proj"),
+        ("https://github.com/Example-Org/Api.git", "https:github.com/example-org/api"),
+        ("https://github.com:443/example-org/api/", "https:github.com/example-org/api"),
+        ("https://github.com:8443/example-org/api", "https:github.com:8443/example-org/api"),
+        ("http://github.com/example-org/api", "http:github.com/example-org/api"),
+        ("git://github.com/example-org/api", "git:github.com/example-org/api"),
+        ("ssh://git@github.com:22/example-org/api.git", "ssh:github.com/example-org/api"),
+        ("ssh://git@github.com:2222/example-org/api", "ssh:github.com:2222/example-org/api"),
+        ("git@github.com:example-org/api.git", "ssh:github.com/example-org/api"),
+        ("https://example.com/group/sub/proj.git", "https:example.com/group/sub/proj"),
         ("file:///srv/repos/api.git", "file:/srv/repos/api"),
         ("/srv/repos/api.git", "file:/srv/repos/api"),
         ("https://github.com/", None),
+        ("https://github.com:notaport/x/y", None),
         ("ftp://github.com/example-org/api", None),
+        ("file://otherhost/srv/api", None),
+        ("a:b@github.com:example-org/api", None),
+        ("git@evil@github.com:example-org/api", None),
         ("relative/path", None),
         ("", None),
     ],
@@ -33,17 +40,39 @@ def test_repo_id(url: str, expected: str | None) -> None:
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
-        ("example-org/api", "github.com/example-org/api"),
-        ("Example-Org/Api.git", "github.com/example-org/api"),
-        ("example.com/group/proj", "example.com/group/proj"),
-        ("https://example.com/example-org/api.git", "example.com/example-org/api"),
-        ("git@example.com:example-org/api", "example.com/example-org/api"),
-        ("/srv/repos/api.git", "file:/srv/repos/api"),
-        ("not a repo", None),
+        ("example-org/api", {"https:github.com/example-org/api", "ssh:github.com/example-org/api"}),
+        (
+            "Example-Org/Api.git",
+            {"https:github.com/example-org/api", "ssh:github.com/example-org/api"},
+        ),
+        ("example.com/group/proj", {"https:example.com/group/proj", "ssh:example.com/group/proj"}),
+        ("https://example.com/example-org/api.git", {"https:example.com/example-org/api"}),
+        ("http://example.com/example-org/api", {"http:example.com/example-org/api"}),
+        ("git@example.com:example-org/api", {"ssh:example.com/example-org/api"}),
+        ("/srv/repos/api.git", {"file:/srv/repos/api"}),
+        ("not a repo", set()),
+        ("single", set()),
     ],
 )
-def test_entry_id(entry: str, expected: str | None) -> None:
-    assert entry_id(entry) == expected
+def test_entry_ids(entry: str, expected: set[str]) -> None:
+    assert entry_ids(entry) == expected
+
+
+def test_cleartext_and_other_ports_need_an_explicit_entry() -> None:
+    """A slug never lets the token travel over http://, git:// or another port."""
+    allowed = ["example-org/api"]
+    assert not url_allowed("http://github.com/example-org/api.git", allowed)
+    assert not url_allowed("git://github.com/example-org/api.git", allowed)
+    assert not url_allowed("https://github.com:8443/example-org/api.git", allowed)
+    assert url_allowed("http://example.com/x/y", ["http://example.com/x/y.git"])
+
+
+def test_same_repo_ignores_transport_only() -> None:
+    assert same_repo("git@github.com:example-org/api.git", "https://github.com/example-org/api")
+    assert not same_repo(
+        "https://github.com/example-org/api", "https://example.com/example-org/api"
+    )
+    assert not same_repo("/srv/api.git", "https://github.com/srv/api")
 
 
 def test_slug_entry_does_not_allow_other_hosts() -> None:
