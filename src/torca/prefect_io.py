@@ -50,6 +50,7 @@ from torca.contracts.hostreport import (
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import PrefectUnavailable as _ControlPrefectUnavailable
 from torca.model import Outcome
 
 if TYPE_CHECKING:
@@ -154,8 +155,11 @@ class PrefectError(Exception):
     """The Prefect API refused a call, or answered with something torca cannot use."""
 
 
-class PrefectUnavailable(PrefectError):
-    """The Prefect API could not be reached within the call's budget."""
+class PrefectUnavailable(PrefectError, _ControlPrefectUnavailable):
+    """The Prefect API could not be reached within the call's budget.
+
+    Also a :class:`torca.control.PrefectUnavailable`, so the CLI exits with code 3 for it.
+    """
 
 
 class PrefectNotConfigured(PrefectError):

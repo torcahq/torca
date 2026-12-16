@@ -446,3 +446,15 @@ def test_flow_run_process_uses_its_environment_as_is(monkeypatch: pytest.MonkeyP
         assert os.environ["PREFECT__FLOW_RUN_ID"] == "00000000-0000-4000-8000-000000000001"
     finally:
         prefect_io.reset()
+
+
+def test_prefect_unavailable_is_the_cli_error() -> None:
+    """The CLI maps ``control.PrefectUnavailable`` to exit 3; prefect_io's error is one."""
+    from torca import control, prefect_io
+    from torca.cli.main import _EXIT_CODES, ExitCode
+
+    error = prefect_io.PrefectUnavailable("down")
+    assert isinstance(error, control.PrefectUnavailable)
+    assert isinstance(error, prefect_io.PrefectError)
+    code = next(code for kind, code in _EXIT_CODES.items() if isinstance(error, kind))
+    assert code is ExitCode.PREFECT_UNAVAILABLE
