@@ -1,0 +1,21 @@
+# An external Prefect server for torca, as a systemd user unit.
+# Copy to ~/.config/systemd/user/, adjust the paths and the port, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now torca-prefect.service
+#   loginctl enable-linger "$USER"      # keep it running when you are logged out
+#
+# It has its own PREFECT_HOME and port, so it never touches another Prefect server on the machine.
+# Put the same address in torca.toml: [prefect] api_url = "http://127.0.0.1:4210/api".
+[Unit]
+Description=Prefect server for torca
+
+[Service]
+Environment=PREFECT_HOME=%h/torca-prefect/home
+Environment=PREFECT_SERVER_ANALYTICS_ENABLED=false
+ExecStart=%h/torca-prefect/.venv/bin/prefect server start --host 127.0.0.1 --port 4210
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

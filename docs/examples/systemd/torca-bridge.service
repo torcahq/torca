@@ -1,0 +1,18 @@
+# The torca Bridge (intake, reconcile and report flows), as a systemd user unit.
+# Copy to ~/.config/systemd/user/, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now torca-bridge.service
+# `torca` must be on the path below (a `uv tool install` puts it in ~/.local/bin).
+[Unit]
+Description=torca Bridge
+After=torca-prefect.service
+Wants=torca-prefect.service
+
+[Service]
+ExecStart=%h/.local/bin/torca bridge run
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
