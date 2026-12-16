@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from torca.contracts.parts import QuotaKind
+from torca.contracts.parts import QuotaKind, QuotaWindow
 from torca.plugins import Outcome, QuotaSignal, RunnerResult, Usage
 
 __all__ = [
@@ -66,6 +66,7 @@ def map_evidence(
         "session_ref": session_ref,
         "runner_version": _version(ev),
         "raw": dict(result) if result else None,
+        "windows": _windows(ev),
     }
 
     if timed_out:
@@ -262,6 +263,34 @@ def _quota(rate_limit: Mapping[str, Any] | None) -> QuotaSignal:
             resets = window.get("resetsAt", resets)
     kind = QuotaKind.USAGE_WINDOW if scope in _USAGE_WINDOWS else QuotaKind.RATE_LIMIT
     return QuotaSignal(kind=kind, scope=scope, resets_at=_epoch(resets))
+
+
+def _windows(ev: Mapping[str, Any]) -> list[QuotaWindow]:
+    """Latest numbers per usage window, from every rate-limit event of the session.
+
+    The child keeps them in ``windows``; evidence from before that only has the last event's
+    ``rate_limit.raw.unifiedWindows``, which is read instead.
+    """
+    seen = ev.get("windows")
+    if not isinstance(seen, Mapping):
+        rate_limit = ev.get("rate_limit")
+        raw = rate_limit.get("raw") if isinstance(rate_limit, Mapping) else None
+        seen = raw.get("unifiedWindows") if isinstance(raw, Mapping) else None
+    if not isinstance(seen, Mapping):
+        return []
+    found: list[QuotaWindow] = []
+    for name, window in sorted(seen.items()):
+        if not isinstance(name, str) or not name or not isinstance(window, Mapping):
+            continue
+        used = window.get("utilization")
+        if not isinstance(used, int | float) or isinstance(used, bool) or used < 0:
+            continue
+        found.append(
+            QuotaWindow(
+                window=name, utilization=float(used), resets_at=_epoch(window.get("resetsAt"))
+            )
+        )
+    return found
 
 
 def _epoch(value: object) -> datetime | None:

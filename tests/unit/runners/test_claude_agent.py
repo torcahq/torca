@@ -354,6 +354,64 @@ def test_rate_limit_rejection_through_the_sdk(h: Harness) -> None:
     assert res.quota.resets_at == datetime.fromtimestamp(1798002000, tz=UTC)
 
 
+def _rl_event(n: int, windows: dict[str, Any], status: str = "allowed") -> dict[str, Any]:
+    return {
+        "type": "rate_limit_event",
+        "uuid": f"00000000-0000-4000-8000-00000000001{n}",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "rate_limit_info": {
+            "status": status,
+            "resetsAt": 1798002000,
+            "rateLimitType": "five_hour",
+            "unifiedWindows": windows,
+        },
+    }
+
+
+def test_mapping_captures_windows_from_raw(h: Harness) -> None:
+    """Every rate-limit event counts, not only rejected ones; the latest per window wins."""
+    msgs = read_stream("not_logged_in")
+    init = msgs[0]
+    result = {**msgs[-1], "subtype": "success", "is_error": False, "result": "done"}
+    result.pop("api_error_status", None)
+    first = _rl_event(
+        1,
+        {
+            "five_hour": {"utilization": 0.5, "resetsAt": 1798002000, "status": "allowed"},
+            "seven_day": {"utilization": 0.3, "resetsAt": 1798600000, "status": "allowed"},
+        },
+    )
+    second = _rl_event(
+        2,
+        {"five_hour": {"utilization": 0.86, "resetsAt": 1798002000, "status": "allowed_warning"}},
+        status="allowed_warning",
+    )
+    path = write_stream(h.tmp / "windows.jsonl", [init, first, second, result])
+
+    res = h.run(path)
+
+    assert [(w.window, w.utilization, w.resets_at) for w in res.windows] == [
+        ("five_hour", 0.86, datetime.fromtimestamp(1798002000, tz=UTC)),
+        ("seven_day", 0.3, datetime.fromtimestamp(1798600000, tz=UTC)),
+    ]
+
+
+def test_mapping_captures_windows_from_last_event_evidence() -> None:
+    """Evidence written before the child kept ``windows``: the last event's raw windows."""
+    res = map_evidence({"rate_limit": _rate_limit("rejected"), "result": RESULT_ERR})
+    assert [(w.window, w.utilization) for w in res.windows] == [("five_hour", 1.0)]
+    assert res.outcome is Outcome.QUOTA_EXHAUSTED
+
+
+def test_mapping_windows_empty_when_absent() -> None:
+    assert map_evidence({"result": RESULT_OK}).windows == []
+    assert map_evidence(None).windows == []
+    bare = {"status": "allowed", "rate_limit_type": "five_hour", "raw": {"status": "allowed"}}
+    assert map_evidence({"rate_limit": bare, "result": RESULT_OK}).windows == []
+    junk = {"windows": {"five_hour": {"utilization": "high"}, "": {"utilization": 0.1}}}
+    assert map_evidence({**junk, "result": RESULT_OK}).windows == []
+
+
 # ----------------------------------------------------------------------- 2. credential plans
 
 

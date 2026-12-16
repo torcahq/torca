@@ -49,7 +49,7 @@ def test_examples_validate():
             "projects.api.verify.comands",
         ),
         ("[tiers]\n", "tiers"),
-        ("[quota]\nreserve = 1\n", "quota.reserve"),
+        ("[quota]\nreserv = 1\n", "quota.reserv"),
     ],
 )
 def test_unknown_key_reports_path(tmp_path, text, path):

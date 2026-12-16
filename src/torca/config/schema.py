@@ -280,6 +280,8 @@ class QuotaConfig(_Table):
 
     default_pause: PositiveDuration = 1800
     inline_wait_s: Duration = 120
+    reserve: Annotated[float, Field(ge=0, le=1)] | None = None
+    """Start no job on a runner account while one of its usage windows is used this much (0..1)."""
 
 
 class RetryConfig(_Table):

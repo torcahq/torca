@@ -13,6 +13,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.model import Pause, PauseReason, WorkItem
 from torca.plan import Candidate, Plan, PlanInputs, plan
+from torca.store import QuotaWindowRow
 
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 T0 = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
@@ -311,3 +312,95 @@ def test_plan_deterministic(seed: int) -> None:
     for again in (run(cs, **kw), run(shuffled, **kw)):
         assert [c.item.ref for c in again.selected] == [c.item.ref for c in first.selected]
         assert again.waiting == first.waiting
+
+
+# ---------------------------------------------------------------------------- quota reserve
+
+RESETS = NOW + timedelta(hours=3)
+
+
+def window(
+    used: float, *, name: str = "five_hour", account: str = "claude", resets: datetime | None = None
+) -> QuotaWindowRow:
+    return QuotaWindowRow(
+        account=account,
+        window=name,
+        utilization=used,
+        resets_at=RESETS if resets is None else resets,
+        seen_at=NOW - timedelta(minutes=10),
+    )
+
+
+def run_reserve(
+    candidates: list[Candidate], reserve: float | None, windows: list[QuotaWindowRow]
+) -> Plan:
+    return plan(
+        PlanInputs(
+            candidates=candidates,
+            unmatched=[],
+            pauses=[],
+            unstarted_by_route={},
+            host_reports=[host(runners={"claude": True, "other": True})],
+            now=NOW,
+            lookahead=0,
+            max_claims_per_pass=100,
+            report_interval_s=INTERVAL,
+            quota_reserve=reserve,
+            quota_windows=windows,
+        )
+    )
+
+
+def test_reserve_blocks_new_jobs() -> None:
+    a, b = cand("a"), cand("b", runner="other")
+    result = run_reserve([a, b], 0.8, [window(0.85), window(0.1, name="seven_day")])
+    assert result.selected == [b]
+    assert result.waiting[ref("a")].startswith("quota reserve: claude five_hour")
+
+    # Below the reserve, nothing waits.
+    assert run_reserve([a], 0.8, [window(0.79)]).selected == [a]
+
+
+def test_reserve_lifts_after_reset() -> None:
+    a = cand("a")
+    passed = window(0.95, resets=NOW - timedelta(seconds=1))
+    assert run_reserve([a], 0.8, [passed]).selected == [a]
+    assert run_reserve([a], 0.8, [window(0.95, resets=NOW)]).selected == [a]
+
+
+def test_reserve_off_by_default() -> None:
+    a = cand("a")
+    assert run_reserve([a], None, [window(1.0)]).selected == [a]
+    assert run([a]).selected == [a]
+
+
+def test_reserve_reason_text() -> None:
+    later = NOW + timedelta(days=2)
+    windows = [window(0.85), window(0.9, name="seven_day", resets=later)]
+    result = run_reserve([cand("a")], 0.8, windows)
+    assert result.waiting[ref("a")] == (
+        f"quota reserve: claude seven_day 90% >= 80% until {later.isoformat()}"
+    )
+    one = run_reserve([cand("a")], 0.8, [window(0.85)])
+    assert one.waiting[ref("a")] == (
+        f"quota reserve: claude five_hour 85% >= 80% until {RESETS.isoformat()}"
+    )
+
+
+def test_pause_reason_wins_over_reserve() -> None:
+    result = plan(
+        PlanInputs(
+            candidates=[cand("a")],
+            unmatched=[],
+            pauses=[pause("all", UNTIL)],
+            unstarted_by_route={},
+            host_reports=[host()],
+            now=NOW,
+            lookahead=0,
+            max_claims_per_pass=100,
+            report_interval_s=INTERVAL,
+            quota_reserve=0.5,
+            quota_windows=[window(0.9)],
+        )
+    )
+    assert result.waiting[ref("a")].startswith("paused: all")

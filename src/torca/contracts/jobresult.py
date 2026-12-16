@@ -15,7 +15,7 @@ from torca.contracts.base import (
     truncate_utf8_tail,
 )
 from torca.contracts.event import JobEvent
-from torca.contracts.parts import QuotaSignal, Usage
+from torca.contracts.parts import QuotaSignal, QuotaWindow, Usage
 from torca.model import Outcome
 
 VERIFY_TAIL_MAX_BYTES = 4 * 1024
@@ -45,7 +45,8 @@ class JobResult(Contract):
     """How one job run ended (``torca.jobresult/1``; same major as the JobSpec).
 
     An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
-    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker.
+    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows`` was added
+    within major 1: an older Bridge ignores it, and a result without it reads as empty.
     """
 
     contract_name: ClassVar[str] = "jobresult"
@@ -66,6 +67,8 @@ class JobResult(Contract):
     verify: VerifyResult = Field(default_factory=VerifyResult)
     usage: Usage = Field(default_factory=Usage)
     quota: QuotaSignal | None = None
+    windows: list[QuotaWindow] = Field(default_factory=list)
+    """Usage windows the runner last saw; empty from runners (and workers) that report none."""
     log_path: str | None = None
     events: Annotated[list[JobEvent], AfterValidator(_last_events)] = Field(default_factory=list)
 

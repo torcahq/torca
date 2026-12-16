@@ -1,7 +1,8 @@
 """The Bridge store: one SQLite file, ``<data_dir>/torca.db`` (SPEC §4.9, §5.1a, R31).
 
 It holds the tickets of torca tickets, their history (``ticket_events``), the lifecycle events
-(``events``, append-only) and the notification dedup (``notifications``). Only the Bridge writes it.
+(``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
+each runner account's quota windows (``quota_windows``). Only the Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -14,7 +15,7 @@ import contextlib
 import json
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,7 @@ __all__ = [
     "MIGRATIONS",
     "DependencyCycle",
     "Event",
+    "QuotaWindowRow",
     "Store",
     "StoreError",
     "Ticket",
@@ -104,6 +106,16 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE tickets ADD COLUMN after_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE tickets ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '{}'",
     ),
+    (
+        """CREATE TABLE quota_windows (
+            account TEXT NOT NULL,
+            window TEXT NOT NULL,
+            utilization REAL NOT NULL,
+            resets_at TEXT,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (account, window)
+        )""",
+    ),
 )
 
 
@@ -172,6 +184,17 @@ class Event:
     ticket_id: int | None
     dedup_key: str | None
     data: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaWindowRow:
+    """The latest numbers seen for one usage window of one runner account."""
+
+    account: str
+    window: str
+    utilization: float
+    resets_at: datetime | None
+    seen_at: datetime
 
 
 def _utc_now() -> datetime:
@@ -635,6 +658,46 @@ class Store:
                 ticket_id=r["ticket_id"],
                 dedup_key=r["dedup_key"],
                 data=json.loads(r["data_json"]),
+            )
+            for r in rows
+        ]
+
+    # ----------------------------------------------------------------------------- quota windows
+
+    def upsert_quota_windows(
+        self,
+        account: str,
+        windows: Iterable[tuple[str, float, datetime | None]],
+        seen_at: datetime,
+    ) -> None:
+        """Store ``(window, utilization, resets_at)`` of ``account`` as seen at ``seen_at``.
+
+        A row already seen later is kept, so a late or replayed report does not undo newer numbers.
+        """
+        rows = [
+            (account, window, utilization, _stamp(resets) if resets else None, _stamp(seen_at))
+            for window, utilization, resets in windows
+        ]
+        with self.transaction() as db:
+            db.executemany(
+                "INSERT INTO quota_windows (account, window, utilization, resets_at, seen_at)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT (account, window) DO UPDATE"
+                " SET utilization = excluded.utilization, resets_at = excluded.resets_at,"
+                " seen_at = excluded.seen_at WHERE excluded.seen_at >= quota_windows.seen_at",
+                rows,
+            )
+
+    def list_quota_windows(self) -> list[QuotaWindowRow]:
+        """Every stored usage window, by account and window name."""
+        with self.read() as db:
+            rows = db.execute("SELECT * FROM quota_windows ORDER BY account, window").fetchall()
+        return [
+            QuotaWindowRow(
+                account=r["account"],
+                window=r["window"],
+                utilization=r["utilization"],
+                resets_at=datetime.fromisoformat(r["resets_at"]) if r["resets_at"] else None,
+                seen_at=datetime.fromisoformat(r["seen_at"]),
             )
             for r in rows
         ]

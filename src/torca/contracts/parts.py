@@ -1,4 +1,5 @@
-"""Parts shared by wire contracts: ``ItemRef``, ``Usage``, ``QuotaSignal`` and ``Limits``."""
+"""Parts shared by wire contracts: ``ItemRef``, ``Usage``, ``QuotaSignal``, ``QuotaWindow`` and
+``Limits``."""
 
 from __future__ import annotations
 
@@ -65,6 +66,18 @@ class QuotaSignal(WireModel):
 
     kind: QuotaKind
     scope: str = ""
+    resets_at: datetime | None = None
+
+
+class QuotaWindow(WireModel):
+    """How much of one provider usage window was used, as last seen during a run.
+
+    ``window`` is the provider's name for it (for example ``five_hour``); ``utilization`` is the
+    used fraction (0..1); ``resets_at`` is when the window starts again, if the provider said.
+    """
+
+    window: str = Field(min_length=1)
+    utilization: float = Field(ge=0)
     resets_at: datetime | None = None
 
 

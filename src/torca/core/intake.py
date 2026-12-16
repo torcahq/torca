@@ -275,6 +275,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             lookahead=cfg.intake.lookahead,
             max_claims_per_pass=cfg.intake.max_claims_per_pass,
             report_interval_s=HOST_REPORT_INTERVAL_S,
+            quota_reserve=cfg.quota.reserve,
+            quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
         )
     )
     waiting = {**failed, **decided.waiting}
