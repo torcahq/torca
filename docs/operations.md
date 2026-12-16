@@ -154,6 +154,22 @@ systemctl --user daemon-reload
 systemctl --user enable --now torca-backup.timer
 ```
 
+### Restore
+
+`torca restore DIR` restores the store from a backup folder (`store.sqlite3`, `config.tar.gz` and
+`manifest.json`, as written by `torca backup`). Stop the service, restore, start it again:
+
+```sh
+systemctl --user stop torca-bridge.service
+torca restore ~/torca-backups/<time>          # checks the backup and says what it would do
+torca restore ~/torca-backups/<time> --yes
+systemctl --user start torca-bridge.service
+```
+
+Do not run other `torca` commands that change tickets meanwhile. The old store is kept next to the new one as
+`torca.db.before-restore-<time>`. The config is not unpacked: the command prints where `config.tar.gz` is and the
+`tar` command to restore it. The Prefect server's database is not part of this.
+
 ## Linux worker
 
 The worker runs the agent with no sandbox, so **its Linux user is the only boundary**. Give it a dedicated user
@@ -435,8 +451,7 @@ So drain first:
    ```
 
 To roll back, install the previous `<ref>` the same way and, if the newer version changed `torca.db`, restore the
-backup while `bridge run` is stopped: copy its `store.sqlite3` over `torca.db` and delete `torca.db-wal` and
-`torca.db-shm` if they exist. Upgrade the Prefect server only within the range torca supports
+backup with `torca restore` (see [Restore](#restore)) while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
 (`>=3.9.8,<3.10`).
 
 ## Security limits
