@@ -37,10 +37,17 @@ def data_dir(configured: str | None = None) -> Path:
     return _xdg_dir("XDG_DATA_HOME", ".local/share")
 
 
+STATE_DIR_VAR = "TORCA_STATE_DIR"
+"""Set by :func:`torca.prefect_io.configure` so that flow-run child processes of the Bridge use
+the configured ``[bridge].state_dir`` (the pauses lock) without reading ``torca.toml``."""
+
+
 def state_dir(configured: str | None = None) -> Path:
-    """The state folder (logs, pid files): ``configured``, else ``$XDG_STATE_HOME/torca``."""
-    if configured:
-        return Path(configured).expanduser()
+    """The state folder (logs, pid files, the pauses lock): ``configured``, else
+    ``TORCA_STATE_DIR``, else ``$XDG_STATE_HOME/torca``."""
+    override = configured or os.environ.get(STATE_DIR_VAR)
+    if override:
+        return Path(override).expanduser()
     return _xdg_dir("XDG_STATE_HOME", ".local/state")
 
 

@@ -532,6 +532,8 @@ def configure(
     for key in [k for k in os.environ if k.startswith("PREFECT_") and k not in new_env]:
         del os.environ[key]
     os.environ.update(new_env)
+    if state_dir is not None:  # flow-run children lock pauses in the same folder (paths.state_dir)
+        os.environ[paths.STATE_DIR_VAR] = str(state_dir)
     _refresh_prefect_settings()
     _target_cache = _Target(
         api_url=api_url,
