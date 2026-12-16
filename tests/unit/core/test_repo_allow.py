@@ -117,3 +117,18 @@ def test_directory_that_is_not_a_repo_is_refused(tmp_path: Path) -> None:
     reason = disallowed(url, [], str(tmp_path), ["example-org/api"])
     assert reason is not None
     assert "does not mirror" in reason
+
+
+def test_mirror_with_two_origin_urls_is_refused(tmp_path: Path) -> None:
+    import subprocess
+
+    mirror = tmp_path / "m.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True)  # noqa: S603, S607
+    for url in ("https://github.com/example-org/api", "https://example.com/x/y"):
+        subprocess.run(  # noqa: S603
+            ["git", "config", "--file", str(mirror / "config"), "--add", "remote.origin.url", url],  # noqa: S607
+            check=True,
+        )
+    reason = disallowed("https://github.com/example-org/api", [], str(mirror), ["example-org/api"])
+    assert reason is not None
+    assert "does not mirror" in reason

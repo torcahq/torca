@@ -20,12 +20,12 @@ reduced (an unknown form, a relative path) is never allowed.
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from torca.host.workspace import mirror_config, mirror_git_dir
 
 DEFAULT_FORGE = "github.com"
 
@@ -41,7 +41,6 @@ _SCHEME_CLASS = {
     "ssh+git": "ssh",
 }
 _DEFAULT_PORT = {"https": 443, "http": 80, "git": 9418, "ssh": 22}
-_MIRROR_GIT_TIMEOUT_S = 10
 
 
 def _clean_path(path: str) -> str:
@@ -124,27 +123,14 @@ def same_repo(a: str, b: str) -> bool:
 
 
 def mirror_origin(mirror: Path) -> str | None:
-    """``remote.origin.url`` of the git repository at ``mirror`` (bare or not), or ``None``.
-
-    Reads the repository's own config file with ``git config --file``, so a directory that is not
-    a repository never picks up the config of a repository above it."""
-    dot_git = mirror / ".git"
-    config = dot_git / "config" if dot_git.is_dir() else mirror / "config"
-    if not config.is_file():
+    """``remote.origin.url`` of the mirror at ``mirror``, or ``None`` when it is not a plain git
+    repository (see :func:`torca.host.workspace.mirror_git_dir`) or has no single origin URL."""
+    git_dir = mirror_git_dir(mirror)
+    if git_dir is None:
         return None
-    try:
-        out = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", "config", "--file", str(config), "--get", "remote.origin.url"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            timeout=_MIRROR_GIT_TIMEOUT_S,
-            check=False,
-            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    value = out.stdout.strip()
-    return value if out.returncode == 0 and value else None
+    keys = mirror_config(git_dir)
+    urls = (keys or {}).get("remote.origin.url", [])
+    return urls[0] if len(urls) == 1 and urls[0] else None
 
 
 def disallowed(

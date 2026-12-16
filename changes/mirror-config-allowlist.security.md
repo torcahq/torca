@@ -1,0 +1,1 @@
+The local mirror is refreshed with the job's git token only when its config holds nothing but known-safe keys (core basics, `remote.origin.*`, `branch.*.remote/merge`, `fetch.prune`, `extensions.objectFormat`); the git directory is named explicitly, and a `.git` file pointing elsewhere is refused. Other mirrors are still used as a clone reference, without a refresh.
