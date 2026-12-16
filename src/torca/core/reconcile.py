@@ -69,6 +69,7 @@ from torca.plugins import (
 from torca.policy import HOST_LOST_DETAIL
 from torca.prefect_io import (
     HOST_TAG_PREFIX,
+    KEY_TAG_PREFIX,
     POOL,
     PrefectError,
     RunInfo,
@@ -76,13 +77,13 @@ from torca.prefect_io import (
     StateType,
     TerminalState,
     WorkerInfo,
+    key_tag,
+    report_tag,
 )
 from torca.redact import redact
 from torca.store import Store
 
 __all__ = [
-    "KEY_TAG_PREFIX",
-    "REPORT_TAG_PREFIX",
     "V11_CONFIRMED",
     "PrefectPort",
     "ReconcileDeps",
@@ -96,12 +97,6 @@ __all__ = [
 V11_CONFIRMED = True
 """M0 spike, ``docs/prefect-notes.md``: Prefect marks a killed flow-run process Crashed, so the
 fallback repair (b) is not built."""
-
-KEY_TAG_PREFIX = "torca-key:"
-"""The tag that carries a job run's key (:func:`torca.prefect_io.job_tags`)."""
-
-REPORT_TAG_PREFIX = "torca-report:"
-"""The tag that carries a report run's job key (:func:`torca.prefect_io.report_tags`)."""
 
 REPORT_MISSING_DETAIL = "report missing:"
 """Detail prefix of the result synthesised for a run that ended without a report (J11)."""
@@ -518,7 +513,7 @@ class _Pass:
                 continue
             key = job_key(installation, item.ref.tracker, item.ref.id, item.runs)
             try:
-                runs = self.deps.prefect.find_runs([f"{KEY_TAG_PREFIX}{key}"])
+                runs = self.deps.prefect.find_runs([key_tag(key)])
                 if not runs:
                     if item.state is ItemState.CLAIMED:
                         self._orphan(item, key, installation)
@@ -569,7 +564,7 @@ class _Pass:
             return
         if not self._older_than(state.timestamp, self.cfg.report_grace_s):
             return
-        if self.deps.prefect.find_runs([f"{REPORT_TAG_PREFIX}{key}"]):
+        if self.deps.prefect.find_runs([report_tag(key)]):
             return
         host = _tag_value(run, HOST_TAG_PREFIX) or ""
         kind = state.type.value.title()

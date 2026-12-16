@@ -52,7 +52,7 @@ from torca.notify import notify
 from torca.pauses import add_pause
 from torca.plugins import ItemRef, Notification, Notifier, TrackerAdapter
 from torca.policy import CommentKind, NoticeKind, ReleaseTo, decide
-from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo
+from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
 from torca.redact import redact
 from torca.store import Event, Store
 
@@ -309,7 +309,7 @@ def _current_spec(
     result: JobResult, item: WorkItem, deps: ReportDeps, key: JobKey, project: str | None
 ) -> JobSpec:
     """The JobSpec the run was submitted with (its job run's parameters), else resolved again."""
-    for run in deps.prefect.find_runs([f"torca-key:{result.job_key}"]):
+    for run in deps.prefect.find_runs([key_tag(result.job_key)]):
         raw = run.parameters.get("spec")
         if isinstance(raw, Mapping):
             try:
