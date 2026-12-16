@@ -1,0 +1,260 @@
+"""The checks of ``torca doctor``: is the Bridge installation ready, and if not, why.
+
+Each check is a small function that returns a :class:`~torca.plugins.CheckResult`;
+:func:`diagnose` runs them in order. Nothing here writes to Prefect or GitHub. Worker hosts are
+checked by ``torca worker check``.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from torca import prefect_io
+from torca.config.load import ConfigError, load_config
+from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
+from torca.config.secrets import SecretError, SecretResolver, SecretValue
+from torca.contracts.hostreport import HostReport
+from torca.contracts.jobspec import RepoRef
+from torca.control import ChecksFailed, ControlError, PrefectUnavailable, ViewModel, pauses
+from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.plan import FRESH_INTERVALS
+from torca.plugins import CheckResult, PublisherError
+from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
+from torca.redact import redact
+
+__all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
+
+TIMEOUT_S = 10.0
+"""Budget of one HTTP request (the Prefect health check and each GitHub request)."""
+
+
+class DoctorRow(ViewModel):
+    """One line of the check table. A check that is not ``hard`` only warns."""
+
+    name: str
+    ok: bool
+    hard: bool
+    skipped: bool = False
+    detail: str = ""
+
+
+class DoctorView(ViewModel):
+    """The result of ``torca doctor``."""
+
+    ready: bool
+    """True when no hard check failed."""
+    prefect_reachable: bool | None
+    """``None`` when the configuration did not load, so there was no address to try."""
+    checks: list[DoctorRow]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _row(name: str, result: CheckResult, *, hard: bool = True) -> DoctorRow:
+    return DoctorRow(name=name, ok=result.ok, hard=hard, detail=redact(result.detail))
+
+
+def _skipped(name: str, *, hard: bool = True) -> DoctorRow:
+    detail = "skipped: the Prefect API is unreachable"
+    return DoctorRow(name=name, ok=False, hard=hard, skipped=True, detail=detail)
+
+
+def _route_of(config: TorcaConfig, project: ProjectConfig) -> str:
+    return project.route or config.defaults.route
+
+
+def _used_routes(config: TorcaConfig) -> list[str]:
+    return sorted({_route_of(config, p) for p in config.projects.values()})
+
+
+# ------------------------------------------------------------------------------------- checks
+
+
+def check_prefect(api_url: str) -> CheckResult:
+    """The API answers its health endpoint."""
+    try:
+        response = httpx.get(f"{api_url.rstrip('/')}/health", timeout=TIMEOUT_S)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        return CheckResult(ok=False, detail=f"no answer from {api_url} ({type(exc).__name__})")
+    detail = f"{api_url} answered HTTP {response.status_code}"
+    return CheckResult(ok=response.is_success, detail=detail)
+
+
+def check_pool(config: TorcaConfig, prefect: Any) -> CheckResult:  # noqa: ANN401 - module or fake
+    """The work pool exists, with a queue for every route a project uses and for ``default``."""
+    pool = config.prefect.pool
+    try:
+        prefect.list_workers(pool)  # raises for a pool that does not exist
+        queues = prefect.read_routes(pool)
+    except prefect_io.PrefectError as exc:
+        return CheckResult(ok=False, detail=f"{exc}; run `torca bridge apply`")
+    wanted = sorted({*_used_routes(config), "default"})
+    if missing := [route for route in wanted if route not in queues]:
+        return CheckResult(
+            ok=False,
+            detail=f"pool {pool}: no queue for route {', '.join(missing)}; "
+            "run `torca bridge apply`",
+        )
+    return CheckResult(ok=True, detail=f"pool {pool}: queues {', '.join(wanted)}")
+
+
+def _github_get(
+    client: httpx.Client, path: str, token: SecretValue, params: dict[str, str] | None = None
+) -> int:
+    headers = {
+        "Authorization": f"Bearer {token.get_secret_value()}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": "torca",
+    }
+    return client.get(DEFAULT_API_URL + path, headers=headers, params=params).status_code
+
+
+def _check_repo(client: httpx.Client, url: str, token: SecretValue) -> CheckResult:
+    """Read the repository and list its pull requests. Says only the repository and the status."""
+    try:
+        owner, name = GithubPublisher._owner_repo(RepoRef(url=url, base_branch="main"))
+    except PublisherError:
+        return CheckResult(ok=False, detail="cannot find owner and repository in the repo URL")
+    repo = f"{owner}/{name}"
+    path = f"/repos/{repo}"
+    try:
+        status = _github_get(client, path, token)
+        if status != 200:
+            return CheckResult(ok=False, detail=f"{repo}: HTTP {status}")
+        status = _github_get(client, f"{path}/pulls", token, {"per_page": "1"})
+        if status != 200:
+            return CheckResult(ok=False, detail=f"{repo} pulls: HTTP {status}")
+    # ValueError: a token that cannot be sent in a header. Its message is not repeated.
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        return CheckResult(ok=False, detail=f"{repo}: request failed ({type(exc).__name__})")
+    return CheckResult(ok=True, detail=f"{repo}: HTTP {status}")
+
+
+def check_publisher(publisher: PublisherConfig, repos: list[str]) -> CheckResult:
+    """The publisher's read token can read every repository in ``repos``.
+
+    As on the Bridge, an unset ``read_token`` falls back to ``token``.
+    """
+    ref = publisher.read_token or publisher.token
+    if not ref:
+        return CheckResult(ok=False, detail="no read_token is configured")
+    try:
+        token = SecretResolver().resolve(ref)
+    except SecretError as exc:
+        return CheckResult(ok=False, detail=f"cannot resolve read_token: {exc}")
+    with httpx.Client(timeout=TIMEOUT_S) as client:
+        results = [_check_repo(client, url, token) for url in repos]
+    return CheckResult(ok=all(r.ok for r in results), detail="; ".join(r.detail for r in results))
+
+
+def check_hosts(route: str, reports: list[HostReport], now: datetime) -> CheckResult:
+    """At least one host accepts work of ``route`` and reported recently."""
+    max_age = timedelta(seconds=FRESH_INTERVALS * HOST_REPORT_INTERVAL_S)
+    serving = sorted(
+        r.host
+        for r in reports
+        if r.accepting and not r.draining and route in r.routes and now - r.ts <= max_age
+    )
+    if not serving:
+        return CheckResult(ok=False, detail="no accepting host with a fresh report")
+    return CheckResult(ok=True, detail=f"served by {', '.join(serving)}")
+
+
+def check_projects(config: TorcaConfig) -> CheckResult:
+    """Every project's route and publisher exist."""
+    problems = []
+    for name, project in sorted(config.projects.items()):
+        route = _route_of(config, project)
+        if route not in config.routes:
+            problems.append(f"{name}: unknown route {route}")
+        # "fake" is the test publisher that needs no table (torca.config.load).
+        if project.publisher not in {*config.publishers, "fake"}:
+            problems.append(f"{name}: unknown publisher {project.publisher}")
+    if problems:
+        return CheckResult(ok=False, detail="; ".join(problems))
+    return CheckResult(ok=True, detail=f"{len(config.projects)} project(s)")
+
+
+# ------------------------------------------------------------------------------------ running
+
+
+def _publisher_rows(config: TorcaConfig) -> list[DoctorRow]:
+    repos: dict[str, list[str]] = {}
+    for _name, project in sorted(config.projects.items()):
+        repos.setdefault(project.publisher, []).append(project.repo)
+    # A publisher without a table is "fake" (nothing to check) or unknown (see `projects`).
+    return [
+        _row(f"publisher:{name}", check_publisher(config.publishers[name], urls))
+        for name, urls in sorted(repos.items())
+        if name in config.publishers
+    ]
+
+
+def _host_rows(
+    config: TorcaConfig,
+    prefect: Any,  # noqa: ANN401 - module or fake
+    clock: Callable[[], datetime],
+) -> list[DoctorRow]:
+    routes = _used_routes(config)
+    if not routes:
+        return []
+    try:
+        reports = list(prefect.read_host_reports().values())
+    except prefect_io.PrefectError as exc:
+        unread = CheckResult(ok=False, detail=f"cannot read host reports: {exc}")
+        return [_row(f"hosts:{route}", unread, hard=False) for route in routes]
+    now = clock()
+    return [
+        _row(f"hosts:{route}", check_hosts(route, reports, now), hard=False) for route in routes
+    ]
+
+
+def diagnose(
+    config_path: str | os.PathLike[str] | None = None,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> DoctorView:
+    """Run every check in order.
+
+    Without a configuration that loads, only ``config`` is reported: the other checks have nothing
+    to work on. Without Prefect, the checks that need it are marked skipped.
+    """
+    try:
+        config = load_config(config_path)
+    except ConfigError as exc:
+        row = _row("config", CheckResult(ok=False, detail=str(exc).replace("\n", "; ")))
+        return DoctorView(ready=False, prefect_reachable=None, checks=[row])
+    rows = [_row("config", CheckResult(ok=True, detail="loads and validates"))]
+
+    health = check_prefect(config.prefect.api_url)
+    rows.append(_row("prefect", health))
+    prefect = pauses.connect(config) if health.ok else None
+
+    rows.append(_row("pool", check_pool(config, prefect)) if prefect else _skipped("pool"))
+    rows += _publisher_rows(config)
+    if prefect:
+        rows += _host_rows(config, prefect, clock)
+    else:
+        rows += [_skipped(f"hosts:{route}", hard=False) for route in _used_routes(config)]
+    rows.append(_row("projects", check_projects(config)))
+
+    ready = not any(r.hard and not r.ok and not r.skipped for r in rows)
+    return DoctorView(ready=ready, prefect_reachable=health.ok, checks=rows)
+
+
+def failed(view: DoctorView) -> ControlError | None:
+    """The error to raise for ``view``: it decides the exit code (3 before 4)."""
+    problems = "; ".join(
+        f"{r.name}: {r.detail}" for r in view.checks if r.hard and not r.ok and not r.skipped
+    )
+    if view.prefect_reachable is False:
+        return PrefectUnavailable(problems)
+    return None if view.ready else ChecksFailed(problems)

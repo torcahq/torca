@@ -268,6 +268,9 @@ class _Recorder:
         record.update({k: rl[k] for k in ("status", "rate_limit_type", "resets_at")})
         windows = rl["raw"].get("unifiedWindows") if isinstance(rl["raw"], dict) else None
         if isinstance(windows, dict):
+            # Each event may name only some windows: keep the latest numbers of every window seen.
+            seen = self.evidence.setdefault("windows", {})
+            seen.update({k: w for k, w in windows.items() if isinstance(w, dict)})
             record["windows"] = {
                 k: {"utilization": w.get("utilization"), "status": w.get("status")}
                 for k, w in windows.items()
