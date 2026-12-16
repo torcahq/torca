@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -214,3 +215,21 @@ def test_error_in_projects_file_names_that_file(tmp_path, line):
     [(path, message)] = problems(main)
     assert path.startswith("projects.api.")
     assert message.endswith(f"(in {file})")
+
+
+def test_config_paths_reach_child_processes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`bridge run --config X` / `worker run --host-config Y` start flow runs as child processes
+    that call `load_config()` / `load_host_config()` with no path: they must read X and Y."""
+    from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, config_paths_for_children
+
+    monkeypatch.delenv(CONFIG_VAR, raising=False)
+    monkeypatch.delenv(HOST_CONFIG_VAR, raising=False)
+    host = tmp_path / "host.toml"
+    host.write_text((EXAMPLES / "host.toml").read_text())
+    with config_paths_for_children(EXAMPLES / "torca.toml", host):
+        assert load_host_config().name == "worker-1"
+        assert load_config().model_dump() == load_config(EXAMPLES / "torca.toml").model_dump()
+    assert CONFIG_VAR not in os.environ
+    assert HOST_CONFIG_VAR not in os.environ
