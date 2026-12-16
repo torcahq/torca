@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -429,7 +430,9 @@ def test_approve_requires_tty_or_yes(store: Store) -> None:
     add("one", "--held")
     result = run("approve", "1", stdin="y\n")
     assert result.exit_code == 2
-    assert "--yes" in result.stderr
+    # CI renders the usage error in colour: compare without ANSI codes and box wrapping.
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.stderr).replace("│", " ").split())
+    assert "--yes" in plain
     assert state_of(store, 1) is ItemState.HELD
 
 
