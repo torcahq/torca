@@ -22,6 +22,7 @@ from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
 from torca.plugins import RunContext, Runner, RunnerRequest, RunnerResult, load
+from torca.policy import BUDGET_STOP_DETAIL
 from torca.runners.claude_agent import options as options_mod
 from torca.runners.claude_agent.child import build_options
 from torca.runners.claude_agent.mapping import map_evidence
@@ -176,7 +177,7 @@ def test_mapping_fixtures(h: Harness, name: str) -> None:
         assert "torca worker check --probe" in res.detail
         assert "claude auth login" in res.detail
     if name.startswith("budget_stop"):
-        assert res.detail.startswith("budget limit reached")
+        assert res.detail.startswith(BUDGET_STOP_DETAIL)  # the prefix torca.policy looks for
 
 
 def test_auth_expired_detail_for_api_key(h: Harness) -> None:
@@ -744,15 +745,16 @@ def test_progress_lines_forwarded_during_run(h: Harness) -> None:
     res = h.run("tools_bypass", fake={"delay_s": 0.05})
     assert res.outcome is Outcome.SUCCESS
     progress = h.kinds("progress")
-    # Five turns arrive within well under 5 s: only the first one is forwarded.
+    # Five turns arrive within well under 5 s: only one is forwarded, the newest one waiting at the
+    # first poll (which turn that is depends on the poll timing).
     assert len(progress) == 1
-    assert progress[0]["turn"] == 1
-    assert progress[0]["tool"] == "Bash"
     started = h.kinds("agent_started")
     assert len(started) == 1
     assert started[0]["pgid"] > 1
-    lines = (h.log_dir / "progress.jsonl").read_text().splitlines()
+    lines = [json.loads(ln) for ln in (h.log_dir / "progress.jsonl").read_text().splitlines()]
     assert len(lines) == 5  # one per top-level assistant message
+    forwarded = {**progress[0], "kind": "progress"}
+    assert forwarded in lines
 
 
 def test_stream_end_without_result_is_infra_failure(h: Harness) -> None:
@@ -816,7 +818,7 @@ def test_budget_branch(h: Harness) -> None:
     # A budget stop is a task failure with a plain reason.
     res = h.run("budget_stop", host, h.request(budget=0.000001))
     assert res.outcome is Outcome.TASK_FAILED
-    assert res.detail.startswith("budget limit reached")
+    assert res.detail.startswith(BUDGET_STOP_DETAIL)  # the prefix torca.policy looks for
 
 
 @pytest.mark.parametrize(
