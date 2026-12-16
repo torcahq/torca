@@ -1,0 +1,581 @@
+"""The Bridge store: one SQLite file, ``<data_dir>/torca.db`` (SPEC §4.9, §5.1a, R31).
+
+It holds the tickets of torca tickets, their history (``ticket_events``), the lifecycle events
+(``events``, append-only) and the notification dedup (``notifications``). Only the Bridge writes it.
+
+Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
+several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
+stored as fixed-width UTC strings, so that text order is time order.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+from torca.model import ItemState, check_item_transition
+from torca.paths import data_dir
+from torca.redact import redact
+
+__all__ = [
+    "DB_NAME",
+    "MIGRATIONS",
+    "Event",
+    "Store",
+    "StoreError",
+    "Ticket",
+    "TicketEvent",
+    "TicketEventKind",
+]
+
+DB_NAME = "torca.db"
+BUSY_TIMEOUT_MS = 5000
+
+TicketEventKind = Literal["comment", "claim", "release", "state", "link", "reset", "flag"]
+
+#: Forward migrations: entry ``n`` (from 0) takes the schema from version ``n`` to ``n + 1``.
+#: Only ever append; a released entry is never edited.
+MIGRATIONS: tuple[tuple[str, ...], ...] = (
+    (
+        """CREATE TABLE tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project TEXT NOT NULL,
+            repo TEXT,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            labels_json TEXT NOT NULL,
+            priority INTEGER NOT NULL CHECK (priority BETWEEN 0 AND 100),
+            state TEXT NOT NULL,
+            runs INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            infra_failures INTEGER NOT NULL DEFAULT 0,
+            claim_id TEXT,
+            external_ref TEXT UNIQUE,
+            start_ref TEXT,
+            push_to TEXT,
+            branch TEXT,
+            pr_url TEXT,
+            cost_usd REAL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE ticket_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id INTEGER NOT NULL REFERENCES tickets (id),
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (
+                kind IN ('comment', 'claim', 'release', 'state', 'link', 'reset', 'flag')
+            ),
+            body TEXT NOT NULL,
+            dedup_key TEXT UNIQUE,
+            data_json TEXT NOT NULL
+        )""",
+        """CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            type TEXT NOT NULL,
+            job_key TEXT,
+            ticket_id INTEGER,
+            dedup_key TEXT UNIQUE,
+            data_json TEXT NOT NULL
+        )""",
+        """CREATE TABLE notifications (
+            dedup_key TEXT PRIMARY KEY,
+            last_sent_at TEXT NOT NULL,
+            count INTEGER NOT NULL
+        )""",
+    ),
+    (
+        "CREATE INDEX tickets_state ON tickets (state, priority)",
+        "CREATE INDEX tickets_updated_at ON tickets (updated_at)",
+        "CREATE INDEX ticket_events_ticket ON ticket_events (ticket_id, kind)",
+    ),
+)
+
+
+class StoreError(Exception):
+    """The store file cannot be used (for example it was written by a newer torca)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Ticket:
+    """One row of ``tickets``."""
+
+    id: int
+    project: str
+    repo: str | None
+    title: str
+    body: str
+    labels: tuple[str, ...]
+    priority: int
+    state: ItemState
+    runs: int
+    attempts: int
+    infra_failures: int
+    claim_id: str | None
+    external_ref: str | None
+    start_ref: str | None
+    push_to: str | None
+    branch: str | None
+    pr_url: str | None
+    cost_usd: float | None
+    created_by: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class TicketEvent:
+    """One row of ``ticket_events``."""
+
+    id: int
+    ticket_id: int
+    ts: datetime
+    kind: TicketEventKind
+    body: str
+    dedup_key: str | None
+    data: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One row of ``events``."""
+
+    id: int
+    ts: datetime
+    type: str
+    job_key: str | None
+    ticket_id: int | None
+    dedup_key: str | None
+    data: dict[str, Any]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(when: datetime) -> str:
+    if when.tzinfo is None:
+        raise ValueError("times must carry a time zone")
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _redacted(value: Any) -> Any:  # noqa: ANN401 - walks arbitrary JSON data
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, Mapping):
+        return {_redacted(k): _redacted(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_redacted(v) for v in value]
+    return value
+
+
+def _ticket(row: sqlite3.Row) -> Ticket:
+    values = dict(row)
+    values["labels"] = tuple(json.loads(values.pop("labels_json")))
+    values["state"] = ItemState(values["state"])
+    values["created_at"] = datetime.fromisoformat(values["created_at"])
+    values["updated_at"] = datetime.fromisoformat(values["updated_at"])
+    return Ticket(**values)
+
+
+class Store:
+    """Access to one ``torca.db``. Opening it creates or upgrades the schema."""
+
+    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
+        self.path = Path(path)
+        self.clock = clock
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._migrate()
+
+    @classmethod
+    def in_data_dir(
+        cls, configured: str | None = None, *, clock: Callable[[], datetime] = _utc_now
+    ) -> Store:
+        """The store of this installation (:func:`torca.paths.data_dir`)."""
+        return cls(data_dir(configured) / DB_NAME, clock=clock)
+
+    # ------------------------------------------------------------------------------- connections
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    @contextlib.contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        """A connection for queries."""
+        with contextlib.closing(self._connect()) as db:
+            yield db
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """A write transaction: committed on success, rolled back on any error."""
+        with self.read() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
+    # -------------------------------------------------------------------------------- migrations
+
+    @staticmethod
+    def _version(db: sqlite3.Connection) -> int:
+        found = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+        ).fetchone()
+        if found is None:
+            return 0
+        row = db.execute("SELECT version FROM schema_version").fetchone()
+        return 0 if row is None else int(row["version"])
+
+    def _enable_wal(self) -> None:
+        # Switching a new file to WAL can report "locked" without waiting for busy_timeout.
+        deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+        while True:
+            try:
+                with self.read() as db:
+                    db.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+
+    def _migrate(self) -> None:
+        with self.read() as db:
+            version = self._version(db)
+        if version == len(MIGRATIONS):
+            return
+        self._check_not_newer(version)
+        self._enable_wal()
+        with self.transaction() as db:
+            version = self._version(db)  # another process may have upgraded it meanwhile
+            self._check_not_newer(version)
+            if version == len(MIGRATIONS):
+                return
+            if version > 0:
+                self._backup(version)
+            db.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            for statements in MIGRATIONS[version:]:
+                for statement in statements:
+                    db.execute(statement)
+            db.execute("DELETE FROM schema_version")
+            db.execute("INSERT INTO schema_version (version) VALUES (?)", (len(MIGRATIONS),))
+
+    def _check_not_newer(self, version: int) -> None:
+        if version > len(MIGRATIONS):
+            raise StoreError(
+                f"{self.path} has schema version {version}; this torca knows up to "
+                f"{len(MIGRATIONS)}. Upgrade torca."
+            )
+
+    def _backup(self, version: int) -> None:
+        """Copy the file as it is now to ``<name>.bak-<version>`` (including what is in the WAL)."""
+        target = self.path.with_name(f"{self.path.name}.bak-{version}")
+        partial = target.with_name(f"{target.name}.partial")
+        partial.unlink(missing_ok=True)
+        with self.read() as source, contextlib.closing(sqlite3.connect(partial)) as copy:
+            source.backup(copy)
+        partial.replace(target)
+
+    # ----------------------------------------------------------------------------------- tickets
+
+    def add_ticket(
+        self,
+        *,
+        project: str,
+        title: str,
+        created_by: str,
+        body: str = "",
+        repo: str | None = None,
+        labels: Sequence[str] = (),
+        priority: int = 50,
+        external_ref: str | None = None,
+        start_ref: str | None = None,
+        push_to: str | None = None,
+    ) -> tuple[Ticket, bool]:
+        """Add a ``ready`` ticket and return ``(ticket, True)``.
+
+        If a ticket with ``external_ref`` exists, return it unchanged with ``False``.
+        ``created_by`` records who added it (for example ``cli:<user>@<host>``).
+        """
+        for name, value in (("project", project), ("title", title), ("created_by", created_by)):
+            if not value.strip():
+                raise ValueError(f"{name} must not be empty")
+        if external_ref is not None and not external_ref.strip():
+            raise ValueError("external_ref must not be empty")
+        if not 0 <= priority <= 100:
+            raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        with self.transaction() as db:
+            if external_ref is not None:
+                row = db.execute(
+                    "SELECT * FROM tickets WHERE external_ref = ?", (external_ref,)
+                ).fetchone()
+                if row is not None:
+                    return _ticket(row), False
+            now = _stamp(self.clock())
+            cursor = db.execute(
+                "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
+                " external_ref, start_ref, push_to, created_by, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project,
+                    repo,
+                    title,
+                    body,
+                    json.dumps(list(labels)),
+                    priority,
+                    ItemState.READY.value,
+                    external_ref,
+                    start_ref,
+                    push_to,
+                    created_by,
+                    now,
+                    now,
+                ),
+            )
+            row = db.execute("SELECT * FROM tickets WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            return _ticket(row), True
+
+    @staticmethod
+    def find_ticket(db: sqlite3.Connection, ticket_id: int) -> Ticket | None:
+        """:meth:`get_ticket` inside an open connection or transaction."""
+        row = db.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        return None if row is None else _ticket(row)
+
+    def get_ticket(self, ticket_id: int) -> Ticket | None:
+        """The ticket, or ``None``."""
+        with self.read() as db:
+            return self.find_ticket(db, ticket_id)
+
+    def _select(self, where: str, params: Sequence[object], tail: str) -> list[Ticket]:
+        # `where` and `tail` are constants of this module; values always go through `params`.
+        query = f"SELECT * FROM tickets t WHERE {where} {tail}"  # noqa: S608
+        with self.read() as db:
+            return [_ticket(row) for row in db.execute(query, params)]
+
+    def list_tickets(
+        self, states: Collection[ItemState] | None = None, *, limit: int | None = None
+    ) -> list[Ticket]:
+        """Tickets in ``states`` (default: all), highest priority first, then oldest first."""
+        where, params = "1", list[object]()
+        if states is not None:
+            where = f"t.state IN ({', '.join('?' * len(states))})"
+            params = [ItemState(s).value for s in states]
+        tail = "ORDER BY t.priority DESC, t.created_at, t.id"
+        if limit is not None:
+            tail += " LIMIT ?"
+            params.append(max(limit, 0))
+        return self._select(where, params, tail)
+
+    def tickets_since(self, ts: datetime) -> list[Ticket]:
+        """Tickets changed at or after ``ts`` (by ``updated_at``), oldest change first."""
+        return self._select("t.updated_at >= ?", [_stamp(ts)], "ORDER BY t.updated_at, t.id")
+
+    def tickets_needing_attention(self) -> list[Ticket]:
+        """``blocked`` tickets, and tickets flagged since their last state change."""
+        # A ticket event that changed the state carries the new state as `to`.
+        where = """t.state = ? OR EXISTS (
+            SELECT 1 FROM ticket_events f
+            WHERE f.ticket_id = t.id AND f.kind = 'flag' AND f.id > COALESCE((
+                SELECT MAX(s.id) FROM ticket_events s
+                WHERE s.ticket_id = t.id AND json_extract(s.data_json, '$.to') IS NOT NULL
+            ), 0))"""
+        return self._select(
+            where, [ItemState.BLOCKED.value], "ORDER BY t.priority DESC, t.created_at, t.id"
+        )
+
+    def move(
+        self,
+        db: sqlite3.Connection,
+        ticket: Ticket,
+        to: ItemState,
+        *,
+        kind: TicketEventKind = "state",
+        body: str = "",
+        data: Mapping[str, Any] | None = None,
+        clear_claim: bool = False,
+    ) -> None:
+        """Change a ticket's state inside a transaction and record it in ``ticket_events``.
+
+        ``to`` may equal the current state, which only records the event (and clears the claim if
+        asked). Any other change must be allowed by :data:`torca.model.ITEM_TRANSITIONS`, else
+        :class:`torca.model.InvalidTransition` is raised.
+        """
+        extra = dict(data or {})
+        if to != ticket.state:
+            check_item_transition(ticket.state, to)
+            extra |= {"from": ticket.state.value, "to": to.value}
+        claim_id = None if clear_claim else ticket.claim_id
+        db.execute(
+            "UPDATE tickets SET state = ?, claim_id = ? WHERE id = ?",
+            (to.value, claim_id, ticket.id),
+        )
+        self.record(db, ticket.id, kind, body=body, data=extra)
+
+    def record(
+        self,
+        db: sqlite3.Connection,
+        ticket_id: int,
+        kind: TicketEventKind,
+        *,
+        body: str = "",
+        dedup_key: str | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """:meth:`add_ticket_event` inside an open transaction."""
+        now = _stamp(self.clock())
+        cursor = db.execute(
+            "INSERT INTO ticket_events (ticket_id, ts, kind, body, dedup_key, data_json)"
+            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING",
+            (ticket_id, now, kind, redact(body), dedup_key, json.dumps(_redacted(data or {}))),
+        )
+        if cursor.rowcount == 0:
+            return False
+        db.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket_id))
+        return True
+
+    def add_ticket_event(
+        self,
+        ticket_id: int,
+        kind: TicketEventKind,
+        *,
+        body: str = "",
+        dedup_key: str | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Add to a ticket's history (body and data redacted); False if ``dedup_key`` was used.
+
+        ``dedup_key`` is unique across all tickets. ``flag`` events added after the latest state
+        change put the ticket in :meth:`tickets_needing_attention`.
+        """
+        with self.transaction() as db:
+            return self.record(db, ticket_id, kind, body=body, dedup_key=dedup_key, data=data)
+
+    def ticket_events(self, ticket_id: int) -> list[TicketEvent]:
+        """The history of one ticket, oldest first."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY id", (ticket_id,)
+            ).fetchall()
+        return [
+            TicketEvent(
+                id=r["id"],
+                ticket_id=r["ticket_id"],
+                ts=datetime.fromisoformat(r["ts"]),
+                kind=r["kind"],
+                body=r["body"],
+                dedup_key=r["dedup_key"],
+                data=json.loads(r["data_json"]),
+            )
+            for r in rows
+        ]
+
+    def set_result(
+        self,
+        ticket_id: int,
+        *,
+        dedup_key: str,
+        branch: str | None = None,
+        cost_usd: float | None = None,
+    ) -> bool:
+        """Store what one run produced: its branch, and its cost added to the ticket's total.
+
+        Applied once per ``dedup_key`` (for example the job key), so a replayed report does not
+        count the cost twice. Returns False for a key already used.
+        """
+        with self.transaction() as db:
+            data = {"branch": branch, "cost_usd": cost_usd}
+            key = f"result:{dedup_key}"
+            if not self.record(db, ticket_id, "link", dedup_key=key, data=data):
+                return False
+            db.execute(
+                "UPDATE tickets SET branch = COALESCE(?, branch), cost_usd = CASE"
+                " WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END WHERE id = ?",
+                (branch, cost_usd, cost_usd, ticket_id),
+            )
+            return True
+
+    # ------------------------------------------------------------------------------------ events
+
+    def append_event(
+        self,
+        type: str,
+        *,
+        dedup_key: str | None = None,
+        job_key: str | None = None,
+        ticket_id: int | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Append a lifecycle event with ``data`` redacted; False if ``dedup_key`` was used."""
+        with self.transaction() as db:
+            cursor = db.execute(
+                "INSERT INTO events (ts, type, job_key, ticket_id, dedup_key, data_json)"
+                " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING",
+                (
+                    _stamp(self.clock()),
+                    type,
+                    job_key,
+                    ticket_id,
+                    dedup_key,
+                    json.dumps(_redacted(data or {})),
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def list_events(self, ticket_id: int | None = None) -> list[Event]:
+        """Lifecycle events, oldest first; all of them or those of one ticket."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM events WHERE ?1 IS NULL OR ticket_id = ?1 ORDER BY id", (ticket_id,)
+            ).fetchall()
+        return [
+            Event(
+                id=r["id"],
+                ts=datetime.fromisoformat(r["ts"]),
+                type=r["type"],
+                job_key=r["job_key"],
+                ticket_id=r["ticket_id"],
+                dedup_key=r["dedup_key"],
+                data=json.loads(r["data_json"]),
+            )
+            for r in rows
+        ]
+
+    # ----------------------------------------------------------------------------- notifications
+
+    def should_notify(self, key: str, cooldown: timedelta, now: datetime) -> bool:
+        """True if ``key`` was never sent, or its last send is at least ``cooldown`` before ``now``.
+
+        Writes nothing: call :meth:`mark_notified` once the notice was delivered.
+        """
+        with self.read() as db:
+            row = db.execute(
+                "SELECT last_sent_at FROM notifications WHERE dedup_key = ?", (key,)
+            ).fetchone()
+        return row is None or now - datetime.fromisoformat(row["last_sent_at"]) >= cooldown
+
+    def mark_notified(self, key: str, now: datetime) -> None:
+        """Record that the notice ``key`` was sent at ``now``."""
+        with self.transaction() as db:
+            db.execute(
+                "INSERT INTO notifications (dedup_key, last_sent_at, count) VALUES (?, ?, 1)"
+                " ON CONFLICT (dedup_key) DO UPDATE"
+                " SET last_sent_at = excluded.last_sent_at, count = count + 1",
+                (key, _stamp(now)),
+            )

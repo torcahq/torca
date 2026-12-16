@@ -1,0 +1,300 @@
+"""torca tickets, the built-in tracker (``type = "tickets"``, SPEC §5.1, §5.1a).
+
+The tickets live in the Bridge store (:mod:`torca.store`), which checks every state change against
+the item state machine. A ticket's id as an :class:`~torca.plugins.ItemRef` is its row number.
+
+How the write methods behave when called again, or late:
+
+* ``claim`` with the claim id that holds the ticket succeeds again without a second marker; a claim
+  id that was already released is refused.
+* ``release`` does nothing unless ``claim_id`` still holds the ticket, so it counts a run once. It
+  never takes a ticket out of ``done``, ``blocked`` or ``cancelled``; from ``in_review`` it can only
+  move it to ``blocked``.
+* ``set_state`` to the current state does nothing.
+
+A change that the state machine does not allow raises :class:`~torca.plugins.TrackerError`; a locked
+database raises :class:`~torca.plugins.TrackerUnavailable`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import sqlite3
+from collections.abc import Iterator, Mapping
+from typing import Literal
+
+from torca.plugins import (
+    CheckResult,
+    ClaimResult,
+    Counted,
+    ItemRef,
+    ItemState,
+    SecretResolver,
+    TrackerError,
+    TrackerUnavailable,
+    WorkItem,
+)
+from torca.store import Store, StoreError, Ticket
+
+__all__ = ["TicketsTracker"]
+
+_CLAIMABLE = (ItemState.READY, ItemState.RETRY)
+_CLAIMED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW)
+#: States a run that ends no longer decides: ``release`` leaves them alone.
+_SETTLED = (ItemState.IN_REVIEW, ItemState.DONE, ItemState.BLOCKED, ItemState.CANCELLED)
+
+
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
+    """Turn store and state machine errors into the tracker errors of SPEC §5.1."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            raise TrackerUnavailable(f"ticket store is busy: {exc}") from exc
+        raise TrackerError(f"ticket store: {exc}") from exc
+    except (sqlite3.Error, StoreError, OSError, ValueError) as exc:
+        raise TrackerError(str(exc)) from exc
+
+
+def _ticket_id(ref_id: str) -> int | None:
+    # Only the canonical form, so that "1", "01" and " 1" do not all name one ticket.
+    if ref_id.isascii() and ref_id.isdigit() and len(ref_id) <= 18 and str(int(ref_id)) == ref_id:
+        return int(ref_id)
+    return None
+
+
+class TicketsTracker:
+    """:class:`~torca.plugins.TrackerAdapter` over the Bridge store.
+
+    ``config`` may carry ``data_dir`` (``[bridge].data_dir``); ``TORCA_DATA_DIR`` wins over it.
+    Pass ``store`` to use an open store instead.
+    """
+
+    def __init__(
+        self,
+        name: str = "tickets",
+        config: Mapping[str, object] | None = None,
+        secrets: SecretResolver | None = None,
+        *,
+        store: Store | None = None,
+    ) -> None:
+        self.name = name
+        if store is None:
+            configured = (config or {}).get("data_dir")
+            with _errors():
+                store = Store.in_data_dir(None if configured is None else str(configured))
+        self.store = store
+
+    # ------------------------------------------------------------------------------------ reading
+
+    def list_ready(self, limit: int) -> list[WorkItem]:
+        """``ready`` tickets, highest priority first, then oldest first."""
+        with _errors():
+            return [self._item(t) for t in self.store.list_tickets([ItemState.READY], limit=limit)]
+
+    def list_claimed(self) -> list[WorkItem]:
+        """Claimed, running and in-review tickets; ``extra["claim_id"]`` is None once released."""
+        with _errors():
+            return [self._item(t) for t in self.store.list_tickets(_CLAIMED)]
+
+    def get(self, ref: ItemRef) -> WorkItem | None:
+        """The ticket as a work item, or ``None``."""
+        ticket_id = self._id(ref)
+        if ticket_id is None:
+            return None
+        with _errors():
+            ticket = self.store.get_ticket(ticket_id)
+        return None if ticket is None else self._item(ticket)
+
+    # ----------------------------------------------------------------------------------- claiming
+
+    def claim(self, item: WorkItem, claim_id: str, run: int) -> ClaimResult:
+        """Claim a ``ready`` or retry-held ticket as run number ``run``, which must be new."""
+        if not claim_id:
+            raise TrackerError("claim_id must not be empty")
+        ticket_id = self._id(item.ref)
+        if ticket_id is None:
+            return ClaimResult(ok=False, reason="no such ticket")
+        marker = f"claim:{claim_id}"
+        with _errors(), self.store.transaction() as db:
+            before = self.store.find_ticket(db, ticket_id)
+            if before is None:
+                return ClaimResult(ok=False, reason="no such ticket")
+            if before.claim_id == claim_id:
+                return ClaimResult(ok=True)
+            if db.execute("SELECT 1 FROM ticket_events WHERE dedup_key = ?", (marker,)).fetchone():
+                return ClaimResult(ok=False, reason="claim id already used")
+            # The compare-and-swap: of two claimers, only one finds the row unclaimed.
+            won = db.execute(
+                "UPDATE tickets SET state = ?, claim_id = ?, runs = ?"
+                " WHERE id = ? AND state IN (?, ?) AND claim_id IS NULL AND runs < ?",
+                (ItemState.CLAIMED, claim_id, run, ticket_id, *_CLAIMABLE, run),
+            ).rowcount
+            if not won:
+                if before.claim_id is not None:
+                    reason = "already claimed"
+                elif before.state not in _CLAIMABLE:
+                    reason = f"not ready: {before.state.value}"
+                else:
+                    reason = f"run {run} is not new"
+                return ClaimResult(ok=False, reason=reason)
+            data = {"claim_id": claim_id, "run": run, "from": before.state, "to": "claimed"}
+            self.store.record(db, ticket_id, "claim", dedup_key=marker, data=data)
+        return ClaimResult(ok=True)
+
+    def confirm_claim(self, ref: ItemRef, claim_id: str) -> bool:
+        """Read back: does ``claim_id`` hold the ticket?"""
+        item = self.get(ref)
+        return bool(claim_id) and item is not None and item.extra["claim_id"] == claim_id
+
+    def release(
+        self,
+        ref: ItemRef,
+        claim_id: str,
+        to: Literal["ready", "blocked", "retry"],
+        reason_md: str,
+        counted: Literal["attempt", "infra", "none"],
+    ) -> None:
+        """End the run that holds ``claim_id``, count it and move the ticket to ``to``.
+
+        A counted attempt also resets ``infra_failures``.
+        """
+        with _errors():
+            target, how = ItemState(to), Counted(counted)
+            if target not in (ItemState.READY, ItemState.BLOCKED, ItemState.RETRY):
+                raise ValueError(f"cannot release to {to!r}")
+            with self.store.transaction() as db:
+                ticket = self._require(db, ref)
+                if not claim_id or ticket.claim_id != claim_id:
+                    return
+                state = ticket.state
+                rejected = state is ItemState.IN_REVIEW and target is ItemState.BLOCKED
+                if state not in _SETTLED or rejected:
+                    state = target
+                self.store.move(
+                    db,
+                    ticket,
+                    state,
+                    kind="release",
+                    body=reason_md,
+                    data={"claim_id": claim_id, "counted": how.value},
+                    clear_claim=True,
+                )
+                if how is Counted.ATTEMPT:
+                    db.execute(
+                        "UPDATE tickets SET attempts = attempts + 1, infra_failures = 0"
+                        " WHERE id = ?",
+                        (ticket.id,),
+                    )
+                elif how is Counted.INFRA:
+                    db.execute(
+                        "UPDATE tickets SET infra_failures = infra_failures + 1 WHERE id = ?",
+                        (ticket.id,),
+                    )
+
+    # ------------------------------------------------------------------------------------ writing
+
+    def set_state(self, ref: ItemRef, state: ItemState, note: str = "") -> None:
+        """Move the ticket to ``state``.
+
+        ``claimed`` and ``retry`` are set by ``claim`` and ``release`` only. Moving to ``ready`` or
+        ``cancelled`` ends any claim without counting the run.
+        """
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, ref)
+            if state == ticket.state:
+                return
+            if state in (ItemState.CLAIMED, ItemState.RETRY):
+                raise TrackerError(f"set_state cannot set {state.value!r}: use claim or release")
+            ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
+            self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
+
+    def comment(self, ref: ItemRef, body_md: str, dedup_key: str) -> None:
+        """Add a comment once per ``dedup_key`` and ticket."""
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, ref)
+            key = f"comment:{ticket.id}:{dedup_key}"
+            self.store.record(db, ticket.id, "comment", body=body_md, dedup_key=key)
+
+    def link_pr(self, ref: ItemRef, pr_url: str) -> None:
+        """Set the ticket's pull request."""
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, ref)
+            if ticket.pr_url == pr_url:
+                return
+            db.execute("UPDATE tickets SET pr_url = ? WHERE id = ?", (pr_url, ticket.id))
+            self.store.record(db, ticket.id, "link", body=pr_url)
+
+    def cancel(self, ref: ItemRef, note: str = "") -> None:
+        """Cancel a ready, claimed, running or retry-held ticket (T13).
+
+        This only changes the ticket; stopping its job run is the caller's task.
+        """
+        self.set_state(ref, ItemState.CANCELLED, note)
+
+    def requeue(self, ref: ItemRef, *, reset: bool = False, note: str = "") -> None:
+        """Make a ``blocked`` or ``cancelled`` ticket ``ready`` again (T11, T14).
+
+        ``reset`` also sets ``attempts`` and ``infra_failures`` to zero; ``runs`` is never reset,
+        because run numbers name branches. A ``ready`` ticket stays as it is (apart from ``reset``).
+        """
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, ref)
+            if ticket.state not in (ItemState.BLOCKED, ItemState.CANCELLED, ItemState.READY):
+                raise TrackerError(f"cannot requeue a ticket that is {ticket.state.value}")
+            if ticket.state is not ItemState.READY:
+                self.store.move(db, ticket, ItemState.READY, body=note, clear_claim=True)
+            if reset:
+                db.execute(
+                    "UPDATE tickets SET attempts = 0, infra_failures = 0 WHERE id = ?",
+                    (ticket.id,),
+                )
+                self.store.record(db, ticket.id, "reset", body=note)
+
+    def healthcheck(self) -> CheckResult:
+        """Can the store be written?"""
+        try:
+            with _errors(), self.store.transaction() as db:
+                db.execute("SELECT COUNT(*) FROM tickets")
+        except (TrackerError, TrackerUnavailable) as exc:
+            return CheckResult(ok=False, detail=str(exc))
+        return CheckResult(ok=True, detail=str(self.store.path))
+
+    # ------------------------------------------------------------------------------------ helpers
+
+    def _id(self, ref: ItemRef) -> int | None:
+        return _ticket_id(ref.id) if ref.tracker == self.name else None
+
+    def _require(self, db: sqlite3.Connection, ref: ItemRef) -> Ticket:
+        ticket_id = self._id(ref)
+        ticket = None if ticket_id is None else self.store.find_ticket(db, ticket_id)
+        if ticket is None:
+            raise TrackerError(f"no such ticket: {ref}")
+        return ticket
+
+    def _item(self, t: Ticket) -> WorkItem:
+        return WorkItem(
+            ref=ItemRef(tracker=self.name, id=str(t.id), external_ref=t.external_ref),
+            repo=t.repo,
+            project=t.project,
+            title=t.title,
+            body=t.body,
+            labels=list(t.labels),
+            priority=t.priority,
+            created_at=t.created_at,
+            updated_at=t.updated_at,
+            runs=t.runs,
+            attempts=t.attempts,
+            infra_failures=t.infra_failures,
+            state=t.state,
+            start_ref=t.start_ref,
+            push_to=t.push_to,
+            extra={
+                "claim_id": t.claim_id,
+                "branch": t.branch,
+                "pr_url": t.pr_url,
+                "cost_usd": t.cost_usd,
+                "created_by": t.created_by,
+            },
+        )
