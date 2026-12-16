@@ -1,0 +1,1 @@
+`allowed_repos` is now checked against the URLs a job actually clones or fetches: the main repository, every context repository and the origin of the local mirror. The JobSpec's `repo.slug` no longer counts, so an allowed slug with another URL is declined. Entries may be a URL, a path, `host/owner/name` or `owner/name` (meaning github.com).
