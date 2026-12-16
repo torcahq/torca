@@ -71,6 +71,7 @@ __all__ = [
     "INTAKE_DEPLOYMENT",
     "JOB_DEPLOYMENT",
     "JOB_ENTRYPOINT",
+    "KEY_TAG_PREFIX",
     "MIN_WORKER_VERSION",
     "OUTCOME_PREFECT_STATE",
     "PAUSES_LOCK",
@@ -79,6 +80,7 @@ __all__ = [
     "POOL_TYPE",
     "RECONCILE_DEPLOYMENT",
     "REPORT_DEPLOYMENT",
+    "REPORT_TAG_PREFIX",
     "ROUTE_KEY",
     "SERVED_DEPLOYMENT_NAME",
     "VARIABLE_MAX_BYTES",
@@ -108,6 +110,7 @@ __all__ = [
     "get_run_history",
     "get_run_state",
     "isolated_env",
+    "key_tag",
     "list_workers",
     "outcome_for_run",
     "publish_host_report",
@@ -117,6 +120,7 @@ __all__ = [
     "read_routes",
     "read_variable",
     "report_key",
+    "report_tag",
     "reschedule_self",
     "reset",
     "set_run_state",
@@ -406,13 +410,30 @@ def host_tag(host: str) -> str:
     return f"{HOST_TAG_PREFIX}{host}"
 
 
+KEY_TAG_PREFIX = "torca-key:"
+"""Prefix of the tag that carries a job run's key; only the job run has it, not its report run."""
+
+REPORT_TAG_PREFIX = "torca-report:"
+"""Prefix of the tag that carries a report run's job key."""
+
+
+def key_tag(job_key: str) -> str:
+    """The ``torca-key:<job_key>`` tag of the job run of ``job_key``."""
+    return f"{KEY_TAG_PREFIX}{job_key}"
+
+
+def report_tag(job_key: str) -> str:
+    """The ``torca-report:<job_key>`` tag of the report run of ``job_key``."""
+    return f"{REPORT_TAG_PREFIX}{job_key}"
+
+
 def job_tags(spec: JobSpec) -> list[str]:
     """Tags of a job run (SPEC §8.3 with the R31 cut: no tier tag)."""
     return [
         "torca",
         f"torca-project:{spec.project}",
         f"torca-ticket:{spec.item.tracker}/{spec.item.id}",
-        f"torca-key:{spec.job_key}",
+        key_tag(spec.job_key),
         f"torca-runner:{spec.runner.name}",
         f"torca-route:{spec.route}",
     ]
@@ -424,7 +445,7 @@ def job_run_name(spec: JobSpec) -> str:
 
 def report_tags(result: JobResult) -> list[str]:
     """Tags of a report run. Not ``torca-key:``, so that tag finds only the job run."""
-    return ["torca", "torca-report", f"torca-report:{result.job_key}"]
+    return ["torca", "torca-report", report_tag(result.job_key)]
 
 
 def check_variable(name: str, value: object) -> str:

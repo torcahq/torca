@@ -493,3 +493,18 @@ def test_host_tag_has_one_home() -> None:
 
     assert job_flow.host_tag is prefect_io.host_tag
     assert prefect_io.host_tag("worker-1") == f"{prefect_io.HOST_TAG_PREFIX}worker-1"
+
+
+def test_key_and_report_tags_have_one_home() -> None:
+    """Job and report runs are found by the tags `prefect_io` gives them (reconcile, report)."""
+    from torca import prefect_io
+    from torca.core import reconcile, report
+
+    assert vars(reconcile)["key_tag"] is prefect_io.key_tag
+    assert vars(reconcile)["report_tag"] is prefect_io.report_tag
+    assert vars(report)["key_tag"] is prefect_io.key_tag
+    assert not hasattr(reconcile, "KEY_TAG_PREFIX") or (
+        reconcile.KEY_TAG_PREFIX is prefect_io.KEY_TAG_PREFIX
+    )
+    assert prefect_io.key_tag("k") == f"{prefect_io.KEY_TAG_PREFIX}k"
+    assert prefect_io.report_tag("k") == f"{prefect_io.REPORT_TAG_PREFIX}k"

@@ -404,7 +404,7 @@ def _ticket_runs(ctx: _Context, runs: JobRuns, ticket_id: int) -> list[prefect_i
     installation = ctx.config.bridge.installation or installation_id(
         data_dir(ctx.config.bridge.data_dir)
     )
-    own = f"torca-key:torca:{installation}:"
+    own = prefect_io.key_tag(f"torca:{installation}:")
     found = runs.find_runs([f"torca-ticket:{ctx.tracker.name}/{ticket_id}"])
     return [r for r in found if any(tag.startswith(own) for tag in r.tags)]
 

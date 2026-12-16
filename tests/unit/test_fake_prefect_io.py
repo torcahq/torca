@@ -40,6 +40,8 @@ _MODULE_ONLY = {
     "queue_for",
     "outcome_for_run",
     "report_key",
+    "key_tag",
+    "report_tag",
     "job_tags",
     "job_run_name",
     "report_tags",
