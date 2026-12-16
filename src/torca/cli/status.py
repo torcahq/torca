@@ -1,5 +1,107 @@
-"""``torca status``: not implemented yet."""
+"""``torca status``: pauses, queues, jobs and hosts."""
 
-from torca.cli.common import stub_app
+from collections.abc import Sequence
+from typing import Annotated
 
-app = stub_app("status", "Show pauses, queues, jobs and hosts.")
+import typer
+
+from torca.cli.common import emit_json, options
+from torca.cli.pause import describe, reporting_errors
+from torca.control import status as control
+
+app = typer.Typer()
+
+
+def _age(seconds: int | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600}h"
+
+
+def _table(rows: Sequence[tuple[str, ...]]) -> str:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return "\n".join(
+        "  " + "  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True))
+        for row in rows
+    )
+
+
+def _gb(value: float | None) -> str:
+    return "-" if value is None else f"{value:.1f}G"
+
+
+def _auth(runner: control.RunnerView) -> str:
+    if runner.auth_failed_at is not None:
+        return f"{runner.name}:login-failed"
+    if not runner.authenticated:
+        return f"{runner.name}:logged-out"
+    return f"{runner.name}:ok" if runner.available else f"{runner.name}:unavailable"
+
+
+def _jobs(view: control.StatusView) -> str:
+    rows = [("TICKET", "PROJECT", "STATE", "PHASE", "HOST", "ROUTE", "AGE")]
+    rows += [
+        (
+            job.ticket or job.job_key,
+            job.project or "-",
+            job.state,
+            job.phase or "-",
+            job.host or "-",
+            job.route or "-",
+            _age(job.age_s),
+        )
+        for job in view.jobs
+    ]
+    return _table(rows)
+
+
+def _hosts(view: control.StatusView) -> str:
+    rows = [("HOST", "ACCEPTING", "SLOTS", "SCRATCH FREE", "MEM FREE", "REPORT AGE", "AUTH")]
+    for host in view.hosts:
+        accepting = "draining" if host.draining else "yes" if host.accepting else "no"
+        rows.append(
+            (
+                host.host,
+                accepting,
+                f"{host.slots_used}/{host.slots_limit}",
+                _gb(host.scratch_free_gb),
+                _gb(host.memory_free_gb),
+                _age(host.report_age_s) + (" (stale)" if host.stale else ""),
+                " ".join(_auth(runner) for runner in host.runners) or "-",
+            )
+        )
+    return _table(rows)
+
+
+def render(view: control.StatusView) -> str:
+    """The text form of ``status``."""
+    parts = ["Pauses:"]
+    parts += [f"  {describe(pause)}" for pause in view.pauses] or ["  none"]
+    parts += ["", "Unstarted runs per route:"]
+    parts += [f"  {route.route}: {route.unstarted}" for route in view.routes]
+    parts += ["", "Jobs:", _jobs(view) if view.jobs else "  none"]
+    if view.truncated:
+        parts.append("  (list incomplete: too many runs to read at once)")
+    parts += ["", "Hosts:", _hosts(view) if view.hosts else "  no host reports"]
+    return "\n".join(parts)
+
+
+@app.callback(invoke_without_command=True, subcommand_metavar="")
+def status(
+    ctx: typer.Context,
+    json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Show pauses, queues, every unfinished job and the hosts."""
+    chosen = options(ctx)
+    with reporting_errors():
+        view = control.status(chosen.config)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        typer.echo(render(view))

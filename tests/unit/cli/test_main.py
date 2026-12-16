@@ -17,7 +17,7 @@ from torca.control import (
 from torca.control import config as control
 
 GROUPS = ["bridge", "worker", "ticket", "pause", "resume", "status", "intake", "dev", "config"]
-STUBS = ["bridge", "worker", "ticket", "status", "intake"]
+STUBS = ["bridge", "worker", "ticket", "intake"]
 
 EXCEPTIONS = [
     (ConfigError(Path("torca.toml"), [("", "broken")]), 2),
