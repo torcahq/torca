@@ -309,6 +309,29 @@ after_job = ["docker ps -aq --filter label=torca.job=\"$TORCA_JOB_ID\" | xargs -
 
 Each command has 60 seconds. `TORCA_JOB_SLOT` (0 to limit−1) is useful for ports that must not collide.
 
+## `torca doctor`
+
+Run on the Bridge: one command that says whether the installation is ready, and why not.
+
+```sh
+torca doctor
+torca doctor --json
+```
+
+It reads Prefect and GitHub and changes nothing there. The checks, in this order:
+
+| Check | Passes when | If not |
+|---|---|---|
+| `config` | `torca.toml` and `projects/*.toml` load and validate | fail; no other check runs |
+| `prefect` | `[prefect] api_url` answers its health endpoint | fail; `pool` and `hosts` are skipped |
+| `pool` | the work pool exists, with a queue for `default` and for each route a project uses | fail |
+| `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
+| `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
+| `projects` | each project's route and publisher exist | fail |
+
+Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
+including an invalid configuration. To check a worker host, run `torca worker check` on it.
+
 ## Runbook
 
 Run these on the Bridge unless said otherwise.
