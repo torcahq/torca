@@ -20,7 +20,7 @@ from torca.config.load import load_config
 from torca.contracts.jobresult import JobResult
 from torca.core.report import ReportDeps, report_pass
 from torca.store import Store
-from torca.trackers.tickets import TicketsTracker
+from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = ["RETRIES", "RETRY_DELAY_S", "bridge_deps", "report"]
 
@@ -37,7 +37,7 @@ def bridge_deps() -> ReportDeps:
     store = Store.in_data_dir(config.bridge.data_dir)
     return ReportDeps(
         config=config,
-        tracker=TicketsTracker(store=store),
+        tracker=TicketsTracker(tracker_name(config), store=store),
         store=store,
         prefect=prefect_io,
     )
