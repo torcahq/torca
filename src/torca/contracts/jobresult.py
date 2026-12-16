@@ -1,0 +1,86 @@
+"""``JobResult`` (``torca.jobresult/1``): the payload of the report run (SPEC §4.3)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, ClassVar
+
+from pydantic import AfterValidator, Field, model_validator
+
+from torca.contracts.base import (
+    Contract,
+    Detail,
+    SummaryMd,
+    WireModel,
+    truncate_utf8_tail,
+)
+from torca.contracts.event import JobEvent
+from torca.contracts.parts import QuotaSignal, Usage
+from torca.model import Outcome
+
+VERIFY_TAIL_MAX_BYTES = 4 * 1024
+"""``VerifyResult.tail`` keeps at most this many UTF-8 bytes of the end of the output."""
+
+MAX_RESULT_EVENTS = 50
+"""A result carries at most this many host-side events; older ones are dropped."""
+
+
+def _tail(text: str) -> str:
+    return truncate_utf8_tail(text, VERIFY_TAIL_MAX_BYTES)
+
+
+class VerifyResult(WireModel):
+    """What the verify step did (SPEC §4.3 ``verify``)."""
+
+    ran: bool = False
+    passed: bool = False
+    tail: Annotated[str, AfterValidator(_tail)] = ""
+
+
+def _last_events(events: list[JobEvent]) -> list[JobEvent]:
+    return events[-MAX_RESULT_EVENTS:]
+
+
+class JobResult(Contract):
+    """How one job run ended (``torca.jobresult/1``; same major as the JobSpec).
+
+    An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
+    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker.
+    """
+
+    contract_name: ClassVar[str] = "jobresult"
+
+    schema_: str = Field(default="torca.jobresult/1", alias="schema")
+    job_key: str = Field(min_length=1)
+    run_ref: str = ""
+    outcome: Outcome
+    detail: Detail = ""
+    summary_md: SummaryMd = ""
+    host: str = ""
+    worker_version: str = ""
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    branch: str | None = None
+    commit: str | None = None
+    pr_url: str | None = None
+    verify: VerifyResult = Field(default_factory=VerifyResult)
+    usage: Usage = Field(default_factory=Usage)
+    quota: QuotaSignal | None = None
+    log_path: str | None = None
+    events: Annotated[list[JobEvent], AfterValidator(_last_events)] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unknown_outcome(cls, data: object) -> object:
+        """Degrade an unknown outcome to ``infra_failure`` with the raw value kept in ``detail``."""
+        if isinstance(data, dict) and "outcome" in data:
+            outcome, raw = Outcome.read(data["outcome"])
+            if raw is not None:
+                note = f"unknown outcome {raw!r}"
+                detail = data.get("detail") or ""
+                data = {
+                    **data,
+                    "outcome": outcome,
+                    "detail": f"{note}: {detail}" if detail else note,
+                }
+        return data
