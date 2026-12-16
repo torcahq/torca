@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from torca import prefect_io
+from torca import paths, prefect_io
 from torca.contracts.hostreport import HOSTREPORT_MAX_BYTES, HostReport, host_variable_name
 from torca.prefect_io import StateType
 from torca.testing.prefect_harness import PrefectServer, pid_alive, wait_until
@@ -60,7 +60,12 @@ def _setup(tmp_path: Path, server: PrefectServer, *, routes: str = '"auto"') -> 
         "min_free_ram_gb = 0\n"
     )
     (config / "torca.toml").write_text('[runners.fake]\ntype = "fake"\n')
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PREFECT_")}
+    # Not this process's Prefect settings, nor the state folder `prefect_io.configure` exported.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("PREFECT_") and k != paths.STATE_DIR_VAR
+    }
     # A planted setting must never reach the Watchkeeper's Prefect calls or its child.
     env["PREFECT_API_URL"] = "http://127.0.0.1:9/api"
     env.update(
