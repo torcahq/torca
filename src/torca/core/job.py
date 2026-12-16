@@ -20,7 +20,13 @@ Steps:
    in ``meta.json``.
 5. Map exceptions to outcomes (J9): a credential in the workspace or a full disk is
    ``infra_failure``, a cancel is ``cancelled``, anything else unexpected is ``infra_failure``.
-6. :func:`publish` (a no-op until M1-E7-S5 adds verify, push and the pull request).
+6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs (a hit is ``task_failed``), the
+   ``verify`` commands through ProcessHost (``on_fail`` = ``draft_pr`` | ``fail`` | ``ignore``),
+   then ``ports.fence()`` right before the push and again before the pull request call (SPEC §9.2),
+   and the push and pull request through the job's :class:`~torca.plugins.Publisher` (the run
+   branch, or a fast-forward onto ``publish.push_to`` with no new pull request, R31 F4). A failed
+   fencing check ends the job with **no report**: the workspace is kept and :class:`JobFenced` is
+   raised after step 8. A rejected forge token is ``auth_expired`` (detail ``publisher auth: …``).
 7. Build the redacted :class:`JobResult` and ``ports.report(result)``, retried for up to
    ``api_grace_s`` (SPEC §9.3); if it never goes through, the workspace is kept and
    :class:`ReportUndelivered` is raised after step 8.
@@ -55,13 +61,17 @@ from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError
 from torca.contracts.event import JobEvent
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.workspace import (
+    DEFAULT_DENY_GLOBS,
     CredentialLeak,
+    DeniedFile,
+    Fenced,
+    PushRefused,
     TransientGitError,
     Workspace,
     WorkspaceError,
@@ -71,6 +81,11 @@ from torca.paths import data_dir
 from torca.paths import state_dir as default_state_dir
 from torca.plugins import (
     PluginLoadError,
+    Publisher,
+    PublisherAuthError,
+    PublisherError,
+    PublishRequest,
+    PublishResult,
     RunContext,
     Runner,
     RunnerRequest,
@@ -78,22 +93,30 @@ from torca.plugins import (
     UnknownPluginError,
     load,
 )
+from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.redact import get_redactor, redact_model
+from torca.testing import faults
 
 __all__ = [
     "CLONE_TRIES",
     "DEFAULT_API_GRACE_S",
     "JOB_ID_ENV",
     "SLOT_ENV",
+    "VERIFY_LOG",
+    "JobFenced",
     "JobPorts",
+    "PublishOutcome",
+    "PublisherFactory",
     "ReportUndelivered",
     "RunnerSetup",
     "Slot",
     "acquire_slot",
     "default_runner_factory",
     "parse_spec",
+    "pr_body",
     "publish",
     "run_job",
+    "run_verify",
     "scratch_path",
 ]
 
@@ -112,6 +135,10 @@ REPORT_BACKOFF_MAX_S = 60.0
 MAX_EVENTS = 50
 _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
+VERIFY_LOG = "verify.log"
+"""File in the job's ``logs/`` that receives the output of the ``verify`` commands."""
+AFTER_PUSH_FAULT = "job.after_push"
+"""Fault point right after the push, before the pull request (SPEC §12.2)."""
 
 
 # ------------------------------------------------------------------------------------------ ports
@@ -152,6 +179,28 @@ class ReportUndelivered(Exception):
     def __init__(self, result: JobResult) -> None:
         self.result = result
         super().__init__(f"could not report {result.job_key} ({result.outcome.value})")
+
+
+class JobFenced(Exception):
+    """The fencing check failed right before the push or the pull request (SPEC §9.2).
+
+    Nothing more was published and **no report was sent**: the run was reassigned (or the API was
+    unreachable for 60 s), so the reconciler owns its outcome. The workspace is kept for
+    ``keep_failed_h``.
+    """
+
+    def __init__(self, job_key: str, where: str) -> None:
+        self.job_key = job_key
+        self.where = where
+        super().__init__(f"fenced before the {where} of {job_key}; nothing reported")
+
+
+class _Fenced(Exception):
+    """Raised inside the publish step when ``ports.fence()`` says no."""
+
+    def __init__(self, where: str) -> None:
+        self.where = where
+        super().__init__(where)
 
 
 class _Cancelled(Exception):
@@ -337,14 +386,226 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def publish(spec: JobSpec, workspace: Workspace, ports: JobPorts) -> None:
-    """Publish the result: deliberately a no-op in this story.
+# ---------------------------------------------------------------------------------------- publish
 
-    M1-E7-S5 fills it in: verify, the fencing check through ``ports.fence()``, push and the pull
-    request. Until then a successful job reports ``success`` with the commits left in the kept
-    workspace and no branch, commit or pull request in the result.
+PublisherFactory = Callable[[JobSpec], Publisher]
+"""Builds the job's publisher from its spec (``publish.publisher`` names it)."""
+
+
+@dataclass(frozen=True)
+class PublishOutcome:
+    """What the publish step decided: the job's outcome and where the result went."""
+
+    outcome: Outcome
+    detail: str
+    verify: VerifyResult
+    published: PublishResult | None = None
+
+
+def run_verify(
+    spec: JobSpec,
+    ws: Workspace,
+    *,
+    environ: Mapping[str, str],
+    pass_env: Sequence[str] = (),
+    process_host: ProcessHost | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> VerifyResult:
+    """Run ``spec.verify.commands`` in the clone, one ``sh -c`` each, until the first failure.
+
+    ``verify.timeout_s`` is the budget for all commands together; a command stopped by it fails.
+    Output goes to ``logs/verify.log``; the result's ``tail`` keeps the end of it (redacted).
     """
-    del spec, workspace, ports
+    commands = [c for c in spec.verify.commands if c.strip()]
+    if not commands:
+        return VerifyResult()
+    host = process_host or ProcessHost()
+    env = scrub_env(environ, runner_env={}, pass_env=pass_env, job_dir=ws.root, keep_home=False)
+    deadline = clock() + spec.verify.timeout_s
+    chunks: list[str] = []
+    passed = True
+    for cmd in commands:
+        left = deadline - clock()
+        if left <= 0:
+            chunks.append(f"$ {cmd}\n[torca] verify timed out after {spec.verify.timeout_s} s")
+            passed = False
+            break
+        res = host.run(
+            ["/bin/sh", "-c", cmd],
+            timeout_s=left,
+            log_path=ws.logs / VERIFY_LOG,
+            env=env,
+            cwd=ws.repo,
+        )
+        out = "\n".join(t.rstrip("\n") for t in (res.stdout_tail, res.stderr_tail) if t.strip())
+        chunks.append(f"$ {cmd}\n{out}".rstrip("\n"))
+        if res.timed_out:
+            chunks.append(f"[torca] verify timed out after {spec.verify.timeout_s} s")
+            passed = False
+            break
+        if res.exit_code != 0:
+            how = f"exit {res.exit_code}" if res.exit_code is not None else f"signal {res.signal}"
+            chunks.append(f"[torca] {how}")
+            passed = False
+            break
+    tail = get_redactor().redact("\n".join(chunks))
+    return VerifyResult(ran=True, passed=passed, tail=tail)
+
+
+def pr_body(spec: JobSpec, summary_md: str, verify: VerifyResult) -> str:
+    """The pull request body: the agent's summary, the verify tail, the ticket reference
+    (redacted)."""
+    parts = [summary_md.strip() or "_The agent left no summary._"]
+    if verify.ran:
+        status = "passed" if verify.passed else "failed"
+        tail = verify.tail.strip()
+        fence = "```"
+        while fence in tail:
+            fence += "`"
+        parts.append(f"### Verify ({status})\n\n{fence}text\n{tail}\n{fence}")
+    ref = spec.item.url or f"{spec.item.tracker}:{spec.item.id}"
+    parts.append(f"---\nTicket: {ref} (run {spec.run}, `{spec.job_key}`)")
+    return get_redactor().redact("\n\n".join(parts))
+
+
+def _branch_prefix(spec: JobSpec) -> str:
+    """``<prefix>`` of the run branch ``<prefix>/<id>-<slug>/r<run>``."""
+    parts = spec.branch.rsplit("/", 2)
+    return parts[0] if len(parts) == 3 else spec.branch.split("/", 1)[0]
+
+
+def _call_publisher(
+    publisher: Publisher,
+    req: PublishRequest,
+    ws: Workspace,
+    fence: Callable[[], bool],
+    branch_prefix: str,
+) -> PublishResult:
+    """``publisher.publish(req)`` with the keywords this publisher accepts.
+
+    A host-side publisher pushes from the job's workspace: the ``github`` one takes the
+    :class:`Workspace` (and the fencing check, the branch prefix and the deny-globs), the ``fake``
+    one the clone's path.
+    """
+    fn = publisher.publish
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}  # type: ignore[assignment]
+    kwargs: dict[str, Any] = {}
+    if "workspace" in params:
+        wants_ws = "Workspace" in str(params["workspace"].annotation)
+        kwargs["workspace"] = ws if wants_ws else ws.repo
+    if "fence" in params:
+        kwargs["fence"] = fence
+    if "branch_prefix" in params:
+        kwargs["branch_prefix"] = branch_prefix
+    if "deny_globs" in params:
+        kwargs["deny_globs"] = DEFAULT_DENY_GLOBS
+    return fn(req, **kwargs)
+
+
+def publish(
+    spec: JobSpec,
+    ws: Workspace,
+    ports: JobPorts,
+    publisher: Publisher | None,
+    *,
+    summary_md: str = "",
+    detail: str = "",
+    environ: Mapping[str, str] | None = None,
+    pass_env: Sequence[str] = (),
+    process_host: ProcessHost | None = None,
+) -> PublishOutcome:
+    """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
+
+    1. An added file matching the deny-globs is ``task_failed`` (nothing is pushed).
+    2. ``verify`` runs; on failure ``on_fail`` decides: ``fail`` → ``task_failed`` with no push,
+       ``draft_pr`` → a draft pull request carrying the test output, ``ignore`` → as if it passed.
+    3. ``ports.fence()`` right before the push, then the push through ``publisher`` (the run
+       branch, or a fast-forward onto ``publish.push_to``, which opens no pull request), the
+       ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
+       fencing check raises :class:`_Fenced` (the caller sends no report).
+
+    A rejected forge token is ``auth_expired`` with detail ``publisher auth: …``; any other
+    publishing error is ``infra_failure``. With no ``publisher`` the commits stay in the workspace
+    (``torca dev run-job``).
+    """
+    redact = get_redactor().redact
+    try:
+        ws.check_deny_globs(None, DEFAULT_DENY_GLOBS)
+    except DeniedFile as exc:
+        return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), VerifyResult())
+
+    verify = run_verify(
+        spec,
+        ws,
+        environ=os.environ if environ is None else environ,
+        pass_env=pass_env,
+        process_host=process_host,
+    )
+    draft = spec.publish.draft
+    if verify.ran and not verify.passed:
+        on_fail = spec.verify.on_fail
+        log.warning("job %s: verify failed (on_fail=%s)", spec.job_key, on_fail)
+        if on_fail == "fail":
+            return PublishOutcome(Outcome.TASK_FAILED, "verify failed", verify)
+        if on_fail == "draft_pr":
+            draft = True
+            detail = "verify failed; published as a draft pull request"
+        else:
+            detail = "verify failed (ignored)"
+
+    if publisher is None:
+        log.info("job %s: no publisher; the commits stay in the workspace", spec.job_key)
+        return PublishOutcome(Outcome.SUCCESS, detail, verify)
+
+    want_pr = spec.publish.open_pr and spec.publish.push_to is None
+    req = PublishRequest(
+        repo=spec.repo,
+        branch=spec.branch,
+        base=spec.repo.base_branch,
+        title=redact(spec.item.title),
+        body_md=pr_body(spec, summary_md, verify),
+        draft=draft,
+        labels=list(spec.publish.pr_labels),
+        open_pr=False,
+        push_to=spec.publish.push_to,
+    )
+
+    def fence() -> bool:
+        try:
+            return bool(ports.fence())
+        except Exception as exc:
+            log.warning("fencing check failed: %s", redact(str(exc)))
+            return False
+
+    prefix = _branch_prefix(spec)
+    try:
+        if not fence():
+            raise _Fenced("push")
+        result = _call_publisher(publisher, req, ws, fence, prefix)
+        log.info("job %s: pushed %s at %s", spec.job_key, result.branch, result.commit)
+        faults.hit(AFTER_PUSH_FAULT)
+        if want_pr:
+            if not fence():
+                raise _Fenced("pull request")
+            result = _call_publisher(
+                publisher, req.model_copy(update={"open_pr": True}), ws, fence, prefix
+            )
+            log.info("job %s: pull request %s", spec.job_key, result.pr_url)
+    except Fenced as exc:
+        raise _Fenced("push") from exc
+    except PublisherAuthError as exc:
+        text = redact(str(exc))
+        if not text.startswith(PUBLISHER_AUTH_DETAIL):
+            text = f"{PUBLISHER_AUTH_DETAIL} {text}"
+        return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
+    except DeniedFile as exc:
+        return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
+    except (PushRefused, WorkspaceError, PublisherError) as exc:
+        return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify)
+    return PublishOutcome(Outcome.SUCCESS, detail, verify, result)
 
 
 # -------------------------------------------------------------------------------------------- job
@@ -359,6 +620,7 @@ def run_job(
     scratch: Path | None = None,
     api_grace_s: float = DEFAULT_API_GRACE_S,
     runner_factory: RunnerFactory | None = None,
+    publisher_factory: PublisherFactory | None = None,
     git_token: str | SecretValue | None = None,
     environ: Mapping[str, str] | None = None,
     run_ref: str = "",
@@ -368,12 +630,16 @@ def run_job(
     """Run one job on this host and return its (redacted) result; see the module docstring.
 
     ``state_dir`` defaults to the torca state folder, ``scratch`` to :func:`scratch_path`.
-    ``git_token`` is handed to git through the askpass helper for the clone (None for public, local
-    or SSH remotes). ``environ`` is the environment processes are scrubbed from (default
-    ``os.environ``). ``run_ref`` goes into the result (the Prefect flow run id under Prefect).
+    ``publisher_factory`` builds the job's publisher (push and pull request); without one a
+    successful job leaves its commits in the workspace. ``git_token`` is handed to git through the
+    askpass helper for the clone; when it is None and there is a publisher, the publisher's
+    ``git_auth`` is used (None for public, local or SSH remotes). ``environ`` is the environment
+    processes are scrubbed from (default ``os.environ``). ``run_ref`` goes into the result (the
+    Prefect flow run id under Prefect).
 
     The result has been reported exactly once when this returns. Raises
-    :class:`ReportUndelivered` when ``ports.report`` kept failing for ``api_grace_s``.
+    :class:`ReportUndelivered` when ``ports.report`` kept failing for ``api_grace_s``, and
+    :class:`JobFenced` (nothing reported) when the fencing check failed before publishing.
     """
     job = _Job(
         ports=ports,
@@ -382,6 +648,7 @@ def run_job(
         scratch=Path(scratch) if scratch is not None else scratch_path(host_cfg),
         api_grace_s=api_grace_s,
         runner_factory=runner_factory or default_runner_factory,
+        publisher_factory=publisher_factory,
         git_token=git_token,
         environ=dict(os.environ if environ is None else environ),
         run_ref=run_ref,
@@ -399,6 +666,7 @@ class _Job:
     scratch: Path
     api_grace_s: float
     runner_factory: RunnerFactory
+    publisher_factory: PublisherFactory | None
     git_token: str | SecretValue | None
     environ: dict[str, str]
     run_ref: str
@@ -410,6 +678,8 @@ class _Job:
     slot: Slot | None = None
     runner: Runner | None = None
     keep_home: bool = False
+    verify: VerifyResult = field(default_factory=VerifyResult)
+    published: PublishResult | None = None
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
 
@@ -446,12 +716,15 @@ class _Job:
 
         outcome, detail, runner_result = Outcome.INFRA_FAILURE, "job did not finish", None
         delivered = False
+        fenced: _Fenced | None = None
         result: JobResult | None = None
         try:
             try:
                 outcome, detail, runner_result = self._work(spec)
             except (SystemExit, GeneratorExit):
                 raise
+            except _Fenced as exc:
+                fenced = exc
             except BaseException as exc:
                 outcome, detail = self._classify(exc)
                 log.log(
@@ -461,10 +734,20 @@ class _Job:
                     outcome.value,
                     detail,
                 )
-            result = self._result(spec.job_key, outcome, detail, runner_result)
-            delivered = self._report(result)
+            if fenced is None:
+                result = self._result(spec.job_key, outcome, detail, runner_result)
+                delivered = self._report(result)
+            else:
+                # SPEC §9.2: the run is no longer ours. Log, keep the workspace, report nothing.
+                log.warning(
+                    "job %s fenced before the %s: nothing reported", spec.job_key, fenced.where
+                )
         finally:
-            self._finish(spec, outcome, delivered)
+            self._finish(spec, outcome, delivered, detail=detail, fenced=fenced is not None)
+        if fenced is not None:
+            raise JobFenced(spec.job_key, fenced.where)
+        if result is None:  # pragma: no cover - set whenever the job was not fenced
+            raise RuntimeError(f"job {spec.job_key} ended without a result")
         if not delivered:
             raise ReportUndelivered(result)
         return result
@@ -487,6 +770,9 @@ class _Job:
         self._phase(JobPhase.PREPARING)
         self.ws = ws = Workspace.create(self.scratch, spec, base_env=self.environ)
         self._check_cancel()
+        publisher = self.publisher_factory(spec) if self.publisher_factory is not None else None
+        if self.git_token is None and publisher is not None:
+            self.git_token = publisher.git_auth(spec.repo)
         self._clone(ws, spec)
         if spec.context_repos:
             ws.clone_context_repos(spec.context_repos, self.git_token)
@@ -531,8 +817,20 @@ class _Job:
             if not ws.head_changed():
                 outcome, detail = Outcome.NO_CHANGES, "the agent finished without changes"
         if outcome is Outcome.SUCCESS:
+            self._check_cancel()
             self._phase(JobPhase.PUBLISHING)
-            publish(spec, ws, self.ports)
+            done = publish(
+                spec,
+                ws,
+                self.ports,
+                publisher,
+                summary_md=res.summary_md,
+                detail=detail,
+                environ=self.environ,
+                pass_env=self.host_cfg.pass_env,
+            )
+            self.verify, self.published = done.verify, done.published
+            outcome, detail = done.outcome, done.detail
         return outcome, detail, res
 
     def _clone(self, ws: Workspace, spec: JobSpec) -> None:
@@ -578,6 +876,10 @@ class _Job:
         with contextlib.suppress(Exception):
             if self.ports.cancel_requested():
                 return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})"
+        if isinstance(exc, PublisherAuthError):
+            if not text.startswith(PUBLISHER_AUTH_DETAIL):
+                text = f"{PUBLISHER_AUTH_DETAIL} {text}"
+            return Outcome.AUTH_EXPIRED, text
         if isinstance(exc, CredentialLeak):
             return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}"
         if _no_space(exc):
@@ -588,6 +890,8 @@ class _Job:
             return Outcome.INFRA_FAILURE, f"workspace: {text}"
         if isinstance(exc, UnknownPluginError | PluginLoadError):
             return Outcome.INFRA_FAILURE, f"runner: {text}"
+        if isinstance(exc, PublisherError):
+            return Outcome.INFRA_FAILURE, f"publisher: {text}"
         log.exception("unexpected error in job")
         return Outcome.INFRA_FAILURE, f"unexpected {type(exc).__name__}: {text}"
 
@@ -644,6 +948,13 @@ class _Job:
         from_runner: dict[str, Any] = {}
         if res is not None:
             from_runner = {"summary_md": res.summary_md, "usage": res.usage, "quota": res.quota}
+        published: dict[str, Any] = {}
+        if self.published is not None:
+            published = {
+                "branch": self.published.branch,
+                "commit": self.published.commit,
+                "pr_url": self.published.pr_url,
+            }
         result = JobResult(
             job_key=job_key,
             run_ref=self.run_ref,
@@ -655,6 +966,8 @@ class _Job:
             ended_at=_now(),
             log_path=str(self.ws.logs) if self.ws is not None else None,
             events=list(self.events),
+            verify=self.verify,
+            **published,
             **from_runner,
         )
         return redact_model(result)
@@ -684,7 +997,15 @@ class _Job:
 
     # ---------------------------------------------------------------------------------- finally
 
-    def _finish(self, spec: JobSpec, outcome: Outcome, delivered: bool) -> None:
+    def _finish(
+        self,
+        spec: JobSpec,
+        outcome: Outcome,
+        delivered: bool,
+        *,
+        detail: str = "",
+        fenced: bool = False,
+    ) -> None:
         ws = self.ws
         if ws is not None:
             self._kill_agent(ws)
@@ -704,7 +1025,7 @@ class _Job:
                     log.warning("after_job failed: %s", get_redactor().redact(str(exc)))
             policy = spec.cleanup
             if not delivered:
-                # The result never reached the Bridge: keep the clone for the reconciler.
+                # The result never reached the Bridge (or the run was fenced): keep the clone.
                 policy = policy.model_copy(update={"delete_repo_on": []})
             try:
                 ws.cleanup_stage1(outcome, policy, keep_home=self.keep_home)
@@ -713,11 +1034,14 @@ class _Job:
             try:
                 if delivered:
                     ws.set_phase(JobPhase.REPORTED)
+                elif fenced:
+                    ws.update_meta(fenced=True, report_delivered=False)
                 else:
                     ws.update_meta(report_delivered=False)
             except Exception as exc:
                 log.warning("could not write the final phase: %s", exc)
-        if outcome is Outcome.AUTH_EXPIRED:
+        if outcome is Outcome.AUTH_EXPIRED and not detail.startswith(PUBLISHER_AUTH_DETAIL):
+            # The agent's login (SPEC §9.1). A rejected forge token is not this runner's problem.
             self._set_auth_flag(spec.runner.name)
         if self.slot is not None:
             self.slot.release()
