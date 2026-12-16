@@ -184,3 +184,13 @@ def test_join_json(prefect: FakePrefectIO, checks: list[HostCheck]) -> None:
     )
     assert result.exit_code == 0, result.output
     assert '"run_command": "torca worker run"' in result.output
+
+
+@pytest.mark.parametrize("own", ["0.0.0", "0.0.1.dev42+g1234abc", "0.1.0"])
+def test_published_minimum_accepts_untagged_builds(own: str) -> None:
+    """The minimum the Bridge publishes lets every Release 1 build join, tagged or not."""
+    install = {
+        "contract_major": CONTRACT_MAJOR,
+        "min_worker_version": prefect_io.MIN_WORKER_VERSION,
+    }
+    control.check_compatibility(install, own_version=own)

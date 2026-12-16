@@ -158,10 +158,11 @@ RECONCILE_DEPLOYMENT = f"reconcile/{SERVED_DEPLOYMENT_NAME}"
 INSTALL_VARIABLE = "torca_install"
 """The Prefect variable that describes the installation to workers (``worker join``)."""
 
-MIN_WORKER_VERSION = "0.1.0.dev0"
+MIN_WORKER_VERSION = "0.0.0"
 """Oldest torca version a worker may run with this Bridge (published in ``torca_install``).
 
-Any Release 1 build qualifies; raise it when a release breaks what older workers understand."""
+Any Release 1 build qualifies, including untagged source builds (``0.0.1.devN`` before the first
+tag). Raise it when a release breaks what older workers understand."""
 
 ROUTE_KEY = "torca_route"
 """Key of a route queue's description JSON: ``{"torca_route": {"requires": [...]}}``."""
