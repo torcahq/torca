@@ -320,6 +320,24 @@ def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
     assert (item.state, item.attempts) == (ItemState.READY, 0)
 
 
+def test_quota_pause_is_written_before_the_ticket_is_ready(tmp_path: Path) -> None:
+    """Else an intake pass in between claims a run the worker declines (chaos C4 found it)."""
+    env = _env(tmp_path)
+    seen: list[ItemState] = []
+    update = env.io.update_pauses
+
+    def spy(fn: Any) -> Any:
+        seen.append(env.item().state)
+        return update(fn)
+
+    env.io.update_pauses = spy  # type: ignore[method-assign]
+    env.report(_result(Outcome.QUOTA_EXHAUSTED, quota=QUOTA))
+
+    assert seen, "the pause was never written"
+    assert ItemState.READY not in seen, seen
+    assert env.item().state is ItemState.READY
+
+
 def test_quota_without_reset_time_uses_default_pause(tmp_path: Path) -> None:
     env = _env(tmp_path)
     env.report(_result(Outcome.QUOTA_EXHAUSTED))

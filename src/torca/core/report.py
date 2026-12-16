@@ -405,19 +405,21 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     if result.pr_url:
         deps.tracker.link_pr(item.ref, result.pr_url)
 
-    # 3. The ticket's state, while this run's claim still holds it.
-    _apply_transition(plan, result, key, deps)
-
-    # 4. Requeue (T7, and the next run of a decline).
-    next_key = _requeue(plan, result, key, project, deps) if plan.requeue else None
-
-    # 5. The pause (merged with one of the same scope, so a replay changes nothing).
+    # 3. The pause (merged with one of the same scope, so a replay changes nothing), before the
+    # ticket goes back to ``ready``: else an intake pass in between claims the next run, which
+    # the worker then declines because of the pause.
     if plan.pause is not None:
         pause = plan.pause
         deps.prefect.update_pauses(
             lambda env: env.model_copy(update={"pauses": add_pause(env.pauses, pause)})
         )
         _event(deps, ticket_id, "pause.set", result.job_key, {"scope": str(pause.scope)})
+
+    # 4. The ticket's state, while this run's claim still holds it.
+    _apply_transition(plan, result, key, deps)
+
+    # 5. Requeue (T7, and the next run of a decline).
+    next_key = _requeue(plan, result, key, project, deps) if plan.requeue else None
 
     # 6. Flag lines, after the state change so that the ticket shows as needing attention.
     flags = extract_flags(result.summary_md)

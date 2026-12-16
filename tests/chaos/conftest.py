@@ -86,10 +86,6 @@ class ChaosStack(Stack):
         super().write_config()
         data: dict[str, Any] = tomllib.loads(self.config.read_text(encoding="utf-8"))
         data["reconcile"] = dict(RECONCILE)
-        # The reconciler reads the workers of the default pool, whatever `[prefect].pool` says
-        # (`flows/reconcile.py` builds its deps without the configured pool), so the lease needs
-        # the default name here.
-        data["prefect"]["pool"] = prefect_io.POOL
         # C4: a pause lasts until the runner's reset time, or `default_pause` when that time has
         # passed by the time the report runs (the report can start more than 5 s after the job).
         data["quota"] = {"default_pause": QUOTA_PAUSE_S}

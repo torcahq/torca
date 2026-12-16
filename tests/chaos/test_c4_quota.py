@@ -80,8 +80,9 @@ def test_c4_quota_pause_resume(chaos_stack: ChaosStack) -> None:
     moves = _state_moves(stack, ticket)
     assert not [m for m in moves if "blocked" in m], moves
     # r1 hit the quota and the last run succeeded. A run in between may have been declined by the
-    # host's pause guard: the report flow puts the ticket back to `ready` before it writes the
-    # pause, so an intake pass can claim it in that gap. A decline uses no attempt.
+    # host's pause guard if the worker's view of the pauses lags the reconciler's resume. The
+    # report writes the pause before the ticket is `ready` (unit test in test_report.py), so
+    # intake does not claim into the pause. A decline uses no attempt.
     assert done["runs"] >= 2, done
     for run in range(2, done["runs"]):
         found = prefect_io.find_runs(
