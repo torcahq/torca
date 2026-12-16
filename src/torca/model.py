@@ -1,0 +1,438 @@
+"""Domain types and state machines of Release 1 (SPEC §4.1, §4.5-§4.8, §5.1).
+
+Everything here is pure: no I/O and no Prefect types. Payloads that cross a machine boundary live in
+:mod:`torca.contracts`; this module holds the vocabulary they share (outcomes, phases, pauses)
+and the transition tables every flow checks against.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    WithJsonSchema,
+    model_validator,
+)
+
+from torca.contracts.parts import ItemRef
+
+# --------------------------------------------------------------------------------------- outcomes
+
+
+class Outcome(StrEnum):
+    """How one job run ended; exactly one per run (SPEC §4.5)."""
+
+    SUCCESS = "success"
+    NO_CHANGES = "no_changes"
+    TASK_FAILED = "task_failed"
+    TIMEOUT = "timeout"
+    INFRA_FAILURE = "infra_failure"
+    QUOTA_EXHAUSTED = "quota_exhausted"
+    AUTH_EXPIRED = "auth_expired"
+    DECLINED = "declined"
+    CANCELLED = "cancelled"
+
+    @classmethod
+    def read(cls, raw: object) -> tuple[Outcome, str | None]:
+        """Read an outcome from the wire, degrading safely.
+
+        Returns the outcome and ``None`` for a known value. An unknown value (for example from a
+        newer worker) reads as ``infra_failure``, and the raw value is returned so that the caller
+        can keep it in ``detail``.
+        """
+        if isinstance(raw, cls):
+            return raw, None
+        if isinstance(raw, str):
+            try:
+                return cls(raw), None
+            except ValueError:
+                pass
+        return cls.INFRA_FAILURE, str(raw)
+
+
+class Counted(StrEnum):
+    """How an ended run counts against a ticket (SPEC §4.5, ``release(counted=...)`` in §5.1)."""
+
+    ATTEMPT = "attempt"
+    INFRA = "infra"
+    NONE = "none"
+
+
+OUTCOME_COUNTED: Mapping[Outcome, Counted] = MappingProxyType(
+    {
+        Outcome.SUCCESS: Counted.ATTEMPT,
+        Outcome.NO_CHANGES: Counted.ATTEMPT,
+        Outcome.TASK_FAILED: Counted.ATTEMPT,
+        Outcome.TIMEOUT: Counted.ATTEMPT,
+        Outcome.INFRA_FAILURE: Counted.INFRA,
+        Outcome.QUOTA_EXHAUSTED: Counted.NONE,
+        Outcome.AUTH_EXPIRED: Counted.NONE,
+        Outcome.DECLINED: Counted.NONE,
+        Outcome.CANCELLED: Counted.NONE,
+    }
+)
+"""The "counts as attempt" column of SPEC §4.5, for every outcome."""
+
+
+# ------------------------------------------------------------------------------- states and phases
+
+
+class ItemState(StrEnum):
+    """torca's view of a work item (SPEC §4.6).
+
+    ``retry`` is the internal hold left by ``release(to="retry")``.
+    """
+
+    READY = "ready"
+    CLAIMED = "claimed"
+    RUNNING = "running"
+    IN_REVIEW = "in_review"
+    DONE = "done"
+    BLOCKED = "blocked"
+    CANCELLED = "cancelled"
+    RETRY = "retry"
+
+
+class JobPhase(StrEnum):
+    """Where one job run is (SPEC §4.7)."""
+
+    SUBMITTED = "submitted"
+    ACCEPTED = "accepted"
+    PREPARING = "preparing"
+    AGENT_RUNNING = "agent_running"
+    VERIFYING = "verifying"
+    PUBLISHING = "publishing"
+    REPORTED = "reported"
+    LOST = "lost"
+
+
+@dataclass(frozen=True, slots=True)
+class Transition[S: StrEnum]:
+    """One allowed edge of a state machine: its SPEC number, the edge and its trigger."""
+
+    id: str
+    src: S
+    dst: S
+    trigger: str
+
+
+class InvalidTransition(ValueError):
+    """A state change that the state machine does not allow."""
+
+    def __init__(self, machine: str, src: StrEnum, dst: StrEnum) -> None:
+        self.machine = machine
+        self.src = src
+        self.dst = dst
+        super().__init__(f"{machine}: no transition from {src.value!r} to {dst.value!r}")
+
+
+def _index[S: StrEnum](
+    rows: tuple[Transition[S], ...],
+) -> Mapping[tuple[S, S], tuple[Transition[S], ...]]:
+    index: dict[tuple[S, S], tuple[Transition[S], ...]] = {}
+    for row in rows:
+        index[(row.src, row.dst)] = (*index.get((row.src, row.dst), ()), row)
+    return MappingProxyType(index)
+
+
+_I = ItemState
+_IT = Transition[ItemState]
+
+ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
+    _IT("T1", _I.READY, _I.CLAIMED, "intake claims the item"),
+    _IT("T1", _I.RETRY, _I.CLAIMED, "intake claims the item held for a retry (next run number)"),
+    _IT("T2", _I.CLAIMED, _I.RUNNING, "job accepted (first report event `started`)"),
+    _IT("T3", _I.CLAIMED, _I.READY, "submit failed for good, orphaned claim, or operator release"),
+    _IT("T4", _I.RUNNING, _I.IN_REVIEW, "outcome success with a pull request or result branch"),
+    _IT("T5", _I.RUNNING, _I.DONE, "outcome success without PR, or no_changes with done"),
+    _IT("T6", _I.RUNNING, _I.READY, "deferred: quota_exhausted, auth_expired or declined"),
+    _IT("T7", _I.RUNNING, _I.CLAIMED, "requeue: infra failure or retryable failure, next run"),
+    _IT("T7", _I.RUNNING, _I.RETRY, "requeue: release(to='retry') ends the run first"),
+    _IT("T8", _I.RUNNING, _I.BLOCKED, "retries exhausted or non-retryable failure"),
+    _IT("T9", _I.IN_REVIEW, _I.DONE, "pull request merged"),
+    _IT("T10", _I.IN_REVIEW, _I.BLOCKED, "gate failed or review rejected"),
+    _IT("T11", _I.BLOCKED, _I.READY, "a person re-queues the item"),
+    _IT("T13", _I.READY, _I.CANCELLED, "torca ticket cancel"),
+    _IT("T13", _I.CLAIMED, _I.CANCELLED, "torca ticket cancel"),
+    _IT("T13", _I.RUNNING, _I.CANCELLED, "torca ticket cancel"),
+    _IT("T13", _I.RETRY, _I.CANCELLED, "torca ticket cancel"),
+    _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
+)
+"""Allowed work item transitions (SPEC §4.6, Release 1: T1-T11, T13, T14), one row per edge.
+
+``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
+``claim``); ``held`` (T0, T12) is Release 1.1.
+"""
+
+_J = JobPhase
+_JT = Transition[JobPhase]
+
+JOB_TRANSITIONS: tuple[Transition[JobPhase], ...] = (
+    _JT("J1", _J.SUBMITTED, _J.ACCEPTED, "worker pulled the run and guards pass"),
+    _JT("J2", _J.SUBMITTED, _J.SUBMITTED, "declined, rescheduled"),
+    _JT("J3", _J.SUBMITTED, _J.LOST, "pending too long"),
+    _JT("J4", _J.ACCEPTED, _J.PREPARING, "workspace and clone"),
+    _JT("J5", _J.PREPARING, _J.AGENT_RUNNING, "runner started"),
+    _JT("J6", _J.AGENT_RUNNING, _J.VERIFYING, "agent exited"),
+    _JT("J7", _J.VERIFYING, _J.PUBLISHING, "verify done"),
+    _JT("J8", _J.PUBLISHING, _J.REPORTED, "report run created"),
+    _JT("J9", _J.PREPARING, _J.REPORTED, "failure classified"),
+    _JT("J9", _J.AGENT_RUNNING, _J.REPORTED, "failure classified"),
+    _JT("J9", _J.VERIFYING, _J.REPORTED, "failure classified"),
+    _JT("J9", _J.PUBLISHING, _J.REPORTED, "failure classified"),
+    _JT("J10", _J.ACCEPTED, _J.LOST, "lease expired"),
+    _JT("J10", _J.PREPARING, _J.LOST, "lease expired"),
+    _JT("J10", _J.AGENT_RUNNING, _J.LOST, "lease expired"),
+    _JT("J10", _J.VERIFYING, _J.LOST, "lease expired"),
+    _JT("J10", _J.PUBLISHING, _J.LOST, "lease expired"),
+    _JT("J11", _J.LOST, _J.REPORTED, "reconciler reports for the lost run"),
+)
+"""Allowed job phase transitions (SPEC §4.7, J1-J11), one row per edge.
+
+J8 and J9 share the edge ``publishing → reported``.
+
+J11 ("reconciler reports for it") is recorded as ``lost → reported``.
+"""
+
+
+_ITEM_INDEX = _index(ITEM_TRANSITIONS)
+_JOB_INDEX = _index(JOB_TRANSITIONS)
+
+
+def check_item_transition(src: ItemState, dst: ItemState) -> tuple[Transition[ItemState], ...]:
+    """Return the rows that allow ``src → dst``, or raise :class:`InvalidTransition`."""
+    key = (ItemState(src), ItemState(dst))
+    if key not in _ITEM_INDEX:
+        raise InvalidTransition("item", *key)
+    return _ITEM_INDEX[key]
+
+
+def check_job_transition(src: JobPhase, dst: JobPhase) -> tuple[Transition[JobPhase], ...]:
+    """Return the rows that allow ``src → dst``, or raise :class:`InvalidTransition`."""
+    key = (JobPhase(src), JobPhase(dst))
+    if key not in _JOB_INDEX:
+        raise InvalidTransition("job", *key)
+    return _JOB_INDEX[key]
+
+
+# ------------------------------------------------------------------------------------ work items
+
+
+class TicketOverrides(BaseModel):
+    """Per-ticket overrides (SPEC §5.1a, R21); applied after the project's settings (M1-E1-S3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str | None = None
+    timeout_s: int | None = Field(default=None, gt=0)
+    max_turns: int | None = Field(default=None, gt=0)
+    budget_usd: float | None = Field(default=None, ge=0)
+    route: str | None = None
+    runner: str | None = None
+
+
+class WorkItem(BaseModel):
+    """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
+
+    ref: ItemRef
+    external_ref: str | None = None
+    repo: str | None = None
+    project: str
+    title: str
+    body: str = ""
+    url: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    priority: int = Field(default=50, ge=0, le=100)
+    created_at: datetime
+    updated_at: datetime
+    runs: int = Field(default=0, ge=0)
+    attempts: int = Field(default=0, ge=0)
+    infra_failures: int = Field(default=0, ge=0)
+    state: ItemState = ItemState.READY
+    start_ref: str | None = None
+    push_to: str | None = None
+    overrides: TicketOverrides = Field(default_factory=TicketOverrides)
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _same_external_ref(self) -> Self:
+        """Keep ``external_ref`` and ``ref.external_ref`` in step: fill one from the other."""
+        mine, refs = self.external_ref, self.ref.external_ref
+        if mine is not None and refs is not None and mine != refs:
+            raise ValueError(f"external_ref {mine!r} differs from ref.external_ref {refs!r}")
+        if mine is None and refs is not None:
+            self.external_ref = refs
+        elif refs is None and mine is not None:
+            self.ref = self.ref.model_copy(update={"external_ref": mine})
+        return self
+
+    @property
+    def next_run(self) -> int:
+        """The run number the next claim uses."""
+        return self.runs + 1
+
+
+class ClaimResult(BaseModel):
+    """Answer of ``TrackerAdapter.claim`` (SPEC §5.1)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    reason: str = ""
+
+
+# ---------------------------------------------------------------------------------------- pauses
+
+PauseKind = Literal["all", "project", "host", "runner"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner")
+_SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
+
+
+@dataclass(frozen=True, slots=True)
+class PauseScope:
+    """What a pause covers.
+
+    Release 1 forms: ``all``, ``project:<p>``, ``host:<h>`` and ``runner:<r>``.
+    """
+
+    kind: PauseKind
+    value: str | None = None
+
+    @classmethod
+    def parse(cls, text: str) -> PauseScope:
+        """Parse a scope string; raise ``ValueError`` for any other form."""
+        text = text.strip()
+        if text == "all":
+            return cls("all")
+        kind, sep, value = text.partition(":")
+        if not sep or kind == "all":
+            raise ValueError(f"invalid pause scope {text!r}: expected {_scope_forms()}")
+        for known in _PAUSE_KINDS:
+            if kind == known:
+                if not _SCOPE_VALUE.fullmatch(value):
+                    raise ValueError(f"invalid pause scope {text!r}: bad {kind} name")
+                return cls(known, value)
+        raise ValueError(f"unknown pause scope {text!r}: expected {_scope_forms()}")
+
+    def __str__(self) -> str:
+        return self.kind if self.value is None else f"{self.kind}:{self.value}"
+
+
+def _scope_forms() -> str:
+    return "all, project:<p>, host:<h> or runner:<r>"
+
+
+def _parse_scope(value: object) -> PauseScope:
+    if isinstance(value, PauseScope):
+        return value
+    if isinstance(value, str):
+        return PauseScope.parse(value)
+    raise ValueError("pause scope must be a string")
+
+
+PauseScopeField = Annotated[
+    PauseScope,
+    PlainValidator(_parse_scope),
+    PlainSerializer(str, return_type=str),
+    WithJsonSchema({"type": "string"}),
+]
+"""A :class:`PauseScope` that reads and writes as its string form."""
+
+
+class PauseReason(StrEnum):
+    """Why a pause exists (SPEC §4.8)."""
+
+    QUOTA = "quota"
+    BILLING = "billing"
+    AUTH = "auth"
+    BUDGET = "budget"
+    MANUAL = "manual"
+    TRACKER_DOWN = "tracker_down"
+    FORGE_DOWN = "forge_down"
+
+
+class Pause(BaseModel):
+    """One pause (SPEC §4.8). Stored in the ``torca.pauses/1`` envelope."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    scope: PauseScopeField
+    reason: PauseReason
+    since: datetime
+    until: datetime | None = None
+    set_by: str
+    auto_resume: bool = False
+    note: str = ""
+
+    def active_at(self, now: datetime) -> bool:
+        """True if the pause holds at ``now`` (``until`` null means until a manual resume)."""
+        return self.since <= now and (self.until is None or now < self.until)
+
+
+# --------------------------------------------------------------------------------------- helpers
+
+_SLUG_MAX = 40
+_UNSAFE = re.compile(r"[^a-z0-9]+")
+_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
+_PREFIX = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+
+
+def job_key(installation: str, tracker: str, id: str, run: int) -> str:
+    """The job key ``torca:<installation>:<tracker>:<id>:r<run>`` (SPEC §4.2).
+
+    It is also the Prefect idempotency key of the job run.
+    """
+    if not installation or not tracker or not id:
+        raise ValueError("installation, tracker and id must not be empty")
+    if ":" in installation or ":" in tracker:
+        raise ValueError("installation and tracker must not contain ':'")
+    if run < 1:
+        raise ValueError(f"run must be 1 or more, got {run}")
+    return f"torca:{installation}:{tracker}:{id}:r{run}"
+
+
+def slugify(title: str, max_len: int = _SLUG_MAX) -> str:
+    """Title to ``[a-z0-9-]``, at most ``max_len`` characters; accents folded, the rest dashed."""
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode("ascii")
+    slug = _UNSAFE.sub("-", ascii_title.lower()).strip("-")
+    return slug[:max_len].rstrip("-")
+
+
+def _safe_id(id: str) -> str:
+    safe = _ID_UNSAFE.sub("-", id).strip("-")
+    if safe == id:
+        return safe
+    # Changed ids get a short hash of the raw id, so that `a/b` and `a-b` never share a branch.
+    digest = hashlib.sha256(id.encode("utf-8")).hexdigest()[:8]
+    return f"{safe}-{digest}" if safe else digest
+
+
+def branch_name(prefix: str, id: str, title: str, run: int) -> str:
+    """The result branch ``<prefix>/<id>-<slug>/r<run>`` (SPEC §4.2, R30).
+
+    The slug is the title lower-cased to ``[a-z0-9-]`` (at most 40 characters); a title with no
+    usable character gives ``<prefix>/<id>/r<run>``. An id with characters unsafe in a git ref is
+    dashed and gets a short hash of the raw id.
+    """
+    if not _PREFIX.fullmatch(prefix):
+        raise ValueError(f"invalid branch prefix {prefix!r}")
+    if not id:
+        raise ValueError("id must not be empty")
+    if run < 1:
+        raise ValueError(f"run must be 1 or more, got {run}")
+    slug = slugify(title)
+    head = f"{_safe_id(id)}-{slug}" if slug else _safe_id(id)
+    return f"{prefix}/{head}/r{run}"
