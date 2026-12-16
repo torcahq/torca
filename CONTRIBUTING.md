@@ -1,7 +1,8 @@
 # Contributing to torca
 
-Thanks for your interest. torca is in the **design stage**: nothing is implemented yet, so the most useful
-contributions right now are ideas and questions in [issues](https://github.com/torcahq/torca/issues).
+Thanks for your interest. torca is **early and used by its author**: Release 1 is being built and tested on real
+work, so the most useful contributions right now are bug reports, ideas and questions in
+[issues](https://github.com/torcahq/torca/issues).
 
 ## How to contribute
 
