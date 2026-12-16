@@ -107,14 +107,14 @@ TABLE: dict[str, Row] = {
     "success_without_pr": Row(O.SUCCESS, S.DONE, Counted.ATTEMPT, comment="summary"),
     # no_changes
     "no_changes_blocked": Row(
-        O.NO_CHANGES, S.BLOCKED, Counted.ATTEMPT, notify=("item_blocked",), comment="no_changes"
+        O.NO_CHANGES, S.BLOCKED, Counted.ATTEMPT, notify=("blocked",), comment="no_changes"
     ),
     "no_changes_done": Row(
         O.NO_CHANGES, S.DONE, Counted.ATTEMPT, comment="no_changes", on_no_changes="done"
     ),
     # task_failed: default task_attempts = 1 = no retry
     "task_failed_default_blocks": Row(
-        O.TASK_FAILED, S.BLOCKED, Counted.ATTEMPT, notify=("item_blocked",), comment="blocked"
+        O.TASK_FAILED, S.BLOCKED, Counted.ATTEMPT, notify=("blocked",), comment="blocked"
     ),
     "task_failed_retry": Row(
         O.TASK_FAILED,
@@ -129,14 +129,14 @@ TABLE: dict[str, Row] = {
         O.TASK_FAILED,
         S.BLOCKED,
         Counted.ATTEMPT,
-        notify=("item_blocked",),
+        notify=("blocked",),
         comment="blocked",
         attempts=1,
         retry={"task_attempts": 2},
     ),
     # timeout: same as task_failed
     "timeout_default_blocks": Row(
-        O.TIMEOUT, S.BLOCKED, Counted.ATTEMPT, notify=("item_blocked",), comment="blocked"
+        O.TIMEOUT, S.BLOCKED, Counted.ATTEMPT, notify=("blocked",), comment="blocked"
     ),
     "timeout_retry": Row(
         O.TIMEOUT,
@@ -160,7 +160,7 @@ TABLE: dict[str, Row] = {
         O.TASK_FAILED,
         S.BLOCKED,
         Counted.ATTEMPT,
-        notify=("item_blocked",),
+        notify=("blocked",),
         comment="blocked",
         result={"detail": "verify failed", **FAILED_VERIFY},
     ),
@@ -198,7 +198,7 @@ TABLE: dict[str, Row] = {
         O.INFRA_FAILURE,
         S.BLOCKED,
         Counted.INFRA,
-        notify=("job_failed",),
+        notify=("blocked",),
         comment="blocked",
         infra=3,
     ),
@@ -296,7 +296,7 @@ TABLE: dict[str, Row] = {
         O.DECLINED,
         S.BLOCKED,
         Counted.INFRA,
-        notify=("job_failed",),
+        notify=("blocked",),
         comment="blocked",
         declines=4,
         infra=3,
@@ -515,7 +515,7 @@ def test_budget_stop_branch() -> None:
     assert d.counted is Counted.ATTEMPT
     assert d.pause is None
     assert d.comment_kind == "budget_stop"
-    assert d.notify_kinds == ("item_blocked",)
+    assert d.notify_kinds == ("blocked",)
     # With retries left it is retried like any task failure.
     d = _decide(stop, retry=RetryConfig(task_attempts=2))
     assert (d.target, d.requeue, d.comment_kind) == (S.RETRY, True, "budget_stop")

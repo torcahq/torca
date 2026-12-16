@@ -356,7 +356,9 @@ class Notification(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["quota_pause", "auth_expired", "route_starved", "blocked", "flag"]
+    kind: Literal[
+        "quota_pause", "resumed", "host_offline", "auth_expired", "route_starved", "blocked", "flag"
+    ]
     severity: Literal["info", "warning", "error"]
     title: str
     body_md: str = ""
