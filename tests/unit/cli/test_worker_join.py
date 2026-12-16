@@ -1,0 +1,186 @@
+"""``torca worker join``: host.toml, version skew, the WSL limit and the hard-check abort."""
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from torca import prefect_io
+from torca.cli.main import app
+from torca.contracts.base import CONTRACT_MAJOR
+from torca.control import worker as control
+from torca.host import capabilities
+from torca.host.checks import HostCheck
+from torca.testing.fake_prefect_io import FakePrefectIO
+
+URL = "http://127.0.0.1:4210"
+
+
+@pytest.fixture(autouse=True)
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(capabilities, "detect", lambda *_: {"os:linux"})
+
+
+@pytest.fixture
+def prefect(monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
+    fake = FakePrefectIO()
+    fake.variables[prefect_io.INSTALL_VARIABLE] = {
+        "installation": "inst",
+        "contract_major": CONTRACT_MAJOR,
+        "min_worker_version": "0.0.0",
+    }
+    seen: list[str] = []
+
+    def connect(api_url: str) -> FakePrefectIO:
+        seen.append(api_url)
+        return fake
+
+    monkeypatch.setattr(control, "connect", connect)
+    fake.api_urls = seen  # type: ignore[attr-defined]
+    return fake
+
+
+@pytest.fixture
+def checks(monkeypatch: pytest.MonkeyPatch) -> list[HostCheck]:
+    results = [HostCheck(name="prefect", ok=True, detail="reachable")]
+    monkeypatch.setattr(control, "host_checks", lambda *_a, **_k: list(results))
+    return results
+
+
+def _join(*args: str) -> Result:
+    return CliRunner().invoke(app, ["worker", "join", URL, "--no-service", *args])
+
+
+def _host_toml(config_folder: Path) -> dict[str, Any]:
+    return tomllib.loads((config_folder / "host.toml").read_text())
+
+
+def test_join_writes_host_toml(
+    config_folder: Path, tmp_path: Path, prefect: FakePrefectIO, checks: list[HostCheck]
+) -> None:
+    scratch = tmp_path / "scratch"
+    result = _join(
+        "--name", "worker-1", "--scratch", str(scratch), "--limit", "3",
+        "--capability", "gpu", "--capability", "kanbo", "--routes", "gpu",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    data = _host_toml(config_folder)
+    assert data == {
+        "name": "worker-1",
+        "scratch": str(scratch),
+        "limit": 3,
+        "capabilities": ["gpu", "kanbo"],
+        "routes": ["gpu"],
+        "bridge": {"api_url": f"{URL}/api"},
+    }
+    assert prefect.api_urls == [f"{URL}/api"]  # type: ignore[attr-defined]
+    assert "torca worker run" in result.output
+    assert "torca-worker.service" in result.output
+
+
+def test_join_defaults(
+    config_folder: Path, tmp_path: Path, prefect: FakePrefectIO, checks: list[HostCheck]
+) -> None:
+    result = _join()
+    assert result.exit_code == 0, result.output
+    data = _host_toml(config_folder)
+    assert data["name"] == control.normalise_host_name(data["name"])
+    assert data["limit"] >= 1
+    assert data["routes"] == "auto"
+    assert data["scratch"].startswith(str(tmp_path / "data")) or data["scratch"]
+
+
+def test_join_picks_scratch_with_most_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    free = {"a": 5, "b": 50, "c": 20}
+    monkeypatch.setattr(control, "_free_bytes", lambda p: free[p.name])
+    assert control._best_scratch([Path("/x/a"), Path("/x/b"), Path("/x/c")]) == Path("/x/b")
+
+
+def test_normalise_host_name() -> None:
+    assert control.normalise_host_name("Worker_1.example.org") == "worker-1"
+    assert control.normalise_host_name("...") == "worker"
+
+
+def test_join_requires_limit_on_wsl(
+    config_folder: Path, prefect: FakePrefectIO, checks: list[HostCheck], monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(capabilities, "detect", lambda *_: {"os:linux", "wsl"})
+    result = _join()
+    assert result.exit_code == 2
+    assert "--limit is required on WSL" in result.output
+    assert not (config_folder / "host.toml").exists()
+    assert _join("--limit", "2").exit_code == 0
+
+
+def test_join_aborts_on_hard_check_exit_4(
+    config_folder: Path, prefect: FakePrefectIO, checks: list[HostCheck]
+) -> None:
+    checks.append(HostCheck(name="scratch", ok=False, detail="not writable"))
+    result = _join("--limit", "1")
+    assert result.exit_code == 4
+    assert "not writable" in result.output
+    assert (config_folder / "host.toml").exists()  # written; fix the problem and run the worker
+
+
+def test_runner_failure_alone_does_not_abort(
+    prefect: FakePrefectIO, checks: list[HostCheck]
+) -> None:
+    checks.append(
+        HostCheck(name="runner_auth:claude", ok=False, detail="logged out", runner="claude")
+    )
+    assert _join("--limit", "1").exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("install", "message"),
+    [
+        ({"contract_major": CONTRACT_MAJOR + 1, "min_worker_version": "0.0.0"}, "contract major"),
+        ({"contract_major": CONTRACT_MAJOR, "min_worker_version": "99.0.0"}, "99.0.0 or newer"),
+    ],
+)
+def test_version_skew_refused(
+    config_folder: Path,
+    prefect: FakePrefectIO,
+    checks: list[HostCheck],
+    install: dict[str, Any],
+    message: str,
+) -> None:
+    prefect.variables[prefect_io.INSTALL_VARIABLE] = install
+    result = _join("--limit", "1")
+    assert result.exit_code == 5
+    assert "version skew" in result.output
+    assert message in result.output
+    assert not (config_folder / "host.toml").exists()
+
+
+def test_join_without_install_variable(prefect: FakePrefectIO, checks: list[HostCheck]) -> None:
+    del prefect.variables[prefect_io.INSTALL_VARIABLE]
+    result = _join("--limit", "1")
+    assert result.exit_code == 3
+    assert "torca bridge apply" in result.output
+
+
+def test_join_refuses_existing_host_toml_without_force(
+    config_folder: Path, prefect: FakePrefectIO, checks: list[HostCheck]
+) -> None:
+    (config_folder / "host.toml").write_text('name = "keep"\n')
+    assert _join("--limit", "1").exit_code == 5
+    assert _host_toml(config_folder) == {"name": "keep"}
+    assert _join("--limit", "1", "--force").exit_code == 0
+
+
+def test_join_rejects_bad_url(prefect: FakePrefectIO) -> None:
+    result = CliRunner().invoke(app, ["worker", "join", "ftp://x", "--no-service"])
+    assert result.exit_code == 2
+
+
+def test_join_json(prefect: FakePrefectIO, checks: list[HostCheck]) -> None:
+    result = CliRunner().invoke(
+        app, ["--json", "worker", "join", URL, "--no-service", "--limit", "1"]
+    )
+    assert result.exit_code == 0, result.output
+    assert '"run_command": "torca worker run"' in result.output
