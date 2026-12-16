@@ -13,7 +13,7 @@ import pytest
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import JobResult
-from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, Usage
+from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
     INTAKE_DEPLOYMENT,
     MAX_FLAGS,
@@ -541,3 +541,50 @@ def test_intake_deployment_is_prefect_io_constant() -> None:
     assert report_mod.ReportDeps.__dataclass_fields__["intake_deployment"].default == (
         prefect_io.INTAKE_DEPLOYMENT
     )
+
+
+# ---------------------------------------------------------------------------- quota windows
+
+
+def _windows(**used: float) -> list[QuotaWindow]:
+    return [
+        QuotaWindow(window=name, utilization=u, resets_at=NOW + timedelta(hours=3))
+        for name, u in used.items()
+    ]
+
+
+def test_report_stores_windows(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    first = _result(
+        Outcome.QUOTA_EXHAUSTED,
+        quota=QUOTA,
+        ended_at=NOW,
+        windows=_windows(five_hour=0.5, seven_day=0.2),
+    )
+    env.report(first)
+    stored = {(w.account, w.window): w.utilization for w in env.store.list_quota_windows()}
+    assert stored == {("claude", "five_hour"): 0.5, ("claude", "seven_day"): 0.2}
+
+    # A later run: the latest value wins, and a window it did not report is kept.
+    _start_run(env, 2)
+    env.clock[0] = NOW + timedelta(minutes=5)
+    later = NOW + timedelta(minutes=5)
+    env.report(_result(Outcome.SUCCESS, run=2, ended_at=later, windows=_windows(five_hour=0.9)))
+    rows = {w.window: w for w in env.store.list_quota_windows()}
+    assert rows["five_hour"].utilization == 0.9
+    assert rows["five_hour"].seen_at == later
+    assert rows["five_hour"].resets_at == NOW + timedelta(hours=3)
+    assert rows["seven_day"].utilization == 0.2
+
+    # The first report replayed does not undo the newer numbers.
+    env.report(first)
+    assert {w.window: w.utilization for w in env.store.list_quota_windows()} == {
+        "five_hour": 0.9,
+        "seven_day": 0.2,
+    }
+
+
+def test_report_without_windows_stores_none(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.SUCCESS))
+    assert env.store.list_quota_windows() == []

@@ -76,6 +76,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[notify.channels.<name>]` | `argv` | `[]` | the program of a `command` channel |
 | torca `[quota]` | `default_pause` | `30m` | pause when a quota limit gives no reset time |
 | torca `[quota]` | `inline_wait_s` | `120` | accepted, not used in Release 1 |
+| torca `[quota]` | `reserve` | unset (off) | a fraction 0..1: start no job on a runner while one of its Claude usage windows is used this much, until that window resets; see below |
 | torca `[retry]` | `task_attempts` | `1` | runs allowed for a task failure before the ticket is blocked |
 | torca `[retry]` | `infra_backoff` | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
 | torca `[retry]` | `max_declines` | `5` | declined runs before one counts as an infrastructure failure |
@@ -150,3 +151,22 @@ publisher = "repos"
 promote = "on_pass"
 promote_via = "github"
 ```
+
+## Quota reserve
+
+torca's jobs and your own Claude work share one subscription. Set `[quota] reserve` to keep part of each usage
+window for yourself:
+
+```toml
+[quota]
+reserve = 0.8
+```
+
+With this, the Bridge starts no new job on a runner while any of that runner's usage windows (`five_hour`,
+`seven_day`, …) is 80% used or more and has not reset yet. Running jobs go on. `torca intake --dry-run` shows the
+reason, for example `quota reserve: claude five_hour 85% >= 80% until 2026-12-16T15:00:00+00:00`.
+
+The numbers come from Claude's rate-limit events, which the `claude_agent` runner records during each job and the
+Bridge keeps per runner. So the reserve only knows what the last finished jobs saw: use outside torca since then is
+not counted, and nothing is known until a job has run. The account is the runner name, so runners that share one
+Claude login are tracked apart.
