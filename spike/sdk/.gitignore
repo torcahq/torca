@@ -1,0 +1,3 @@
+# Spike outputs are raw (home paths, session ids): never commit them; fixtures go through scrub.py.
+out/
+.venv/
