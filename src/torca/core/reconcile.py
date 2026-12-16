@@ -86,7 +86,6 @@ from torca.policy import HOST_LOST_DETAIL
 from torca.prefect_io import (
     HOST_TAG_PREFIX,
     KEY_TAG_PREFIX,
-    POOL,
     PrefectError,
     RunInfo,
     StateInfo,
@@ -211,7 +210,12 @@ class ReconcileDeps:
     publisher: Callable[[str], Publisher | None] | None = None
     installation: str | None = None
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
-    pool: str = POOL
+    pool: str | None = None
+    """The work pool whose workers the lease reads; default ``[prefect].pool``."""
+
+    def pool_name(self) -> str:
+        """The work pool of this installation's workers."""
+        return self.pool or self.config.prefect.pool
 
     def installation_id(self) -> str:
         """The installation id intake uses in job keys (same rule as intake)."""
@@ -440,7 +444,7 @@ class _Pass:
         if not on_host:
             return set()
         try:
-            workers = {w.name: w for w in self.deps.prefect.list_workers(self.deps.pool)}
+            workers = {w.name: w for w in self.deps.prefect.list_workers(self.deps.pool_name())}
             reports = self.deps.prefect.read_host_reports()
         except PrefectError as exc:
             self._skip("leases", exc)
