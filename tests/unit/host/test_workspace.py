@@ -745,6 +745,10 @@ def test_mirror_git_dir_refuses_gitfile_and_non_repos(tmp_path: Path, remote, gi
     linked.mkdir()
     (linked / ".git").write_text(f"gitdir: {bare}\n")
     assert mirror_git_dir(linked) is None
+    shared = tmp_path / "shared.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(shared))
+    (shared / "commondir").write_text(f"{tmp_path / 'other.git'}\n")  # config would come from there
+    assert mirror_git_dir(shared) is None
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "config").write_text("[core]\n")

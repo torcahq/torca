@@ -131,36 +131,48 @@ def mirror_git_dir(mirror: Path) -> Path | None:
     """The git directory of the mirror at ``mirror``, resolved without git's own discovery:
     ``mirror/.git`` when it is a directory, else ``mirror`` itself when it holds a bare repository
     (``HEAD``, ``objects/``, ``config``). ``None`` for a ``.git`` file (a link elsewhere), a
-    symlinked ``.git`` or anything else."""
+    symlinked ``.git`` or config, a linked worktree (``commondir``/``gitdir``: git would read
+    another directory's config) or anything else."""
     dot_git = mirror / ".git"
     if dot_git.is_symlink() or (dot_git.exists() and not dot_git.is_dir()):
         return None
     git_dir = dot_git if dot_git.is_dir() else mirror
+    if any((git_dir / name).exists() for name in ("commondir", "gitdir", "config.worktree")):
+        return None
     config = git_dir / "config"
     shaped = (git_dir / "HEAD").is_file() and (git_dir / "objects").is_dir()
     return git_dir if shaped and config.is_file() and not config.is_symlink() else None
 
 
 def mirror_config(git_dir: Path) -> dict[str, list[str]] | None:
-    """Every key of ``<git_dir>/config`` (includes not followed) with its values, or ``None`` if
-    git cannot read it."""
+    """Every repository-level key git loads for ``git_dir`` with its values, or ``None`` if git
+    cannot read them or any value comes from a file other than ``<git_dir>/config`` (an include,
+    a common directory). Read as git reads it (``--git-dir … config --local --show-origin``), so
+    the checked config is the one the fetch uses."""
+    own = (git_dir / "config").resolve()
     try:
         out = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", "config", "--file", str(git_dir / "config"), "--null", "--list"],  # noqa: S607
+            ["git", f"--git-dir={git_dir.resolve()}", "config", "--local", "--includes",  # noqa: S607
+             "--show-origin", "--null", "--list"],
             capture_output=True,
             timeout=_MIRROR_CONFIG_TIMEOUT_S,
             check=False,
             env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
-        )
+        )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
+    fields = out.stdout.decode("utf-8", "replace").split("\0")
     keys: dict[str, list[str]] = {}
-    for entry in out.stdout.decode("utf-8", "replace").split("\0"):
-        if entry:
-            key, _, value = entry.partition("\n")
-            keys.setdefault(key.lower(), []).append(value)
+    for origin, entry in zip(fields[0::2], fields[1::2], strict=False):
+        if not entry:
+            continue
+        kind, _, where = origin.partition(":")
+        if kind != "file" or Path(where).resolve() != own:
+            return None
+        key, _, value = entry.partition("\n")
+        keys.setdefault(key.lower(), []).append(value)
     return keys
 
 
