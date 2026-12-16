@@ -463,6 +463,22 @@ def test_lease_requires_both_signals_stale(
     assert (env.report_run(_key()) is not None) is lost
 
 
+def test_lease_reads_the_workers_of_the_configured_pool(env: Env) -> None:
+    """A pool not named ``torca``: the heartbeat there keeps the run alive (chaos C1 found it)."""
+    env.config = _config(prefect={"pool": "edge"})
+    env.io.workers["edge"] = {}
+    env.add()
+    run = env.submit()
+    env.start(run, "host-a")
+    env.host("host-a", heartbeat_age=None, report_age=LEASE + 60)  # stale report, nothing in POOL
+    env.io.set_worker("edge", "host-a", env.clock[0] - timedelta(seconds=5))
+
+    out = env.reconcile()
+
+    assert RepairKind.LEASE not in out.kinds()
+    assert run.state.type is StateType.RUNNING
+
+
 def test_lease_of_one_host_leaves_other_hosts_alone(env: Env) -> None:
     env.add()
     env.add()
