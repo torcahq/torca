@@ -356,7 +356,9 @@ class Notification(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["quota_pause", "auth_expired", "route_starved", "blocked", "flag"]
+    kind: Literal[
+        "quota_pause", "resumed", "host_offline", "auth_expired", "route_starved", "blocked", "flag"
+    ]
     severity: Literal["info", "warning", "error"]
     title: str
     body_md: str = ""
@@ -387,7 +389,7 @@ TRACKERS: dict[str, str] = {
     "tickets": "torca.trackers.tickets.TicketsTracker",
 }
 RUNNERS: dict[str, str] = {
-    "claude_agent": "torca.runners.claude_agent.ClaudeAgentRunner",
+    "claude_agent": "torca.runners.claude_agent.runner.ClaudeAgentRunner",
     "fake": "torca.runners.fake.FakeRunner",
 }
 PUBLISHERS: dict[str, str] = {

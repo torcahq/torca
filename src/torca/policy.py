@@ -56,7 +56,7 @@ whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is imm
 DECLINE_JITTER = 0.3
 """``declined`` is retried after ``decline_delay_s`` ± 30 % (SPEC §9.1)."""
 
-NoticeKind = Literal["item_blocked", "job_failed", "quota_pause", "auth_expired", "host_offline"]
+NoticeKind = Literal["blocked", "quota_pause", "auth_expired", "host_offline"]
 """Notices the policy asks for (the names of SPEC §5.4 used in the §9.1 table)."""
 
 CommentKind = Literal[
@@ -283,7 +283,7 @@ def decide(
                     _edge(src, ItemState.BLOCKED, "T8", "infra retries exhausted"),
                     None,
                     Counted.INFRA,
-                    notify_kinds=("job_failed",),
+                    notify_kinds=("blocked",),
                     comment_kind="blocked",
                 )
             if is_host_lost(result):
@@ -352,6 +352,6 @@ def _blocked(outcome: Outcome, src: ItemState, comment: CommentKind) -> Decision
         _edge(src, ItemState.BLOCKED, "T8", "gave up"),
         None,
         Counted.ATTEMPT,
-        notify_kinds=("item_blocked",),
+        notify_kinds=("blocked",),
         comment_kind=comment,
     )
