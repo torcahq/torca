@@ -24,6 +24,7 @@ from pydantic import (
 )
 
 from torca import prefect_io
+from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import ControlError, NotFound, ViewModel
@@ -194,7 +195,7 @@ def connect(config: TorcaConfig, timeout_s: float = prefect_io.DEFAULT_TIMEOUT_S
     """Point :mod:`torca.prefect_io` at the configured server, with torca's own Prefect home."""
     prefect_io.configure(
         config.prefect.api_url,
-        data_dir(config.bridge.data_dir) / "prefect-client",
+        bridge_prefect_home(config),
         timeout_s=timeout_s,
         state_dir=state_dir(config.bridge.state_dir),
         installation=config.bridge.installation,
