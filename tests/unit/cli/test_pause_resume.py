@@ -197,7 +197,7 @@ def test_connect_uses_the_bridge_settings(
     assert control.connect(load_config()) is prefect_io
     url, home, options = calls[0]
     assert url == "http://127.0.0.1:4210/api"
-    assert home == tmp_path / "data" / "prefect"
+    assert home == tmp_path / "data" / "prefect-client"  # the Bridge's: torca.bridge.prefect_home
     assert isinstance(options, dict)
     assert options["state_dir"] == tmp_path / "state"
     assert options["installation"]
