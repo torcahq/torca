@@ -387,7 +387,7 @@ TRACKERS: dict[str, str] = {
     "tickets": "torca.trackers.tickets.TicketsTracker",
 }
 RUNNERS: dict[str, str] = {
-    "claude_agent": "torca.runners.claude_agent.ClaudeAgentRunner",
+    "claude_agent": "torca.runners.claude_agent.runner.ClaudeAgentRunner",
     "fake": "torca.runners.fake.FakeRunner",
 }
 PUBLISHERS: dict[str, str] = {
