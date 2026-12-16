@@ -500,9 +500,9 @@ def test_key_and_report_tags_have_one_home() -> None:
     from torca import prefect_io
     from torca.core import reconcile, report
 
-    assert reconcile.key_tag is prefect_io.key_tag
-    assert reconcile.report_tag is prefect_io.report_tag
-    assert report.key_tag is prefect_io.key_tag
+    assert vars(reconcile)["key_tag"] is prefect_io.key_tag
+    assert vars(reconcile)["report_tag"] is prefect_io.report_tag
+    assert vars(report)["key_tag"] is prefect_io.key_tag
     assert not hasattr(reconcile, "KEY_TAG_PREFIX") or (
         reconcile.KEY_TAG_PREFIX is prefect_io.KEY_TAG_PREFIX
     )
