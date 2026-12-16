@@ -1,0 +1,167 @@
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import BaseModel
+
+from torca.redact import REDACTED, Redactor, StreamRedactor, get_redactor, redact_model
+
+# Fake tokens are built at run time so that secret scanners do not match the source.
+VALUE = "FAKE" + "-registered-value-42"
+GHP = "ghp_" + "FAKE" + "0" * 32
+TOKENS = {
+    "ghp": GHP,
+    "gho": "gho_" + "FAKE" + "1" * 32,
+    "ghu": "ghu_" + "FAKE" + "2" * 32,
+    "ghs": "ghs_" + "FAKE" + "3" * 32,
+    "ghr": "ghr_" + "FAKE" + "4" * 32,
+    "github_pat": "github_pat_" + "FAKE" + "0" * 18 + "_" + "a" * 40,
+    "sk-ant": "sk-ant-" + "api03-" + "FAKE" + "x" * 40,
+    "sk": "sk-" + "proj-" + "FAKE" + "y" * 30,
+    "akia": "AKIA" + "FAKE" + "ABCDEFGHIJKL",
+    "jwt": "eyJ" + "FAKEhbGciOiJIUzI1" + ".eyJzdWIFAKE" + ".sigFAKE",
+}
+
+
+@pytest.fixture
+def redactor() -> Redactor:
+    r = Redactor()
+    r.register(VALUE)
+    return r
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        pytest.param(f"value={VALUE} end", VALUE, id="registered"),
+        pytest.param(f"value={VALUE[:7]}\n{VALUE[7:]} end", VALUE, id="registered-split-lf"),
+        pytest.param(f"value={VALUE[:3]}\r\n{VALUE[3:]}", VALUE, id="registered-split-crlf"),
+        pytest.param(f"{VALUE[:2]}\n{VALUE[2:9]}\n{VALUE[9:]}", VALUE, id="registered-split-twice"),
+        *[pytest.param(f"token: {tok}\n", tok, id=name) for name, tok in TOKENS.items()],
+        pytest.param(f'"Authorization": "Bearer {GHP[4:]}"', GHP[4:], id="bearer"),
+    ],
+)
+def test_redact_registered_values_and_shapes(redactor: Redactor, text: str, secret: str) -> None:
+    out = redactor.redact(text)
+    assert REDACTED in out
+    assert secret not in out
+    assert secret not in out.replace("\n", "").replace("\r", "")
+    assert "FAKE" not in out
+
+
+def test_bearer_keeps_the_word(redactor: Redactor) -> None:
+    assert redactor.redact("Authorization: Bearer abcdefgh12345") == (
+        f"Authorization: Bearer {REDACTED}"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "task-runner-for-the-long-running-jobs-here",
+        "ask-me-anything-about-this-for-a-moment",
+        "ghp_short",
+        "Bearer token",
+        "AKIAshort",
+        "a plain log line with numbers 1234567890",
+    ],
+)
+def test_ordinary_text_is_kept(redactor: Redactor, text: str) -> None:
+    assert redactor.redact(text) == text
+
+
+def test_short_values_are_not_registered() -> None:
+    r = Redactor()
+    assert r.register("abc12") is False
+    assert r.register("  ab  ") is False
+    assert r.redact("abc12 ab") == "abc12 ab"
+    assert r.register("abc123") is True
+    assert r.redact("x abc123 y") == f"x {REDACTED} y"
+
+
+def test_longest_registered_value_wins() -> None:
+    r = Redactor()
+    r.register("FAKEab")
+    r.register("FAKEabcdef")
+    assert r.redact("FAKEabcdef") == REDACTED
+
+
+def test_clear_forgets_values_but_keeps_shapes() -> None:
+    r = Redactor()
+    r.register(VALUE)
+    r.clear()
+    assert r.redact(VALUE) == VALUE
+    assert r.redact(GHP) == REDACTED
+
+
+def test_default_redactor_is_shared() -> None:
+    assert get_redactor() is get_redactor()
+
+
+def test_stream_redactor_finds_value_split_across_pieces(redactor: Redactor) -> None:
+    text = ("x" * 5000 + VALUE + "\n" + GHP + "\n") * 4
+    stream = StreamRedactor(redactor, hold=64)
+    out = "".join(stream.feed(c) for c in text) + stream.flush()
+    assert out == redactor.redact(text)
+    assert VALUE not in out
+    assert GHP not in out
+
+
+@given(
+    parts=st.lists(
+        st.sampled_from(
+            ["abc ", "\n", VALUE, VALUE[:5] + "\n" + VALUE[5:], GHP, "Bearer xyz12345", "_", "-"]
+        ),
+        max_size=30,
+    ),
+    cuts=st.lists(st.integers(min_value=1, max_value=50), max_size=40),
+)
+def test_stream_redactor_equals_whole_text(parts: list[str], cuts: list[int]) -> None:
+    r = Redactor()
+    r.register(VALUE)
+    text = "".join(parts)
+    stream = StreamRedactor(r, hold=64)
+    out, pos = [], 0
+    for n in cuts:
+        out.append(stream.feed(text[pos : pos + n]))
+        pos += n
+    out.append(stream.feed(text[pos:]))
+    out.append(stream.flush())
+    assert "".join(out) == r.redact(text)
+
+
+class Inner(BaseModel):
+    note: str
+    count: int = 1
+
+
+class Outer(BaseModel):
+    title: str
+    inner: Inner
+    lines: list[str]
+    data: dict[str, str]
+    pair: tuple[str, int]
+    maybe: str | None = None
+
+
+def test_redact_model(redactor: Redactor) -> None:
+    m = Outer(
+        title=f"t {VALUE}",
+        inner=Inner(note=f"n {GHP}"),
+        lines=["ok", f"l {VALUE}"],
+        data={"k": f"v {VALUE}", "plain": "x"},
+        pair=(f"p {VALUE}", 2),
+    )
+    out = redact_model(m, redactor)
+    assert isinstance(out, Outer)
+    dumped = out.model_dump_json()
+    assert VALUE not in dumped
+    assert GHP not in dumped
+    assert out.title == f"t {REDACTED}"
+    assert out.inner.note == f"n {REDACTED}"
+    assert out.inner.count == 1
+    assert out.lines == ["ok", f"l {REDACTED}"]
+    assert out.data == {"k": f"v {REDACTED}", "plain": "x"}
+    assert out.pair == (f"p {REDACTED}", 2)
+    assert out.maybe is None
+    # The original is unchanged.
+    assert m.title == f"t {VALUE}"

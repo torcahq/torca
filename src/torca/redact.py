@@ -1,0 +1,223 @@
+"""Redaction of secrets and common token shapes in text leaving a process (SPEC §10.2, §10.4 S5).
+
+One process-wide :class:`Redactor` (:func:`get_redactor`) collects every secret value that torca
+resolves (:mod:`torca.config.secrets` registers them) and replaces them, together with well-known
+token shapes, in logs, log tails, events and reports. :class:`StreamRedactor` applies it to a stream
+that arrives in chunks, so that a value split across two reads is still found.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections.abc import Mapping
+from typing import Any
+
+from pydantic import BaseModel
+
+__all__ = [
+    "MIN_SECRET_LEN",
+    "REDACTED",
+    "Redactor",
+    "StreamRedactor",
+    "get_redactor",
+    "redact",
+    "redact_model",
+]
+
+REDACTED = "[REDACTED]"
+"""What a secret value or token is replaced with."""
+
+MIN_SECRET_LEN = 6
+"""Registered values shorter than this are ignored: they would blank out ordinary words."""
+
+# Common token shapes. A registered value is always redacted, whatever its shape; these catch tokens
+# that torca did not resolve itself (for example one printed by a tool the agent ran).
+_SHAPES: tuple[str, ...] = (
+    # GitHub fine-grained personal access token.
+    r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}",
+    # GitHub classic, OAuth, user-to-server, server-to-server and refresh tokens.
+    r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}",
+    # Anthropic API keys and OAuth tokens.
+    r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{10,}",
+    # Other `sk-` API keys (OpenAI style, including `sk-proj-…`).
+    r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}",
+    # AWS access key id.
+    r"\bAKIA[0-9A-Z]{16}\b",
+    # JSON Web Tokens (seen in recorded agent output).
+    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+)
+# `Bearer <token>`: the word is kept, the token replaced.
+_BEARER = r"(?P<bearer>\b[Bb]earer\s+)[A-Za-z0-9._~+/=-]{8,}"
+# A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
+# into lines).
+_LINE_BREAK = r"(?:\r?\n)?"
+
+_MAX_PENDING = 1 << 20
+_CONTEXT = 16
+
+
+def _value_pattern(value: str) -> str:
+    return _LINE_BREAK.join(re.escape(c) for c in value)
+
+
+class Redactor:
+    """Replaces registered secret values and common token shapes in text. Thread-safe."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._values: set[str] = set()
+        self._pattern: re.Pattern[str] | None = None
+
+    def register(self, value: str) -> bool:
+        """Remember ``value`` so that :meth:`redact` replaces it from now on.
+
+        Returns False (and remembers nothing) for values shorter than :data:`MIN_SECRET_LEN`
+        characters after stripping whitespace.
+        """
+        value = value.strip()
+        if len(value) < MIN_SECRET_LEN:
+            return False
+        with self._lock:
+            if value not in self._values:
+                self._values.add(value)
+                self._pattern = None
+        return True
+
+    def clear(self) -> None:
+        """Forget every registered value (the token shapes stay). Meant for tests."""
+        with self._lock:
+            self._values.clear()
+            self._pattern = None
+
+    @property
+    def pattern(self) -> re.Pattern[str]:
+        """The compiled pattern for the values registered so far and the token shapes."""
+        with self._lock:
+            if self._pattern is None:
+                # Longest first, so that a value that contains another one is replaced as a whole.
+                values = sorted(self._values, key=lambda v: (-len(v), v))
+                parts = [_value_pattern(v) for v in values] + list(_SHAPES) + [_BEARER]
+                self._pattern = re.compile("|".join(f"(?:{p})" for p in parts))
+            return self._pattern
+
+    def redact(self, text: str) -> str:
+        """Return ``text`` with every registered value and token shape replaced by :data:`REDACTED`.
+
+        A registered value is found even when line breaks were inserted into it.
+        """
+        if not text:
+            return text
+        return self.pattern.sub(_replacement, text)
+
+    def redact_prefix(self, text: str, end: int, start: int = 0) -> tuple[str, int]:
+        """Redact ``text[start:n]`` for the largest ``n <= end`` that no match crosses.
+
+        Returns the redacted text and ``n``. ``text[:start]`` is only context for look-behinds.
+        Used by :class:`StreamRedactor` to emit only text that later input can no longer change.
+        """
+        out: list[str] = []
+        pos = start
+        for m in self.pattern.finditer(text, start):
+            if m.start() >= end:
+                break
+            if m.end() > end:
+                end = m.start()
+                break
+            out.append(text[pos : m.start()])
+            out.append(_replacement(m))
+            pos = m.end()
+        out.append(text[pos:end])
+        return "".join(out), max(end, start)
+
+
+def _replacement(m: re.Match[str]) -> str:
+    bearer = m.group("bearer")
+    return f"{bearer}{REDACTED}" if bearer else REDACTED
+
+
+class StreamRedactor:
+    """Redacts a text stream that arrives in pieces.
+
+    The last ``hold`` characters are kept back until more text (or :meth:`flush`) arrives, so that a
+    secret split across two pieces is still replaced. Secrets longer than ``hold`` may be missed at
+    a piece boundary.
+    """
+
+    def __init__(self, redactor: Redactor, *, hold: int = 4096) -> None:
+        self._redactor = redactor
+        self._hold = hold
+        self._pending = ""
+        # The last raw characters already emitted, so that look-behinds see what came before.
+        self._context = ""
+
+    def feed(self, text: str) -> str:
+        """Add ``text``; return the redacted text that is now final (possibly empty)."""
+        self._pending += text
+        if len(self._pending) <= 2 * self._hold:
+            return ""
+        buf = self._context + self._pending
+        start = len(self._context)
+        out, used = self._redactor.redact_prefix(buf, len(buf) - self._hold, start)
+        self._context = buf[max(start, used - _CONTEXT) : used]
+        self._pending = buf[used:]
+        if len(self._pending) > _MAX_PENDING:
+            # One match keeps growing (a huge token-like run): emit it rather than buffer it all.
+            out += self.flush()
+        return out
+
+    def flush(self) -> str:
+        """Return the rest, redacted. Call once at the end of the stream."""
+        buf = self._context + self._pending
+        out, _ = self._redactor.redact_prefix(buf, len(buf), len(self._context))
+        self._pending = self._context = ""
+        return out
+
+
+_DEFAULT = Redactor()
+
+
+def get_redactor() -> Redactor:
+    """The process-wide redactor that every resolved secret is registered with."""
+    return _DEFAULT
+
+
+def redact(text: str) -> str:
+    """Redact ``text`` with the process-wide redactor."""
+    return _DEFAULT.redact(text)
+
+
+def redact_model[M: BaseModel](model: M, redactor: Redactor | None = None) -> M:
+    """Return a copy of a Pydantic model with every string inside it redacted.
+
+    Strings in nested models, lists, tuples, sets and dict values (and string dict keys) are
+    redacted; other values are kept as they are. The model is not validated again.
+    """
+    r = redactor or _DEFAULT
+    update = {}
+    for name in type(model).model_fields:
+        value = getattr(model, name)
+        new = _redact_value(value, r)
+        if new is not value:
+            update[name] = new
+    return model.model_copy(update=update) if update else model.model_copy()
+
+
+def _redact_value(value: Any, r: Redactor) -> Any:  # noqa: ANN401 - walks arbitrary model contents
+    if isinstance(value, str):
+        new = r.redact(value)
+        return value if new == value else new
+    if isinstance(value, BaseModel):
+        return redact_model(value, r)
+    if isinstance(value, Mapping):
+        return {
+            (_redact_value(k, r) if isinstance(k, str) else k): _redact_value(v, r)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_value(v, r) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(v, r) for v in value)
+    if isinstance(value, set | frozenset):
+        return type(value)(_redact_value(v, r) for v in value)
+    return value
