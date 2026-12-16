@@ -21,6 +21,7 @@ from typing import Literal
 from torca.config.schema import QuotaConfig, RetryConfig
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
+from torca.contracts.parts import QuotaKind
 from torca.model import (
     ITEM_TRANSITIONS,
     OUTCOME_COUNTED,
@@ -155,8 +156,19 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
     """The ``runner:<name>`` pause of a ``quota_exhausted`` result (R31: no doubling).
 
     It lasts until ``quota.resets_at`` when the runner reported one in the future, else
-    ``now + quota.default_pause``; it always resumes on its own.
+    ``now + quota.default_pause``, and resumes on its own. A ``billing`` limit is the exception
+    (SPEC §4.8): it needs a person, so it has no end and is lifted only by ``torca resume``.
     """
+    if result.quota is not None and result.quota.kind is QuotaKind.BILLING:
+        return Pause(
+            scope=PauseScope("runner", spec.runner.name),
+            reason=PauseReason.BILLING,
+            since=now,
+            until=None,
+            set_by="report",
+            auto_resume=False,
+            note=f"billing limit on {spec.job_key}",
+        )
     resets_at = result.quota.resets_at if result.quota is not None else None
     if resets_at is not None and resets_at > now:
         until = resets_at

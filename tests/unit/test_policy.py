@@ -451,12 +451,24 @@ def test_quota_pause_until_resets_at_or_default() -> None:
         None,
         QuotaSignal(kind=QuotaKind.RATE_LIMIT),
         QuotaSignal(kind=QuotaKind.RATE_LIMIT, resets_at=NOW),  # not in the future
-        QuotaSignal(kind=QuotaKind.BILLING, resets_at=NOW - timedelta(minutes=1)),
     ):
         d = _decide(_result(O.QUOTA_EXHAUSTED, quota=signal), quota=quota_cfg)
         assert d.pause is not None
         assert d.pause.until == NOW + timedelta(seconds=900)
         assert d.pause.auto_resume is True
+
+    # A billing limit needs a person: no end, no auto-resume (SPEC §4.8).
+    for resets_at in (None, NOW + timedelta(hours=1)):
+        d = _decide(
+            _result(
+                O.QUOTA_EXHAUSTED, quota=QuotaSignal(kind=QuotaKind.BILLING, resets_at=resets_at)
+            ),
+            quota=quota_cfg,
+        )
+        assert d.pause is not None
+        assert d.pause.reason is PauseReason.BILLING
+        assert d.pause.until is None
+        assert d.pause.auto_resume is False
 
     # The pause names the job's runner by its config name.
     other = SPEC.model_copy(update={"runner": SPEC.runner.model_copy(update={"name": "spare"})})
