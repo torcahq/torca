@@ -58,12 +58,11 @@ def control_deployments(
     that cancels a run that would overlap the running one; ``report`` has neither. ``flows``
     replaces the flow functions (tests only), by name.
     """
-    from prefect.client.schemas.objects import ConcurrencyLimitConfig, ConcurrencyLimitStrategy
+    # Imported here, not from prefect.client, which only torca.prefect_io may import.
+    from prefect.deployments.runner import ConcurrencyLimitConfig  # type: ignore[attr-defined]
 
     chosen = {**_default_flows(), **(flows or {})}
-    one_at_a_time = ConcurrencyLimitConfig(
-        limit=1, collision_strategy=ConcurrencyLimitStrategy.CANCEL_NEW
-    )
+    one_at_a_time = ConcurrencyLimitConfig(limit=1, collision_strategy="CANCEL_NEW")
     name = prefect_io.SERVED_DEPLOYMENT_NAME
     # Called outside an event loop, ``to_deployment`` returns the deployment, not a coroutine.
     return cast(
