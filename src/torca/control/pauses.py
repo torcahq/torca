@@ -15,6 +15,7 @@ from typing import Protocol
 
 from torca import paths, prefect_io
 from torca import pauses as pause_ops
+from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
@@ -85,7 +86,7 @@ def connect(config: TorcaConfig) -> ModuleType:
     data = paths.data_dir(config.bridge.data_dir)
     prefect_io.configure(
         config.prefect.api_url,
-        data / "prefect",
+        bridge_prefect_home(config),
         state_dir=paths.state_dir(config.bridge.state_dir),
         installation=config.bridge.installation or paths.installation_id(data),
     )

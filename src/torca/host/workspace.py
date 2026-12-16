@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -110,6 +111,79 @@ _GIT_CONFIG = (
     "credential.helper=",
     "core.hooksPath=/dev/null",
 )
+
+# The only config keys a mirror may carry for torca to refresh it with the job's git token. Any
+# other key (``url.*.insteadOf``, ``include.*``, ``http.*``, ``core.sshCommand``, ``core.fsmonitor``
+# ...) could send the fetch, or the token, somewhere else, so such a mirror is not refreshed.
+_MIRROR_SAFE_KEYS = re.compile(
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode"
+    r"|symlinks)"
+    r"|extensions\.objectformat"
+    r"|remote\.origin\.(url|fetch|mirror|tagopt|prune)"
+    r"|branch\.[^.]+\.(remote|merge)"
+    r"|fetch\.prune",
+    re.IGNORECASE,
+)
+_MIRROR_CONFIG_TIMEOUT_S = 10
+
+
+def mirror_git_dir(mirror: Path) -> Path | None:
+    """The git directory of the mirror at ``mirror``, resolved without git's own discovery:
+    ``mirror/.git`` when it is a directory, else ``mirror`` itself when it holds a bare repository
+    (``HEAD``, ``objects/``, ``config``). ``None`` for a ``.git`` file (a link elsewhere), a
+    symlinked ``.git`` or config, a linked worktree (``commondir``/``gitdir``: git would read
+    another directory's config) or anything else."""
+    dot_git = mirror / ".git"
+    if dot_git.is_symlink() or (dot_git.exists() and not dot_git.is_dir()):
+        return None
+    git_dir = dot_git if dot_git.is_dir() else mirror
+    if any((git_dir / name).exists() for name in ("commondir", "gitdir", "config.worktree")):
+        return None
+    config = git_dir / "config"
+    shaped = (git_dir / "HEAD").is_file() and (git_dir / "objects").is_dir()
+    return git_dir if shaped and config.is_file() and not config.is_symlink() else None
+
+
+def mirror_config(git_dir: Path) -> dict[str, list[str]] | None:
+    """Every repository-level key git loads for ``git_dir`` with its values, or ``None`` if git
+    cannot read them or any value comes from a file other than ``<git_dir>/config`` (an include,
+    a common directory). Read as git reads it (``--git-dir … config --local --show-origin``), so
+    the checked config is the one the fetch uses."""
+    own = (git_dir / "config").resolve()
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", f"--git-dir={git_dir.resolve()}", "config", "--local", "--includes",  # noqa: S607
+             "--show-origin", "--null", "--list"],
+            capture_output=True,
+            timeout=_MIRROR_CONFIG_TIMEOUT_S,
+            check=False,
+            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"},
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    fields = out.stdout.decode("utf-8", "replace").split("\0")
+    keys: dict[str, list[str]] = {}
+    for origin, entry in zip(fields[0::2], fields[1::2], strict=False):
+        if not entry:
+            continue
+        kind, _, where = origin.partition(":")
+        if kind != "file" or Path(where).resolve() != own:
+            return None
+        key, _, value = entry.partition("\n")
+        keys.setdefault(key.lower(), []).append(value)
+    return keys
+
+
+def mirror_config_problem(git_dir: Path) -> str | None:
+    """Why the mirror's config is not safe to fetch with the token, or ``None``."""
+    keys = mirror_config(git_dir)
+    if keys is None:
+        return "its config cannot be read"
+    bad = sorted(k for k in keys if not _MIRROR_SAFE_KEYS.fullmatch(k))
+    return f"its config sets {', '.join(bad)}" if bad else None
+
 
 _TRANSIENT_PATTERNS = re.compile(
     r"could not resolve host|could not resolve proxy|connection refused|connection reset"
@@ -516,7 +590,7 @@ class Workspace:
             raise CredentialLeak("the clone URL carries a credential")
         clone_args = ["clone", "--no-checkout", "--origin", "origin"]
         if mirror is not None and Path(mirror).is_dir():
-            self._refresh_mirror(Path(mirror), token)
+            self._refresh_mirror(Path(mirror), url, token)
             clone_args += ["--reference-if-able", str(Path(mirror).resolve()), "--dissociate"]
         elif mirror is not None:
             log.info("mirror %s does not exist; plain clone", mirror)
@@ -530,10 +604,30 @@ class Workspace:
         self.update_meta(base_commit=start)
         return start
 
-    def _refresh_mirror(self, mirror: Path, token: str | SecretValue | None) -> None:
+    def _refresh_mirror(self, mirror: Path, url: str, token: str | SecretValue | None) -> None:
+        """Best-effort fetch of ``url`` (the job's checked clone URL) into ``mirror``.
+
+        Never a bare ``git fetch``: that would use the mirror's own remote and could send the
+        token wherever the mirror's config points. The git directory is named explicitly
+        (``--git-dir``, no discovery), and a mirror whose config holds any key outside
+        :data:`_MIRROR_SAFE_KEYS` is not refreshed; the clone still borrows its objects (no
+        network) and fetches the rest from ``url``."""
+        git_dir = mirror_git_dir(mirror)
+        if git_dir is None:
+            log.warning("mirror %s is not a plain git repository; not refreshed", mirror)
+            return
+        problem = mirror_config_problem(git_dir)
+        if problem:
+            log.warning("mirror %s not refreshed: %s", mirror, problem)
+            return
+        refspec = (
+            "+refs/heads/*:refs/remotes/origin/*" if git_dir.name == ".git" else
+            "+refs/heads/*:refs/heads/*"
+        )  # fmt: skip
         try:
             result = self._git(
-                "fetch", "--quiet", "--no-prune",
+                f"--git-dir={git_dir.resolve()}", "fetch", "--quiet", "--no-prune", "--", url,
+                refspec,
                 cwd=mirror, token=token, timeout_s=MIRROR_FETCH_TIMEOUT_S, check=False,
             )  # fmt: skip
         except GitError as e:

@@ -24,6 +24,8 @@ from torca.host.workspace import (
     WorkspaceError,
     claude_project_slug,
     job_dir_name,
+    mirror_config_problem,
+    mirror_git_dir,
 )
 from torca.model import JobPhase, Outcome
 
@@ -306,6 +308,41 @@ def test_clone_uses_mirror_when_present(tmp_path: Path, new_ws, remote, git: Git
     plain = new_ws()
     assert plain.clone(remote["url"], None, "main", mirror=tmp_path / "missing.git") == newer
     assert "--reference-if-able" not in (plain.logs / "git.log").read_text()
+
+
+def test_mirror_refresh_fetches_the_clone_url_not_the_mirror_origin(
+    tmp_path: Path, new_ws, remote, git: Git
+):
+    """The token goes only to the checked clone URL, whatever the mirror's own remote says."""
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "remote", "set-url", "origin", str(tmp_path / "elsewhere.git"))
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    newer = git.commit(work, "new.txt", "new\n")
+    git(work, "push", "-q", "origin", "main")
+
+    ws = new_ws()
+    assert ws.clone(remote["url"], TOKEN, "main", mirror=mirror) == newer
+    assert git(mirror, "rev-parse", "refs/heads/main") == newer
+    log_text = (ws.logs / "git.log").read_text()
+    assert "elsewhere.git" not in log_text
+
+
+def test_mirror_with_url_rewrite_is_not_refreshed(tmp_path: Path, new_ws, remote, git: Git):
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "config", f"url.{tmp_path}/evil.git.insteadOf", remote["url"])
+    before = git(mirror, "rev-parse", "refs/heads/main")
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    newer = git.commit(work, "new.txt", "new\n")
+    git(work, "push", "-q", "origin", "main")
+
+    ws = new_ws()
+    assert ws.clone(remote["url"], TOKEN, "main", mirror=mirror) == newer  # clone still fetches
+    assert git(mirror, "rev-parse", "refs/heads/main") == before  # mirror left alone
+    assert "evil.git" not in (ws.logs / "git.log").read_text()
 
 
 def test_clone_mirror_fetch_failure_is_best_effort(tmp_path: Path, ws: Workspace, remote, git):
@@ -670,3 +707,49 @@ def test_cleanup_stage1_before_clone_and_transcript(tmp_path: Path, ws: Workspac
 
 def test_claude_project_slug():
     assert claude_project_slug(Path("/srv/jobs/a_b.c/repo")) == "-srv-jobs-a-b-c-repo"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("http.sslVerify", "false"),
+        ("core.sshCommand", "ssh -o ProxyCommand=nc"),
+        ("http.proxy", "http://proxy.invalid:3128"),
+        ("include.path", "other.gitconfig"),
+    ],
+)
+def test_mirror_with_unknown_config_key_is_not_refreshed(
+    tmp_path: Path, new_ws, remote, git: Git, key: str, value: str
+):
+    """Only known-safe keys may sit in a mirror that is fetched with the token."""
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "config", key, value)
+    assert mirror_config_problem(mirror) == f"its config sets {key.lower()}"
+    ws = new_ws()
+    ws.clone(remote["url"], TOKEN, "main", mirror=mirror)
+    assert (
+        " fetch "
+        not in (ws.logs / "git.log").read_text().replace("\n", " ").split("--reference-if-able")[0]
+    )
+
+
+def test_mirror_git_dir_refuses_gitfile_and_non_repos(tmp_path: Path, remote, git: Git):
+    bare = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(bare))
+    assert mirror_git_dir(bare) == bare
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    assert mirror_git_dir(work) == work / ".git"
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {bare}\n")
+    assert mirror_git_dir(linked) is None
+    shared = tmp_path / "shared.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(shared))
+    (shared / "commondir").write_text(f"{tmp_path / 'other.git'}\n")  # config would come from there
+    assert mirror_git_dir(shared) is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "config").write_text("[core]\n")
+    assert mirror_git_dir(plain) is None
