@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from torca.model import Outcome
 from torca.paths import INSTALLATION_ID_PATTERN
 
 _DURATION = re.compile(r"(\d+)([smhd])")
@@ -110,17 +111,8 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
 
 RepoSettings = Literal["ignore", "instructions_only", "allow"]
-JobOutcome = Literal[
-    "success",
-    "no_changes",
-    "task_failed",
-    "timeout",
-    "infra_failure",
-    "quota_exhausted",
-    "auth_expired",
-    "declined",
-    "cancelled",
-]
+JobOutcome = Annotated[Outcome, Field(strict=False)]
+"""An outcome name (:class:`torca.model.Outcome`); TOML gives a string, so not strict."""
 
 
 class _Table(BaseModel):
@@ -193,7 +185,7 @@ class CleanupConfig(_Table):
         ".gradle",
         ".cache",
     ]
-    delete_repo_on: list[JobOutcome] = ["success", "no_changes"]
+    delete_repo_on: list[JobOutcome] = [Outcome.SUCCESS, Outcome.NO_CHANGES]
     keep_failed_h: NonNegativeInt = 48
 
 
