@@ -111,6 +111,12 @@ _GIT_CONFIG = (
     "core.hooksPath=/dev/null",
 )
 
+# Mirror config keys that would let a fetch reach another place or weaken transport checks.
+_MIRROR_UNSAFE = re.compile(
+    r"insteadof|sslverify|sshcommand|gitproxy|askpass|^\s*\[\s*include",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 _TRANSIENT_PATTERNS = re.compile(
     r"could not resolve host|could not resolve proxy|connection refused|connection reset"
     r"|connection timed out|operation timed out|timed out|failed to connect|network is unreachable"
@@ -516,7 +522,7 @@ class Workspace:
             raise CredentialLeak("the clone URL carries a credential")
         clone_args = ["clone", "--no-checkout", "--origin", "origin"]
         if mirror is not None and Path(mirror).is_dir():
-            self._refresh_mirror(Path(mirror), token)
+            self._refresh_mirror(Path(mirror), url, token)
             clone_args += ["--reference-if-able", str(Path(mirror).resolve()), "--dissociate"]
         elif mirror is not None:
             log.info("mirror %s does not exist; plain clone", mirror)
@@ -530,10 +536,31 @@ class Workspace:
         self.update_meta(base_commit=start)
         return start
 
-    def _refresh_mirror(self, mirror: Path, token: str | SecretValue | None) -> None:
+    def _refresh_mirror(self, mirror: Path, url: str, token: str | SecretValue | None) -> None:
+        """Best-effort fetch of ``url`` (the job's checked clone URL) into ``mirror``.
+
+        Never a bare ``git fetch``: that would use the mirror's own remote and could send the
+        token wherever the mirror's config points. A mirror whose config rewrites URLs
+        (``insteadOf``), includes other config, or changes transport security is not refreshed;
+        the clone still borrows its objects (no network) and fetches the rest from ``url``."""
+        dot_git = mirror / ".git"
+        config = dot_git / "config" if dot_git.is_dir() else mirror / "config"
+        try:
+            text = config.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            log.warning("mirror %s has no readable config (%s); not refreshed", mirror, e)
+            return
+        if _MIRROR_UNSAFE.search(text):
+            log.warning("mirror %s config rewrites URLs or transport; not refreshed", mirror)
+            return
+        refspec = (
+            "+refs/heads/*:refs/remotes/origin/*"
+            if dot_git.is_dir()
+            else ("+refs/heads/*:refs/heads/*")
+        )
         try:
             result = self._git(
-                "fetch", "--quiet", "--no-prune",
+                "fetch", "--quiet", "--no-prune", "--", url, refspec,
                 cwd=mirror, token=token, timeout_s=MIRROR_FETCH_TIMEOUT_S, check=False,
             )  # fmt: skip
         except GitError as e:
