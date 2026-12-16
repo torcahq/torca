@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.secrets import SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
-from torca.contracts.parts import ItemRef, Limits, QuotaSignal, Usage
+from torca.contracts.parts import ItemRef, Limits, QuotaSignal, QuotaWindow, Usage
 from torca.host.process import ProcessHost
 from torca.model import ClaimResult, Counted, ItemState, Outcome, WorkItem
 
@@ -54,6 +54,7 @@ __all__ = [
     "PullRequest",
     "PullRequestState",
     "QuotaSignal",
+    "QuotaWindow",
     "RunContext",
     "Runner",
     "RunnerProbe",
@@ -212,6 +213,8 @@ class RunnerResult(BaseModel):
     summary_md: str = ""
     usage: Usage = Field(default_factory=Usage)
     quota: QuotaSignal | None = None
+    windows: list[QuotaWindow] = Field(default_factory=list)
+    """The latest numbers seen per usage window during the run (any outcome); may be empty."""
     error_kind: str | None = None
     session_ref: str | None = None
     runner_version: str | None = None
