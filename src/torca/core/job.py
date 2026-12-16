@@ -1,0 +1,761 @@
+"""The job core (SPEC §3.3 worker part, §4.7 J1, J2, J4-J9, §4.5, §8.5, §8.7, §11.7 stage 1).
+
+:func:`run_job` runs one JobSpec on this host: it checks that the job may run here, takes a slot,
+prepares a fresh workspace, runs the agent through the runner named in the spec, and always ends in
+exactly one :class:`~torca.model.Outcome` and one report. It knows nothing about Prefect: everything
+it needs from the outside goes through :class:`JobPorts` (the Prefect wrapper of M1-E7-S5 provides
+one set, :mod:`torca.core.job_local` another for ``torca dev run-job``).
+
+Steps:
+
+1. Validate the JobSpec (an unknown contract major or an invalid spec is ``declined``), check
+   ``host.toml`` ``allowed_repos`` against every URL the job will clone or fetch (main repo,
+   context repos, the mirror's origin; :mod:`torca.core.repo_allow`, SPEC §10.4 S6), run
+   ``ports.guards()``. Any failure calls ``ports.decline(reason)`` and reports ``declined``
+   before any work (J2).
+2. Take the first free slot lock ``<state_dir>/slots/<n>.lock`` for ``n`` in ``0…limit-1`` (R31
+   F8); none free is ``declined``. The lock is an ``flock``, so a crashed job frees its slot.
+3. Create the workspace and clone (three tries on :class:`TransientGitError`, with the local mirror
+   and ``start_ref``), then the context repositories (J4).
+4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT`` and
+   ``TORCA_JOB_ID`` added to the environment it scrubs from; the agent's process group is recorded
+   in ``meta.json``.
+5. Map exceptions to outcomes (J9): a credential in the workspace or a full disk is
+   ``infra_failure``, a cancel is ``cancelled``, anything else unexpected is ``infra_failure``.
+6. :func:`publish` (a no-op until M1-E7-S5 adds verify, push and the pull request).
+7. Build the redacted :class:`JobResult` and ``ports.report(result)``, retried for up to
+   ``api_grace_s`` (SPEC §9.3); if it never goes through, the workspace is kept and
+   :class:`ReportUndelivered` is raised after step 8.
+8. Always: kill a surviving agent group, run ``after_job``, clean-up stage 1, write the final phase
+   to ``meta.json``, set the runner's sticky auth flag on ``auth_expired`` (SPEC §9.1), release the
+   slot.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import inspect
+import json
+import logging
+import os
+import shutil
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol, cast, runtime_checkable
+
+from pydantic import ValidationError
+
+from torca import __version__
+from torca.config.schema import HostConfig
+from torca.config.secrets import SecretValue
+from torca.contracts.base import ContractVersionError
+from torca.contracts.event import JobEvent
+from torca.contracts.jobresult import JobResult
+from torca.contracts.jobspec import JobSpec
+from torca.contracts.parts import ItemRef
+from torca.core.repo_allow import disallowed
+from torca.host.guards import GuardResult, mark_auth_failed
+from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
+from torca.host.workspace import (
+    CredentialLeak,
+    TransientGitError,
+    Workspace,
+    WorkspaceError,
+)
+from torca.model import JobPhase, Outcome
+from torca.paths import data_dir
+from torca.paths import state_dir as default_state_dir
+from torca.plugins import (
+    PluginLoadError,
+    RunContext,
+    Runner,
+    RunnerRequest,
+    RunnerResult,
+    UnknownPluginError,
+    load,
+)
+from torca.redact import get_redactor, redact_model
+
+__all__ = [
+    "CLONE_TRIES",
+    "DEFAULT_API_GRACE_S",
+    "JOB_ID_ENV",
+    "SLOT_ENV",
+    "JobPorts",
+    "ReportUndelivered",
+    "RunnerSetup",
+    "Slot",
+    "acquire_slot",
+    "default_runner_factory",
+    "parse_spec",
+    "publish",
+    "run_job",
+    "scratch_path",
+]
+
+log = logging.getLogger(__name__)
+
+SLOT_ENV = "TORCA_JOB_SLOT"
+JOB_ID_ENV = "TORCA_JOB_ID"
+CLONE_TRIES = 3
+"""Tries of the clone on a network error (SPEC §8.7)."""
+CLONE_BACKOFF_S = 5.0
+"""Wait before the second clone try; doubled before each further one."""
+DEFAULT_API_GRACE_S = 600.0
+"""``[reconcile] api_grace_s`` (SPEC §9.3)."""
+REPORT_BACKOFF_S = 2.0
+REPORT_BACKOFF_MAX_S = 60.0
+MAX_EVENTS = 50
+_NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
+_NO_SPACE_TEXT = "no space left on device"
+
+
+# ------------------------------------------------------------------------------------------ ports
+
+
+@runtime_checkable
+class JobPorts(Protocol):
+    """What :func:`run_job` needs from the outside world (Prefect, or the local driver)."""
+
+    def guards(self) -> Sequence[GuardResult]:
+        """Run the host's pre-flight guards for this job (J1). A hard failure declines."""
+        ...
+
+    def decline(self, reason: str) -> None:
+        """The job will not run on this host (J2). Called once, before the ``declined`` report."""
+        ...
+
+    def report(self, result: JobResult) -> None:
+        """Deliver the job's one result (J8). Raise to have it retried within ``api_grace_s``."""
+        ...
+
+    def set_phase(self, phase: JobPhase) -> None:
+        """The job moved to ``phase`` (for logs; ``meta.json`` is written by the core)."""
+        ...
+
+    def fence(self) -> bool:
+        """True while this run may still publish (SPEC §9.2). Used by the publish step."""
+        ...
+
+    def cancel_requested(self) -> bool:
+        """True once the job is to stop."""
+        ...
+
+
+class ReportUndelivered(Exception):
+    """``ports.report`` kept failing for ``api_grace_s``; the workspace was kept (SPEC §9.3)."""
+
+    def __init__(self, result: JobResult) -> None:
+        self.result = result
+        super().__init__(f"could not report {result.job_key} ({result.outcome.value})")
+
+
+class _Cancelled(Exception):
+    """Raised between steps when ``ports.cancel_requested()`` turned true."""
+
+
+# ------------------------------------------------------------------------------------------ slots
+
+
+@dataclass
+class Slot:
+    """A held per-host slot (R31 F8). The ``flock`` goes away with the process, so a crashed job
+    never leaves its slot taken."""
+
+    index: int
+    path: Path
+    _fd: int | None = field(default=None, repr=False)
+
+    def release(self) -> None:
+        """Free the slot. Calling it twice is harmless."""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        with contextlib.suppress(OSError):
+            os.ftruncate(fd, 0)
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def acquire_slot(state_dir: Path, limit: int, holder: str = "") -> Slot | None:
+    """Take the first free ``<state_dir>/slots/<n>.lock`` for ``n`` in ``0…limit-1``, or None.
+
+    The lock files are never deleted (that would race with another job taking the same slot);
+    ``holder`` (the job key) is written into the held file for people looking at it.
+    """
+    folder = Path(state_dir) / "slots"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for n in range(limit):
+        path = folder / f"{n}.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        except BaseException:
+            os.close(fd)
+            raise
+        with contextlib.suppress(OSError):
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{holder}\n".encode())
+        return Slot(n, path, fd)
+    return None
+
+
+# ----------------------------------------------------------------------------------------- runner
+
+
+@dataclass(frozen=True)
+class RunnerSetup:
+    """What the core offers a runner's constructor."""
+
+    name: str
+    type: str
+    state_dir: Path
+    environ: Mapping[str, str]
+    """The environment the runner scrubs the agent's from; holds the ``TORCA_JOB_*`` variables."""
+    pass_env: tuple[str, ...]
+    """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` variables."""
+
+
+RunnerFactory = Callable[[RunnerSetup], Runner]
+
+
+def default_runner_factory(setup: RunnerSetup) -> Runner:
+    """Load ``setup.type`` from the built-in runner table and build it.
+
+    Only the keywords the class accepts are passed (``name``, ``state_dir``, ``environ``,
+    ``pass_env``). The runner's ``[runners.<name>]`` table is not on the worker in Release 1, so the
+    runner's defaults apply (for ``claude_agent``: the host's own login).
+    """
+    cls = load("runner", setup.type)
+    offered: dict[str, Any] = {
+        "name": setup.name,
+        "state_dir": setup.state_dir,
+        "environ": setup.environ,
+        "pass_env": setup.pass_env,
+    }
+    try:
+        params = inspect.signature(cls).parameters
+    except (TypeError, ValueError):
+        params = {}  # type: ignore[assignment]
+    kwargs = {k: v for k, v in offered.items() if k in params}
+    return cast(Runner, cls(**kwargs))
+
+
+class _AgentProcessHost(ProcessHost):
+    """The ProcessHost a runner gets: it also records each started process group."""
+
+    def __init__(self, on_pgid: Callable[[int], None]) -> None:
+        super().__init__()
+        self._on_pgid = on_pgid
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        *,
+        timeout_s: float | None,
+        log_path: Path,
+        env: Mapping[str, str],
+        cwd: Path,
+        on_start: Callable[[int], None] | None = None,
+        stdin: bytes | None = None,
+    ) -> ProcessResult:
+        def started(pgid: int) -> None:
+            self._on_pgid(pgid)
+            if on_start is not None:
+                on_start(pgid)
+
+        return super().run(
+            cmd,
+            timeout_s=timeout_s,
+            log_path=log_path,
+            env=env,
+            cwd=cwd,
+            on_start=started,
+            stdin=stdin,
+        )
+
+
+# ---------------------------------------------------------------------------------------- helpers
+
+
+def parse_spec(raw: JobSpec | Mapping[str, Any] | str | bytes) -> JobSpec:
+    """A :class:`JobSpec` from a model, a mapping or JSON text.
+
+    Raises :class:`~torca.contracts.base.ContractVersionError` for another contract major and
+    ``ValueError`` (including pydantic's ``ValidationError``) for anything else that is wrong.
+    """
+    if isinstance(raw, JobSpec):
+        return raw
+    data = json.loads(raw) if isinstance(raw, str | bytes) else raw
+    if not isinstance(data, Mapping):
+        raise ValueError("a JobSpec must be a JSON object")
+    return JobSpec.model_validate(dict(data))
+
+
+def _raw_job_key(raw: object) -> str:
+    data: object = raw
+    if isinstance(raw, str | bytes):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return "unknown"
+    if isinstance(data, Mapping):
+        key = data.get("job_key")
+        if isinstance(key, str) and key:
+            return key
+    return "unknown"
+
+
+def scratch_path(host_cfg: HostConfig) -> Path:
+    """``host.toml`` ``scratch``, else ``<data>/work``."""
+    if host_cfg.scratch:
+        return Path(host_cfg.scratch).expanduser()
+    return data_dir() / "work"
+
+
+def _no_space(exc: BaseException) -> bool:
+    if isinstance(exc, OSError) and exc.errno in _NO_SPACE:
+        return True
+    return _NO_SPACE_TEXT in str(exc).lower()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def publish(spec: JobSpec, workspace: Workspace, ports: JobPorts) -> None:
+    """Publish the result: deliberately a no-op in this story.
+
+    M1-E7-S5 fills it in: verify, the fencing check through ``ports.fence()``, push and the pull
+    request. Until then a successful job reports ``success`` with the commits left in the kept
+    workspace and no branch, commit or pull request in the result.
+    """
+    del spec, workspace, ports
+
+
+# -------------------------------------------------------------------------------------------- job
+
+
+def run_job(
+    spec: JobSpec | Mapping[str, Any] | str | bytes,
+    ports: JobPorts,
+    host_cfg: HostConfig,
+    *,
+    state_dir: Path | None = None,
+    scratch: Path | None = None,
+    api_grace_s: float = DEFAULT_API_GRACE_S,
+    runner_factory: RunnerFactory | None = None,
+    git_token: str | SecretValue | None = None,
+    environ: Mapping[str, str] | None = None,
+    run_ref: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> JobResult:
+    """Run one job on this host and return its (redacted) result; see the module docstring.
+
+    ``state_dir`` defaults to the torca state folder, ``scratch`` to :func:`scratch_path`.
+    ``git_token`` is handed to git through the askpass helper for the clone (None for public, local
+    or SSH remotes). ``environ`` is the environment processes are scrubbed from (default
+    ``os.environ``). ``run_ref`` goes into the result (the Prefect flow run id under Prefect).
+
+    The result has been reported exactly once when this returns. Raises
+    :class:`ReportUndelivered` when ``ports.report`` kept failing for ``api_grace_s``.
+    """
+    job = _Job(
+        ports=ports,
+        host_cfg=host_cfg,
+        state_dir=Path(state_dir) if state_dir is not None else default_state_dir(),
+        scratch=Path(scratch) if scratch is not None else scratch_path(host_cfg),
+        api_grace_s=api_grace_s,
+        runner_factory=runner_factory or default_runner_factory,
+        git_token=git_token,
+        environ=dict(os.environ if environ is None else environ),
+        run_ref=run_ref,
+        sleep=sleep,
+        clock=clock,
+    )
+    return job.run(spec)
+
+
+@dataclass
+class _Job:
+    ports: JobPorts
+    host_cfg: HostConfig
+    state_dir: Path
+    scratch: Path
+    api_grace_s: float
+    runner_factory: RunnerFactory
+    git_token: str | SecretValue | None
+    environ: dict[str, str]
+    run_ref: str
+    sleep: Callable[[float], None]
+    clock: Callable[[], float]
+
+    spec: JobSpec | None = None
+    ws: Workspace | None = None
+    slot: Slot | None = None
+    runner: Runner | None = None
+    keep_home: bool = False
+    started_at: datetime = field(default_factory=_now)
+    events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
+
+    # ----------------------------------------------------------------------------------- driver
+
+    def run(self, raw: JobSpec | Mapping[str, Any] | str | bytes) -> JobResult:
+        try:
+            spec = parse_spec(raw)
+        except ContractVersionError as exc:
+            return self._decline(_raw_job_key(raw), f"contract major mismatch: {exc}")
+        except ValueError as exc:
+            return self._decline(_raw_job_key(raw), f"invalid JobSpec: {_brief(exc)}")
+        self.spec = spec
+
+        refused = disallowed(
+            spec.repo.url,
+            [c.url for c in spec.context_repos],
+            spec.mirror_path,
+            self.host_cfg.allowed_repos,
+        )
+        if refused:
+            return self._decline(spec.job_key, refused)
+        try:
+            results = list(self.ports.guards())
+        except Exception as exc:
+            results = [GuardResult(name="guards", ok=False, detail=f"guards raised: {exc}")]
+        bad = [r for r in results if not r.ok and r.hard]
+        if bad:
+            detail = "; ".join(f"{r.name}: {r.detail}" for r in bad)
+            return self._decline(spec.job_key, f"guard failed: {detail}")
+
+        self.slot = acquire_slot(self.state_dir, self.host_cfg.limit, spec.job_key)
+        if self.slot is None:
+            return self._decline(
+                spec.job_key, f"no free slot on this host (limit {self.host_cfg.limit})"
+            )
+        log.info("job %s accepted in slot %d", spec.job_key, self.slot.index)
+        self._phase(JobPhase.ACCEPTED)
+
+        outcome, detail, runner_result = Outcome.INFRA_FAILURE, "job did not finish", None
+        delivered = False
+        result: JobResult | None = None
+        try:
+            try:
+                outcome, detail, runner_result = self._work(spec)
+            except (SystemExit, GeneratorExit):
+                raise
+            except BaseException as exc:
+                outcome, detail = self._classify(exc)
+                log.log(
+                    logging.INFO if outcome is Outcome.CANCELLED else logging.WARNING,
+                    "job %s ended %s: %s",
+                    spec.job_key,
+                    outcome.value,
+                    detail,
+                )
+            result = self._result(spec.job_key, outcome, detail, runner_result)
+            delivered = self._report(result)
+        finally:
+            self._finish(spec, outcome, delivered)
+        if not delivered:
+            raise ReportUndelivered(result)
+        return result
+
+    def _decline(self, job_key: str, reason: str) -> JobResult:
+        reason = get_redactor().redact(reason)
+        log.warning("job %s declined: %s", job_key, reason)
+        try:
+            self.ports.decline(reason)
+        except Exception as exc:
+            log.warning("ports.decline failed: %s", get_redactor().redact(str(exc)))
+        result = self._result(job_key, Outcome.DECLINED, reason, None)
+        if not self._report(result):
+            raise ReportUndelivered(result)
+        return result
+
+    # ------------------------------------------------------------------------------------- work
+
+    def _work(self, spec: JobSpec) -> tuple[Outcome, str, RunnerResult | None]:
+        self._phase(JobPhase.PREPARING)
+        self.ws = ws = Workspace.create(self.scratch, spec, base_env=self.environ)
+        self._check_cancel()
+        self._clone(ws, spec)
+        if spec.context_repos:
+            ws.clone_context_repos(spec.context_repos, self.git_token)
+        self._check_cancel()
+
+        assert self.slot is not None  # noqa: S101 - taken before _work runs
+        environ = {
+            **self.environ,
+            SLOT_ENV: str(self.slot.index),
+            JOB_ID_ENV: spec.job_key,
+        }
+        setup = RunnerSetup(
+            name=spec.runner.name,
+            type=spec.runner.type,
+            state_dir=self.state_dir,
+            environ=environ,
+            pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV),
+        )
+        self.runner = runner = self.runner_factory(setup)
+        with contextlib.suppress(Exception):
+            self.keep_home = bool(runner.credentials().keep_home)
+        req = RunnerRequest(
+            job_key=spec.job_key,
+            workspace=ws.repo,
+            prompt=spec.prompt,
+            model=spec.runner.model,
+            limits=spec.runner.limits,
+            options=dict(spec.runner.options),
+            log_dir=ws.logs,
+        )
+        ctx = RunContext(
+            process=_AgentProcessHost(ws.record_pgid),
+            emit=self._emit,
+            cancel_requested=self.ports.cancel_requested,
+            log_dir=ws.logs,
+        )
+        self._phase(JobPhase.AGENT_RUNNING)
+        res = runner.run(req, ctx)
+        outcome, detail = res.outcome, res.detail
+        if outcome is Outcome.SUCCESS:
+            ws.commit_leftovers()
+            if not ws.head_changed():
+                outcome, detail = Outcome.NO_CHANGES, "the agent finished without changes"
+        if outcome is Outcome.SUCCESS:
+            self._phase(JobPhase.PUBLISHING)
+            publish(spec, ws, self.ports)
+        return outcome, detail, res
+
+    def _clone(self, ws: Workspace, spec: JobSpec) -> None:
+        delay = CLONE_BACKOFF_S
+        for attempt in range(1, CLONE_TRIES + 1):
+            try:
+                ws.clone(
+                    spec.repo.url,
+                    self.git_token,
+                    spec.repo.base_branch,
+                    start_ref=spec.repo.start_ref,
+                    mirror=Path(spec.mirror_path).expanduser() if spec.mirror_path else None,
+                )
+                return
+            except TransientGitError as exc:
+                if attempt == CLONE_TRIES:
+                    raise
+                log.warning(
+                    "clone try %d of %d failed, retrying in %g s: %s",
+                    attempt,
+                    CLONE_TRIES,
+                    delay,
+                    exc,
+                )
+                self.sleep(delay)
+                delay *= 2
+                self._check_cancel()
+                for child in ws.repo.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+
+    def _check_cancel(self) -> None:
+        if self.ports.cancel_requested():
+            raise _Cancelled("cancel requested")
+
+    def _classify(self, exc: BaseException) -> tuple[Outcome, str]:
+        text = get_redactor().redact(str(exc))
+        if isinstance(exc, _Cancelled) or not isinstance(exc, Exception):
+            # KeyboardInterrupt, or Prefect's TerminationSignal (a BaseException) on cancel.
+            return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+        with contextlib.suppress(Exception):
+            if self.ports.cancel_requested():
+                return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})"
+        if isinstance(exc, CredentialLeak):
+            return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}"
+        if _no_space(exc):
+            return Outcome.INFRA_FAILURE, f"disk full: {text}"
+        if isinstance(exc, TransientGitError):
+            return Outcome.INFRA_FAILURE, f"clone failed after {CLONE_TRIES} tries: {text}"
+        if isinstance(exc, WorkspaceError):
+            return Outcome.INFRA_FAILURE, f"workspace: {text}"
+        if isinstance(exc, UnknownPluginError | PluginLoadError):
+            return Outcome.INFRA_FAILURE, f"runner: {text}"
+        log.exception("unexpected error in job")
+        return Outcome.INFRA_FAILURE, f"unexpected {type(exc).__name__}: {text}"
+
+    # ----------------------------------------------------------------------------------- events
+
+    def _phase(self, phase: JobPhase) -> None:
+        if self.ws is not None and phase is not JobPhase.PREPARING:
+            try:
+                self.ws.set_phase(phase)
+            except OSError as exc:
+                log.warning("could not record phase %s: %s", phase.value, exc)
+        try:
+            self.ports.set_phase(phase)
+        except Exception as exc:
+            log.warning("ports.set_phase failed: %s", get_redactor().redact(str(exc)))
+
+    def _emit(self, kind: str, data: Mapping[str, Any]) -> None:
+        """``RunContext.emit``: never raises."""
+        try:
+            spec = self.spec
+            if kind == "agent_started" and self.ws is not None:
+                pgid = data.get("pgid")
+                if isinstance(pgid, int):
+                    self.ws.record_pgid(pgid)
+            clean = json.loads(get_redactor().redact(json.dumps(dict(data), default=str)))
+            log.info("job event %s: %s", kind, clean)
+            if spec is None:
+                return
+            self.events.append(
+                JobEvent(
+                    id=uuid.uuid4().hex,
+                    type=f"runner.{kind}",
+                    ts=_now(),
+                    source=f"host:{self.host_cfg.name}",
+                    installation=spec.installation,
+                    job_key=spec.job_key,
+                    item=ItemRef(tracker=spec.item.tracker, id=spec.item.id),
+                    project=spec.project,
+                    data=clean,
+                )
+            )
+        except Exception as exc:
+            log.debug("dropped runner event %s: %s", kind, exc)
+
+    # ----------------------------------------------------------------------------------- result
+
+    def _result(
+        self,
+        job_key: str,
+        outcome: Outcome,
+        detail: str,
+        res: RunnerResult | None,
+    ) -> JobResult:
+        from_runner: dict[str, Any] = {}
+        if res is not None:
+            from_runner = {"summary_md": res.summary_md, "usage": res.usage, "quota": res.quota}
+        result = JobResult(
+            job_key=job_key,
+            run_ref=self.run_ref,
+            outcome=outcome,
+            detail=detail,
+            host=self.host_cfg.name,
+            worker_version=__version__,
+            started_at=self.started_at,
+            ended_at=_now(),
+            log_path=str(self.ws.logs) if self.ws is not None else None,
+            events=list(self.events),
+            **from_runner,
+        )
+        return redact_model(result)
+
+    def _report(self, result: JobResult) -> bool:
+        """``ports.report`` with retries for up to ``api_grace_s``; False if it never went
+        through."""
+        deadline = self.clock() + self.api_grace_s
+        delay = REPORT_BACKOFF_S
+        while True:
+            try:
+                self.ports.report(result)
+            except Exception as exc:
+                text = get_redactor().redact(str(exc))
+                if self.clock() + delay > deadline:
+                    log.error("could not report %s, giving up: %s", result.job_key, text)
+                    return False
+                log.warning(
+                    "could not report %s, retrying in %g s: %s", result.job_key, delay, text
+                )
+                self.sleep(delay)
+                delay = min(delay * 2, REPORT_BACKOFF_MAX_S)
+                continue
+            if self.spec is not None:
+                self._phase(JobPhase.REPORTED)
+            return True
+
+    # ---------------------------------------------------------------------------------- finally
+
+    def _finish(self, spec: JobSpec, outcome: Outcome, delivered: bool) -> None:
+        ws = self.ws
+        if ws is not None:
+            self._kill_agent(ws)
+            if spec.after_job:
+                try:
+                    env = scrub_env(
+                        self.environ,
+                        runner_env={},
+                        pass_env=self.host_cfg.pass_env,
+                        job_dir=ws.root,
+                        keep_home=False,
+                    )
+                    ws.run_after_job(
+                        spec.after_job, env, slot=self.slot.index if self.slot else None
+                    )
+                except Exception as exc:
+                    log.warning("after_job failed: %s", get_redactor().redact(str(exc)))
+            policy = spec.cleanup
+            if not delivered:
+                # The result never reached the Bridge: keep the clone for the reconciler.
+                policy = policy.model_copy(update={"delete_repo_on": []})
+            try:
+                ws.cleanup_stage1(outcome, policy, keep_home=self.keep_home)
+            except Exception as exc:
+                log.warning("clean-up stage 1 failed: %s", get_redactor().redact(str(exc)))
+            try:
+                if delivered:
+                    ws.set_phase(JobPhase.REPORTED)
+                else:
+                    ws.update_meta(report_delivered=False)
+            except Exception as exc:
+                log.warning("could not write the final phase: %s", exc)
+        if outcome is Outcome.AUTH_EXPIRED:
+            self._set_auth_flag(spec.runner.name)
+        if self.slot is not None:
+            self.slot.release()
+
+    def _kill_agent(self, ws: Workspace) -> None:
+        try:
+            pgid = ws.read_meta().get("pgid")
+        except (OSError, ValueError):
+            return
+        if isinstance(pgid, int) and pgid > 1:
+            try:
+                if kill_group(pgid):
+                    log.warning("killed the agent's surviving process group %d", pgid)
+            except (OSError, ValueError) as exc:
+                log.warning("could not kill process group %d: %s", pgid, exc)
+
+    def _set_auth_flag(self, name: str) -> None:
+        """The sticky per-machine auth flag (SPEC §9.1): the guards' one, and the runner's own
+        flag file when it has one (``claude_agent``: ``<state_dir>/auth_failed/<name>``)."""
+        try:
+            mark_auth_failed(self.state_dir, name)
+        except OSError as exc:
+            log.warning("could not set the auth flag of %s: %s", name, exc)
+        flag = getattr(self.runner, "auth_flag", None)
+        if isinstance(flag, Path):
+            try:
+                flag.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                flag.write_text(_now().isoformat() + "\n", encoding="utf-8")
+            except OSError as exc:
+                log.warning("could not write %s: %s", flag, exc)
+        log.warning("runner %s lost its login on this host; log in again", name)
+
+
+def _brief(exc: ValueError) -> str:
+    if isinstance(exc, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}" for e in exc.errors()
+        )
+    return str(exc)
