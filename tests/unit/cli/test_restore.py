@@ -208,3 +208,22 @@ def test_bridge_run_holds_the_lock(data: Path, monkeypatch: pytest.MonkeyPatch) 
     assert result.exit_code == 1
     assert "another Bridge is running" in result.stderr
     assert held == [True]
+
+
+def test_restores_real_torca_backup_output(store: Store, data: Path, tmp_path: Path) -> None:
+    """A folder written by ``torca backup`` is accepted as is, and its config archive unpacks."""
+    from torca.backup import create_backup
+
+    config = tmp_path / "config"
+    (config / "secrets").mkdir(parents=True)
+    (config / "torca.toml").write_text("# example\n", encoding="utf-8")
+    (config / "secrets" / "token").write_text("fake-token\n", encoding="utf-8")
+    folder, _ = create_backup(data, config, target=tmp_path / "backups")
+    add(store, "after")
+
+    result = run(str(folder), "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert titles(data / DB_NAME) == ["before"]
+    with tarfile.open(folder / "config.tar.gz") as archive:
+        assert sorted(archive.getnames()) == ["secrets", "secrets/token", "torca.toml"]

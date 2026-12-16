@@ -97,20 +97,67 @@ torca ticket show 1
 
 ### Backup
 
-The Bridge's tickets and events are in one SQLite file, `torca.db`, in `~/.local/share/torca/` unless
-`[bridge].data_dir` says otherwise. This cron line (`crontab -e`, needs the `sqlite3` package) keeps one copy per
-weekday:
+`torca backup` writes one backup of the Bridge's data. It is safe while the Bridge runs.
 
-```cron
-17 3 * * * mkdir -p "$HOME/torca-backups" && sqlite3 "$HOME/.local/share/torca/torca.db" ".backup '$HOME/torca-backups/torca-$(date +\%u).db'"
+```sh
+torca backup                                   # to <data dir>/backups/, keeping the newest 14
+torca backup --to ~/torca-backups --keep 30
 ```
 
-Keep `torca.toml` and `projects/` under version control too.
+Each backup is a folder named by its UTC time (`YYYYMMDDTHHMMSSZ`):
+
+| File | Content |
+|---|---|
+| `store.sqlite3` | a consistent copy of the store, `torca.db`: every ticket and its history |
+| `config.tar.gz` | the config folder (`~/.config/torca/`): `torca.toml`, `projects/` and **`secrets/`, your tokens in clear text** |
+| `manifest.json` | the format and torca versions, the time, and each file's size and SHA-256 |
+
+Backups are not encrypted. Keep them as private as the tokens themselves. After writing a backup, torca deletes the
+oldest backup folders beyond `--keep` in the target folder, and nothing else there.
+
+Only the config folder is archived. A `torca.toml` named with `--config` or `TORCA_CONFIG`, and secret files outside
+the config folder, are not in the backup.
+
+The Prefect server's own database is **not** included. It holds run history only; torca's tickets do not depend on
+it.
+
+The default target is on the same disk as the data, so it does not protect against a lost disk. Point `--to` at
+another disk, or copy the folders to another machine.
+
+To run it daily with a systemd user timer, write `~/.config/systemd/user/torca-backup.service`:
+
+```ini
+[Unit]
+Description=torca backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/torca backup
+```
+
+and `~/.config/systemd/user/torca-backup.timer`:
+
+```ini
+[Unit]
+Description=Daily torca backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now torca-backup.timer
+```
 
 ### Restore
 
 `torca restore DIR` restores the store from a backup folder (`store.sqlite3`, `config.tar.gz` and
-`manifest.json`; not the single file of the cron line above). Stop the service, restore, start it again:
+`manifest.json`, as written by `torca backup`). Stop the service, restore, start it again:
 
 ```sh
 systemctl --user stop torca-bridge.service
@@ -394,7 +441,7 @@ So drain first:
 
    Linux: restart the unit (`systemctl --user restart torca-worker.service`, with `XDG_RUNTIME_DIR` as above).
    WSL2: `pkill -f 'torca worker run'`; the scheduled task starts it again within five minutes.
-3. On the Bridge, back up `torca.db` (the cron command above), then:
+3. On the Bridge, run `torca backup` (see [Backup](#backup)), then:
 
    ```sh
    uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
@@ -404,7 +451,7 @@ So drain first:
    ```
 
 To roll back, install the previous `<ref>` the same way and, if the newer version changed `torca.db`, restore the
-backup while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
+backup with `torca restore` (see [Restore](#restore)) while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
 (`>=3.9.8,<3.10`).
 
 ## Security limits

@@ -26,6 +26,7 @@ GROUPS = [
     "intake",
     "dev",
     "config",
+    "backup",
     "restore",
 ]
 
