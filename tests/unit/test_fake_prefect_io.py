@@ -29,8 +29,11 @@ from torca.testing.fake_prefect_io import FakePrefectIO
 FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "v1"
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 
-# Process set-up of the real module; the double has nothing to configure.
+# Process set-up of the real module; the double has nothing to configure. ``apply`` and
+# ``read_routes`` set up and read the pool itself, which the double does not model.
 _MODULE_ONLY = {
+    "apply",
+    "read_routes",
     "configure",
     "reset",
     "isolated_env",

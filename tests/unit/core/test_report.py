@@ -512,3 +512,14 @@ def test_parse_job_key() -> None:
     for bad in ("torca:ut01:tickets:12", "x:ut01:tickets:12:r1", "torca:ut01:tickets:12:rx"):
         with pytest.raises(ValueError, match="not a job key"):
             parse_job_key(bad)
+
+
+def test_intake_deployment_is_prefect_io_constant() -> None:
+    """One home for the served deployment names (M1-E3-S2): the report triggers that one."""
+    from torca import prefect_io
+    from torca.core import report as report_mod
+
+    assert report_mod.INTAKE_DEPLOYMENT is prefect_io.INTAKE_DEPLOYMENT
+    assert report_mod.ReportDeps.__dataclass_fields__["intake_deployment"].default == (
+        prefect_io.INTAKE_DEPLOYMENT
+    )

@@ -52,7 +52,7 @@ from torca.notify import notify
 from torca.pauses import add_pause
 from torca.plugins import ItemRef, Notification, Notifier, TrackerAdapter
 from torca.policy import CommentKind, NoticeKind, ReleaseTo, decide
-from torca.prefect_io import PrefectError, RunInfo
+from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo
 from torca.redact import redact
 from torca.store import Event, Store
 
@@ -69,10 +69,6 @@ __all__ = [
     "report_pass",
     "requeue_claim_id",
 ]
-
-INTAKE_DEPLOYMENT = "intake/bridge"
-"""The served intake deployment that the report triggers after each job (SPEC §8.4).
-M1-E3-S2 owns the served deployment names and may move this constant to :mod:`torca.prefect_io`."""
 
 FLAG_PREFIXES = ("DECIDE:", "GAP:")
 """A summary line that starts with one of these is a flag for a person to judge (F16)."""
