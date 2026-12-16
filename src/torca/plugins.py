@@ -397,6 +397,7 @@ RUNNERS: dict[str, str] = {
 }
 PUBLISHERS: dict[str, str] = {
     "github": "torca.publishers.github.GithubPublisher",
+    "repos": "torca.publishers.repos.ReposPublisher",
     "fake": "torca.publishers.fake.FakePublisher",
 }
 NOTIFIERS: dict[str, str] = {
