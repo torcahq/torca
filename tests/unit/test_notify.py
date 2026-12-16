@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -16,9 +17,9 @@ class MemDedup:
     def __init__(self) -> None:
         self.last: dict[str, datetime] = {}
 
-    def should_notify(self, dedup_key: str, cooldown: float, now: datetime) -> bool:
+    def should_notify(self, dedup_key: str, cooldown: timedelta, now: datetime) -> bool:
         last = self.last.get(dedup_key)
-        return last is None or now - last >= timedelta(seconds=cooldown)
+        return last is None or now - last >= cooldown
 
     def mark_notified(self, dedup_key: str, now: datetime) -> None:
         self.last[dedup_key] = now
@@ -93,8 +94,11 @@ def test_unknown_kind_rejected() -> None:
     ch = Chan()
     with pytest.raises(ValidationError):
         mk(kind="nonsense")
-    with pytest.raises(UnknownNoticeKind):  # valid model, but not in the fixed list
-        notify(mk(kind="blocked"), CFG, MemDedup(), T0, notifiers={"a": ch})
+    # The fixed list is the model's own: only an unvalidated copy can carry another kind.
+    with pytest.raises(UnknownNoticeKind):
+        notify(
+            mk().model_copy(update={"kind": "nonsense"}), CFG, MemDedup(), T0, notifiers={"a": ch}
+        )
     assert ch.got == []
 
 
@@ -107,3 +111,26 @@ def test_channels_built_from_config(capsys: pytest.CaptureFixture[str]) -> None:
     cfg = NotifyConfig.model_validate({"channels": {"out": {"type": "stdout"}}})
     assert notify(mk(), cfg, MemDedup(), T0) == {"out": True}
     assert "quota_pause" in capsys.readouterr().out
+
+
+def test_every_policy_notice_is_a_known_kind() -> None:
+    from typing import get_args
+
+    from torca.notify import NOTICE_KINDS
+    from torca.policy import NoticeKind
+
+    assert set(get_args(NoticeKind)) <= set(NOTICE_KINDS)
+
+
+def test_notify_with_the_bridge_store(tmp_path: Path) -> None:
+    """The Bridge store is the real ``Dedup``: a repeat inside the cooldown is held back."""
+    from torca.store import Store
+
+    store = Store(tmp_path / "torca.db")
+    ch = Chan()
+    n = mk(kind="blocked", key="k1")
+    cfg = NotifyConfig(cooldown=60)
+    assert notify(n, cfg, store, T0, notifiers={"c": ch}) == {"c": True}
+    assert notify(n, cfg, store, T0 + timedelta(seconds=30), notifiers={"c": ch}) == {}
+    assert notify(n, cfg, store, T0 + timedelta(seconds=61), notifiers={"c": ch}) == {"c": True}
+    assert [x.kind for x in ch.got] == ["blocked", "blocked"]

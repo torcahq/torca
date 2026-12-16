@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import datetime
-from typing import Protocol
+from datetime import datetime, timedelta
+from typing import Protocol, get_args
 
 from torca import plugins
 from torca.config.schema import NotifyConfig
@@ -21,14 +21,8 @@ from torca.redact import redact
 
 __all__ = ["NOTICE_KINDS", "Dedup", "UnknownNoticeKind", "build_notifiers", "notify"]
 
-NOTICE_KINDS: tuple[str, ...] = (
-    "quota_pause",
-    "resumed",
-    "host_offline",
-    "auth_expired",
-    "route_starved",
-)
-"""The fixed list of notices of Release 1."""
+NOTICE_KINDS: tuple[str, ...] = get_args(Notification.model_fields["kind"].annotation)
+"""The fixed list of notices of Release 1: the values of ``Notification.kind`` (one source)."""
 
 _log = logging.getLogger(__name__)
 
@@ -40,7 +34,7 @@ class UnknownNoticeKind(ValueError):
 class Dedup(Protocol):
     """What :func:`notify` needs from the Bridge store."""
 
-    def should_notify(self, dedup_key: str, cooldown: float, now: datetime) -> bool: ...
+    def should_notify(self, dedup_key: str, cooldown: timedelta, now: datetime) -> bool: ...
 
     def mark_notified(self, dedup_key: str, now: datetime) -> None: ...
 
@@ -69,7 +63,7 @@ def notify(
     """
     if n.kind not in NOTICE_KINDS:
         raise UnknownNoticeKind(f"unknown notice kind {n.kind!r}; known: {', '.join(NOTICE_KINDS)}")
-    if not dedup.should_notify(n.dedup_key, cfg.cooldown, now):
+    if not dedup.should_notify(n.dedup_key, timedelta(seconds=cfg.cooldown), now):
         return {}
     clean = n.model_copy(
         update={
