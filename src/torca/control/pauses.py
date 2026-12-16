@@ -1,0 +1,196 @@
+"""``torca pause`` and ``torca resume``: add and remove pauses (SPEC §4.8, §7, R31).
+
+All writes go through ``prefect_io.update_pauses``, which holds the Bridge's pauses lock.
+"""
+
+from __future__ import annotations
+
+import getpass
+import os
+import socket
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from types import ModuleType
+from typing import Protocol
+
+from torca import paths, prefect_io
+from torca import pauses as pause_ops
+from torca.bridge import prefect_home as bridge_prefect_home
+from torca.config.load import load_config
+from torca.config.schema import TorcaConfig
+from torca.contracts.hostreport import HostReport
+from torca.contracts.pauses import PausesEnvelope
+from torca.control import NotFound, ViewModel
+from torca.model import Pause, PauseReason, PauseScope
+from torca.redact import redact, redact_model
+
+__all__ = [
+    "MAX_REASON_CHARS",
+    "PauseResult",
+    "PauseView",
+    "PausesPort",
+    "ResumeResult",
+    "connect",
+    "pause",
+    "pause_view",
+    "resume",
+]
+
+MAX_REASON_CHARS = 200
+"""The pauses variable holds at most 5000 bytes, so a reason is kept short."""
+
+
+class PausesPort(Protocol):
+    """What these commands use of :mod:`torca.prefect_io` (the module, or its double)."""
+
+    def read_pauses(self) -> PausesEnvelope: ...
+
+    def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
+
+    def read_host_reports(self) -> dict[str, HostReport]: ...
+
+
+class PauseView(ViewModel):
+    """One pause. ``active`` is False once ``until`` has passed."""
+
+    scope: str
+    reason: str
+    since: datetime
+    until: datetime | None
+    set_by: str
+    auto_resume: bool
+    note: str
+    active: bool
+
+
+class PauseResult(ViewModel):
+    """What ``pause`` left in force for the scope (it may be merged with an earlier pause)."""
+
+    pause: PauseView
+    warning: str = ""
+
+
+class ResumeResult(ViewModel):
+    """The pauses ``resume`` removed and the ones that remain."""
+
+    removed: list[PauseView]
+    remaining: list[PauseView]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def connect(config: TorcaConfig) -> ModuleType:
+    """Point :mod:`torca.prefect_io` at the configured server, as a Bridge process."""
+    data = paths.data_dir(config.bridge.data_dir)
+    prefect_io.configure(
+        config.prefect.api_url,
+        bridge_prefect_home(config),
+        state_dir=paths.state_dir(config.bridge.state_dir),
+        installation=config.bridge.installation or paths.installation_id(data),
+    )
+    return prefect_io
+
+
+def pause_view(pause: Pause, now: datetime) -> PauseView:
+    return PauseView(
+        scope=str(pause.scope),
+        reason=pause.reason.value,
+        since=pause.since,
+        until=pause.until,
+        set_by=pause.set_by,
+        auto_resume=pause.auto_resume,
+        note=pause.note,
+        active=pause.active_at(now),
+    )
+
+
+def _set_by() -> str:
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):  # no login name and no passwd entry
+        user = str(os.getuid())
+    return f"cli:{user}@{socket.gethostname().split('.')[0].lower()}"
+
+
+def _check_named(scope: PauseScope, config: TorcaConfig) -> None:
+    """Refuse a project or runner that does not exist: pausing a typo would pause nothing."""
+    if scope.kind == "project" and scope.value not in config.projects:
+        raise NotFound(f'no project "{scope.value}" in the configuration')
+    if scope.kind == "runner" and scope.value not in config.runners:
+        raise NotFound(f'no runner "{scope.value}" in the configuration')
+
+
+def pause(
+    config_path: str | os.PathLike[str] | None,
+    scope: PauseScope,
+    *,
+    duration_s: int | None = None,
+    reason: str = "",
+    clock: Callable[[], datetime] = _utc_now,
+) -> PauseResult:
+    """Add a manual pause, which never resumes by itself.
+
+    With ``duration_s`` it stops holding after that time, but stays listed until resumed. A pause
+    of the same scope that still holds is merged with the new one (the longer wins); one that has
+    run out is replaced.
+    """
+    config = load_config(config_path)
+    _check_named(scope, config)
+    prefect: PausesPort = connect(config)
+    now = clock()
+    new = Pause(
+        scope=scope,
+        reason=PauseReason.MANUAL,
+        since=now,
+        until=None if duration_s is None else now + timedelta(seconds=duration_s),
+        set_by=_set_by(),
+        auto_resume=False,
+        note=redact(reason),
+    )
+
+    def add(envelope: PausesEnvelope) -> PausesEnvelope:
+        held = [p for p in envelope.pauses if p.scope != scope or p.until is None or p.until > now]
+        return envelope.model_copy(update={"pauses": pause_ops.add_pause(held, new)})
+
+    # Read before writing: a failure here must not follow a pause that is already in force.
+    warning = ""
+    if scope.kind == "host" and scope.value not in prefect.read_host_reports():
+        warning = f'no host report from "{scope.value}": check the name'
+    written = prefect.update_pauses(add)
+    result = next(p for p in written.pauses if p.scope == scope)
+    return redact_model(PauseResult(pause=pause_view(result, now), warning=warning))
+
+
+def resume(
+    config_path: str | os.PathLike[str] | None,
+    scope: PauseScope | None,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> ResumeResult:
+    """Remove the pause of ``scope``, or every pause when it is None.
+
+    Raises :class:`~torca.control.NotFound` when there is no pause of that scope. ``all`` is a
+    scope of its own: resuming it leaves project, host and runner pauses in place.
+    """
+    prefect: PausesPort = connect(load_config(config_path))
+    removed: list[Pause] = []
+
+    def remove(envelope: PausesEnvelope) -> PausesEnvelope:
+        kept: list[Pause] = []
+        removed.clear()
+        for held in envelope.pauses:
+            (removed if scope is None or held.scope == scope else kept).append(held)
+        if scope is not None and not removed:
+            raise NotFound(f'no pause of scope "{scope}"')
+        return envelope.model_copy(update={"pauses": kept})
+
+    written = prefect.update_pauses(remove)
+    now = clock()
+    return redact_model(
+        ResumeResult(
+            removed=[pause_view(p, now) for p in removed],
+            remaining=[pause_view(p, now) for p in written.pauses],
+        )
+    )

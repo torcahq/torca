@@ -1,0 +1,217 @@
+"""``torca status``: pauses, queues, every unfinished job and every host (SPEC §7, §11.6)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from typing import Protocol
+
+from torca.config.load import load_config
+from torca.contracts.hostreport import HostReport
+from torca.contracts.pauses import PausesEnvelope
+from torca.control import ViewModel, pauses
+from torca.control.pauses import PauseView, pause_view
+from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.plan import FRESH_INTERVALS
+from torca.prefect_io import RunInfo, StateType
+from torca.redact import redact_model
+
+__all__ = [
+    "RUNS_PER_STATE",
+    "HostView",
+    "JobView",
+    "RouteView",
+    "RunnerView",
+    "StatusPort",
+    "StatusView",
+    "status",
+]
+
+RUNS_PER_STATE = 200
+"""Most runs read per state: the largest page a Prefect server returns."""
+
+_UNFINISHED = (
+    StateType.RUNNING,
+    StateType.CANCELLING,
+    StateType.PENDING,
+    StateType.PAUSED,
+    StateType.SCHEDULED,
+)
+_UNSTARTED = (StateType.SCHEDULED, StateType.PENDING)
+
+
+class StatusPort(Protocol):
+    """What ``status`` reads from :mod:`torca.prefect_io` (the module, or its double)."""
+
+    def find_runs(
+        self,
+        tags: Iterable[str],
+        states: Iterable[StateType] | None = None,
+        *,
+        limit: int = ...,
+    ) -> list[RunInfo]: ...
+
+    def read_pauses(self) -> PausesEnvelope: ...
+
+    def read_host_reports(self) -> dict[str, HostReport]: ...
+
+
+class RouteView(ViewModel):
+    """Scheduled and Pending job runs of one route."""
+
+    route: str
+    unstarted: int
+
+
+class JobView(ViewModel):
+    """One job run that is not finished. ``age_s`` is the time in its current state."""
+
+    run_id: str
+    job_key: str
+    ticket: str | None
+    project: str | None
+    route: str | None
+    runner: str | None
+    state: str
+    host: str | None
+    phase: str | None
+    age_s: int | None
+
+
+class RunnerView(ViewModel):
+    name: str
+    available: bool
+    authenticated: bool
+    auth_failed_at: datetime | None
+
+
+class HostView(ViewModel):
+    """The last report of one host. ``stale`` means intake no longer counts its slots."""
+
+    host: str
+    accepting: bool
+    draining: bool
+    slots_used: int
+    slots_limit: int
+    scratch_free_gb: float | None
+    memory_free_gb: float | None
+    report_age_s: int
+    stale: bool
+    runners: list[RunnerView]
+
+
+class StatusView(ViewModel):
+    pauses: list[PauseView]
+    routes: list[RouteView]
+    jobs: list[JobView]
+    hosts: list[HostView]
+    truncated: bool
+    """True when a state had more runs than one read returns, so ``jobs`` is incomplete."""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _tag(run: RunInfo, name: str) -> str | None:
+    prefix = f"torca-{name}:"
+    return next((t.removeprefix(prefix) for t in run.tags if t.startswith(prefix)), None)
+
+
+def _age(since: datetime | None, now: datetime) -> int | None:
+    return None if since is None else max(0, int((now - since).total_seconds()))
+
+
+def _job_view(run: RunInfo, reports: list[HostReport], now: datetime) -> JobView:
+    """``reports`` are newest first; the job flow's host tag wins over what a report lists."""
+    job_key = _tag(run, "key") or ""
+    host = _tag(run, "host")
+    phase = None
+    for report in reports:
+        if host is not None and report.host != host:
+            continue
+        running = next((r for r in report.running if r.job_key == job_key), None)
+        if running is not None:
+            host, phase = report.host, running.phase.value
+            break
+    state = run.state
+    since = (state.timestamp if state else None) or run.expected_start_time
+    return JobView(
+        run_id=run.id,
+        job_key=job_key,
+        ticket=_tag(run, "ticket"),
+        project=_tag(run, "project"),
+        route=_tag(run, "route"),
+        runner=_tag(run, "runner"),
+        state=state.type.value.lower() if state else "unknown",
+        host=host,
+        phase=phase,
+        age_s=_age(since, now),
+    )
+
+
+def _host_view(report: HostReport, now: datetime) -> HostView:
+    age = now - report.ts
+    return HostView(
+        host=report.host,
+        accepting=report.accepting,
+        draining=report.draining,
+        slots_used=report.slots.used,
+        slots_limit=report.slots.limit,
+        scratch_free_gb=report.scratch.free_gb if report.scratch else None,
+        memory_free_gb=report.memory.free_gb if report.memory else None,
+        report_age_s=max(0, int(age.total_seconds())),
+        stale=age.total_seconds() > FRESH_INTERVALS * HOST_REPORT_INTERVAL_S,
+        runners=[
+            RunnerView(
+                name=name,
+                available=runner.available,
+                authenticated=runner.authenticated,
+                auth_failed_at=runner.auth_failed_at,
+            )
+            for name, runner in sorted(report.runners.items())
+        ],
+    )
+
+
+def status(
+    config_path: str | os.PathLike[str] | None,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> StatusView:
+    """Read everything ``status`` shows. Writes nothing."""
+    config = load_config(config_path)
+    prefect: StatusPort = pauses.connect(config)
+    now = clock()
+    held = prefect.read_pauses().pauses
+    reports = sorted(prefect.read_host_reports().values(), key=lambda r: r.ts, reverse=True)
+
+    truncated = False
+    runs: dict[str, RunInfo] = {}
+    # One read per state, so that many scheduled runs cannot hide the running ones. A run that
+    # changes state between two reads appears once, with the later state.
+    for state in _UNFINISHED:
+        found = prefect.find_runs(["torca"], [state], limit=RUNS_PER_STATE)
+        truncated = truncated or len(found) >= RUNS_PER_STATE
+        # Only job runs carry a job key; intake and report runs do not.
+        runs.update({run.id: run for run in found if _tag(run, "key")})
+
+    unstarted = dict.fromkeys(config.routes, 0)
+    for run in runs.values():
+        route = _tag(run, "route")
+        if route and run.state and run.state.type in _UNSTARTED:
+            unstarted[route] = unstarted.get(route, 0) + 1
+
+    order = {state.value.lower(): rank for rank, state in enumerate(_UNFINISHED)}
+    jobs = [_job_view(run, reports, now) for run in runs.values()]
+    jobs.sort(key=lambda j: (order.get(j.state, len(order)), -(j.age_s or 0), j.job_key))
+    return redact_model(
+        StatusView(
+            pauses=[pause_view(p, now) for p in held],
+            routes=[RouteView(route=r, unstarted=n) for r, n in sorted(unstarted.items())],
+            jobs=jobs,
+            hosts=[_host_view(r, now) for r in sorted(reports, key=lambda r: r.host)],
+            truncated=truncated,
+        )
+    )

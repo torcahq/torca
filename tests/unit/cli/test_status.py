@@ -1,0 +1,177 @@
+"""``torca status`` against the Prefect double."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from torca.cli.main import app
+from torca.config.load import load_config
+from torca.contracts.hostreport import (
+    DiskInfo,
+    HostReport,
+    MemoryInfo,
+    RunnerStatus,
+    RunningJob,
+    SlotInfo,
+)
+from torca.control import pauses
+from torca.core.intake import IntakeDeps, intake_pass
+from torca.model import JobPhase
+from torca.prefect_io import INTAKE_DEPLOYMENT, StateType
+from torca.store import Store
+from torca.testing.fake_prefect_io import FakePrefectIO
+from torca.trackers.tickets import TicketsTracker
+
+CONFIG = """
+[bridge]
+installation = "inst01"
+
+[publishers.github]
+type = "github"
+
+[projects.api]
+repo = "https://example.org/acme/api.git"
+publisher = "github"
+"""
+
+
+@pytest.fixture
+def fake(config_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
+    (config_folder / "torca.toml").write_text(CONFIG, encoding="utf-8")
+    prefect = FakePrefectIO(installation="inst01")
+    prefect.add_deployment(INTAKE_DEPLOYMENT)
+    monkeypatch.setattr(pauses, "connect", lambda _config: prefect)
+    return prefect
+
+
+def _run(*arguments: str) -> Result:
+    return CliRunner().invoke(app, list(arguments))
+
+
+def _report(host: str = "host-a", age_s: int = 5, **changes: object) -> HostReport:
+    report = HostReport(
+        host=host,
+        ts=datetime.now(UTC) - timedelta(seconds=age_s),
+        accepting=True,
+        routes=["default"],
+        slots=SlotInfo(limit=2, used=1),
+        scratch=DiskInfo(path="/scratch", free_gb=120.5, total_gb=500),
+        memory=MemoryInfo(free_gb=8, total_gb=32),
+        runners={"claude": RunnerStatus(type="fake", available=True, authenticated=True)},
+    )
+    return report.model_copy(update=changes)
+
+
+def _two_jobs(fake: FakePrefectIO, tmp_path: Path) -> tuple[str, str]:
+    """Submit two tickets through intake; start the first on host-a."""
+    store = Store(tmp_path / "torca.db")
+    for title in ("First", "Second"):
+        store.add_ticket(project="api", title=title, created_by="cli:octo-maintainer")
+    fake.publish_host_report(_report())
+    deps = IntakeDeps(
+        config=load_config(), tracker=TicketsTracker(store=store), prefect=fake, store=store
+    )
+    first, second = (c.spec.job_key for c in intake_pass(deps).selected)
+    run = fake.run_by_key(first)
+    assert run is not None
+    with fake.inside_run(run.id):
+        fake.add_tags_self(["torca-host:host-a"])
+    fake.set_run_state(run.id, StateType.RUNNING)
+    fake.publish_host_report(
+        _report(running=[RunningJob(job_key=first, phase=JobPhase.AGENT_RUNNING, slot=0)])
+    )
+    return first, second
+
+
+def test_status_lists_every_job(fake: FakePrefectIO, tmp_path: Path) -> None:
+    first, second = _two_jobs(fake, tmp_path)
+    fake.trigger(INTAKE_DEPLOYMENT)  # not a job: it must not be listed
+    assert _run("pause", "project:api").exit_code == 0
+
+    result = _run("status", "--json")
+
+    assert result.exit_code == 0, result.output
+    view = json.loads(result.stdout)
+    assert set(view) == {"pauses", "routes", "jobs", "hosts", "truncated"}
+    assert set(view["pauses"][0]) == {
+        "scope", "reason", "since", "until", "set_by", "auto_resume", "note", "active",
+    }  # fmt: skip
+    assert set(view["routes"][0]) == {"route", "unstarted"}
+    assert set(view["jobs"][0]) == {
+        "run_id", "job_key", "ticket", "project", "route", "runner", "state", "host", "phase",
+        "age_s",
+    }  # fmt: skip
+    assert set(view["hosts"][0]) == {
+        "host", "accepting", "draining", "slots_used", "slots_limit", "scratch_free_gb",
+        "memory_free_gb", "report_age_s", "stale", "runners",
+    }  # fmt: skip
+    assert set(view["hosts"][0]["runners"][0]) == {
+        "name", "available", "authenticated", "auth_failed_at",
+    }  # fmt: skip
+
+    running, scheduled = view["jobs"]
+    assert (running["job_key"], running["state"], running["host"], running["phase"]) == (
+        first,
+        "running",
+        "host-a",
+        "agent_running",
+    )
+    assert (scheduled["job_key"], scheduled["state"], scheduled["host"], scheduled["phase"]) == (
+        second,
+        "scheduled",
+        None,
+        None,
+    )
+    assert running["ticket"].startswith("tickets/")
+    assert running["age_s"] >= 0
+    assert view["routes"] == [{"route": "default", "unstarted": 1}]
+    assert view["truncated"] is False
+
+
+def test_status_text(fake: FakePrefectIO, tmp_path: Path) -> None:
+    _two_jobs(fake, tmp_path)
+    fake.publish_host_report(
+        _report(
+            "host-b",
+            age_s=600,
+            runners={
+                "claude": RunnerStatus(
+                    type="fake",
+                    available=True,
+                    authenticated=False,
+                    auth_failed_at=datetime.now(UTC),
+                )
+            },
+        )
+    )
+    result = _run("status")
+    assert result.exit_code == 0, result.output
+    for text in ("Pauses:", "none", "default: 1", "running", "scheduled", "agent", "1/2"):
+        assert text in result.stdout
+    assert "120.5G" in result.stdout
+    assert "10m (stale)" in result.stdout
+    assert "claude:login-failed" in result.stdout
+
+
+def test_host_comes_from_a_report_without_a_tag(fake: FakePrefectIO, tmp_path: Path) -> None:
+    _, second = _two_jobs(fake, tmp_path)
+    fake.publish_host_report(
+        _report("host-b", running=[RunningJob(job_key=second, phase=JobPhase.PREPARING)])
+    )
+    jobs = json.loads(_run("status", "--json").stdout)["jobs"]
+    job = next(j for j in jobs if j["job_key"] == second)
+    assert (job["host"], job["phase"]) == ("host-b", "preparing")
+
+
+def test_empty_status(fake: FakePrefectIO) -> None:
+    result = _run("status")
+    assert result.exit_code == 0, result.output
+    assert "no host reports" in result.stdout
+
+
+def test_prefect_unavailable_exits_3(fake: FakePrefectIO) -> None:
+    fake.unavailable = True
+    assert _run("status").exit_code == 3
