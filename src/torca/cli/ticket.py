@@ -1,5 +1,298 @@
-"""``torca ticket``: not implemented yet."""
+"""``torca ticket``: add, list, show, cancel and requeue torca tickets."""
 
-from torca.cli.common import stub_app
+import contextlib
+import json
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
 
-app = stub_app("ticket", "Add and manage torca tickets.")
+import typer
+
+from torca.cli.common import CliOptions, emit_json, options
+from torca.control import PartialSuccess
+from torca.control import tickets as control
+from torca.model import ItemState
+from torca.redact import redact
+
+app = typer.Typer(help="Add and manage torca tickets.", no_args_is_help=True)
+
+TicketId = Annotated[int, typer.Argument(metavar="ID", help="The ticket's number.")]
+JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
+
+
+@contextlib.contextmanager
+def _failures() -> Iterator[None]:
+    try:
+        yield
+    except control.TicketError as error:
+        typer.echo(redact(f"error: {error}"), err=True)
+        raise typer.Exit(1) from None
+
+
+def _config(chosen: CliOptions) -> str | None:
+    return None if chosen.config is None else str(chosen.config)
+
+
+def _clean(text: str) -> str:
+    """``text`` on one line, without characters that would drive the terminal."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())
+
+
+def _block(text: str) -> str:
+    kept = "".join(c for c in text if c.isprintable() or c in "\n\t")
+    return "\n".join(f"  {line}" for line in kept.strip().splitlines())
+
+
+# ----------------------------------------------------------------------------------------- add
+
+
+def _after(values: list[str]) -> list[int | str]:
+    """``--after`` values: ticket ids (also as ``1,2``) and ``ref:EXTERNAL_REF``."""
+    wanted: list[int | str] = []
+    for value in values:
+        if value.startswith("ref:"):
+            wanted.append(value.removeprefix("ref:"))
+            continue
+        for part in value.split(","):
+            try:
+                wanted.append(int(part))
+            except ValueError:
+                raise typer.BadParameter(
+                    f"--after takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
+                ) from None
+    return wanted
+
+
+def _body(body: str | None, body_file: str | None) -> str | None:
+    if body_file is None:
+        return body
+    if body is not None:
+        raise typer.BadParameter("--body and -F cannot be used together")
+    try:
+        if body_file == "-":
+            return typer.get_binary_stream("stdin").read().decode("utf-8")
+        return Path(body_file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise typer.BadParameter(f"cannot read {body_file}: {error}") from None
+
+
+def _add_lines(config_path: str | None) -> None:
+    failed = total = 0
+    for result in control.add_lines(config_path, typer.get_binary_stream("stdin")):
+        total += 1
+        failed += result.error is not None
+        typer.echo(json.dumps(result.model_dump(mode="json", exclude_none=True)))
+    if failed:
+        raise PartialSuccess(f"{failed} of {total} line(s) failed")
+
+
+@app.command()
+def add(
+    ctx: typer.Context,
+    title: Annotated[str | None, typer.Argument(metavar="TITLE")] = None,
+    body: Annotated[str | None, typer.Option(metavar="TEXT", help="The ticket text.")] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("-F", "--body-file", metavar="FILE", help="Read the text from FILE or -."),
+    ] = None,
+    repo: Annotated[
+        str | None, typer.Option(metavar="PROJECT", help="A project of torca.toml.")
+    ] = None,
+    label: Annotated[list[str] | None, typer.Option(metavar="L", help="Repeatable.")] = None,
+    priority: Annotated[
+        int | None, typer.Option(metavar="N", help="0 to 100, higher first (default 50).")
+    ] = None,
+    after: Annotated[
+        list[str] | None,
+        typer.Option(metavar="ID", help="Wait for this ticket (ID or ref:X). Repeatable."),
+    ] = None,
+    model: Annotated[str | None, typer.Option(metavar="M")] = None,
+    timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
+    max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
+    route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    start_ref: Annotated[
+        str | None, typer.Option(metavar="B", help="Start from this branch.")
+    ] = None,
+    push_to: Annotated[
+        str | None,
+        typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
+    ] = None,
+    external_ref: Annotated[
+        str | None,
+        typer.Option(metavar="X", help="Your own id; adding it twice makes one ticket."),
+    ] = None,
+    json_source: Annotated[
+        str | None,
+        typer.Option("--json", metavar="-", help="Read one ticket per JSON line from stdin."),
+    ] = None,
+) -> None:
+    """Add a ticket, or a batch of tickets with --json -."""
+    chosen = options(ctx)
+    given = {
+        "title": title,
+        "body": _body(body, body_file) if json_source is None else body or body_file,
+        "repo": repo,
+        "labels": label or None,
+        "priority": priority,
+        "after": _after(after or []) or None,
+        "model": model,
+        "timeout_s": timeout,
+        "max_turns": max_turns,
+        "route": route,
+        "start_ref": start_ref,
+        "push_to": push_to,
+        "external_ref": external_ref,
+    }
+    if json_source is not None:
+        if json_source != "-":
+            raise typer.BadParameter("--json reads from stdin: use --json -")
+        if any(value is not None for value in given.values()):
+            raise typer.BadParameter("--json - takes everything from its lines: give no TITLE")
+        with _failures():
+            _add_lines(_config(chosen))
+        return
+    if title is None or repo is None:
+        raise typer.BadParameter("TITLE and --repo are required")
+    with _failures():
+        view = control.add(_config(chosen), control.parse_ticket(given))
+    if chosen.json_output:
+        emit_json(view)
+    elif view.created:
+        typer.echo(f"added ticket {view.id}")
+    else:
+        typer.echo(f"ticket {view.id} already has this external ref; nothing added")
+
+
+# ------------------------------------------------------------------------------- list and show
+
+
+def _since(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise typer.BadParameter(
+            f"--since takes an ISO 8601 time such as 2026-01-31T12:00:00Z, not {value!r}"
+        ) from None
+
+
+def _attention_line(ticket: control.TicketView) -> str:
+    line = f"#{ticket.id}  {ticket.state.value}  {_clean(ticket.title)}"
+    flags = "; ".join(_clean(flag) for flag in ticket.flags)
+    return f"{line}  [{flags}]" if flags else line
+
+
+@app.command("list")
+def list_command(
+    ctx: typer.Context,
+    state: Annotated[
+        list[ItemState] | None, typer.Option(help="Only tickets in this state. Repeatable.")
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option(metavar="TS", help="Only tickets changed since this time (UTC by default)."),
+    ] = None,
+    attention: Annotated[
+        bool, typer.Option("--attention", help="Only blocked or flagged tickets.")
+    ] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """List tickets."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.list_tickets(
+            _config(chosen), states=state or (), since=_since(since), attention=attention
+        )
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif attention:
+        for ticket in view.tickets:
+            typer.echo(_attention_line(ticket))
+    elif view.tickets:
+        typer.echo(f"{'ID':>5}  {'STATE':<9}  {'PRI':>3}  {'PROJECT':<12}  TITLE")
+        for t in view.tickets:
+            typer.echo(
+                f"{t.id:>5}  {t.state.value:<9}  {t.priority:>3}  {_clean(t.project):<12}  "
+                f"{_clean(t.title)}"
+            )
+
+
+@app.command()
+def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
+    """Show one ticket: state, runs, result, flags and the run's URL."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.show(_config(chosen), ticket_id)
+    if json_output or chosen.json_output:
+        emit_json(view)
+        return
+    cost = None if view.cost_usd is None else f"{view.cost_usd:.2f} USD"
+    overrides = view.overrides.model_dump(exclude_none=True)
+    rows: list[tuple[str, object]] = [
+        ("state", view.state.value),
+        ("project", view.project),
+        ("priority", view.priority),
+        ("labels", ", ".join(view.labels) or None),
+        ("external ref", view.external_ref),
+        ("after", ", ".join(str(i) for i in view.after) or None),
+        ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
+        ("start ref", view.start_ref),
+        ("push to", view.push_to),
+        ("runs", view.runs),
+        ("attempts", view.attempts),
+        ("infra failures", view.infra_failures),
+        ("branch", view.branch),
+        ("pull request", view.pr_url),
+        ("cost", cost),
+        ("run", view.run_url),
+        ("run state", view.run_state),
+        ("run lookup failed", view.run_error),
+        ("created by", view.created_by),
+        ("updated", view.updated_at.isoformat()),
+    ]
+    typer.echo(f"#{view.id}  {_clean(view.title)}")
+    for name, value in rows:
+        if value is not None:
+            typer.echo(f"{name}: {_clean(str(value))}")
+    for flag in view.flags:
+        typer.echo(f"flag: {_clean(flag)}")
+    for name, text in (("body", view.body), ("summary", view.summary)):
+        if text:
+            typer.echo(f"{name}:\n{_block(text)}")
+
+
+# -------------------------------------------------------------------------- cancel and requeue
+
+
+@app.command()
+def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
+    """Cancel a ticket and stop its running job."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.cancel(_config(chosen), ticket_id)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        stopped = f"; cancelled {len(view.cancelled_runs)} run(s)" if view.cancelled_runs else ""
+        typer.echo(f"ticket {view.id} is cancelled{stopped}")
+
+
+@app.command()
+def requeue(
+    ctx: typer.Context,
+    ticket_id: TicketId,
+    reset: Annotated[
+        bool, typer.Option("--reset", help="Also clear the attempt and failure counts.")
+    ] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Make a blocked or cancelled ticket ready again."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.requeue(_config(chosen), ticket_id, reset=reset)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        typer.echo(f"ticket {view.id} is ready")
