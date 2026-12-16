@@ -1,1 +1,1 @@
-"""The Bridge's flow logic as plain Python; ``torca.flows`` holds the thin Prefect wrappers."""
+"""The domain core: what a job, intake and report do, without Prefect (``torca.flows`` holds the thin wrappers)."""
