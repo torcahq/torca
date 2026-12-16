@@ -70,7 +70,7 @@ def test_detect_real_source_has_core_facts() -> None:
         ([], {"os:linux"}, True, []),
         (["docker"], {"os:linux", "docker"}, True, []),
         (["docker", "wsl"], {"docker"}, False, ["wsl"]),
-        (["kanbo"], set(), False, ["kanbo"]),
+        (["special"], set(), False, ["special"]),
         (["os:linux", "docker"], {"docker", "os:linux", "extra"}, True, []),
     ],
 )
