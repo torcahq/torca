@@ -13,6 +13,7 @@ from torca.cli import (
     bridge,
     config,
     dev,
+    doctor,
     intake,
     pause,
     restore,
@@ -134,6 +135,7 @@ for _name, _module in {
     "intake": intake,
     "dev": dev,
     "config": config,
+    "doctor": doctor,
     "backup": backup,
     "restore": restore,
 }.items():
