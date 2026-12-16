@@ -39,6 +39,7 @@ _GITHUB_SLUG = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
 # What can go into an HTTP header: printable ASCII without spaces.
 _HEADER_TOKEN = re.compile(r"[!-~]+")
 _GITHUB_TIMEOUT_S = 5.0
+_GITHUB_SECRET_PREFIX = "github"  # noqa: S105 - a secret name prefix, not a secret
 
 
 class HostCheck(CheckResult):
@@ -107,6 +108,9 @@ def _tokens(refs: Mapping[str, str], resolver: SecretResolver) -> dict[str, Secr
     """The secrets that resolve to something usable as a token, by name."""
     tokens: dict[str, SecretValue] = {}
     for name, ref in refs.items():
+        # Only GitHub secrets (named like a github publisher, or github_token) go to GitHub.
+        if not name.startswith(_GITHUB_SECRET_PREFIX):
+            continue
         try:
             secret = resolver.resolve(ref)
         except SecretError:
@@ -120,8 +124,9 @@ def _tokens(refs: Mapping[str, str], resolver: SecretResolver) -> dict[str, Secr
 def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None) -> HostCheck:
     """Soft check: each GitHub repository in ``allowed_repos`` is readable with some secret.
 
-    Every ``[secrets]`` value that resolves is sent to ``api.github.com``. Only read access is
-    checked. The detail names secrets, never their values.
+    Every ``[secrets]`` value whose name starts with ``github`` (``github_token``, or named like
+    a ``github`` publisher) is sent to ``api.github.com``; other secrets never are. Only read
+    access is checked. The detail names secrets, never their values.
     """
 
     def result(ok: bool, detail: str) -> HostCheck:

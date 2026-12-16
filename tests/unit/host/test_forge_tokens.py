@@ -62,11 +62,11 @@ def test_forge_tokens_picks_secret_per_owner(respx_mock: respx.MockRouter) -> No
 
     respx_mock.get(API + "example-org/app").mock(side_effect=only(ONE))
     respx_mock.get(API + "other-org/app").mock(side_effect=only(TWO))
-    secrets = {"github": "env:ONE", "other": "env:TWO", "gone": "env:MISSING"}
+    secrets = {"github": "env:ONE", "github-other": "env:TWO", "gone": "env:MISSING"}
     result = check(cfg(["example-org/app", "other-org/app"], secrets))
     assert result.ok
     assert result.detail == (
-        "example-org/app: readable with github; other-org/app: readable with other"
+        "example-org/app: readable with github; other-org/app: readable with github-other"
     )
 
 
@@ -127,3 +127,11 @@ def test_forge_tokens_nothing_to_check(
     assert result.ok
     assert result.detail == "nothing to check"
     assert not respx_mock.calls
+
+
+def test_forge_tokens_sends_only_github_secrets(respx_mock: respx.MockRouter) -> None:
+    route = respx_mock.get(API + "example-org/app").respond(200)
+    result = check(cfg(["example-org/app"], {"github-example": "env:ONE", "mail": "env:TWO"}))
+    assert result.ok
+    sent = [call.request.headers["authorization"] for call in route.calls]
+    assert sent == [f"Bearer {ONE}"]

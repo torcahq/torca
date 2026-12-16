@@ -166,7 +166,8 @@ torca worker check --probe
 ```
 
 `worker check` also warns (`forge_tokens`) when no `[secrets]` token can read a GitHub repository in `allowed_repos`;
-it sends every `[secrets]` value to the GitHub API to find out, and does not check write access.
+it sends the `[secrets]` whose names start with `github` (`github_token`, or named like a `github` publisher) to
+the GitHub API to find out, never other secrets, and does not check write access.
 
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
