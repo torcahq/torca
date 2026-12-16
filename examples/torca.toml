@@ -17,7 +17,7 @@ max_turns = 200
 
 [publishers.github]
 type       = "github"
-token      = "file:~/.config/torca/secrets/github_token"   # on each worker: push, open pull requests
+token      = "file:~/.config/torca/secrets/github_token"   # Bridge fallback for read_token (workers use host.toml [secrets])
 read_token = "env:TORCA_GITHUB_READ_TOKEN"                 # on the Bridge: read pull-request state
 
 [runners.claude]

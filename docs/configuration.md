@@ -86,7 +86,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `report_grace_s` | `120` | wait for a finished run's report |
 | torca `[reconcile]` | `claim_grace_s` | `120` | wait before a claim without a run is repaired |
 | torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
-| torca `[reconcile]` | `route_starved_after_s` | `15m` | accepted, not used in Release 1 |
+| torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
