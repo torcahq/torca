@@ -1,7 +1,7 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
-``plan()`` does no I/O. Release 1 covers priority order, per-route capacity, pauses and the
-per-pass claim cap; candidate chains, tiers, fair share and budgets come later.
+``plan()`` does no I/O. Release 1 covers priority order, per-route capacity, pauses, the quota
+reserve and the per-pass claim cap; candidate chains, tiers, fair share and budgets come later.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.model import Pause, WorkItem
+from torca.store import QuotaWindowRow
 
 FRESH_INTERVALS = 3
 """A host report is fresh while its ``ts`` is at most this many report intervals old."""
@@ -42,6 +43,10 @@ class PlanInputs:
     lookahead: int
     max_claims_per_pass: int
     report_interval_s: float
+    quota_reserve: float | None = None
+    """``[quota] reserve``; ``None`` turns the check off."""
+    quota_windows: Sequence[QuotaWindowRow] = ()
+    """Last-seen usage windows per runner account (the account is the runner name)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +91,36 @@ def _paused_reason(c: Candidate, pauses: Sequence[Pause], now: datetime) -> str 
     return f"paused: {p.scope} until {until}"
 
 
+def _percent(fraction: float) -> str:
+    return f"{round(fraction * 100, 1):g}%"
+
+
+def _reserve_reason(c: Candidate, inputs: PlanInputs) -> str | None:
+    """The reason when a window of the item's runner account is used up to the reserve.
+
+    Only windows whose reset is still ahead count; of several, the one that lifts last is named.
+    """
+    reserve = inputs.quota_reserve
+    if reserve is None:
+        return None
+    account = c.spec.runner.name
+    over = [
+        (w.resets_at, w.window, w)
+        for w in inputs.quota_windows
+        if w.account == account
+        and w.utilization >= reserve
+        and w.resets_at is not None
+        and w.resets_at > inputs.now
+    ]
+    if not over:
+        return None
+    until, _, w = max(over, key=lambda o: (o[0], o[1]))
+    return (
+        f"quota reserve: {account} {w.window} {_percent(w.utilization)} >= "
+        f"{_percent(reserve)} until {until.isoformat()}"
+    )
+
+
 def plan(inputs: PlanInputs) -> Plan:
     """Decide which candidates start now and why each other item waits."""
     waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
@@ -108,7 +143,7 @@ def plan(inputs: PlanInputs) -> Plan:
 
     for c in sorted(inputs.candidates, key=_order):
         ref, route, runner = c.item.ref, c.spec.route, c.spec.runner.name
-        reason = _paused_reason(c, inputs.pauses, inputs.now)
+        reason = _paused_reason(c, inputs.pauses, inputs.now) or _reserve_reason(c, inputs)
         if reason is None:
             on_route = [h for h in hosts if route in h.routes]
             if not on_route:

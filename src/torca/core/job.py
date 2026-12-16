@@ -949,7 +949,12 @@ class _Job:
     ) -> JobResult:
         from_runner: dict[str, Any] = {}
         if res is not None:
-            from_runner = {"summary_md": res.summary_md, "usage": res.usage, "quota": res.quota}
+            from_runner = {
+                "summary_md": res.summary_md,
+                "usage": res.usage,
+                "quota": res.quota,
+                "windows": res.windows,
+            }
         published: dict[str, Any] = {}
         if self.published is not None:
             published = {
