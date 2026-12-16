@@ -1,0 +1,3 @@
+# Agent SDK spike (M0-E2-S4). Installed into spike/sdk/.venv, never into the torca environment.
+# 0.2.195 bundles Claude Code 2.1.348; wheels: manylinux_2_17 x86_64 and aarch64, macOS, Windows.
+claude-agent-sdk==0.2.195
