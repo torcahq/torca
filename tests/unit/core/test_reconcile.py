@@ -13,9 +13,10 @@ import pytest
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.hostreport import HostReport, SlotInfo
+from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import RepoRef
+from torca.contracts.pauses import PausesEnvelope
 from torca.core.reconcile import (
     REPORT_MISSING_DETAIL,
     ReconcileDeps,
@@ -24,8 +25,15 @@ from torca.core.reconcile import (
     reconcile_pass,
 )
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
-from torca.model import ItemState, Outcome, WorkItem, job_key
-from torca.plugins import ItemRef, Publisher, PublisherError, PullRequestState, TrackerUnavailable
+from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, WorkItem, job_key
+from torca.plugins import (
+    ItemRef,
+    Notification,
+    Publisher,
+    PublisherError,
+    PullRequestState,
+    TrackerUnavailable,
+)
 from torca.policy import HOST_LOST_DETAIL
 from torca.prefect_io import POOL, PrefectUnavailable, StateType, TerminalState, host_tag
 from torca.store import DB_NAME, Store
@@ -49,6 +57,8 @@ def _config(**extra: Any) -> TorcaConfig:
             "api": {"repo": "https://example.com/example-org/api.git", "publisher": "github"}
         },
         "publishers": {"github": {"type": "github"}},
+        # Most tests have no live host: keep route starvation out of them.
+        "reconcile": {"route_starved_after_s": 10**9},
     }
     data.update(extra)
     return TorcaConfig.model_validate(data)
@@ -564,7 +574,8 @@ def test_api_blip_is_not_evidence(env: Env) -> None:
     out = env.reconcile()
 
     assert out.kinds() == []
-    assert len(out.skipped) == 3  # leases, claims and reports, the pull request
+    # pauses, leases, claims and reports, the pull request, login and route notices
+    assert len(out.skipped) == 5
     assert lost.state.type is StateType.RUNNING
     assert env.io.run_by_key(_key(2)) is None
     assert env.item(3).state is ItemState.IN_REVIEW
@@ -654,3 +665,224 @@ def test_flow_runs_the_pass(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     assert done["skipped"] == []
     assert [r["kind"] for r in done["repairs"]] == [RepairKind.ORPHAN_CLAIM]
     assert flow_module.reconcile.name == "reconcile"
+
+
+# ------------------------------------------------------------------- pauses (M1-E7-S8)
+
+
+def _pause(scope: str, reason: PauseReason, *, auto_resume: bool, for_s: int | None) -> Pause:
+    return Pause(
+        scope=PauseScope.parse(scope),
+        reason=reason,
+        since=T0,
+        until=None if for_s is None else T0 + timedelta(seconds=for_s),
+        set_by="report",
+        auto_resume=auto_resume,
+    )
+
+
+def _set_pauses(env: Env, *pauses: Pause) -> None:
+    env.io.update_pauses(lambda e: e.model_copy(update={"pauses": list(pauses)}))
+
+
+def _scopes(env: Env) -> list[str]:
+    return [str(p.scope) for p in env.io.read_pauses().pauses]
+
+
+def _notices(env: Env, kind: str) -> list[Notification]:
+    return [n for n in env.notifier.sent() if n.kind == kind]
+
+
+def test_quota_pause_expires_and_notifies_resumed_once(env: Env) -> None:
+    _set_pauses(env, _pause("runner:claude", PauseReason.QUOTA, auto_resume=True, for_s=600))
+
+    env.advance(599)
+    assert env.reconcile().kinds() == []
+    assert _scopes(env) == ["runner:claude"]
+
+    env.advance(1)
+    assert env.reconcile().kinds() == [RepairKind.PAUSE_EXPIRED]
+    assert env.reconcile().kinds() == []
+
+    assert _scopes(env) == []
+    assert len(_notices(env, "resumed")) == 1
+
+
+def test_manual_pause_untouched(env: Env) -> None:
+    _set_pauses(
+        env,
+        _pause("all", PauseReason.MANUAL, auto_resume=False, for_s=60),
+        _pause("project:api", PauseReason.AUTH, auto_resume=False, for_s=None),
+        _pause("runner:claude", PauseReason.QUOTA, auto_resume=True, for_s=7200),
+    )
+    env.advance(3600)
+
+    assert env.reconcile().kinds() == []
+    assert _scopes(env) == ["all", "project:api", "runner:claude"]
+    assert env.notifier.sent() == []
+
+
+def test_pause_extended_before_the_write_is_kept(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_pauses(env, _pause("runner:claude", PauseReason.QUOTA, auto_resume=True, for_s=60))
+    env.advance(61)
+    stale = env.io.read_pauses()
+    _set_pauses(env, _pause("runner:claude", PauseReason.QUOTA, auto_resume=True, for_s=7200))
+    reads: list[PausesEnvelope] = [stale]
+    read = env.io.read_pauses
+    monkeypatch.setattr(env.io, "read_pauses", lambda: reads.pop() if reads else read())
+
+    assert env.reconcile().kinds() == []
+    assert _scopes(env) == ["runner:claude"]
+
+
+# --------------------------------------------------------------------- cancelled tickets
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["scheduled", "running"])
+def test_cancelled_ticket_run_cancelled_once(env: Env, started: bool) -> None:
+    env.add()
+    run = env.submit()
+    if started:
+        env.host("host-a", heartbeat_age=0, report_age=0)
+        env.start(run, "host-a")
+    env.tracker.cancel(env.item().ref, "not wanted")
+
+    assert env.reconcile().kinds() == [RepairKind.RUN_CANCELLED]
+    assert env.reconcile().kinds() == []
+
+    assert run.state.type is (StateType.CANCELLING if started else StateType.CANCELLED)
+    assert env.item().state is ItemState.CANCELLED
+
+
+def test_run_of_a_ticket_gone_from_the_tracker_is_cancelled(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.add()
+    run = env.submit()
+    monkeypatch.setattr(env.tracker, "get", lambda ref: None)
+
+    assert env.reconcile().kinds() == [RepairKind.RUN_CANCELLED]
+    assert run.state.type is StateType.CANCELLED
+
+
+def test_tracker_failure_cancels_nothing(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.add()
+    run = env.submit()
+
+    def fail(ref: ItemRef) -> WorkItem | None:
+        raise TrackerUnavailable("locked")
+
+    monkeypatch.setattr(env.tracker, "get", fail)
+    out = env.reconcile()
+
+    assert out.kinds() == []
+    assert out.skipped == [f"ticket of {_key()}: locked"]
+    assert run.state.type is StateType.SCHEDULED
+
+
+def test_run_of_another_installation_is_left_alone(env: Env) -> None:
+    env.add()
+    run = env.submit()
+    env.config = _config(bridge={"installation": "other1"})
+
+    assert env.reconcile().kinds() == []
+    assert run.state.type is StateType.SCHEDULED
+
+
+# ----------------------------------------------------------------------- logins and routes
+
+
+def _report(
+    env: Env,
+    host: str,
+    *,
+    failed_at: datetime | None = None,
+    routes: tuple[str, ...] = ("default",),
+    accepting: bool = True,
+) -> None:
+    runner = RunnerStatus(
+        type="claude_agent",
+        available=True,
+        authenticated=failed_at is None,
+        auth_failed_at=failed_at,
+    )
+    env.io.publish_host_report(
+        HostReport(
+            host=host,
+            ts=env.clock[0],
+            accepting=accepting,
+            routes=list(routes),
+            slots=SlotInfo(limit=2, used=0),
+            runners={"claude": runner},
+        )
+    )
+
+
+def test_auth_expired_notice_once_per_host_runner(env: Env) -> None:
+    _report(env, "host-a", failed_at=T0)
+    _report(env, "host-b", failed_at=T0)
+
+    assert env.reconcile().kinds() == [RepairKind.AUTH_EXPIRED] * 2
+    env.advance(7200)  # well past the notice cooldown
+    _report(env, "host-a", failed_at=T0 + timedelta(seconds=5))  # flagged again, same outage
+    assert env.reconcile().kinds() == []
+
+    sent = _notices(env, "auth_expired")
+    assert [n.facts["host"] for n in sent] == ["host-a", "host-b"]
+    assert all("torca worker check --probe" in n.body_md for n in sent)
+
+    _report(env, "host-a")  # logged in again
+    assert env.reconcile().kinds() == []
+    env.advance(60)
+    _report(env, "host-a", failed_at=env.clock[0])
+    assert env.reconcile().kinds() == [RepairKind.AUTH_EXPIRED]
+    assert len(_notices(env, "auth_expired")) == 3
+
+
+def test_auth_notice_of_the_report_flow_is_not_repeated(env: Env) -> None:
+    env.advance(30)
+    env.store.mark_notified("auth_expired:host-a:claude", env.clock[0])
+    _report(env, "host-a", failed_at=T0)
+    env.advance(7200)
+
+    assert env.reconcile().kinds() == []
+    assert env.notifier.sent() == []
+
+
+def test_route_starved_once(env: Env) -> None:
+    env.config = _config(reconcile={"route_starved_after_s": 900}, routes={"gpu": {}})
+    _report(env, "host-a")  # serves "default" only
+
+    assert env.reconcile().kinds() == []
+    env.advance(900)
+    _report(env, "host-a")
+    assert env.reconcile().kinds() == []
+    env.advance(1)
+    _report(env, "host-a")
+    assert env.reconcile().repairs[0].subject == "gpu"
+    env.advance(7200)
+    _report(env, "host-a")
+    assert env.reconcile().kinds() == []
+    assert len(_notices(env, "route_starved")) == 1
+
+    _report(env, "host-b", routes=("gpu",))  # served again, then lost again
+    assert env.reconcile().kinds() == []
+    env.advance(3600)
+    _report(env, "host-a")
+    assert env.reconcile().kinds() == []
+    env.advance(901)
+    _report(env, "host-a")
+    assert env.reconcile().kinds() == [RepairKind.ROUTE_STARVED]
+    assert len(_notices(env, "route_starved")) == 2
+
+
+@pytest.mark.parametrize("accepting", [True, False], ids=["stale", "not-accepting"])
+def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool) -> None:
+    env.config = _config(reconcile={"route_starved_after_s": 900})
+    _report(env, "host-a", accepting=accepting)
+    env.advance(91)  # a report is fresh for three intervals of 30 s
+
+    env.reconcile()
+    env.advance(901)
+
+    assert env.reconcile().kinds() == [RepairKind.ROUTE_STARVED]

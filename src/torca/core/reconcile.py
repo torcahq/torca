@@ -6,6 +6,8 @@ in as :class:`ReconcileDeps`, so it runs the same against the real services and 
 
 One pass makes these repairs, in this order:
 
+(0) **Pause expiry** (§4.8): an ``auto_resume`` pause whose ``until`` has passed is removed, and
+    one ``resumed`` notice is sent. Other pauses are never touched.
 (a) **Lease** (J10, §9.2): a Running or Pending job run tagged ``torca-host:<host>`` whose host's
     worker heartbeat **and** host report ``ts`` are both older than ``lease_timeout_s`` (or
     missing) is forced to ``Crashed``, and its report run is created with an ``infra_failure``
@@ -14,6 +16,9 @@ One pass makes these repairs, in this order:
 (b) **Running on a live host but not in its report** (the V11 fallback) is **not built**: V11 was
     confirmed in the M0 spike (``docs/prefect-notes.md``), so Prefect itself marks a killed
     flow-run process Crashed, and (c) reports for it.
+    **Cancelled tickets** (§9.1 "withdrawn"): an unfinished job run of a ``cancelled`` ticket, or
+    of a ticket the tracker no longer has, is cancelled with ``cancel_run``; the ticket is left as
+    it is. This runs after (a), so a run on a lost host is Crashed rather than left Cancelling.
 (c) **Missing report** (J11): the job run of a claimed ticket's current run is final, has no
     report run, and ended more than ``report_grace_s`` ago: its report run is created with a
     synthesised ``infra_failure`` result.
@@ -25,6 +30,11 @@ One pass makes these repairs, in this order:
 (f) **Pull requests** (F15, T9): an ``in_review`` ticket with a pull request becomes ``done`` when
     the forge reports the pull request merged, and ``blocked`` (with a comment) when it was closed
     without a merge. ``open`` and ``none`` change nothing.
+(g) **Expired logins** (§9.1): a host report with ``auth_failed_at`` for a runner gives one
+    ``auth_expired`` notice per host and runner until a report shows the flag cleared.
+(h) **Starved routes**: a configured route that no fresh, accepting host has listed for
+    ``route_starved_after_s`` gives one ``route_starved`` notice, again only after a host has
+    served it in between.
 
 **One writer of ticket state.** The reconciler never decides what a job's end means for its
 ticket: (a), (c) and (d) create the report run (idempotency key ``report:<job_key>``) and the
@@ -35,8 +45,10 @@ needed it is skipped for this pass (and named in :attr:`ReconcileOutcome.skipped
 answer is only believed when the call succeeded.
 
 **Idempotent.** Every repair changes the state it was found in (a run is no longer active, a
-report or job run exists, a ticket left ``in_review``), and every event has a dedup key, so a
-second pass over the same state does nothing.
+report or job run exists, a ticket left ``in_review``, a pause is gone), and every event has a
+dedup key, so a second pass over the same state does nothing. What a notice has already said is
+remembered in ``watch.*`` events, which mark the start and end of a starved route and of an
+expired login.
 """
 
 from __future__ import annotations
@@ -53,9 +65,13 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
+from torca.contracts.pauses import PausesEnvelope
+from torca.core.intake import HOST_REPORT_INTERVAL_S
 from torca.core.report import parse_job_key
-from torca.model import ItemState, Outcome, WorkItem, job_key
+from torca.model import ItemState, Outcome, Pause, WorkItem, job_key
 from torca.notify import notify
+from torca.pauses import expire
+from torca.plan import FRESH_INTERVALS
 from torca.plugins import (
     ItemRef,
     Notification,
@@ -81,7 +97,7 @@ from torca.prefect_io import (
     report_tag,
 )
 from torca.redact import redact
-from torca.store import Store
+from torca.store import Event, Store
 
 __all__ = [
     "V11_CONFIRMED",
@@ -105,6 +121,7 @@ PENDING_DETAIL = "declined:"
 """Detail prefix of the result synthesised for a run that stayed Pending too often (J3)."""
 
 _ACTIVE = (StateType.RUNNING, StateType.PENDING)
+_UNFINISHED = (StateType.SCHEDULED, StateType.PAUSED, *_ACTIVE)
 _CRASHED = TerminalState(StateType.CRASHED, "Crashed")
 
 _log = logging.getLogger(__name__)
@@ -121,6 +138,10 @@ class RepairKind:
     PR_MERGED = "pr_merged"
     PR_CLOSED = "pr_closed"
     HOST_OFFLINE = "host_offline"
+    PAUSE_EXPIRED = "pause_expired"
+    RUN_CANCELLED = "run_cancelled"
+    AUTH_EXPIRED = "auth_expired"
+    ROUTE_STARVED = "route_starved"
 
 
 # ------------------------------------------------------------------------------------ ports
@@ -147,6 +168,12 @@ class PrefectPort(Protocol):
     def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo: ...
 
     def submit_report(self, result: JobResult) -> RunInfo: ...
+
+    def cancel_run(self, run_id: str, message: str = ...) -> bool: ...
+
+    def read_pauses(self) -> PausesEnvelope: ...
+
+    def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
 
     def list_workers(self, pool: str) -> list[WorkerInfo]: ...
 
@@ -281,14 +308,18 @@ class _Pass:
         self._publishers: dict[str, Publisher | None] = {}
 
     def run(self) -> ReconcileOutcome:
-        active = self._active_runs()
-        if active is not None:
+        self._expire_pauses()
+        unfinished = self._unfinished_runs()
+        if unfinished is not None:
+            active = [r for r in unfinished if r.state is not None and r.state.type in _ACTIVE]
             handled = self._leases(active)
+            handled |= self._cancelled([r for r in unfinished if r.id not in handled])
             self._pending([r for r in active if r.id not in handled])
         tickets = self._claimed_tickets()
         if tickets is not None:
             self._claims(tickets)
             self._pull_requests(tickets)
+        self._host_notices()
         return self.out
 
     # ------------------------------------------------------------------------- bookkeeping
@@ -342,11 +373,62 @@ class _Pass:
         )
         self.deps.prefect.submit_report(result)
 
+    def _notice(self, notice: Notification) -> None:
+        """Send a notice that an event has already decided is due."""
+        notify(
+            notice,
+            self.deps.config.notify,
+            _AlwaysSend(self.deps.store),
+            self.now,
+            notifiers=self.deps.notifiers,
+        )
+
+    # ------------------------------------------------------------------- (0) pause expiry
+
+    def _expire_pauses(self) -> None:
+        ended: list[Pause] = []
+
+        def drop(envelope: PausesEnvelope) -> PausesEnvelope:
+            # Split again inside the lock: a pause may have been extended since it was read.
+            split = expire(envelope.pauses, self.now)
+            ended[:] = split.expired
+            return envelope.model_copy(update={"pauses": split.kept})
+
+        try:
+            if not expire(self.deps.prefect.read_pauses().pauses, self.now).expired:
+                return
+            self.deps.prefect.update_pauses(drop)
+        except (PrefectError, ValueError) as exc:  # ValueError: an unreadable envelope
+            self._skip("pauses", exc)
+            return
+        for pause in ended:
+            scope = str(pause.scope)
+            detail = f"the {pause.reason.value} pause of {scope} ended"
+            since = _aware(pause.since).isoformat()
+            until = "" if pause.until is None else _aware(pause.until).isoformat()
+            self._repair(
+                RepairKind.PAUSE_EXPIRED,
+                scope,
+                detail,
+                dedup_key=f"pause_expired:{scope}:{since}:{until}",
+                data={"scope": scope, "until": until},
+            )
+            self._notice(
+                Notification(
+                    kind="resumed",
+                    severity="info",
+                    title=f"{scope} resumed",
+                    body_md=f"Its time was up: {detail}. Jobs it held back can start again.",
+                    dedup_key=f"resumed:{scope}",
+                    facts={"scope": scope},
+                )
+            )
+
     # ------------------------------------------------------------------------ (a) leases
 
-    def _active_runs(self) -> list[RunInfo] | None:
+    def _unfinished_runs(self) -> list[RunInfo] | None:
         try:
-            runs = self.deps.prefect.find_runs(["torca"], _ACTIVE)
+            runs = self.deps.prefect.find_runs(["torca"], _UNFINISHED)
         except PrefectError as exc:
             self._skip("leases and pending runs", exc)
             return None
@@ -420,24 +502,64 @@ class _Pass:
         ):
             return
         self.out.repairs.append(Repair(RepairKind.HOST_OFFLINE, host, f"not seen since {seen}"))
-        notice = Notification(
-            kind="host_offline",
-            severity="warning",
-            title=f"host {host} is offline",
-            body_md=(
-                f"No worker heartbeat or host report from {host} since {seen}. Its running jobs "
-                "were set to Crashed and are retried on another host."
-            ),
-            dedup_key=f"host_offline:{host}",
-            facts={"host": host, "last_seen": seen},
+        self._notice(
+            Notification(
+                kind="host_offline",
+                severity="warning",
+                title=f"host {host} is offline",
+                body_md=(
+                    f"No worker heartbeat or host report from {host} since {seen}. Its "
+                    "running jobs were set to Crashed and are retried on another host."
+                ),
+                dedup_key=f"host_offline:{host}",
+                facts={"host": host, "last_seen": seen},
+            )
         )
-        notify(
-            notice,
-            self.deps.config.notify,
-            _AlwaysSend(self.deps.store),
-            self.now,
-            notifiers=self.deps.notifiers,
-        )
+
+    # -------------------------------------------------------------------- cancelled tickets
+
+    def _cancelled(self, runs: list[RunInfo]) -> set[str]:
+        """Cancel the runs of withdrawn tickets; returns the ids of those runs."""
+        if not runs:
+            return set()
+        installation = self.deps.installation_id()
+        withdrawn: set[str] = set()
+        for run in runs:
+            key = cast("str", _tag_value(run, KEY_TAG_PREFIX))
+            try:
+                parsed = parse_job_key(key)
+            except ValueError:
+                continue
+            # Only this Bridge's own tickets: another installation's would all look "gone".
+            if parsed.installation != installation or parsed.tracker != self.deps.tracker.name:
+                continue
+            ref = ItemRef(tracker=parsed.tracker, id=parsed.id)
+            try:
+                item = self.deps.tracker.get(ref)
+            except (TrackerUnavailable, TrackerError) as exc:
+                self._skip(f"ticket of {key}", exc)
+                continue
+            if item is not None and item.state is not ItemState.CANCELLED:
+                continue
+            withdrawn.add(run.id)
+            why = "is gone from the tracker" if item is None else "is cancelled"
+            detail = f"ticket {parsed.id} {why}: run cancelled"
+            try:
+                if not self.deps.prefect.cancel_run(run.id, detail):
+                    continue  # It ended by itself, or was refused: looked at again next pass.
+            except PrefectError as exc:
+                self._skip(f"cancel of {key}", exc)
+                continue
+            self._repair(
+                RepairKind.RUN_CANCELLED,
+                key,
+                detail,
+                dedup_key=f"run_cancelled:{run.id}",
+                job_key=key,
+                ticket_id=_ticket_id(key),
+                data={"run_id": run.id},
+            )
+        return withdrawn
 
     # ---------------------------------------------------------------- (d) pending too long
 
@@ -656,3 +778,134 @@ class _Pass:
                 ticket_id=tid,
                 data={"pr_url": pr_url, "to": ItemState.BLOCKED.value},
             )
+
+    # ----------------------------------------------------- (g) logins and (h) starved routes
+
+    def _host_notices(self) -> None:
+        try:
+            reports = self.deps.prefect.read_host_reports()
+        except PrefectError as exc:
+            self._skip("login and route notices", exc)
+            return
+        watched: dict[str, Event] = {}
+        for event in self.deps.store.list_events():
+            if event.type.startswith("watch.") and event.dedup_key:
+                watched[str(event.data.get("subject"))] = event  # the latest one wins
+        self._logins(reports, watched)
+        self._routes(reports, watched)
+
+    def _logins(self, reports: Mapping[str, HostReport], watched: Mapping[str, Event]) -> None:
+        for host, report in sorted(reports.items()):
+            for runner, status in sorted(report.runners.items()):
+                subject = f"login:{host}:{runner}"
+                last = watched.get(subject)
+                told = last is not None and last.type == "watch.auth_failed"
+                if status.auth_failed_at is None:
+                    if told and last is not None:
+                        since = last.data["since"]
+                        self.deps.store.append_event(
+                            "watch.auth_cleared",
+                            dedup_key=f"auth_cleared:{host}:{runner}:{since}",
+                            data={"subject": subject, "since": since},
+                        )
+                    continue
+                if not told:
+                    self._auth_expired(subject, host, runner, _aware(status.auth_failed_at))
+
+    def _auth_expired(self, subject: str, host: str, runner: str, failed_at: datetime) -> None:
+        since = failed_at.isoformat(timespec="seconds")
+        if not self.deps.store.append_event(
+            "watch.auth_failed",
+            dedup_key=f"auth_failed:{host}:{runner}:{since}",
+            data={"subject": subject, "since": since},
+        ):
+            return
+        key = f"auth_expired:{host}:{runner}"  # the report flow's key for the same login
+        # False if the key was sent after the flag was set: the report flow already told them.
+        if not self.deps.store.should_notify(key, self.now - failed_at, self.now):
+            return
+        detail = f"login of runner {runner} on {host} rejected since {since}"
+        self._repair(
+            RepairKind.AUTH_EXPIRED,
+            f"{host}:{runner}",
+            detail,
+            dedup_key=f"auth_expired:{host}:{runner}:{since}",
+            data={"host": host, "runner": runner},
+        )
+        self._notice(
+            Notification(
+                kind="auth_expired",
+                severity="error",
+                title=f"login rejected ({host}:{runner})",
+                body_md=(
+                    f"The {detail}. That host takes no jobs for this runner. Log in again on "
+                    "that machine, then run `torca worker check --probe` there."
+                ),
+                dedup_key=key,
+                facts={"host": host, "runner": runner},
+            )
+        )
+
+    def _routes(self, reports: Mapping[str, HostReport], watched: Mapping[str, Event]) -> None:
+        max_age = timedelta(seconds=FRESH_INTERVALS * HOST_REPORT_INTERVAL_S)
+        served = {
+            route
+            for r in reports.values()
+            if r.accepting and not r.draining and self.now - _aware(r.ts) <= max_age
+            for route in r.routes
+        }
+        for route in sorted(self.deps.config.routes):
+            subject = f"route:{route}"
+            last = watched.get(subject)
+            since = None
+            if last is not None and last.type != "watch.route_served":
+                since = str(last.data["since"])
+            if route in served:
+                if since is not None:
+                    self.deps.store.append_event(
+                        "watch.route_served",
+                        dedup_key=f"route_served:{route}:{since}",
+                        data={"subject": subject, "since": since},
+                    )
+            elif since is None:
+                start = self.now.isoformat()
+                self.deps.store.append_event(
+                    "watch.route_unserved",
+                    dedup_key=f"route_unserved:{route}:{start}",
+                    data={"subject": subject, "since": start},
+                )
+            elif (
+                last is not None
+                and last.type == "watch.route_unserved"  # not told yet
+                and self._older_than(datetime.fromisoformat(since), self.cfg.route_starved_after_s)
+            ):
+                self._route_starved(subject, route, since)
+
+    def _route_starved(self, subject: str, route: str, since: str) -> None:
+        if not self.deps.store.append_event(
+            "watch.route_starved",
+            dedup_key=f"watch_route_starved:{route}:{since}",
+            data={"subject": subject, "since": since},
+        ):
+            return
+        detail = f"no host has served route {route} since {since}"
+        self._repair(
+            RepairKind.ROUTE_STARVED,
+            route,
+            detail,
+            dedup_key=f"route_starved:{route}:{since}",
+            data={"route": route},
+        )
+        self._notice(
+            Notification(
+                kind="route_starved",
+                severity="warning",
+                title=f"no host for route {route}",
+                body_md=(
+                    f"There is {detail}, so its tickets wait. Check that a worker which lists "
+                    "the route is running and healthy (`torca status`)."
+                ),
+                dedup_key=f"route_starved:{route}",
+                facts={"route": route},
+            )
+        )
