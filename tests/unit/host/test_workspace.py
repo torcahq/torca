@@ -308,6 +308,41 @@ def test_clone_uses_mirror_when_present(tmp_path: Path, new_ws, remote, git: Git
     assert "--reference-if-able" not in (plain.logs / "git.log").read_text()
 
 
+def test_mirror_refresh_fetches_the_clone_url_not_the_mirror_origin(
+    tmp_path: Path, new_ws, remote, git: Git
+):
+    """The token goes only to the checked clone URL, whatever the mirror's own remote says."""
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "remote", "set-url", "origin", str(tmp_path / "elsewhere.git"))
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    newer = git.commit(work, "new.txt", "new\n")
+    git(work, "push", "-q", "origin", "main")
+
+    ws = new_ws()
+    assert ws.clone(remote["url"], TOKEN, "main", mirror=mirror) == newer
+    assert git(mirror, "rev-parse", "refs/heads/main") == newer
+    log_text = (ws.logs / "git.log").read_text()
+    assert "elsewhere.git" not in log_text
+
+
+def test_mirror_with_url_rewrite_is_not_refreshed(tmp_path: Path, new_ws, remote, git: Git):
+    mirror = tmp_path / "web.git"
+    git(tmp_path, "clone", "-q", "--mirror", remote["url"], str(mirror))
+    git(mirror, "config", f"url.{tmp_path}/evil.git.insteadOf", remote["url"])
+    before = git(mirror, "rev-parse", "refs/heads/main")
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", remote["url"], str(work))
+    newer = git.commit(work, "new.txt", "new\n")
+    git(work, "push", "-q", "origin", "main")
+
+    ws = new_ws()
+    assert ws.clone(remote["url"], TOKEN, "main", mirror=mirror) == newer  # clone still fetches
+    assert git(mirror, "rev-parse", "refs/heads/main") == before  # mirror left alone
+    assert "evil.git" not in (ws.logs / "git.log").read_text()
+
+
 def test_clone_mirror_fetch_failure_is_best_effort(tmp_path: Path, ws: Workspace, remote, git):
     mirror = tmp_path / "broken.git"
     git(tmp_path, "init", "-q", "--bare", str(mirror))  # no remote: the fetch fails
