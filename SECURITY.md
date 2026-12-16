@@ -11,5 +11,5 @@ We aim to acknowledge reports within 5 working days and to agree a fix and discl
 
 ## Supported versions
 
-torca is in the design stage and has no releases yet. Once releases exist, security fixes go to the latest minor
+torca is early and has no releases yet. Once releases exist, security fixes go to the latest minor
 version.

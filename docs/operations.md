@@ -1,0 +1,419 @@
+# Operating torca (Release 1)
+
+How to set up a **Bridge** (the always-on machine that holds the queue), a **Linux worker** and a **WSL2 worker**,
+and how to run them. Every configuration key is listed in [configuration.md](configuration.md).
+
+Read [Security limits](#security-limits) before you add a worker.
+
+Placeholders used below:
+
+| Placeholder | Meaning |
+|---|---|
+| `<ref>` | the git tag to install, for example `v0.1.0` (use `main` while no tag exists) |
+| `<private-address>` | the Bridge's address on your private network or VPN |
+| `<distro>` | the name of the WSL2 distribution (`wsl.exe -l` lists them) |
+
+Install the same `<ref>` on the Bridge and on every worker.
+
+## Bridge
+
+The Bridge runs two services: a Prefect server of its own, and `torca bridge run`. You need
+[uv](https://docs.astral.sh/uv/) and git.
+
+### The Prefect server unit
+
+torca uses an external Prefect server with its own virtual environment, `PREFECT_HOME` and port (4210), so it never
+touches another Prefect server on the machine.
+
+```sh
+uv venv --python 3.12 ~/torca-prefect/.venv
+uv pip install --python ~/torca-prefect/.venv/bin/python 'prefect>=3.9.8,<3.10'
+mkdir -p ~/.config/systemd/user
+curl -fsSL -o ~/.config/systemd/user/torca-prefect.service \
+  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-prefect.service
+```
+
+The unit listens on `127.0.0.1` only. For workers on other machines, change `--host 127.0.0.1` in `ExecStart` to
+`--host <private-address>`. **The server has no authentication**: anyone who can reach it can submit jobs, which run
+commands on your workers. Never expose it to a public or shared network.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now torca-prefect.service
+loginctl enable-linger "$USER"     # keeps the services running when you are logged out
+```
+
+### Install torca and configure it
+
+```sh
+uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+```
+
+Write `~/.config/torca/torca.toml`. A minimal one:
+
+```toml
+[prefect]
+api_url = "http://127.0.0.1:4210/api"     # or http://<private-address>:4210/api, as in the unit
+
+[publishers.github]
+type       = "github"
+read_token = "file:~/.config/torca/secrets/github_read_token"
+
+[projects.api]
+repo      = "https://github.com/example-org/api.git"
+publisher = "github"
+
+[projects.api.verify]
+commands = ["make test"]
+```
+
+Create the read token file (see [Tokens](#tokens)), then check the configuration and the Prefect objects:
+
+```sh
+torca config validate
+torca bridge apply --dry-run
+torca bridge apply
+```
+
+### Run the Bridge
+
+`torca bridge run` applies the Prefect objects, then serves intake, report and reconcile in the foreground. Install
+it as a service:
+
+```sh
+curl -fsSL -o ~/.config/systemd/user/torca-bridge.service \
+  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-bridge.service
+systemctl --user daemon-reload
+systemctl --user enable --now torca-bridge.service
+```
+
+Add a first ticket once a worker is up:
+
+```sh
+torca ticket add "Add CSV export to the reports page" --repo api --body "Export the visible rows as CSV."
+torca status
+torca ticket show 1
+```
+
+### Backup
+
+The Bridge's tickets and events are in one SQLite file, `torca.db`, in `~/.local/share/torca/` unless
+`[bridge].data_dir` says otherwise. This cron line (`crontab -e`, needs the `sqlite3` package) keeps one copy per
+weekday:
+
+```cron
+17 3 * * * mkdir -p "$HOME/torca-backups" && sqlite3 "$HOME/.local/share/torca/torca.db" ".backup '$HOME/torca-backups/torca-$(date +\%u).db'"
+```
+
+Keep `torca.toml` and `projects/` under version control too.
+
+## Linux worker
+
+The worker runs the agent with no sandbox, so **its Linux user is the only boundary**. Give it a dedicated user
+without sudo, whose home holds only torca, the Claude login, the worker's token and the job folders.
+
+### Create the user
+
+As an administrator of the worker machine:
+
+```sh
+sudo useradd -m -s /bin/bash torca          # do not add it to sudo, wheel or adm
+sudo chmod 700 /home/torca
+chmod 750 "$HOME"                           # your own home: the worker must not read it
+sudo loginctl enable-linger torca
+```
+
+If your jobs need Docker, `sudo usermod -aG docker torca`. Members of the `docker` group can become root, so this
+removes the boundary; rootless Docker avoids that.
+
+Then switch to the new user. The rest of this section runs as `torca`:
+
+```sh
+sudo -iu torca
+```
+
+### Install and join
+
+Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the Claude runner, and log in to Claude.
+The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
+
+```sh
+uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+```
+
+Join the pool. `join` writes `~/.config/torca/host.toml`, checks the machine and prints how to start the worker. It
+refuses to replace an existing `host.toml` without `--force` (which rewrites the file, so re-add your own keys).
+
+```sh
+torca worker join http://<private-address>:4210 --no-service --name host-a \
+  --scratch ~/torca-jobs --limit 2
+```
+
+Add the worker's token (see [Tokens](#tokens)) and your limits to `host.toml`:
+
+```toml
+[secrets]
+github_token = "file:~/.config/torca/secrets/github_token"
+```
+
+Optional but recommended: `allowed_repos = ["example-org/api"]` (a top-level key, so put it above the first
+`[table]`). The worker then refuses jobs for any other repository.
+
+```sh
+torca worker check
+torca worker check --probe
+```
+
+Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
+`torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
+
+### The user unit
+
+```sh
+mkdir -p ~/.config/systemd/user
+curl -fsSL -o ~/.config/systemd/user/torca-worker.service \
+  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-worker.service
+exit
+```
+
+Back as the administrator (linger is already on):
+
+```sh
+sudo -iu torca env XDG_RUNTIME_DIR=/run/user/$(id -u torca) systemctl --user daemon-reload
+sudo -iu torca env XDG_RUNTIME_DIR=/run/user/$(id -u torca) systemctl --user enable --now torca-worker.service
+```
+
+A systemd user service has a short `PATH`. If your verify commands need tools in the user's home (uv, bun and so
+on), add `Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin` under `[Service]`.
+
+`torca status` on the Bridge should now list the host as accepting.
+
+## WSL2 worker
+
+A WSL2 worker is set up like a Linux worker, inside the distribution, with the differences below. It needs no
+systemd unit: a Windows scheduled task keeps it running.
+
+Create the `torca` user, install, log in and join as for a Linux worker (skip the linger and unit steps). Then:
+
+- `--limit` is **required** on WSL2: a default based on the core count can exhaust the distribution's memory.
+- Keep job folders on the Linux file system (`--scratch ~/torca-jobs`), not under `/mnt/c`.
+- Set the guards in `host.toml`. `min_free_ram_gb` stops the worker taking jobs when memory runs short, and
+  `extra_disk_paths` also watches the Windows drive that holds the distribution's virtual disk.
+
+```sh
+torca worker join http://<private-address>:4210 --no-service --name host-b \
+  --scratch ~/torca-jobs --limit 4
+```
+
+```toml
+[guards]
+min_free_ram_gb  = 14          # tune to your machine
+min_free_disk_gb = 60
+extra_disk_paths = ["/mnt/c"]
+
+[secrets]
+github_token = "file:~/.config/torca/secrets/github_token"
+```
+
+### Keep Windows out of the worker's reach
+
+A separate Linux user does not by itself protect Windows: by default every WSL user can read the Windows drives and
+start Windows programs as the signed-in Windows user. In `/etc/wsl.conf`, then `wsl --shutdown` from Windows:
+
+```ini
+[automount]
+options = "metadata,umask=077"
+
+[interop]
+enabled = false
+appendWindowsPath = false
+```
+
+`umask=077` leaves the drive to the default user (the disk guard still reads its free space). Check that anything
+else you run in the distribution, for example Docker Desktop's integration, still works, and verify as `torca` that
+`ls /mnt/c/Users` is denied.
+
+### The scheduled task
+
+One Windows scheduled task at logon runs the worker in the foreground, in effect
+`wsl.exe -d <distro> -- torca worker run`. It is both the keep-alive (WSL stops a distribution with nothing running
+in the foreground) and the supervisor. The task runs it through a small script, so that `~/.local/bin` is on the
+`PATH` and the distribution stays up while torca is not set up yet.
+
+As `torca` inside the distribution, create `~/torca-worker/run.sh`:
+
+```bash
+#!/bin/bash
+if command -v torca >/dev/null && [ -f "$HOME/.config/torca/host.toml" ]; then
+  exec torca worker run
+fi
+exec sleep infinity
+```
+
+In PowerShell on Windows, as the user who signs in to the machine:
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute 'conhost.exe' `
+  -Argument '--headless wsl.exe -d <distro> -u torca -- bash -l ~/torca-worker/run.sh'
+$atLogon  = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$repeat   = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+$who      = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+Register-ScheduledTask -TaskName 'torca-worker' -Action $action -Trigger $atLogon, $repeat `
+  -Settings $settings -Principal $who
+Start-ScheduledTask -TaskName 'torca-worker'
+```
+
+The five-minute repeat starts the worker again if it exits; `IgnoreNew` keeps it to one copy. The task runs only
+while that Windows user is signed in.
+
+**A restarted distribution loses its running jobs** (`wsl --shutdown`, a Windows restart, an update). Reconcile on
+the Bridge notices the lost host and runs them again from the start; see [Upgrade](#upgrade) for the timing.
+
+## Tokens
+
+Secrets are never written into a configuration file, only references to them: `file:PATH` or `env:NAME`. Prefer
+`file:`, because services do not inherit your shell's variables. A secret file must be owned by the user that reads
+it and have mode 0600 (or 0400), or torca refuses it.
+
+```sh
+mkdir -p ~/.config/torca/secrets && chmod 700 ~/.config/torca/secrets
+(umask 077; cat > ~/.config/torca/secrets/github_token)   # paste the token, Enter, Ctrl-D
+```
+
+On the Bridge, do the same with the file name `github_read_token`.
+
+| Token | Where | GitHub fine-grained permissions |
+|---|---|---|
+| Worker token, **one per worker** | `host.toml` `[secrets]`, as `github_token` (or the publisher's name) | Contents: read and write; Pull requests: read and write; only the repositories that worker builds (read is enough for `context_repos`) |
+| Bridge read token | `torca.toml` `[publishers.<name>] read_token` | Pull requests: read; the project repositories |
+
+The Bridge uses the read token to see merged pull requests and mark their tickets `done`. Protect your base
+branches on GitHub as well: torca never pushes to them, but the agent can read the worker's token.
+
+The Claude login is not a torca token: it stays where `claude auth login` puts it, in the worker user's home.
+
+### Clean up containers with `after_job`
+
+Containers that a job started outlive the agent's processes. `after_job` commands run on the worker after every job,
+with `TORCA_JOB_ID` and `TORCA_JOB_SLOT` set. Label containers in your project's scripts
+(`docker run --label torca.job="$TORCA_JOB_ID" …`, or `labels:` in a Compose file), then:
+
+```toml
+[projects.api]
+repo      = "https://github.com/example-org/api.git"
+publisher = "github"
+after_job = ["docker ps -aq --filter label=torca.job=\"$TORCA_JOB_ID\" | xargs -r docker rm -f"]
+```
+
+Each command has 60 seconds. `TORCA_JOB_SLOT` (0 to limit−1) is useful for ports that must not collide.
+
+## Runbook
+
+Run these on the Bridge unless said otherwise.
+
+| Command | What it does |
+|---|---|
+| `torca status` | pauses, queues, every unfinished job and the hosts |
+| `torca pause` | stop new work; running jobs finish |
+| `torca resume all` | lift the pause made by `torca pause` |
+| `torca intake --dry-run` | why each waiting ticket is not starting |
+| `torca intake --now` | run a dispatcher pass now |
+| `torca ticket list --attention` | blocked tickets and tickets with flags |
+
+```sh
+torca status
+torca pause --reason "maintenance"
+torca pause host:host-a --for 2h
+torca resume host:host-a
+torca resume all
+torca intake --dry-run
+```
+
+`torca resume` with no scope lifts **every** pause, including quota pauses that would otherwise lift themselves.
+
+**Nothing starts.** Look at `torca status` (pauses; is a host accepting; is its report fresh), then
+`torca intake --dry-run`. A route with no matching host online simply waits. On a worker, `torca worker check` shows
+which check fails; its log is `journalctl --user -u torca-worker`.
+
+**Quota pause.** A `runner:claude` pause appears and lifts itself at the reset. No action needed.
+
+**Expired Claude login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue
+and that worker takes no more jobs for the runner. On the worker, as `torca`:
+
+```sh
+~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+torca worker check --probe
+```
+
+`--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
+
+**Rejected GitHub token** (`auth_expired` notice and a `project:<name>` pause that never lifts itself). Replace the
+token file on the worker, then `torca resume project:<name>` on the Bridge.
+
+**A blocked ticket.** `torca ticket show <id>` gives the reason and the run's URL. Fix it, then
+`torca ticket requeue <id>` (add `--reset` to clear the failure counts).
+
+**A worker is gone.** Nothing to do: after `lease_timeout_s` (5 minutes by default) its jobs are retried elsewhere.
+
+## Upgrade
+
+What a restart does to a running job:
+
+- **Restarting `bridge run` is safe.** Running jobs carry on and their results are recorded once it is back.
+- **Restarting a worker (its Watchkeeper) loses its running jobs.** Under systemd they stop with the unit. Started
+  in the foreground (the WSL2 task), they are killed when the new Watchkeeper starts. Either way the Bridge records
+  `infra_failure` after about two minutes and retries after a back-off (1, 5, then 15 minutes). Each loss counts
+  towards the ticket's limit, so a ticket can end `blocked`.
+
+So drain first:
+
+1. On the Bridge: `torca pause --reason upgrade`, then wait until `torca status` shows no running job.
+2. On each worker, as `torca`:
+
+   ```sh
+   uv tool install --force --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+   ```
+
+   Linux: restart the unit (`systemctl --user restart torca-worker.service`, with `XDG_RUNTIME_DIR` as above).
+   WSL2: `pkill -f 'torca worker run'`; the scheduled task starts it again within five minutes.
+3. On the Bridge, back up `torca.db` (the cron command above), then:
+
+   ```sh
+   uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+   systemctl --user restart torca-bridge.service
+   torca resume all
+   torca status
+   ```
+
+To roll back, install the previous `<ref>` the same way and, if the newer version changed `torca.db`, restore the
+backup while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
+(`>=3.9.8,<3.10`).
+
+## Security limits
+
+Release 1 has **no sandbox** (it is planned for Release 2). Know what that means:
+
+- The runner's `permission_mode` defaults to `bypassPermissions`: the agent can run **any command as the worker's
+  user** without asking.
+- With `credentials = "host_login"` (the default) the agent runs with that user's real home. It can read everything
+  there, **including the Claude login and the worker's GitHub token file**. torca keeps tokens out of the agent's
+  environment, but not out of its reach.
+- Ticket text and repository content can contain instructions that steer the agent. Only let people you trust add
+  tickets, and only build repositories you trust.
+
+To restrict the agent, set the mode per runner in the **Bridge's** `torca.toml`:
+
+```toml
+[runners.claude]
+permission_mode = "acceptEdits"    # passed to the Claude Agent SDK
+```
+
+Nobody is there to answer a permission prompt, so a stricter mode makes the agent's denied tool calls fail; jobs
+that need to run commands may then not finish. It limits the agent's tools, not the verify commands, and it is not a
+sandbox.
+
+What helps in Release 1: the dedicated user without sudo, a fine-grained token limited to the repositories of that
+worker, `allowed_repos`, branch protection, a private network for the Prefect server, and no other secrets on the
+worker.

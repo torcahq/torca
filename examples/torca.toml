@@ -17,13 +17,13 @@ max_turns = 200
 
 [publishers.github]
 type       = "github"
-token      = "file:~/.config/torca/secrets/github_token"   # on each worker: push, open pull requests
+token      = "file:~/.config/torca/secrets/github_token"   # Bridge fallback for read_token (workers use host.toml [secrets])
 read_token = "env:TORCA_GITHUB_READ_TOKEN"                 # on the Bridge: read pull-request state
 
 [runners.claude]
 type            = "claude_agent"
 credentials     = "host_login"              # or a secret reference to an API key
-permission_mode = "bypassPermissions"
+permission_mode = "bypassPermissions"       # the agent may run any command as the worker's user (no sandbox)
 repo_settings   = "ignore"
 enforce_budget  = true                      # or false, or "auto" (only for API-key logins)
 
