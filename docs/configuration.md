@@ -1,0 +1,103 @@
+# Configuration (Release 1)
+
+torca reads two TOML files, both from `~/.config/torca/` (or `TORCA_CONFIG_DIR`):
+
+- `torca.toml`, mainly on the Bridge. `--config PATH` or `TORCA_CONFIG` names another file. Projects may also live in
+  `projects/*.toml` next to it, as `[projects.<name>]` tables.
+- `host.toml`, on each worker, written by `torca worker join`. `--host-config PATH` names another file.
+
+Every key has a default unless marked **required**, and unknown keys are errors. Check the files with
+`torca config validate`; see them as torca reads them with `torca config show --resolved`.
+
+```sh
+torca config validate
+torca config show --resolved
+```
+
+Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "secret ref" is `env:NAME` or
+`file:PATH`, never the secret itself (see [operations.md](operations.md#tokens)). Example files:
+[torca.toml](../examples/torca.toml) and [host.toml](../examples/host.toml).
+
+| File and table | Key | Default | Meaning |
+|---|---|---|---|
+| torca `[bridge]` | `installation` | generated | id that is part of every job key; do not change it later |
+| torca `[bridge]` | `data_dir` | `~/.local/share/torca` | holds `torca.db` |
+| torca `[bridge]` | `state_dir` | `~/.local/state/torca` | lock and state files |
+| torca `[prefect]` | `api_url` | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
+| torca `[prefect]` | `pool` | `torca` | work pool name; workers need the same value |
+| torca `[defaults]` | `model` | `sonnet` | model, unless the project or ticket says otherwise |
+| torca `[defaults]` | `timeout_s` | `2h` | time limit of a job |
+| torca `[defaults]` | `max_turns` | `200` | turn limit of the agent |
+| torca `[defaults]` | `runner` | `claude` | a `[runners.<name>]` |
+| torca `[defaults]` | `route` | `default` | a `[routes.<name>]` |
+| torca `[projects.<name>]` | `model` | from `[defaults]` | model for this project |
+| torca `[projects.<name>]` | `timeout_s` | from `[defaults]` | time limit |
+| torca `[projects.<name>]` | `max_turns` | from `[defaults]` | turn limit |
+| torca `[projects.<name>]` | `runner` | from `[defaults]` | runner |
+| torca `[projects.<name>]` | `route` | from `[defaults]` | route |
+| torca `[projects.<name>]` | `repo` | **required** | repository URL, without a user name or token |
+| torca `[projects.<name>]` | `base_branch` | `main` | where work starts and pull requests go |
+| torca `[projects.<name>]` | `branch_prefix` | `torca` | result branches are pushed below this prefix |
+| torca `[projects.<name>]` | `publisher` | **required** | a `[publishers.<name>]` |
+| torca `[projects.<name>]` | `on_no_changes` | `blocked` | ticket state if the agent changes nothing: `blocked` or `done` |
+| torca `[projects.<name>]` | `open_pr` | `true` | open a pull request |
+| torca `[projects.<name>]` | `draft` | `false` | open it as a draft |
+| torca `[projects.<name>]` | `pr_labels` | `["agent"]` | labels of the pull request |
+| torca `[projects.<name>]` | `after_job` | `[]` | shell commands run on the worker after every job, 60 s each |
+| torca `[projects.<name>]` | `mirror_path` | none | local mirror on the worker that speeds up clones |
+| torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
+| torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
+| torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
+| torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
+| torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
+| torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
+| torca `[projects.<name>.prompt]` | `template` | built in | your own prompt template |
+| torca `[projects.<name>.prompt]` | `append` | `""` | text added to the prompt |
+| torca `[projects.<name>.cleanup]` | `rebuildable` | dependency and build folders | folders deleted from a kept workspace |
+| torca `[projects.<name>.cleanup]` | `delete_repo_on` | `["success", "no_changes"]` | outcomes after which the clone is deleted at once |
+| torca `[projects.<name>.cleanup]` | `keep_failed_h` | `48` | hours to keep the clone of other jobs |
+| torca `[runners.<name>]` | `type` | **required** | `claude_agent` (or `fake` for tests); `[runners.claude]` is built in |
+| torca `[runners.<name>]` | `credentials` | `host_login` | Release 1 jobs always use the worker's own Claude login; other values are not passed to jobs yet |
+| torca `[runners.<name>]` | `permission_mode` | `bypassPermissions` | **lets the agent run any command as the worker's user**; see [Security limits](operations.md#security-limits). Set on the Bridge |
+| torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
+| torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
+| torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
+| torca `[trackers.<name>]` | `type` | **required** | only `tickets`, which is built in |
+| torca `[publishers.<name>]` | `type` | **required** | only `github` |
+| torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]` |
+| torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state |
+| torca `[routes.<name>]` | `requires` | `[]` | capabilities a worker must have; `[routes.default]` is built in |
+| torca `[routes.<name>]` | `priority` | `10` | lower numbers are served first |
+| torca `[notify]` | `cooldown` | `30m` | time before the same notice is sent again |
+| torca `[notify.channels.<name>]` | `type` | **required** | `stdout` or `command` |
+| torca `[notify.channels.<name>]` | `argv` | `[]` | the program of a `command` channel |
+| torca `[quota]` | `default_pause` | `30m` | pause when a quota limit gives no reset time |
+| torca `[quota]` | `inline_wait_s` | `120` | accepted, not used in Release 1 |
+| torca `[retry]` | `task_attempts` | `1` | runs allowed for a task failure before the ticket is blocked |
+| torca `[retry]` | `infra_backoff` | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
+| torca `[retry]` | `max_declines` | `5` | declined runs before one counts as an infrastructure failure |
+| torca `[retry]` | `decline_delay_s` | `90` | wait before a declined job is submitted again |
+| torca `[intake]` | `poll_interval_s` | `30` | time between dispatcher passes |
+| torca `[intake]` | `lookahead` | `2` | jobs queued ahead of free slots |
+| torca `[intake]` | `max_claims_per_pass` | `10` | most tickets claimed in one pass |
+| torca `[intake]` | `max_body_bytes` | `49152` | longer ticket texts are cut |
+| torca `[reconcile]` | `interval_s` | `60` | time between repair passes |
+| torca `[reconcile]` | `lease_timeout_s` | `5m` | silence after which a host's jobs count as lost |
+| torca `[reconcile]` | `report_grace_s` | `120` | wait for a finished run's report |
+| torca `[reconcile]` | `claim_grace_s` | `120` | wait before a claim without a run is repaired |
+| torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
+| torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
+| torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
+| host (top level) | `name` | the machine's host name | the worker's name |
+| host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
+| host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
+| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl` |
+| host (top level) | `routes` | `"auto"` | serve every route this host satisfies, or a list of route names |
+| host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
+| host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
+| host `[bridge]` | `api_url` | `http://127.0.0.1:4210/api` | the Bridge's Prefect server, as this host reaches it |
+| host `[guards]` | `min_free_disk_gb` | `20` | free space needed to take a job |
+| host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
+| host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
+| host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
+| host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
