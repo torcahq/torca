@@ -1,0 +1,357 @@
+"""Outcome policy: what happens after each job outcome (SPEC §9.1, §4.6 T3-T8, §4.8, R31).
+
+:func:`decide` is a pure function. It looks at one :class:`~torca.contracts.jobresult.JobResult`
+and the item's counters and returns a :class:`Decision`: the item transition, the release, whether
+the run counts, a requeue with its backoff, a pause, the notices and the kind of ticket comment.
+Carrying the decision out (tracker calls, pauses store, notifications) is the report flow's job.
+
+Rule from SPEC §9.1: only ``task_failed``, ``timeout`` and ``no_changes`` make an item ``blocked``
+on their own. ``infra_failure`` (and ``declined`` after ``max_declines``, which is treated as
+``infra_failure``) blocks only once its retries are used up; quota, login and decline outcomes
+never block.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Literal
+
+from torca.config.schema import QuotaConfig, RetryConfig
+from torca.contracts.jobresult import JobResult
+from torca.contracts.jobspec import JobSpec
+from torca.contracts.parts import QuotaKind
+from torca.model import (
+    ITEM_TRANSITIONS,
+    OUTCOME_COUNTED,
+    Counted,
+    ItemState,
+    Outcome,
+    Pause,
+    PauseReason,
+    PauseScope,
+    Transition,
+    WorkItem,
+)
+
+# ------------------------------------------------------------------------------------ markers
+
+BUDGET_ENFORCED = True
+"""V12 (e) in ``docs/agent-sdk-notes.md``: ``max_budget_usd`` is enforced, also under a
+subscription login. So a run can be stopped by its budget, and the budget branch below exists."""
+
+BUDGET_STOP_DETAIL = "budget limit reached"
+"""``JobResult.detail`` of a run its budget stopped (F18). Such a run is ``task_failed``, never
+``quota_exhausted``: a budget stop must not pause the runner."""
+
+PUBLISHER_AUTH_DETAIL = "publisher auth:"
+"""Prefix of ``JobResult.detail`` when ``auth_expired`` came from the publisher (forge 401/403 at
+clone, push or PR), not from the agent's login. The job flow writes it (M1-E7-S5)."""
+
+HOST_LOST_DETAIL = "host lost:"
+"""Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
+whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
+
+DECLINE_JITTER = 0.3
+"""``declined`` is retried after ``decline_delay_s`` ± 30 % (SPEC §9.1)."""
+
+NoticeKind = Literal["item_blocked", "job_failed", "quota_pause", "auth_expired", "host_offline"]
+"""Notices the policy asks for (the names of SPEC §5.4 used in the §9.1 table)."""
+
+CommentKind = Literal[
+    "summary",
+    "verify_failed",
+    "no_changes",
+    "retry",
+    "blocked",
+    "budget_stop",
+    "quota_pause",
+    "auth_expired",
+    "publisher_auth",
+]
+"""What the ticket comment explains; the report flow owns the wording."""
+
+ReleaseTo = Literal["ready", "retry"]
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """What to do after one result.
+
+    ``transition`` is the item edge to apply (``src`` is the item's state when the result arrived),
+    or ``None`` when the item stays where it is. It is the row of
+    :data:`~torca.model.ITEM_TRANSITIONS` when that table has the edge; otherwise a row with the
+    SPEC's number that the table lacks (see :attr:`allowed`). ``release_to`` is set when the claim
+    is released (``ready``, or ``retry`` for a requeue, T7). ``requeue`` means: claim again with the
+    next run number and submit it ``backoff_s`` seconds from now. ``pause`` is to be added with
+    :func:`torca.pauses.add_pause`.
+    """
+
+    outcome: Outcome
+    transition: Transition[ItemState] | None
+    release_to: ReleaseTo | None
+    counted: Counted
+    requeue: bool = False
+    backoff_s: int = 0
+    pause: Pause | None = None
+    notify_kinds: tuple[NoticeKind, ...] = ()
+    comment_kind: CommentKind | None = None
+
+    @property
+    def target(self) -> ItemState | None:
+        """The item's state after the decision, or ``None`` if unchanged."""
+        return None if self.transition is None else self.transition.dst
+
+    @property
+    def allowed(self) -> bool:
+        """True if :data:`~torca.model.ITEM_TRANSITIONS` has the edge (or there is no edge)."""
+        return self.transition is None or self.transition in ITEM_TRANSITIONS
+
+
+# ------------------------------------------------------------------------------------ helpers
+
+
+def _edge(src: ItemState, dst: ItemState, spec_id: str, trigger: str) -> Transition[ItemState]:
+    """The table row for ``src → dst`` (preferring ``spec_id``), else an unlisted row."""
+    rows = [t for t in ITEM_TRANSITIONS if t.src == src and t.dst == dst]
+    for row in rows:
+        if row.id == spec_id:
+            return row
+    if rows:
+        return rows[0]
+    return Transition(spec_id, src, dst, trigger)
+
+
+def _release_id(src: ItemState) -> str:
+    """Releasing to ``ready`` is T3 from ``claimed`` and T6 from ``running``."""
+    return "T3" if src is ItemState.CLAIMED else "T6"
+
+
+def is_budget_stop(result: JobResult) -> bool:
+    """True if the run was stopped by its budget (only when :data:`BUDGET_ENFORCED`)."""
+    return BUDGET_ENFORCED and result.detail.startswith(BUDGET_STOP_DETAIL)
+
+
+def is_publisher_auth(result: JobResult) -> bool:
+    """True if an ``auth_expired`` result came from the publisher, not from the agent."""
+    return result.detail.startswith(PUBLISHER_AUTH_DETAIL)
+
+
+def is_host_lost(result: JobResult) -> bool:
+    """True if the reconciler wrote this result for a run whose host was lost."""
+    return result.detail.startswith(HOST_LOST_DETAIL)
+
+
+def decline_backoff(job_key: str, delay_s: int) -> int:
+    """``delay_s`` ± :data:`DECLINE_JITTER`, spread by a hash of ``job_key``.
+
+    Deterministic, so that replaying the same result asks for the same time.
+    """
+    unit = int.from_bytes(hashlib.sha256(job_key.encode("utf-8")).digest()[:8], "big") / 2**64
+    return max(0, round(delay_s * (1 - DECLINE_JITTER + 2 * DECLINE_JITTER * unit)))
+
+
+def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: datetime) -> Pause:
+    """The ``runner:<name>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+
+    It lasts until ``quota.resets_at`` when the runner reported one in the future, else
+    ``now + quota.default_pause``, and resumes on its own. A ``billing`` limit is the exception
+    (SPEC §4.8): it needs a person, so it has no end and is lifted only by ``torca resume``.
+    """
+    if result.quota is not None and result.quota.kind is QuotaKind.BILLING:
+        return Pause(
+            scope=PauseScope("runner", spec.runner.name),
+            reason=PauseReason.BILLING,
+            since=now,
+            until=None,
+            set_by="report",
+            auto_resume=False,
+            note=f"billing limit on {spec.job_key}",
+        )
+    resets_at = result.quota.resets_at if result.quota is not None else None
+    if resets_at is not None and resets_at > now:
+        until = resets_at
+    else:
+        until = now + timedelta(seconds=quota_cfg.default_pause)
+    kind = result.quota.kind.value if result.quota is not None else "unknown"
+    return Pause(
+        scope=PauseScope("runner", spec.runner.name),
+        reason=PauseReason.QUOTA,
+        since=now,
+        until=until,
+        set_by="report",
+        auto_resume=True,
+        note=f"{kind} limit on {spec.job_key}",
+    )
+
+
+def publisher_auth_pause(spec: JobSpec, now: datetime) -> Pause:
+    """The ``project:<p>`` pause of a publisher 401/403: lifted by a person, never on its own."""
+    return Pause(
+        scope=PauseScope("project", spec.project),
+        reason=PauseReason.AUTH,
+        since=now,
+        until=None,
+        set_by="report",
+        auto_resume=False,
+        note=f"publisher {spec.publish.publisher} rejected its token on {spec.job_key}",
+    )
+
+
+# ------------------------------------------------------------------------------------- decide
+
+
+def decide(
+    result: JobResult,
+    item: WorkItem,
+    spec: JobSpec,
+    retry_cfg: RetryConfig,
+    quota_cfg: QuotaConfig,
+    now: datetime,
+    *,
+    on_no_changes: Literal["blocked", "done"] = "blocked",
+    declines: int = 0,
+) -> Decision:
+    """Decide what follows ``result`` for ``item`` (SPEC §9.1, one branch per row).
+
+    ``item.attempts`` and ``item.infra_failures`` are the counters **before** this result;
+    ``declines`` is the number of declines of this item before this one. ``on_no_changes`` is the
+    project's setting (it is not part of the JobSpec).
+    """
+    src = item.state
+    outcome = result.outcome
+
+    # Budget stop (F18): a task failure, never a quota pause.
+    if outcome is Outcome.QUOTA_EXHAUSTED and is_budget_stop(result):
+        outcome = Outcome.TASK_FAILED
+
+    # An item cancelled meanwhile (T13 is terminal) is left alone; the facts still count.
+    if src is ItemState.CANCELLED:
+        pause = None
+        if outcome is Outcome.QUOTA_EXHAUSTED:
+            pause = quota_pause(result, spec, quota_cfg, now)
+        elif outcome is Outcome.AUTH_EXPIRED and is_publisher_auth(result):
+            pause = publisher_auth_pause(spec, now)
+        return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
+
+    # `declined` up to `max_declines`, then it is an `infra_failure`.
+    if outcome is Outcome.DECLINED:
+        if declines + 1 < retry_cfg.max_declines:
+            return Decision(
+                outcome=outcome,
+                transition=_edge(src, ItemState.RETRY, "T7", "declined: next run number"),
+                release_to="retry",
+                counted=Counted.NONE,
+                requeue=True,
+                backoff_s=decline_backoff(result.job_key, retry_cfg.decline_delay_s),
+            )
+        outcome = Outcome.INFRA_FAILURE
+
+    match outcome:
+        case Outcome.SUCCESS:
+            draft = (
+                result.verify.ran and not result.verify.passed and spec.verify.on_fail == "draft_pr"
+            )
+            comment: CommentKind = "verify_failed" if draft else "summary"
+            if result.pr_url:
+                edge = _edge(src, ItemState.IN_REVIEW, "T4", "success with a pull request")
+            else:
+                edge = _edge(src, ItemState.DONE, "T5", "success without a pull request")
+            return Decision(outcome, edge, None, Counted.ATTEMPT, comment_kind=comment)
+
+        case Outcome.NO_CHANGES:
+            if on_no_changes == "done":
+                edge = _edge(src, ItemState.DONE, "T5", "no_changes with on_no_changes = done")
+                return Decision(outcome, edge, None, Counted.ATTEMPT, comment_kind="no_changes")
+            return _blocked(outcome, src, "no_changes")
+
+        case Outcome.TASK_FAILED | Outcome.TIMEOUT:
+            comment = "budget_stop" if is_budget_stop(result) else "retry"
+            if item.attempts + 1 < retry_cfg.task_attempts:
+                return _requeue(outcome, src, Counted.ATTEMPT, 0, comment)
+            return _blocked(outcome, src, "budget_stop" if comment == "budget_stop" else "blocked")
+
+        case Outcome.INFRA_FAILURE:
+            used = item.infra_failures
+            if used < len(retry_cfg.infra_backoff):
+                backoff = 0 if is_host_lost(result) and used == 0 else retry_cfg.infra_backoff[used]
+                decision = _requeue(outcome, src, Counted.INFRA, backoff, "retry")
+            else:
+                decision = Decision(
+                    outcome,
+                    _edge(src, ItemState.BLOCKED, "T8", "infra retries exhausted"),
+                    None,
+                    Counted.INFRA,
+                    notify_kinds=("job_failed",),
+                    comment_kind="blocked",
+                )
+            if is_host_lost(result):
+                kinds: tuple[NoticeKind, ...] = (*decision.notify_kinds, "host_offline")
+                decision = replace(decision, notify_kinds=kinds)
+            return decision
+
+        case Outcome.QUOTA_EXHAUSTED:
+            return Decision(
+                outcome,
+                _edge(src, ItemState.READY, _release_id(src), "deferred: quota"),
+                "ready",
+                Counted.NONE,
+                pause=quota_pause(result, spec, quota_cfg, now),
+                notify_kinds=("quota_pause",),
+                comment_kind="quota_pause",
+            )
+
+        case Outcome.AUTH_EXPIRED:
+            edge = _edge(src, ItemState.READY, _release_id(src), "deferred: login rejected")
+            if is_publisher_auth(result):
+                return Decision(
+                    outcome,
+                    edge,
+                    "ready",
+                    Counted.NONE,
+                    pause=publisher_auth_pause(spec, now),
+                    notify_kinds=("auth_expired",),
+                    comment_kind="publisher_auth",
+                )
+            # The agent's login: a sticky flag on that machine and runner, never a pause.
+            return Decision(
+                outcome,
+                edge,
+                "ready",
+                Counted.NONE,
+                notify_kinds=("auth_expired",),
+                comment_kind="auth_expired",
+            )
+
+        case Outcome.CANCELLED:
+            edge = _edge(src, ItemState.CANCELLED, "T13", "torca ticket cancel")
+            return Decision(outcome, edge, None, Counted.NONE)
+
+        case Outcome.DECLINED:  # pragma: no cover - handled above
+            raise AssertionError("unreachable")
+
+
+def _requeue(
+    outcome: Outcome, src: ItemState, counted: Counted, backoff_s: int, comment: CommentKind
+) -> Decision:
+    return Decision(
+        outcome,
+        _edge(src, ItemState.RETRY, "T7", "requeue: release(to='retry'), then the next run"),
+        "retry",
+        counted,
+        requeue=True,
+        backoff_s=backoff_s,
+        comment_kind=comment,
+    )
+
+
+def _blocked(outcome: Outcome, src: ItemState, comment: CommentKind) -> Decision:
+    return Decision(
+        outcome,
+        _edge(src, ItemState.BLOCKED, "T8", "gave up"),
+        None,
+        Counted.ATTEMPT,
+        notify_kinds=("item_blocked",),
+        comment_kind=comment,
+    )
