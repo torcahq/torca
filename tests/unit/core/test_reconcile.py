@@ -849,8 +849,24 @@ def test_auth_notice_of_the_report_flow_is_not_repeated(env: Env) -> None:
     assert env.notifier.sent() == []
 
 
+def _gpu_config() -> TorcaConfig:
+    """Project ``api`` runs on route ``gpu``, which host-a does not serve."""
+    return _config(
+        reconcile={"route_starved_after_s": 900},
+        routes={"gpu": {}},
+        projects={
+            "api": {
+                "repo": "https://example.com/example-org/api.git",
+                "publisher": "github",
+                "route": "gpu",
+            }
+        },
+    )
+
+
 def test_route_starved_once(env: Env) -> None:
-    env.config = _config(reconcile={"route_starved_after_s": 900}, routes={"gpu": {}})
+    env.config = _gpu_config()
+    env.add()  # a ready ticket waits for "gpu"
     _report(env, "host-a")  # serves "default" only
 
     assert env.reconcile().kinds() == []
@@ -876,9 +892,22 @@ def test_route_starved_once(env: Env) -> None:
     assert len(_notices(env, "route_starved")) == 2
 
 
+def test_route_no_ticket_waits_for_is_not_starved(env: Env) -> None:
+    """SPEC §8.4 step 3: the notice is about a ticket that cannot run, not an idle route."""
+    env.config = _gpu_config()
+    _report(env, "host-a")  # serves "default" only; no ticket at all
+    env.reconcile()
+    env.advance(3600)
+    _report(env, "host-a")
+
+    assert env.reconcile().kinds() == []
+    assert _notices(env, "route_starved") == []
+
+
 @pytest.mark.parametrize("accepting", [True, False], ids=["stale", "not-accepting"])
 def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool) -> None:
     env.config = _config(reconcile={"route_starved_after_s": 900})
+    env.add()  # a ready ticket waits for "default"
     _report(env, "host-a", accepting=accepting)
     env.advance(91)  # a report is fresh for three intervals of 30 s
 

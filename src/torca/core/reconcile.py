@@ -66,7 +66,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
-from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.report import parse_job_key
 from torca.model import ItemState, Outcome, Pause, WorkItem, job_key
 from torca.notify import notify
@@ -792,7 +792,29 @@ class _Pass:
             if event.type.startswith("watch.") and event.dedup_key:
                 watched[str(event.data.get("subject"))] = event  # the latest one wins
         self._logins(reports, watched)
-        self._routes(reports, watched)
+        wanted = self._wanted_routes()
+        if wanted is not None:
+            self._routes(reports, watched, wanted)
+
+    def _wanted_routes(self) -> set[str] | None:
+        """Routes a ready ticket waits for (SPEC §8.4 step 3); ``None`` if the tracker failed."""
+        try:
+            items = self.deps.tracker.list_ready(READY_LIMIT)
+        except (TrackerUnavailable, TrackerError) as exc:
+            self._skip("route notices", exc)
+            return None
+        installation = self.deps.installation_id()
+        wanted: set[str] = set()
+        for item in items:
+            project = project_for(item, self.deps.config)
+            if project is None:
+                continue
+            try:
+                spec = resolve_job(item, project, self.deps.config, item.runs + 1, installation)
+            except ResolveError:
+                continue
+            wanted.add(spec.route)
+        return wanted
 
     def _logins(self, reports: Mapping[str, HostReport], watched: Mapping[str, Event]) -> None:
         for host, report in sorted(reports.items()):
@@ -846,14 +868,18 @@ class _Pass:
             )
         )
 
-    def _routes(self, reports: Mapping[str, HostReport], watched: Mapping[str, Event]) -> None:
+    def _routes(
+        self, reports: Mapping[str, HostReport], watched: Mapping[str, Event], wanted: set[str]
+    ) -> None:
+        """A route is starved while a ready ticket needs it and no fresh, accepting host serves it;
+        a route that no ticket waits for counts as served (an idle route is not news)."""
         max_age = timedelta(seconds=FRESH_INTERVALS * HOST_REPORT_INTERVAL_S)
         served = {
             route
             for r in reports.values()
             if r.accepting and not r.draining and self.now - _aware(r.ts) <= max_age
             for route in r.routes
-        }
+        } | (set(self.deps.config.routes) - wanted)
         for route in sorted(self.deps.config.routes):
             subject = f"route:{route}"
             last = watched.get(subject)
