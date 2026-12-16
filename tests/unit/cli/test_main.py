@@ -26,8 +26,10 @@ GROUPS = [
     "intake",
     "dev",
     "config",
+    "doctor",
     "backup",
     "restore",
+    "repos",
 ]
 
 EXCEPTIONS = [
