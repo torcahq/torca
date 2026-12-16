@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from torca import paths
-from torca.contracts.base import ContractSizeError
+from torca.contracts.base import CONTRACT_MAJOR, ContractSizeError
 from torca.contracts.hostreport import (
     HOSTREPORT_MAX_BYTES,
     HostReport,
@@ -55,8 +55,10 @@ from torca.model import Outcome
 
 if TYPE_CHECKING:
     from prefect.client.orchestration import SyncPrefectClient
-    from prefect.client.schemas.objects import FlowRun
+    from prefect.client.schemas.objects import FlowRun, WorkQueue
     from prefect.client.schemas.objects import State as PrefectStateObject
+
+    from torca.config.schema import TorcaConfig
 
 __all__ = [
     "API_URL_VAR",
@@ -64,18 +66,31 @@ __all__ = [
     "FENCING_TIMEOUT_S",
     "HOME_VAR",
     "HOST_REPORT_PREFIX",
+    "INSTALL_VARIABLE",
+    "INTAKE_DEPLOYMENT",
     "JOB_DEPLOYMENT",
+    "JOB_ENTRYPOINT",
+    "MIN_WORKER_VERSION",
     "OUTCOME_PREFECT_STATE",
     "PAUSES_LOCK",
     "PAUSES_VARIABLE",
+    "POOL",
+    "POOL_TYPE",
+    "RECONCILE_DEPLOYMENT",
     "REPORT_DEPLOYMENT",
+    "ROUTE_KEY",
+    "SERVED_DEPLOYMENT_NAME",
     "VARIABLE_MAX_BYTES",
+    "Change",
+    "ChangeAction",
     "DeclineUnsupported",
     "JsonValue",
+    "ObjectKind",
     "PauseStoreMissing",
     "PrefectError",
     "PrefectNotConfigured",
     "PrefectUnavailable",
+    "RouteInfo",
     "RunInfo",
     "RunNotFound",
     "StateInfo",
@@ -84,6 +99,7 @@ __all__ = [
     "VariableTooLarge",
     "WorkerInfo",
     "add_tags_self",
+    "apply",
     "cancel_run",
     "configure",
     "find_runs",
@@ -97,6 +113,7 @@ __all__ = [
     "queue_for",
     "read_host_reports",
     "read_pauses",
+    "read_routes",
     "read_variable",
     "report_key",
     "reschedule_self",
@@ -111,12 +128,42 @@ __all__ = [
 
 # ------------------------------------------------------------------------------------- constants
 
+POOL = "torca"
+"""Default name of the work pool (``[prefect] pool``)."""
+
+POOL_TYPE = "process"
+"""Type of the work pool: no containers, and part of open-source Prefect (SPEC §8.1)."""
+
 JOB_DEPLOYMENT = "job/pool"
 """The job deployment on the pool (flow ``job``, deployment ``pool``; V1)."""
 
-REPORT_DEPLOYMENT = "report/bridge"
-"""The report deployment served by ``torca bridge run``. M1-E3-S2 owns the served deployment names
-and may move this constant next to the others."""
+JOB_ENTRYPOINT = "torca.flows.job:job"
+"""Module entrypoint of the job deployment: workers import the flow from the installed package,
+with no pull steps (V1 confirmed, so no shim directory)."""
+
+SERVED_DEPLOYMENT_NAME = "bridge"
+"""Deployment name of the control flows ``torca bridge run`` serves with ``prefect.serve()`` (O5).
+They are not on the pool and need no worker."""
+
+INTAKE_DEPLOYMENT = f"intake/{SERVED_DEPLOYMENT_NAME}"
+"""The served intake deployment (one dispatcher pass, SPEC §8.4)."""
+
+REPORT_DEPLOYMENT = f"report/{SERVED_DEPLOYMENT_NAME}"
+"""The served report deployment (one run per finished job)."""
+
+RECONCILE_DEPLOYMENT = f"reconcile/{SERVED_DEPLOYMENT_NAME}"
+"""The served reconcile deployment."""
+
+INSTALL_VARIABLE = "torca_install"
+"""The Prefect variable that describes the installation to workers (``worker join``)."""
+
+MIN_WORKER_VERSION = "0.1.0.dev0"
+"""Oldest torca version a worker may run with this Bridge (published in ``torca_install``).
+
+Any Release 1 build qualifies; raise it when a release breaks what older workers understand."""
+
+ROUTE_KEY = "torca_route"
+"""Key of a route queue's description JSON: ``{"torca_route": {"requires": [...]}}``."""
 
 PAUSES_VARIABLE = "torca_pauses"
 """The Prefect variable that holds the ``torca.pauses/1`` envelope (SPEC §4.8)."""
@@ -246,6 +293,44 @@ class WorkerInfo:
     status: str
     last_heartbeat_time: datetime | None
     heartbeat_interval_seconds: int | None = None
+
+
+class ObjectKind(StrEnum):
+    """The kinds of Prefect object :func:`apply` manages."""
+
+    WORK_POOL = "work_pool"
+    WORK_QUEUE = "work_queue"
+    DEPLOYMENT = "deployment"
+    VARIABLE = "variable"
+
+
+class ChangeAction(StrEnum):
+    """What :func:`apply` did, or would do with ``dry_run``, to one object."""
+
+    CREATE = "create"
+    UPDATE = "update"
+    UNCHANGED = "unchanged"
+    REMOVED = "removed"
+    """A route queue whose route is no longer configured. Reported, never deleted."""
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """One line of :func:`apply`'s report."""
+
+    kind: ObjectKind
+    name: str
+    action: ChangeAction
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteInfo:
+    """A route as written to its work queue by :func:`apply`."""
+
+    name: str
+    requires: tuple[str, ...]
+    priority: int | None = None
 
 
 class TerminalState(NamedTuple):
@@ -950,3 +1035,333 @@ def list_workers(pool: str) -> list[WorkerInfo]:
         return _call(f"list_workers {pool}", read)
     except RunNotFound as exc:
         raise PrefectError(f"work pool {pool!r} does not exist") from exc
+
+
+# ----------------------------------------------------------------------------------- bridge apply
+
+
+def route_description(requires: Iterable[str]) -> str:
+    """The description of a route's work queue: ``{"torca_route": {"requires": [...]}}``."""
+    return json.dumps({ROUTE_KEY: {"requires": list(requires)}}, separators=(",", ":"))
+
+
+def parse_route_description(description: str | None) -> tuple[str, ...] | None:
+    """The ``requires`` list of a route queue's description, or ``None`` if it is not one."""
+    if not description:
+        return None
+    try:
+        data = json.loads(description)
+    except ValueError:
+        return None
+    route = data.get(ROUTE_KEY) if isinstance(data, dict) else None
+    requires = route.get("requires") if isinstance(route, dict) else None
+    if not isinstance(requires, list) or not all(isinstance(r, str) for r in requires):
+        return None
+    return tuple(requires)
+
+
+def _route_info(queue: WorkQueue) -> RouteInfo | None:
+    requires = parse_route_description(queue.description)
+    if requires is None:
+        return None
+    return RouteInfo(name=queue.name, requires=requires, priority=queue.priority)
+
+
+def read_routes(pool: str = POOL) -> dict[str, RouteInfo]:
+    """The routes of ``pool``, read from its queues' descriptions (SPEC §11.2 step 4).
+
+    Queues without a ``torca_route`` description are skipped. Ordered by priority, then name. A
+    pool that does not exist has no routes.
+    """
+    from prefect.exceptions import ObjectNotFound
+
+    def read(client: SyncPrefectClient) -> list[WorkQueue]:
+        try:
+            return client.read_work_queues(work_pool_name=pool)
+        except ObjectNotFound:
+            return []
+
+    infos = [i for q in _call(f"read_routes {pool}", read) if (i := _route_info(q)) is not None]
+    infos.sort(key=lambda i: (i.priority if i.priority is not None else 0, i.name))
+    return {i.name: i for i in infos}
+
+
+@dataclass(frozen=True, slots=True)
+class _QueueSpec:
+    name: str
+    priority: int
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DeploymentSpec:
+    work_pool_name: str
+    work_queue_name: str
+    entrypoint: str
+    parameter_openapi_schema: dict[str, Any]
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "work_pool_name": self.work_pool_name,
+            "work_queue_name": self.work_queue_name,
+            "entrypoint": self.entrypoint,
+            "parameter_openapi_schema": self.parameter_openapi_schema,
+            "pull_steps": [],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _Desired:
+    pool: str
+    queues: tuple[_QueueSpec, ...]
+    deployment: _DeploymentSpec
+    pauses: dict[str, Any]
+    install: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Current:
+    pool_type: str | None
+    queues: Mapping[str, WorkQueue]
+    deployment: Mapping[str, Any] | None
+    pauses_exists: bool
+    install: JsonValue
+
+
+def _job_parameter_schema() -> dict[str, Any]:
+    from prefect.utilities.callables import parameter_schema
+
+    from torca.flows.job import job
+
+    return parameter_schema(job).model_dump(exclude_unset=True)
+
+
+def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
+    if installation is None:
+        installation = cfg.bridge.installation or paths.installation_id(
+            paths.data_dir(cfg.bridge.data_dir)
+        )
+    pauses = PausesEnvelope(installation=installation).model_dump(mode="json", by_alias=True)
+    install = {
+        "installation": installation,
+        "contract_major": CONTRACT_MAJOR,
+        "min_worker_version": MIN_WORKER_VERSION,
+    }
+    check_variable(PAUSES_VARIABLE, pauses)
+    check_variable(INSTALL_VARIABLE, install)
+    queues = tuple(
+        _QueueSpec(
+            name=name, priority=route.priority, description=route_description(route.requires)
+        )
+        for name, route in sorted(cfg.routes.items())
+    )
+    deployment = _DeploymentSpec(
+        work_pool_name=cfg.prefect.pool,
+        work_queue_name=cfg.defaults.route,
+        entrypoint=JOB_ENTRYPOINT,
+        parameter_openapi_schema=_job_parameter_schema(),
+    )
+    return _Desired(cfg.prefect.pool, queues, deployment, pauses, install)
+
+
+def _read_current(pool: str) -> _Current:
+    from prefect.exceptions import ObjectNotFound
+
+    def read(client: SyncPrefectClient) -> _Current:
+        try:
+            pool_type: str | None = client.read_work_pool(pool).type
+            queues = {q.name: q for q in client.read_work_queues(work_pool_name=pool)}
+        except ObjectNotFound:
+            pool_type, queues = None, {}
+        try:
+            dep = client.read_deployment_by_name(JOB_DEPLOYMENT)
+            deployment: dict[str, Any] | None = {
+                "work_pool_name": dep.work_pool_name,
+                "work_queue_name": dep.work_queue_name,
+                "entrypoint": dep.entrypoint,
+                "parameter_openapi_schema": dep.parameter_openapi_schema,
+                "pull_steps": dep.pull_steps or [],
+            }
+        except ObjectNotFound:
+            deployment = None
+        pauses = client.read_variable_by_name(PAUSES_VARIABLE)
+        install = client.read_variable_by_name(INSTALL_VARIABLE)
+        return _Current(
+            pool_type=pool_type,
+            queues=queues,
+            deployment=deployment,
+            pauses_exists=pauses is not None,
+            install=None if install is None else cast("JsonValue", install.value),
+        )
+
+    return _call("apply: read", read)
+
+
+def _queue_diff(want: _QueueSpec, have: WorkQueue) -> list[str]:
+    diff = []
+    if have.priority != want.priority:
+        diff.append(f"priority {have.priority} -> {want.priority}")
+    if parse_route_description(have.description) != parse_route_description(want.description):
+        diff.append(f"description {have.description!r} -> {want.description!r}")
+    return diff
+
+
+def _plan(desired: _Desired, current: _Current) -> list[Change]:
+    changes: list[Change] = []
+    if current.pool_type is None:
+        changes.append(Change(ObjectKind.WORK_POOL, desired.pool, ChangeAction.CREATE, POOL_TYPE))
+    elif current.pool_type != POOL_TYPE:
+        raise PrefectError(
+            f"work pool {desired.pool!r} has type {current.pool_type!r}, not {POOL_TYPE!r}; "
+            "delete it or choose another [prefect] pool"
+        )
+    else:
+        changes.append(Change(ObjectKind.WORK_POOL, desired.pool, ChangeAction.UNCHANGED))
+
+    for want in desired.queues:
+        have = current.queues.get(want.name)
+        if have is None:
+            action, detail = ChangeAction.CREATE, f"priority {want.priority}"
+        elif diff := _queue_diff(want, have):
+            action, detail = ChangeAction.UPDATE, "; ".join(diff)
+        else:
+            action, detail = ChangeAction.UNCHANGED, ""
+        changes.append(Change(ObjectKind.WORK_QUEUE, want.name, action, detail))
+    configured = {q.name for q in desired.queues}
+    for name in sorted(current.queues):
+        if name not in configured and _route_info(current.queues[name]) is not None:
+            changes.append(
+                Change(
+                    ObjectKind.WORK_QUEUE,
+                    name,
+                    ChangeAction.REMOVED,
+                    "route no longer configured; the queue is kept (delete it by hand once empty)",
+                )
+            )
+
+    want_dep = desired.deployment.fields()
+    if current.deployment is None:
+        dep_action, dep_detail = ChangeAction.CREATE, JOB_ENTRYPOINT
+    else:
+        differ = sorted(k for k, v in want_dep.items() if current.deployment.get(k) != v)
+        dep_action = ChangeAction.UPDATE if differ else ChangeAction.UNCHANGED
+        dep_detail = ", ".join(differ)
+    changes.append(Change(ObjectKind.DEPLOYMENT, JOB_DEPLOYMENT, dep_action, dep_detail))
+
+    if current.pauses_exists:
+        changes.append(Change(ObjectKind.VARIABLE, PAUSES_VARIABLE, ChangeAction.UNCHANGED))
+    else:
+        changes.append(Change(ObjectKind.VARIABLE, PAUSES_VARIABLE, ChangeAction.CREATE))
+    if current.install is None:
+        install_action = ChangeAction.CREATE
+    elif current.install != desired.install:
+        install_action = ChangeAction.UPDATE
+    else:
+        install_action = ChangeAction.UNCHANGED
+    changes.append(Change(ObjectKind.VARIABLE, INSTALL_VARIABLE, install_action))
+    return changes
+
+
+def _ensure_pool(pool: str) -> None:
+    from prefect.client.schemas.actions import WorkPoolCreate
+    from prefect.exceptions import ObjectAlreadyExists
+    from prefect.workers.process import ProcessWorker
+
+    template = ProcessWorker.get_default_base_job_template()
+
+    def create(client: SyncPrefectClient) -> None:
+        # Concurrent applies race here; the type is checked by the next apply.
+        with contextlib.suppress(ObjectAlreadyExists):
+            client.create_work_pool(
+                WorkPoolCreate(name=pool, type=POOL_TYPE, base_job_template=template)
+            )
+
+    _call(f"apply: work pool {pool}", create)
+
+
+def _ensure_queues(pool: str, queues: Sequence[_QueueSpec]) -> None:
+    from prefect.exceptions import ObjectAlreadyExists
+
+    def converge(client: SyncPrefectClient) -> None:
+        existing = {q.name for q in client.read_work_queues(work_pool_name=pool)}
+        for want in queues:
+            if want.name not in existing:
+                with contextlib.suppress(ObjectAlreadyExists):
+                    client.create_work_queue(
+                        name=want.name,
+                        description=want.description,
+                        priority=want.priority,
+                        work_pool_name=pool,
+                    )
+        # Creating a queue with a priority another queue already has moves that queue down;
+        # updating does not. So set every priority again once all queues exist.
+        current = {q.name: q for q in client.read_work_queues(work_pool_name=pool)}
+        for want in queues:
+            have = current[want.name]
+            if _queue_diff(want, have):
+                client.update_work_queue(
+                    have.id, priority=want.priority, description=want.description
+                )
+
+    _call(f"apply: work queues of {pool}", converge)
+
+
+def _ensure_deployment(spec: _DeploymentSpec) -> None:
+    flow_name, name = JOB_DEPLOYMENT.split("/", 1)
+
+    def upsert(client: SyncPrefectClient) -> None:
+        flow_id = client.create_flow_from_name(flow_name)
+        client.create_deployment(flow_id=flow_id, name=name, **spec.fields())
+
+    _call(f"apply: deployment {JOB_DEPLOYMENT}", upsert)
+
+
+def _create_variable_if_missing(name: str, value: object) -> None:
+    from prefect.client.schemas.actions import VariableCreate
+    from prefect.exceptions import ObjectAlreadyExists
+
+    def create(client: SyncPrefectClient) -> None:
+        if client.read_variable_by_name(name) is None:
+            with contextlib.suppress(ObjectAlreadyExists):
+                client.create_variable(VariableCreate(name=name, value=value))
+
+    _call(f"apply: variable {name}", create)
+
+
+def apply(
+    cfg: TorcaConfig, dry_run: bool = False, *, installation: str | None = None
+) -> list[Change]:
+    """Create or update every Prefect object a worker needs (SPEC §8.1, R31); idempotent.
+
+    - the work pool ``[prefect] pool`` (type ``process``);
+    - one work queue per route, with the route's ``priority`` and the description
+      ``{"torca_route": {"requires": [...]}}`` (read back by :func:`read_routes`);
+    - the ``job/pool`` deployment: module entrypoint :data:`JOB_ENTRYPOINT`, no pull steps, no
+      schedule, default queue ``[defaults] route``;
+    - the variable ``torca_pauses`` (an empty envelope; created if missing, never overwritten);
+    - the variable ``torca_install`` (``{installation, contract_major, min_worker_version}``).
+
+    The control flows are not on the pool: ``torca bridge run`` serves them (O5). A queue whose
+    route is no longer configured is reported as ``removed`` and kept. With ``dry_run`` nothing is
+    written and the changes that would be made are returned. ``installation`` defaults to
+    ``[bridge] installation``, else this machine's generated id
+    (:func:`torca.paths.installation_id`).
+    """
+    desired = _desired(cfg, installation)
+    changes = _plan(desired, _read_current(desired.pool))
+    if dry_run:
+        return changes
+    todo = {
+        (c.kind, c.name) for c in changes if c.action in (ChangeAction.CREATE, ChangeAction.UPDATE)
+    }
+    if (ObjectKind.WORK_POOL, desired.pool) in todo:
+        _ensure_pool(desired.pool)
+    if any(kind is ObjectKind.WORK_QUEUE for kind, _ in todo):
+        _ensure_queues(desired.pool, desired.queues)
+    if (ObjectKind.DEPLOYMENT, JOB_DEPLOYMENT) in todo:
+        _ensure_deployment(desired.deployment)
+    if (ObjectKind.VARIABLE, PAUSES_VARIABLE) in todo:
+        _create_variable_if_missing(PAUSES_VARIABLE, desired.pauses)
+    if (ObjectKind.VARIABLE, INSTALL_VARIABLE) in todo:
+        write_variable(INSTALL_VARIABLE, desired.install)
+    return changes
