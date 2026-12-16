@@ -28,7 +28,7 @@ from torca.config.schema import HostConfig, RunnerConfig
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.control import ChecksFailed, PolicyRefused, PrefectUnavailable, ViewModel
 from torca.host import capabilities
-from torca.host.checks import HostCheck, accepting, host_checks
+from torca.host.checks import HostCheck, accepting, forge_tokens, host_checks
 from torca.host.watchkeeper import clear_auth_flag
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
@@ -383,6 +383,8 @@ def check(
             )
 
     results = _checks(host, runners, io, state_dir)
+    # Not in host_checks(): the Watchkeeper's guard loop must not call GitHub on every pass.
+    results.append(forge_tokens(host))
     return CheckView(
         host=host.name,
         accepting=accepting(results),
