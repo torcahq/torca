@@ -42,6 +42,19 @@ uv run pytest
 - The version comes from git tags, so build from a full clone.
 - Optional: `uvx pre-commit install` runs ruff and gitleaks before each commit.
 
+## GitHub API emulator
+
+Tests of code that talks to GitHub can use the stateful emulator in `tests/support/github_api.py` instead of mocking
+single endpoints. Import the `github_api` fixture, seed it (`add_repo`, `add_user`, `grant`, `add_issue`, …) and run
+the code under test: state carries over between requests, `requests` lists what was sent and `fail_next` injects 5xx
+and 429 answers. The module docstring lists the endpoints and where they are simpler than GitHub.
+
+```python
+from tests.support.github_api import GithubEmulator, github_api
+
+__all__ = ["github_api"]  # keeps the imported fixture from looking unused
+```
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and on every push to `main`:
