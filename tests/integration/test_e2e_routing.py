@@ -1,0 +1,39 @@
+"""End to end: a route that needs a capability runs only on the worker that declares it."""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterator
+
+import pytest
+
+from tests.integration.torca_e2e_stack import CAPABILITY, WORKERS, Stack, running_stack
+from torca.testing.prefect_harness import PrefectServer
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(sys.platform == "win32", reason="process worker, POSIX only"),
+    pytest.mark.timeout(600),
+]
+
+
+@pytest.fixture(scope="module")
+def stack(
+    prefect_server: PrefectServer, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Stack]:
+    with running_stack(prefect_server, tmp_path_factory.mktemp("e2e")) as running:
+        yield running
+
+
+def test_capability_routing(stack: Stack) -> None:
+    # Project "rare" uses route "special", which requires the capability of Worker 2 alone.
+    special = [stack.add(f"special {n}", "rare") for n in range(6)]
+    stack.wait_state(special, "in_review", timeout=200)
+    # Then six for the default route, which both workers can run (two slots each).
+    generic = [stack.add(f"generic {n}", "web") for n in range(6)]
+    stack.wait_state(generic, "in_review", timeout=200)
+
+    ran_special = {stack.hosts_of(i)[0] for i in special}
+    assert ran_special == {WORKERS[1]}, f"route needing {CAPABILITY!r} ran on {ran_special}"
+    ran_generic = {stack.hosts_of(i)[0] for i in generic}
+    assert ran_generic == set(WORKERS), f"the default route ran only on {ran_generic}"

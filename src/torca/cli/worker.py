@@ -12,7 +12,7 @@ import typer
 
 from torca import paths, prefect_io
 from torca.cli.common import CliOptions, emit_json, options
-from torca.config.load import load_config, load_host_config
+from torca.config.load import config_paths_for_children, load_config, load_host_config
 from torca.control import PolicyRefused, PrefectUnavailable
 from torca.control import worker as control
 from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
@@ -56,7 +56,8 @@ def run(
     chosen = options(ctx)
     keeper = build_watchkeeper(chosen.config, chosen.host_config)
     try:
-        _run(keeper, chosen, once=once)
+        with config_paths_for_children(chosen.config, chosen.host_config):  # for the job runs
+            _run(keeper, chosen, once=once)
     except AlreadyRunning as exc:
         raise PolicyRefused(str(exc)) from None
 

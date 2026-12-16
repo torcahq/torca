@@ -4,7 +4,7 @@ import os
 from collections.abc import Callable
 
 from torca import bridge, prefect_io
-from torca.config.load import load_config
+from torca.config.load import config_paths_for_children, load_config
 from torca.control import ViewModel
 
 StrPath = str | os.PathLike[str]
@@ -52,6 +52,7 @@ def run(config_path: StrPath | None, on_applied: Callable[[ApplyView], None]) ->
     bridge.configure_prefect(cfg)
     try:
         on_applied(_view(prefect_io.apply(cfg), dry_run=False))
-        bridge.serve_control(cfg)
+        with config_paths_for_children(config_path):  # the served flows load the same file
+            bridge.serve_control(cfg)
     finally:
         prefect_io.reset()

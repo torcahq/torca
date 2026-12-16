@@ -34,10 +34,11 @@ def make(
     options: dict | None = None,
     redactor: Redactor | None = None,
     cancelled: bool = False,
+    job_key: str = "job-1",
 ) -> tuple[RunnerRequest, RunContext]:
     log_dir = workspace.parent / "logs"
     req = RunnerRequest(
-        job_key="job-1",
+        job_key=job_key,
         workspace=workspace,
         prompt=prompt,
         limits=Limits(timeout_s=timeout_s),
@@ -190,3 +191,14 @@ def test_hang_killed_by_timeout(workspace: Path) -> None:
     assert result.outcome is Outcome.TIMEOUT
     assert time.monotonic() - started < 20
     assert "timeout after" in (req.log_dir / "agent.log").read_text()
+
+
+@pytest.mark.parametrize(("key", "outcome"), [
+    ("torca:i:tickets:7:r1", Outcome.INFRA_FAILURE),
+    ("torca:i:tickets:7:r2", Outcome.SUCCESS),
+])  # fmt: skip
+def test_crash_with_runs_crashes_only_in_early_runs(
+    workspace: Path, key: str, outcome: Outcome
+) -> None:
+    req, ctx = make(workspace, "torca-fake: crash(exit=3, runs=1)", job_key=key)
+    assert FakeRunner().run(req, ctx).outcome is outcome

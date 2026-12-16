@@ -1,0 +1,71 @@
+"""End to end: ``pause`` stops intake, ``intake --dry-run`` says why, ``resume`` restores it;
+a fix job pushes onto an existing branch."""
+
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import Iterator
+
+import pytest
+
+from tests.integration.torca_e2e_stack import SLUG, Stack, git, running_stack
+from torca.testing.prefect_harness import PrefectServer
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(sys.platform == "win32", reason="process worker, POSIX only"),
+    pytest.mark.timeout(600),
+]
+
+
+@pytest.fixture(scope="module")
+def stack(
+    prefect_server: PrefectServer, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Stack]:
+    root = tmp_path_factory.mktemp("e2e")
+    with running_stack(prefect_server, root) as running:
+        yield running
+
+
+def test_pause_resume_and_dry_run_e2e(stack: Stack) -> None:
+    stack.cli("pause", "all", "--reason", "e2e test")
+    tickets = [stack.add(f"paused {n}") for n in range(2)]
+    stack.cli("intake", "--now")
+    time.sleep(8)  # several intake passes (poll interval 2 s)
+    assert {t["state"] for t in stack.tickets().values()} == {"ready"}
+    assert stack.forge.pull_requests() == []
+
+    dry = stack.cli("intake", "--dry-run").stdout
+    for ticket in tickets:
+        line = next(ln for ln in dry.splitlines() if ln.startswith(f"tickets/{ticket} "))
+        assert "would start" not in line
+        assert line.split(maxsplit=1)[1].strip(), f"no reason for ticket {ticket}"
+
+    stack.cli("resume")
+    stack.wait_state(tickets, "in_review")
+    assert len(stack.forge.pull_requests()) == len(tickets)
+
+
+def test_start_ref_push_to_e2e(stack: Stack) -> None:
+    # A first ticket makes branch B and its pull request.
+    first = stack.add("first change")
+    branch = stack.wait_state([first], "in_review")[first]["branch"]
+    remote = stack.forge.remote_path(SLUG)
+    before = git(remote, "rev-parse", branch)
+    pulls = [p for p in stack.forge.pull_requests() if p["head"] == branch]
+    assert len(pulls) == 1
+
+    # A fix ticket starts from B and pushes onto B: a fast-forward, and no second pull request.
+    fix = stack.add("fix it", "web", "--start-ref", branch, "--push-to", branch)
+    stack.wait_for(fix, lambda t: t["state"] != "ready" and t["runs"] >= 1, "the fix job to start")
+    done = stack.wait_for(
+        fix, lambda t: t["state"] in ("in_review", "done", "blocked"), "the fix job to end"
+    )
+    assert done["state"] != "blocked", done
+    after = git(remote, "rev-parse", branch)
+    assert after != before
+    assert git(remote, "merge-base", "--is-ancestor", before, after) == ""
+    assert git(remote, "rev-list", "--count", f"{before}..{after}") == "1"
+    assert [p for p in stack.forge.pull_requests() if p["head"] == branch] == pulls
+    assert len(stack.forge.pull_requests()) >= 1
