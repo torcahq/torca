@@ -380,3 +380,84 @@ def test_named_tickets_tracker_finds_runs(
     run_id = start_run(store, prefect, 1, "inst", name="board")
     assert "cancelled 1 run(s)" in ok("cancel", "1")
     assert prefect.get_run(run_id).state.type is StateType.CANCELLING  # type: ignore[union-attr]
+
+
+def state_of(store: Store, ticket_id: int) -> ItemState:
+    ticket = store.get_ticket(ticket_id)
+    assert ticket is not None
+    return ticket.state
+
+
+def test_add_held_not_listed_ready(store: Store) -> None:
+    add("cli", "--held")
+    batch(line("json", held=True), line("free", held=False))
+    assert [state_of(store, i) for i in (1, 2, 3)] == [
+        ItemState.HELD,
+        ItemState.HELD,
+        ItemState.READY,
+    ]
+    assert [i.ref.id for i in TicketsTracker(store=store).list_ready(10)] == ["3"]
+    for ticket_id in (1, 2):
+        events = store.ticket_events(ticket_id)
+        assert [(e.kind, e.data) for e in events] == [("state", {"to": "held"})]
+    view = json.loads(ok("list", "--state", "held", "--json"))
+    assert [t["id"] for t in view["tickets"]] == [1, 2]
+    assert "held" in ok("list")
+
+
+def test_approve_moves_to_ready(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    add("one", "--held")
+    add("two", "--held")
+    assert json.loads(ok("approve", "1", "--yes", "--json")) == {"approved": [1], "skipped": []}
+    assert state_of(store, 1) is ItemState.READY
+    assert store.ticket_events(1)[-1].data == {"from": "held", "to": "ready"}
+
+    monkeypatch.setattr("torca.cli.ticket._is_tty", lambda: True)
+    declined = run("approve", "2", stdin="n\n")
+    assert declined.exit_code == 1
+    assert state_of(store, 2) is ItemState.HELD
+    accepted = run("approve", "2", "--json", stdin="y\n")
+    assert accepted.exit_code == 0, accepted.output
+    assert "#2  api  two" in accepted.stderr
+    # The test runner echoes the answer to stdout, ahead of the JSON.
+    report = accepted.stdout[accepted.stdout.index("{") :]
+    assert json.loads(report) == {"approved": [2], "skipped": []}
+    assert state_of(store, 2) is ItemState.READY
+
+
+def test_approve_requires_tty_or_yes(store: Store) -> None:
+    add("one", "--held")
+    result = run("approve", "1", stdin="y\n")
+    assert result.exit_code == 2
+    assert "--yes" in result.stderr
+    assert state_of(store, 1) is ItemState.HELD
+
+
+def test_approve_skips_non_held_partial_exit(store: Store) -> None:
+    add("held", "--held")
+    add("ready")
+    result = run("approve", "1", "2", "9", "1", "--yes", "--json")
+    assert result.exit_code == 7
+    assert json.loads(result.stdout) == {
+        "approved": [1],
+        "skipped": [
+            {"id": 2, "reason": "not held: it is ready"},
+            {"id": 9, "reason": "no ticket 9"},
+        ],
+    }
+    assert state_of(store, 1) is ItemState.READY
+
+
+def test_cancel_held(store: Store, prefect: FakePrefectIO) -> None:
+    add("one", "--held")
+    prefect.unavailable = True
+    ok("cancel", "1")
+    assert state_of(store, 1) is ItemState.CANCELLED
+    assert run("approve", "1", "--yes").exit_code == 7
+    assert state_of(store, 1) is ItemState.CANCELLED
+
+
+def test_held_ticket_cannot_be_requeued(store: Store) -> None:
+    add("one", "--held")
+    assert run("requeue", "1").exit_code == 1
+    assert state_of(store, 1) is ItemState.HELD

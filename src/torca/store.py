@@ -363,8 +363,11 @@ class Store:
         push_to: str | None = None,
         after: Sequence[int | str] = (),
         overrides: TicketOverrides | Mapping[str, Any] | None = None,
+        state: ItemState = ItemState.READY,
     ) -> tuple[Ticket, bool]:
-        """Add a ``ready`` ticket and return ``(ticket, True)``.
+        """Add a ticket and return ``(ticket, True)``.
+
+        ``state`` is ``ready`` or ``held``; a ``held`` one gets a ``state`` ticket event.
 
         If a ticket with ``external_ref`` exists, return it unchanged with ``False``.
         ``created_by`` records who added it (for example ``cli:<user>@<host>``).
@@ -385,6 +388,8 @@ class Store:
         if isinstance(after, str):
             raise ValueError("after must be a list of prerequisites, not one string")
         own = _overrides(overrides)
+        if state not in (ItemState.READY, ItemState.HELD):
+            raise ValueError(f"a new ticket is ready or held, not {state!r}")
         with self.transaction() as db:
             if external_ref is not None:
                 row = db.execute(
@@ -406,7 +411,7 @@ class Store:
                     body,
                     json.dumps(list(labels)),
                     priority,
-                    ItemState.READY.value,
+                    state.value,
                     external_ref,
                     start_ref,
                     push_to,
@@ -417,6 +422,9 @@ class Store:
                     own.model_dump_json(exclude_none=True),
                 ),
             )
+            if state is ItemState.HELD:
+                assert cursor.lastrowid is not None  # noqa: S101 - set by the INSERT
+                self.record(db, cursor.lastrowid, "state", data={"to": state.value})
             row = db.execute("SELECT * FROM tickets WHERE id = ?", (cursor.lastrowid,)).fetchone()
             return _ticket(row), True
 
