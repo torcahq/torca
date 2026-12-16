@@ -1,15 +1,43 @@
 """The ``reconcile`` flow: one repair pass on the Bridge (SPEC §9).
 
-Served by ``torca bridge run`` as :data:`torca.prefect_io.RECONCILE_DEPLOYMENT`. The name and
-parameters are final; the body is not written yet.
+Served by ``torca bridge run`` as :data:`torca.prefect_io.RECONCILE_DEPLOYMENT`, every
+``[reconcile] interval_s`` with concurrency 1, so two passes never overlap. A thin wrapper: it
+builds the Bridge's real services and calls :func:`torca.core.reconcile.reconcile_pass`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from prefect import flow
 
+from torca import prefect_io
+from torca.config.load import load_config
+from torca.core.reconcile import ReconcileDeps, reconcile_pass
+from torca.store import Store
+from torca.trackers.tickets import TicketsTracker, tracker_name
 
-@flow(name="reconcile")
-def reconcile() -> object:
+__all__ = ["bridge_deps", "reconcile"]
+
+
+def bridge_deps() -> ReconcileDeps:
+    """The Bridge's real services: ``torca.toml``, ``torca.db``, torca tickets and Prefect."""
+    config = load_config()
+    store = Store.in_data_dir(config.bridge.data_dir)
+    return ReconcileDeps(
+        config=config,
+        tracker=TicketsTracker(tracker_name(config), store=store),
+        store=store,
+        prefect=prefect_io,
+    )
+
+
+deps_factory: Callable[[], ReconcileDeps] = bridge_deps
+"""Builds the pass's services; tests replace it."""
+
+
+@flow(name="reconcile", persist_result=False)
+def reconcile() -> dict[str, Any]:
     """Compare tickets, job runs and workers, and repair what disagrees."""
-    raise NotImplementedError("the reconcile flow is not implemented yet")
+    return reconcile_pass(deps_factory()).as_dict()
