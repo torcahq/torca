@@ -17,7 +17,6 @@ from torca.control import (
 from torca.control import config as control
 
 GROUPS = ["bridge", "worker", "ticket", "pause", "resume", "status", "intake", "dev", "config"]
-STUBS = ["worker"]
 
 EXCEPTIONS = [
     (ConfigError(Path("torca.toml"), [("", "broken")]), 2),
@@ -71,19 +70,6 @@ def test_error_message_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(app, ["config", "validate"])
     assert result.exit_code == 6
     assert token not in result.output
-
-
-@pytest.mark.parametrize("name", STUBS)
-@pytest.mark.parametrize("arguments", [[], ["something", "--flag", "value"]])
-def test_stub_exits_1(name: str, arguments: list[str]) -> None:
-    result = CliRunner().invoke(app, [name, *arguments])
-    assert result.exit_code == 1
-    assert f"torca {name}: not implemented yet" in result.stderr
-
-
-@pytest.mark.parametrize("name", STUBS)
-def test_stub_help(name: str) -> None:
-    assert CliRunner().invoke(app, [name, "--help"]).exit_code == 0
 
 
 def test_verbose_and_quiet_conflict() -> None:
