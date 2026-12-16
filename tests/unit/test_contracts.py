@@ -177,6 +177,27 @@ def test_jobspec_consistency_checks() -> None:
         JobSpec.model_validate({**data, "runner": {**data["runner"], "limits": {}}})
 
 
+def test_jobspec_new_fields_optional() -> None:
+    data = _fixture("jobspec")
+    assert "local_path" not in data["repo"]
+    assert "type" not in data["publish"]
+    spec = JobSpec.model_validate(data)
+    assert spec.repo.local_path is None
+    assert spec.publish.type is None
+    repo = {**data["repo"], "url": "file:///srv/torca/repos/web.git"}
+    with_fields = {
+        **data,
+        "repo": {**repo, "local_path": "/srv/torca/repos/web.git"},
+        "publish": {**data["publish"], "type": "repos"},
+    }
+    parsed = JobSpec.model_validate(with_fields)
+    assert parsed.repo.local_path == "/srv/torca/repos/web.git"
+    assert parsed.publish.type == "repos"
+    assert JobSpec.model_validate_json(parsed.to_json()) == parsed
+    with pytest.raises(ValidationError, match="absolute"):
+        JobSpec.model_validate({**data, "repo": {**repo, "local_path": "repos/web.git"}})
+
+
 def test_size_limits() -> None:
     data = _fixture("jobspec")
 
