@@ -1,0 +1,22 @@
+# host.toml: facts about one worker, in ~/.config/torca/ on that machine.
+# This is Worker 1. Comments show what Worker 2, a smaller machine, would set instead.
+
+name         = "worker-1"                  # Worker 2: "worker-2"
+scratch      = "/var/tmp/torca"            # per-job workspaces
+limit        = 4                           # jobs at once; Worker 2: 2
+capabilities = ["large-ram"]               # Worker 2: []
+routes       = "auto"                      # every route whose requirements this host meets
+allowed_repos = ["https://example.com/example-org/api.git"]   # empty: any repository
+pass_env     = []                          # environment variables that jobs may see
+
+[bridge]
+api_url = "http://127.0.0.1:4210/api"      # the address of the Bridge's Prefect API
+
+[guards]
+min_free_disk_gb = 30
+extra_disk_paths = []                      # further drives that must keep that much free
+min_free_ram_gb  = 6
+probe_ttl_s      = "10m"
+
+[secrets]
+github_token = "file:~/.config/torca/secrets/github_token"

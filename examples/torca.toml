@@ -1,0 +1,90 @@
+# torca.toml: the Bridge's configuration, in ~/.config/torca/.
+# Every key has a default, so keep only what you change. Secrets are never written here:
+# use a reference, "env:NAME" or "file:/path".
+
+[prefect]
+api_url = "http://127.0.0.1:4210/api"      # your own Prefect server
+pool    = "torca"
+
+[defaults]
+runner    = "claude"
+route     = "default"
+model     = "sonnet"
+timeout_s = "2h"
+max_turns = 200
+
+# The ticket tracker "tickets" is built in and needs no table.
+
+[publishers.github]
+type       = "github"
+token      = "file:~/.config/torca/secrets/github_token"   # on each worker: push, open pull requests
+read_token = "env:TORCA_GITHUB_READ_TOKEN"                 # on the Bridge: read pull-request state
+
+[runners.claude]
+type            = "claude_agent"
+credentials     = "host_login"              # or a secret reference to an API key
+permission_mode = "bypassPermissions"
+repo_settings   = "ignore"
+enforce_budget  = true                      # or false, or "auto" (only for API-key logins)
+
+# Two routes: any Linux worker, and workers that declare the "large-ram" capability.
+[routes.default]
+requires = ["os:linux"]
+priority = 10                               # lower numbers are polled first
+
+[routes.large]
+requires = ["os:linux", "large-ram"]
+priority = 5
+
+# A project. It can also live in its own file, projects/api.toml, as [projects.api].
+[projects.api]
+repo        = "https://example.com/example-org/api.git"
+base_branch = "main"
+publisher   = "github"
+route       = "large"
+budget_usd  = 5.0
+after_job   = ["docker rm -f $(docker ps -aq --filter label=torca.job=$TORCA_JOB_ID)"]
+mirror_path = "/srv/mirrors/api.git"
+context_repos = [{ url = "https://example.com/example-org/api-docs.git", dest = "docs-private" }]
+
+[projects.api.verify]
+commands  = ["make test"]
+timeout_s = "30m"
+on_fail   = "draft_pr"                      # or "fail", "ignore"
+
+[projects.api.prompt]
+append = "Run the tests before you finish."
+
+[projects.api.cleanup]
+rebuildable    = ["node_modules", ".venv"]
+delete_repo_on = ["success", "no_changes"]
+keep_failed_h  = 48
+
+[notify]
+cooldown = "30m"
+
+[notify.channels.console]
+type = "stdout"
+
+[notify.channels.mail]
+type = "command"
+argv = ["/usr/local/bin/send-mail", "[torca] {title}"]
+
+[quota]
+default_pause = "30m"
+inline_wait_s = 120
+
+[retry]
+task_attempts   = 1
+infra_backoff   = ["1m", "5m", "15m"]
+max_declines    = 5
+decline_delay_s = 90
+
+[intake]
+poll_interval_s     = 30
+lookahead           = 2
+max_claims_per_pass = 10
+
+[reconcile]
+interval_s      = 60
+lease_timeout_s = "5m"

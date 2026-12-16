@@ -1,0 +1,399 @@
+"""Pydantic models of ``torca.toml`` and ``host.toml``.
+
+Only keys that Release 1 reads exist here; any other key is an error. Cross-references
+between tables are checked by :mod:`torca.config.load`.
+"""
+
+import os
+import re
+import socket
+from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainValidator,
+    model_validator,
+)
+
+from torca.paths import INSTALLATION_ID_PATTERN
+
+_DURATION = re.compile(r"(\d+)([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_SECRET_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+")
+
+
+def parse_duration(value: object) -> int:
+    """Return a duration in seconds from an int (seconds) or a string such as ``"30m"``."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value >= 0:
+            return value
+    elif isinstance(value, str) and (match := _DURATION.fullmatch(value)):
+        return int(match[1]) * _UNIT_SECONDS[match[2]]
+    raise ValueError('expected seconds (an integer of 0 or more) or a string like "30m" or "6h"')
+
+
+def _is_secret_ref(value: str) -> bool:
+    return _SECRET_REF.fullmatch(value) is not None
+
+
+def _secret_ref(value: str) -> str:
+    # The message must not repeat the value: it may be a secret pasted by mistake.
+    if value and not _is_secret_ref(value):
+        raise ValueError('expected a secret reference "env:NAME" or "file:PATH", or ""')
+    return value
+
+
+def _credentials(value: str) -> str:
+    if value != "host_login" and not _is_secret_ref(value):
+        raise ValueError('expected "host_login" or a secret reference "env:NAME" or "file:PATH"')
+    return value
+
+
+def _enforce_budget(value: object) -> bool | str:
+    if isinstance(value, bool) or value == "auto":
+        return value
+    raise ValueError('expected true, false or "auto"')
+
+
+def _host_routes(value: object) -> str | list[str]:
+    if value == "auto":
+        return "auto"
+    if isinstance(value, list) and all(isinstance(name, str) for name in value):
+        return value
+    raise ValueError('expected "auto" or a list of route names')
+
+
+def _repo_url(value: str) -> str:
+    if not value:
+        raise ValueError("must not be empty")
+    # Repository URLs travel in job specs, which never carry secrets.
+    parts = urlsplit(value)
+    if parts.scheme in ("http", "https") and "@" in parts.netloc:
+        raise ValueError("must not contain a user name or token; use a publisher token instead")
+    return value
+
+
+def _relative_dest(value: str) -> str:
+    parts = value.split("/")
+    if not value or os.path.isabs(value) or ".." in parts or ".git" in parts or value == ".":
+        raise ValueError("expected a relative folder inside the workspace")
+    return value
+
+
+def _installation(value: str) -> str:
+    if not INSTALLATION_ID_PATTERN.fullmatch(value):
+        raise ValueError("expected 1 to 32 letters, digits, '_' or '-'")
+    return value
+
+
+def _default_host_name() -> str:
+    return socket.gethostname().split(".")[0].lower()
+
+
+def _default_limit() -> int:
+    return max(1, (os.cpu_count() or 1) // 6)
+
+
+#: A reference to a secret (``env:NAME`` or ``file:PATH``), or ``""``. Never the secret itself.
+SecretRef = Annotated[str, AfterValidator(_secret_ref)]
+#: Seconds; written as an integer or as ``"45s"``, ``"30m"``, ``"6h"`` or ``"2d"``.
+Duration = Annotated[int, BeforeValidator(parse_duration)]
+PositiveDuration = Annotated[Duration, Field(gt=0)]
+RepoUrl = Annotated[str, AfterValidator(_repo_url)]
+PositiveInt = Annotated[int, Field(gt=0)]
+NonNegativeInt = Annotated[int, Field(ge=0)]
+Name = Annotated[str, Field(min_length=1)]
+
+RepoSettings = Literal["ignore", "instructions_only", "allow"]
+JobOutcome = Literal[
+    "success",
+    "no_changes",
+    "task_failed",
+    "timeout",
+    "infra_failure",
+    "quota_exhausted",
+    "auth_expired",
+    "declined",
+    "cancelled",
+]
+
+
+class _Table(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+# --------------------------------------------------------------------------- torca.toml
+
+
+class BridgeConfig(_Table):
+    """``[bridge]``. A set ``installation`` wins over the generated id."""
+
+    installation: Annotated[str, AfterValidator(_installation)] | None = None
+    data_dir: Name | None = None
+    state_dir: Name | None = None
+
+
+class PrefectConfig(_Table):
+    """``[prefect]``: an external Prefect server."""
+
+    api_url: Name = "http://127.0.0.1:4210/api"
+    pool: Name = "torca"
+
+
+class DefaultsConfig(_Table):
+    """``[defaults]``: what a job gets when its project and ticket say nothing."""
+
+    model: Name = "sonnet"
+    timeout_s: PositiveDuration = 7200
+    max_turns: PositiveInt = 200
+    runner: Name = "claude"
+    route: Name = "default"
+
+
+class VerifyConfig(_Table):
+    """``[projects.<p>.verify]``."""
+
+    commands: list[Name] = []
+    timeout_s: PositiveDuration = 1800
+    on_fail: Literal["draft_pr", "fail", "ignore"] = "draft_pr"
+
+
+class PromptConfig(_Table):
+    """``[projects.<p>.prompt]``. No ``template`` means the built-in one."""
+
+    template: Name | None = None
+    append: str = ""
+
+
+class ContextRepo(_Table):
+    """One ``context_repos`` entry, cloned into ``dest`` and never pushed."""
+
+    url: RepoUrl
+    dest: Annotated[str, AfterValidator(_relative_dest)]
+
+
+class CleanupConfig(_Table):
+    """``[projects.<p>.cleanup]``."""
+
+    rebuildable: list[Name] = [
+        "node_modules",
+        ".venv",
+        "venv",
+        "target",
+        "dist",
+        "build",
+        ".next",
+        ".tox",
+        "__pycache__",
+        ".gradle",
+        ".cache",
+    ]
+    delete_repo_on: list[JobOutcome] = ["success", "no_changes"]
+    keep_failed_h: NonNegativeInt = 48
+
+
+class ProjectConfig(_Table):
+    """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
+
+    model: Name | None = None
+    timeout_s: PositiveDuration | None = None
+    max_turns: PositiveInt | None = None
+    runner: Name | None = None
+    route: Name | None = None
+    repo: RepoUrl
+    base_branch: Name = "main"
+    branch_prefix: Name = "torca"
+    publisher: Name
+    verify: VerifyConfig = Field(default_factory=VerifyConfig)
+    on_no_changes: Literal["blocked", "done"] = "blocked"
+    open_pr: bool = True
+    draft: bool = False
+    pr_labels: list[Name] = ["agent"]
+    prompt: PromptConfig = Field(default_factory=PromptConfig)
+    after_job: list[Name] = []
+    mirror_path: Name | None = None
+    context_repos: list[ContextRepo] = []
+    #: Unset means the runner's ``repo_settings``.
+    repo_settings: RepoSettings | None = None
+    cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+
+class RunnerConfig(_Table):
+    """``[runners.<r>]``. The defaults follow ``docs/agent-sdk-notes.md`` (V12)."""
+
+    type: Name
+    credentials: Annotated[str, AfterValidator(_credentials)] = "host_login"
+    permission_mode: Name = "bypassPermissions"
+    repo_settings: RepoSettings = "ignore"
+    #: V12 (e): the budget is enforced under a subscription login too. ``"auto"`` passes the
+    #: budget only for API-key logins.
+    enforce_budget: Annotated[bool | Literal["auto"], PlainValidator(_enforce_budget)] = True
+    #: Passed to the runner as is.
+    options: dict[str, Any] = {}
+
+
+class TrackerConfig(_Table):
+    """``[trackers.<t>]``."""
+
+    type: Literal["tickets"]
+
+
+class PublisherConfig(_Table):
+    """``[publishers.<p>]``."""
+
+    type: Literal["github"]
+    token: SecretRef = ""
+    #: Used on the Bridge to read the state of pull requests.
+    read_token: SecretRef = ""
+
+
+class RouteConfig(_Table):
+    """``[routes.<r>]``. A lower ``priority`` number is polled first."""
+
+    requires: list[Name] = []
+    priority: PositiveInt = 10
+
+
+class ChannelConfig(_Table):
+    """``[notify.channels.<c>]``."""
+
+    type: Literal["stdout", "command"]
+    argv: list[str] = []
+
+    @model_validator(mode="after")
+    def _argv_matches_type(self) -> Self:
+        if self.type == "command" and not (self.argv and self.argv[0]):
+            raise ValueError('a "command" channel needs argv')
+        if self.type == "stdout" and self.argv:
+            raise ValueError('argv is only for a "command" channel')
+        return self
+
+
+class NotifyConfig(_Table):
+    """``[notify]``."""
+
+    cooldown: Duration = 1800
+    channels: dict[Name, ChannelConfig] = {}
+
+
+class QuotaConfig(_Table):
+    """``[quota]``."""
+
+    default_pause: PositiveDuration = 1800
+    inline_wait_s: Duration = 120
+
+
+class RetryConfig(_Table):
+    """``[retry]``."""
+
+    task_attempts: PositiveInt = 1
+    infra_backoff: list[Duration] = [60, 300, 900]
+    max_declines: NonNegativeInt = 5
+    decline_delay_s: Duration = 90
+
+
+class IntakeConfig(_Table):
+    """``[intake]``."""
+
+    poll_interval_s: PositiveDuration = 30
+    lookahead: PositiveInt = 2
+    max_claims_per_pass: PositiveInt = 10
+    max_body_bytes: PositiveInt = 48 * 1024
+
+
+class ReconcileConfig(_Table):
+    """``[reconcile]``."""
+
+    interval_s: PositiveDuration = 60
+    lease_timeout_s: PositiveDuration = 300
+    report_grace_s: Duration = 120
+    claim_grace_s: Duration = 120
+    pending_timeout_s: PositiveDuration = 600
+    route_starved_after_s: PositiveDuration = 900
+    api_grace_s: Duration = 600
+
+
+#: Entries that exist even when the file does not mention them.
+_BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
+    "trackers": {"tickets": {"type": "tickets"}},
+    "runners": {"claude": {"type": "claude_agent"}},
+    "routes": {"default": {}},
+}
+
+
+class TorcaConfig(_Table):
+    """``torca.toml``. An empty file is a valid configuration."""
+
+    bridge: BridgeConfig = Field(default_factory=BridgeConfig)
+    prefect: PrefectConfig = Field(default_factory=PrefectConfig)
+    defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
+    projects: dict[Name, ProjectConfig] = {}
+    runners: dict[Name, RunnerConfig]
+    trackers: dict[Name, TrackerConfig]
+    publishers: dict[Name, PublisherConfig] = {}
+    routes: dict[Name, RouteConfig]
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    quota: QuotaConfig = Field(default_factory=QuotaConfig)
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+    intake: IntakeConfig = Field(default_factory=IntakeConfig)
+    reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _add_builtin_tables(cls, data: Any) -> Any:  # noqa: ANN401 - raw input of any shape
+        if not isinstance(data, dict):
+            return data
+        merged = dict(data)
+        for section, builtins in _BUILTIN_TABLES.items():
+            tables = merged.get(section, {})
+            if not isinstance(tables, dict):
+                continue  # Left for field validation to report.
+            result = {**builtins, **tables}
+            for name, builtin in builtins.items():
+                # A table of a built-in name only needs the keys it changes.
+                if isinstance(result[name], dict):
+                    result[name] = {**builtin, **result[name]}
+            merged[section] = result
+        return merged
+
+
+# --------------------------------------------------------------------------- host.toml
+
+
+class HostBridge(_Table):
+    """``[bridge]`` in ``host.toml``."""
+
+    api_url: Name = "http://127.0.0.1:4210/api"
+
+
+class GuardsConfig(_Table):
+    """``[guards]``: when this host declines work."""
+
+    min_free_disk_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 20
+    extra_disk_paths: list[Name] = []
+    min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
+    probe_ttl_s: Duration = 600
+
+
+class HostConfig(_Table):
+    """``host.toml``: facts about one pool host."""
+
+    bridge: HostBridge = Field(default_factory=HostBridge)
+    name: Name = Field(default_factory=_default_host_name)
+    #: Unset means ``<data>/work``.
+    scratch: Name | None = None
+    limit: PositiveInt = Field(default_factory=_default_limit)
+    capabilities: list[Name] = []
+    routes: Annotated[Literal["auto"] | list[str], PlainValidator(_host_routes)] = "auto"
+    #: Empty means any repository.
+    allowed_repos: list[Name] = []
+    #: Names of environment variables that jobs may see.
+    pass_env: list[Name] = []
+    guards: GuardsConfig = Field(default_factory=GuardsConfig)
+    secrets: dict[Name, SecretRef] = {}
