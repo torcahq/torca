@@ -8,8 +8,8 @@ message streams: `tests/fixtures/runner_output/claude_agent/*.jsonl` (scrubbed).
   2026-12-16. Model for every check: the `haiku` alias (resolved to `claude-haiku-5-5`), which was
   enough for the tool-using checks too.
 - **Machines:** Worker 2 (Linux x86_64, subscription login in `~/.claude/.credentials.json`,
-  `ANTHROPIC_API_KEY` unset). Worker 1 (WSL2) was offline: checks 6 and 7 have a
-  `TODO(worker1)` line, filled by running `spike/sdk/worker1.sh` there.
+  `ANTHROPIC_API_KEY` unset). Worker 1 (WSL2, kernel 6.6 `microsoft-standard-WSL2`) ran checks 6 and 7
+  afterwards with `spike/sdk/worker1.sh` under tmux (SDK 0.2.195).
 - **Shared login:** the Claude Code session that ran this spike, and another spike job on the same
   machine, used the same login at the same time. The numbers below include that load.
 - **Cost:** the SDK's own estimate for every run in this spike together was below $0.20
@@ -190,8 +190,12 @@ working directory, first on `sys.path`; a file there named like a stdlib module 
 breaks the flow run (`Crashed`).
 
 **Verdict:** confirmed on Worker 2 (systemd user unit, linger, no TTY): login found, run completes.
-**Verdict:** TODO(worker1): run `spike/sdk/worker1.sh` on Worker 1 under tmux and record the
-result here.
+**Verdict:** confirmed on Worker 1 (WSL2, tmux, flow-run child with no controlling TTY and
+`stdin` not a TTY, `HOME` matches the password entry): login found, flow run `COMPLETED` in 5.8 s
+(server ready 6.0 s), SDK child `success`. The credential file was rewritten by a routine token
+refresh during this run, and the session still succeeded. Note: WSL stops the distro about 17 s
+after the last `wsl.exe` client exits, and tmux alone does not keep it running. A worker on WSL2
+needs something that keeps a `wsl.exe` client attached (see the worker install notes).
 
 ### Check 7: F5-2, 10 concurrent sessions on one login
 
@@ -211,7 +215,9 @@ A second batch through `worker1.sh` (Worker 2, under tmux) gave the same picture
 
 **Verdict:** confirmed on Worker 2: 10 concurrent sessions on one login all complete, no refresh
 errors, only `allowed` rate-limit events.
-**Verdict:** TODO(worker1): run `spike/sdk/worker1.sh` on Worker 1 and record the result here.
+**Verdict:** confirmed on Worker 1: 10 concurrent haiku sessions on one login, wall time 2.9 s
+(per session 1.3–2.5 s, first message after about 0.25 s), all `success`, only `allowed`
+rate-limit events (`seven_day`), no refresh errors, credential file unchanged.
 
 ### Check 8: F5-3 (F9), `repo_settings = "instructions_only"`
 
