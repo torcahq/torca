@@ -1,0 +1,154 @@
+"""``JobSpec`` (``torca.jobspec/1``): the payload of one job run (SPEC §4.2).
+
+It is the only thing sent to a worker, and it holds no secrets.
+"""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Annotated, Any, ClassVar, Literal, Self
+from urllib.parse import urlsplit
+
+from pydantic import AfterValidator, Field, model_validator
+
+from torca.contracts.base import JOBSPEC_MAX_BYTES, Contract, ContractSizeError, WireModel
+from torca.contracts.parts import ItemRef, Limits
+from torca.model import Outcome, job_key
+
+
+def _no_credentials(url: str) -> str:
+    """Refuse a URL that carries credentials (SPEC §10.2: URLs without credentials)."""
+    if "://" in url:
+        parts = urlsplit(url)
+        if parts.password is not None or (
+            parts.username is not None and parts.scheme in ("http", "https")
+        ):
+            raise ValueError("repository URL must not contain credentials")
+    return url
+
+
+def _relative_dest(dest: str) -> str:
+    path = PurePosixPath(dest)
+    if not dest or path.is_absolute() or ".." in path.parts or "\\" in dest:
+        raise ValueError(f"dest must be a relative path inside the workspace, got {dest!r}")
+    return dest
+
+
+CleanUrl = Annotated[str, Field(min_length=1), AfterValidator(_no_credentials)]
+"""A repository URL without credentials."""
+
+WorkspacePath = Annotated[str, AfterValidator(_relative_dest)]
+"""A relative path inside the job's workspace."""
+
+
+class JobItem(ItemRef):
+    """The item a job works on: its reference plus the task text (no secrets)."""
+
+    title: str
+    body: str = ""
+    url: str | None = None
+
+
+class RepoRef(WireModel):
+    """Where the job's code comes from.
+
+    ``url`` is the clone URL without credentials. ``start_ref`` (R31, F4) is checked out instead of
+    the tip of ``base_branch``, for fix and sync jobs on an existing branch.
+    """
+
+    url: CleanUrl
+    base_branch: str = Field(min_length=1)
+    start_ref: str | None = None
+    slug: str = ""
+
+
+class RunnerSpec(WireModel):
+    """Which runner runs the agent and how (SPEC §4.2 ``runner``).
+
+    ``name`` is the ``[runners.<name>]`` table; ``model`` is opaque to the core; ``options`` is
+    checked by the runner's own options model.
+    """
+
+    name: str = Field(min_length=1)
+    type: str = Field(min_length=1)
+    model: str | None = None
+    limits: Limits
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class VerifySpec(WireModel):
+    """Commands run after the agent (SPEC §4.2 ``verify``)."""
+
+    commands: list[str] = Field(default_factory=list)
+    timeout_s: int = Field(default=1800, gt=0)
+    on_fail: Literal["draft_pr", "fail", "ignore"] = "draft_pr"
+
+
+class PublishSpec(WireModel):
+    """How the result is published (SPEC §4.2 ``publish``).
+
+    ``push_to`` (R31, F4) pushes onto this existing branch (fast-forward only, never force) and
+    opens no new pull request.
+    """
+
+    publisher: str = Field(min_length=1)
+    open_pr: bool = True
+    draft: bool = False
+    pr_labels: list[str] = Field(default_factory=list)
+    push_to: str | None = None
+
+
+class CleanupPolicy(WireModel):
+    """The resolved clean-up policy of the job's workspace (SPEC §6.2 ``[defaults.cleanup]``)."""
+
+    rebuildable: list[str] = Field(default_factory=list)
+    delete_repo_on: list[Outcome] = Field(
+        default_factory=lambda: [Outcome.SUCCESS, Outcome.NO_CHANGES]
+    )
+    keep_failed_h: int = Field(default=48, ge=0)
+
+
+class ContextRepo(WireModel):
+    """A private repository cloned into the workspace, git-excluded and never pushed (R16)."""
+
+    url: CleanUrl
+    dest: WorkspacePath
+
+
+class JobSpec(Contract):
+    """The payload of one job run (``torca.jobspec/1``).
+
+    At most :data:`~torca.contracts.base.JOBSPEC_MAX_BYTES` of compact JSON; a larger spec fails
+    validation.
+    """
+
+    contract_name: ClassVar[str] = "jobspec"
+
+    schema_: str = Field(default="torca.jobspec/1", alias="schema")
+    installation: str = Field(min_length=1)
+    job_key: str
+    item: JobItem
+    run: int = Field(ge=1)
+    project: str = Field(min_length=1)
+    route: str = Field(min_length=1)
+    requires: list[str] = Field(default_factory=list)
+    repo: RepoRef
+    branch: str = Field(min_length=1)
+    prompt: str
+    runner: RunnerSpec
+    verify: VerifySpec = Field(default_factory=VerifySpec)
+    publish: PublishSpec
+    cleanup: CleanupPolicy = Field(default_factory=CleanupPolicy)
+    after_job: list[str] = Field(default_factory=list)
+    context_repos: list[ContextRepo] = Field(default_factory=list)
+    mirror_path: str | None = None
+
+    @model_validator(mode="after")
+    def _consistent_and_small(self) -> Self:
+        expected = job_key(self.installation, self.item.tracker, self.item.id, self.run)
+        if self.job_key != expected:
+            raise ValueError(f"job_key {self.job_key!r} does not match {expected!r}")
+        size = self.wire_size()
+        if size > JOBSPEC_MAX_BYTES:
+            raise ContractSizeError(f"JobSpec is {size} bytes; the limit is {JOBSPEC_MAX_BYTES}")
+        return self
