@@ -654,7 +654,10 @@ def _notices(
                     scope, body = str(pause.scope), "The publisher rejected its token."
                 else:
                     scope = f"{result.host}:{plan.runner}"
-                    body = "The agent's login was rejected. Log in again on that machine."
+                    body = (
+                        "The agent's login was rejected. Log in again on that machine, then run "
+                        "`torca worker check --probe` there."
+                    )
                 n = Notification(
                     kind="auth_expired",
                     severity="error",
