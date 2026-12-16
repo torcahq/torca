@@ -140,6 +140,21 @@ def test_contract_fixtures_optional_r31_fields_round_trip() -> None:
     assert JobEvent.model_validate_json(event.to_json()).item == event.item
 
 
+def test_jobresult_without_windows_still_parses() -> None:
+    data = _fixture("jobresult")
+    assert "windows" not in data
+    assert JobResult.model_validate(data).windows == []
+
+    resets = datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
+    data["windows"] = [
+        {"window": "five_hour", "utilization": 0.85, "resets_at": resets.isoformat(), "x": 1}
+    ]
+    result = JobResult.model_validate_json(JobResult.model_validate(data).to_json())
+    assert [(w.window, w.utilization, w.resets_at) for w in result.windows] == [
+        ("five_hour", 0.85, resets)
+    ]
+
+
 def test_contract_defaults_fill_schema() -> None:
     envelope = PausesEnvelope(installation="a1b2")
     assert json.loads(envelope.to_json()) == {

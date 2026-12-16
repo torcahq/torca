@@ -323,6 +323,20 @@ def _current_spec(
     return resolve_job(item, project, deps.config, key.run, key.installation)
 
 
+def _store_windows(plan: _Plan, result: JobResult, deps: ReportDeps) -> None:
+    """Keep the usage windows the run saw, for ``[quota] reserve``; idempotent on replay.
+
+    The account is the runner's config name: host reports do not name the login behind it.
+    """
+    if not result.windows or not plan.runner:
+        return
+    deps.store.upsert_quota_windows(
+        plan.runner,
+        [(w.window, w.utilization, w.resets_at) for w in result.windows],
+        seen_at=result.ended_at or deps.clock(),
+    )
+
+
 # ------------------------------------------------------------------------------- the pass
 
 
@@ -404,6 +418,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         )
     if result.pr_url:
         deps.tracker.link_pr(item.ref, result.pr_url)
+    _store_windows(plan, result, deps)
 
     # 3. The pause (merged with one of the same scope, so a replay changes nothing), before the
     # ticket goes back to ``ready``: else an intake pass in between claims the next run, which

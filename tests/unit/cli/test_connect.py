@@ -1,6 +1,7 @@
 """``torca connect github``."""
 
 import json
+import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -163,7 +164,9 @@ def test_admin_warning_printed(config_folder: Path, github: respx.MockRouter) ->
 def test_no_tty_requires_token_stdin(config_folder: Path) -> None:
     result = CliRunner().invoke(app, ["connect", "github"], input=TOKEN)
     assert result.exit_code == 2, result.output
-    assert "--token-stdin" in result.output
+    # CI renders the usage error in colour: compare without ANSI codes and box wrapping.
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).replace("│", " ").split())
+    assert "--token-stdin" in plain
     assert files(config_folder) == {}
 
 

@@ -22,11 +22,11 @@ from torca.plugins import (
 def test_builtin_table_lists_types() -> None:
     assert available("tracker") == ["tickets"]
     assert available("runner") == ["claude_agent", "fake"]
-    assert available("publisher") == ["fake", "github"]
+    assert available("publisher") == ["fake", "github", "repos"]
     assert available("notifier") == ["command", "fake", "stdout"]
     assert set(TRACKERS) == {"tickets"}
     assert set(RUNNERS) == {"claude_agent", "fake"}
-    assert set(PUBLISHERS) == {"github", "fake"}
+    assert set(PUBLISHERS) == {"github", "repos", "fake"}
     assert set(NOTIFIERS) == {"stdout", "command", "fake"}
 
 
