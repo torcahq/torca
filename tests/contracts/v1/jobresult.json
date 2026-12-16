@@ -1,0 +1,41 @@
+{
+  "schema": "torca.jobresult/1",
+  "job_key": "torca:a1b2:tickets:42:r3",
+  "run_ref": "00000000-0000-4000-8000-000000000001",
+  "outcome": "quota_exhausted",
+  "detail": "usage window five_hour exhausted",
+  "summary_md": "Stopped before finishing.\n\nGAP: the login tests need a fixture user.",
+  "host": "host-a",
+  "worker_version": "0.1.0",
+  "started_at": "2026-12-16T10:00:00Z",
+  "ended_at": "2026-12-16T10:12:30Z",
+  "branch": "torca/42-fix-login/r3",
+  "commit": null,
+  "pr_url": null,
+  "verify": {"ran": false, "passed": false, "tail": ""},
+  "usage": {
+    "cost_usd": 0.42,
+    "cost_is_estimate": true,
+    "tokens_in": 12000,
+    "tokens_out": 3400,
+    "cache_read": 80000,
+    "cache_write": 5000,
+    "turns": 17
+  },
+  "quota": {"kind": "usage_window", "scope": "five_hour", "resets_at": "2026-12-16T15:00:00Z"},
+  "log_path": "/scratch/torca/jobs/torca-a1b2-tickets-42-r3/logs/agent.log",
+  "events": [
+    {
+      "schema": "torca.event/1",
+      "id": "01JFAKE0000000000000000001",
+      "type": "job.phase_changed",
+      "ts": "2026-12-16T10:00:05Z",
+      "source": "host:host-a",
+      "installation": "a1b2",
+      "job_key": "torca:a1b2:tickets:42:r3",
+      "item": {"tracker": "tickets", "id": "42"},
+      "project": "web",
+      "data": {"phase": "agent_running"}
+    }
+  ]
+}
