@@ -17,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 keyring = ["keyring>=25"]
+# The `claude_agent` runner. Pinned to the version tested in docs/agent-sdk-notes.md.
+claude = ["claude-agent-sdk==0.2.195"]
 
 [project.scripts]
 torca = "torca.cli.main:app"
@@ -31,6 +33,9 @@ dev = [
     "jsonschema>=4",
     # Same range as the `keyring` extra, so that types and tests see it after a plain `uv sync`.
     "keyring>=25",
+    # Same pin as the `claude` extra, so that the runner's unit tests (fake transport, no binary run)
+    # and types see the SDK after a plain `uv sync`.
+    "claude-agent-sdk==0.2.195",
     "mypy>=1.14",
     "pytest>=8",
     "pytest-cov>=6",
