@@ -1,0 +1,145 @@
+"""``HostReport`` (``torca.hostreport/1``): capabilities and health of one worker host (SPEC §4.4).
+
+Published by each Watchkeeper as one Prefect variable. Prefect 3.9 refuses a variable value larger
+than 5000 bytes of compact JSON (V6, ``docs/prefect-notes.md``), so :func:`fit_host_report` trims
+``detail`` strings first and raises :class:`HostReportTooLarge` if the report still does not fit.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from typing import ClassVar
+
+from pydantic import Field
+
+from torca.contracts.base import Contract, ContractSizeError, WireModel, truncate_utf8
+from torca.model import JobPhase
+
+HOSTREPORT_MAX_BYTES = 5000
+"""Largest host report, in bytes of compact JSON (Prefect 3.9 variable limit, V6)."""
+
+_DETAIL_CAPS = (512, 256, 128, 64, 32, 16, 0)
+_VARIABLE_UNSAFE = re.compile(r"[^a-z0-9_-]+")
+
+
+class HostReportTooLarge(ContractSizeError):
+    """The host report is over the limit even with every ``detail`` string emptied."""
+
+
+class SlotInfo(WireModel):
+    """Job slots of the host."""
+
+    limit: int = Field(ge=0)
+    used: int = Field(ge=0)
+
+
+class RunningJob(WireModel):
+    """A job that is not finished on this host."""
+
+    job_key: str = Field(min_length=1)
+    phase: JobPhase
+    slot: int | None = Field(default=None, ge=0)
+
+
+class GuardStatus(WireModel):
+    """The last result of one guard (SPEC §5.5)."""
+
+    name: str = Field(min_length=1)
+    ok: bool
+    detail: str = ""
+
+
+class RunnerStatus(WireModel):
+    """One configured runner on this host, keyed by runner name in :attr:`HostReport.runners`.
+
+    ``auth_failed_at`` is the sticky per-machine flag set by an ``auth_expired`` outcome
+    (SPEC §9.1).
+    """
+
+    type: str = Field(min_length=1)
+    available: bool
+    authenticated: bool
+    auth_failed_at: datetime | None = None
+    version: str | None = None
+    detail: str = ""
+
+
+class DiskInfo(WireModel):
+    """Free and total space of the scratch file system."""
+
+    path: str
+    free_gb: float = Field(ge=0)
+    total_gb: float = Field(ge=0)
+
+
+class MemoryInfo(WireModel):
+    """Free and total memory."""
+
+    free_gb: float = Field(ge=0)
+    total_gb: float = Field(ge=0)
+
+
+class HostReport(Contract):
+    """One worker host's state (``torca.hostreport/1``); ``ts`` is the freshness signal."""
+
+    contract_name: ClassVar[str] = "hostreport"
+
+    schema_: str = Field(default="torca.hostreport/1", alias="schema")
+    host: str = Field(min_length=1)
+    version: str = ""
+    ts: datetime
+    accepting: bool
+    draining: bool = False
+    routes: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    running: list[RunningJob] = Field(default_factory=list)
+    slots: SlotInfo
+    guards: list[GuardStatus] = Field(default_factory=list)
+    runners: dict[str, RunnerStatus] = Field(default_factory=dict)
+    scratch: DiskInfo | None = None
+    memory: MemoryInfo | None = None
+
+    def compact_json(self) -> str:
+        """The report as compact JSON with non-ASCII escaped (the larger, safe measure, V6)."""
+        return json.dumps(self.model_dump(mode="json"), separators=(",", ":"))
+
+    def compact_size(self) -> int:
+        """Bytes of :meth:`compact_json`; compare with :data:`HOSTREPORT_MAX_BYTES`."""
+        return len(self.compact_json().encode("utf-8"))
+
+
+def _with_detail_cap(report: HostReport, cap: int) -> HostReport:
+    guards = [g.model_copy(update={"detail": truncate_utf8(g.detail, cap)}) for g in report.guards]
+    runners = {
+        name: r.model_copy(update={"detail": truncate_utf8(r.detail, cap)})
+        for name, r in report.runners.items()
+    }
+    return report.model_copy(update={"guards": guards, "runners": runners})
+
+
+def fit_host_report(report: HostReport, limit: int = HOSTREPORT_MAX_BYTES) -> HostReport:
+    """Return ``report`` if it fits in ``limit`` bytes, else a copy with shorter ``detail`` strings.
+
+    Guard and runner ``detail`` strings are cut (with a truncation marker) to ever smaller caps,
+    down to empty. Raises :class:`HostReportTooLarge` if even that is not enough.
+    """
+    if report.compact_size() <= limit:
+        return report
+    for cap in _DETAIL_CAPS:
+        trimmed = _with_detail_cap(report, cap)
+        if trimmed.compact_size() <= limit:
+            return trimmed
+    size = trimmed.compact_size()
+    raise HostReportTooLarge(
+        f"host report of {report.host!r} is {size} bytes without details; the limit is {limit}"
+    )
+
+
+def host_variable_name(host: str) -> str:
+    """The Prefect variable name ``torca_host_<host>``, normalised to ``[a-z0-9_-]`` (V6)."""
+    name = _VARIABLE_UNSAFE.sub("_", host.lower()).strip("_")
+    if not name:
+        raise ValueError(f"host name {host!r} has no usable character")
+    return f"torca_host_{name}"

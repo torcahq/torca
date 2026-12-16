@@ -1,0 +1,24 @@
+{
+  "schema": "torca.pauses/1",
+  "installation": "a1b2",
+  "pauses": [
+    {
+      "scope": "runner:claude",
+      "reason": "quota",
+      "since": "2026-12-16T10:12:30Z",
+      "until": "2026-12-16T15:00:00Z",
+      "set_by": "report",
+      "auto_resume": true,
+      "note": ""
+    },
+    {
+      "scope": "project:web",
+      "reason": "manual",
+      "since": "2026-12-16T09:00:00Z",
+      "until": null,
+      "set_by": "cli:octo-maintainer@host-b",
+      "auto_resume": false,
+      "note": "release freeze"
+    }
+  ]
+}

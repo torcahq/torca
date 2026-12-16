@@ -1,0 +1,12 @@
+{
+  "schema": "torca.event/1",
+  "id": "01JFAKE0000000000000000002",
+  "type": "job.finished",
+  "ts": "2026-12-16T10:12:31Z",
+  "source": "bridge",
+  "installation": "a1b2",
+  "job_key": "torca:a1b2:tickets:42:r3",
+  "item": {"tracker": "tickets", "id": "42", "external_ref": "EXT-7"},
+  "project": "web",
+  "data": {"outcome": "quota_exhausted", "usage": {"cost_usd": 0.42, "turns": 17}}
+}

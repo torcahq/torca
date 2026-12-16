@@ -1,0 +1,48 @@
+{
+  "schema": "torca.jobspec/1",
+  "installation": "a1b2",
+  "job_key": "torca:a1b2:tickets:42:r3",
+  "item": {
+    "tracker": "tickets",
+    "id": "42",
+    "external_ref": "EXT-7",
+    "title": "Fix login",
+    "body": "The login form rejects valid passwords that contain a space.",
+    "url": null
+  },
+  "run": 3,
+  "project": "web",
+  "route": "default",
+  "requires": ["os:linux"],
+  "repo": {
+    "url": "git@example.org:example-org/web.git",
+    "base_branch": "main",
+    "start_ref": "torca/41-add-login/r1",
+    "slug": "example-org/web"
+  },
+  "branch": "torca/42-fix-login/r3",
+  "prompt": "You are working on ticket 42: Fix login\n",
+  "runner": {
+    "name": "claude",
+    "type": "claude_agent",
+    "model": "opus",
+    "limits": {"timeout_s": 3600, "max_turns": 200, "budget_usd": 5.0},
+    "options": {"repo_settings": "ignore"}
+  },
+  "verify": {"commands": ["make test"], "timeout_s": 1800, "on_fail": "draft_pr"},
+  "publish": {
+    "publisher": "github",
+    "open_pr": true,
+    "draft": false,
+    "pr_labels": ["agent"],
+    "push_to": null
+  },
+  "cleanup": {
+    "rebuildable": ["node_modules", ".venv"],
+    "delete_repo_on": ["success", "no_changes"],
+    "keep_failed_h": 48
+  },
+  "after_job": ["docker ps -q --filter label=TORCA_JOB_ID"],
+  "context_repos": [{"url": "git@example.org:example-org/web-docs.git", "dest": ".spec"}],
+  "mirror_path": "/srv/torca/mirrors/web.git"
+}

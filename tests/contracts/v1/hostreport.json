@@ -1,0 +1,31 @@
+{
+  "schema": "torca.hostreport/1",
+  "host": "host-a",
+  "version": "0.1.0",
+  "ts": "2026-12-16T10:05:00Z",
+  "accepting": true,
+  "draining": false,
+  "routes": ["default", "special"],
+  "capabilities": ["os:linux", "arch:x86_64", "cpu:24", "ram_gb:125", "gpu", "gpu:nvidia", "special"],
+  "running": [
+    {"job_key": "torca:a1b2:tickets:42:r3", "phase": "agent_running", "slot": 0}
+  ],
+  "slots": {"limit": 2, "used": 1},
+  "guards": [
+    {"name": "disk_free", "ok": true, "detail": "120 GB free on /scratch/torca"},
+    {"name": "memory_free", "ok": true, "detail": "64 GB free"},
+    {"name": "runner_auth", "ok": true, "detail": ""}
+  ],
+  "runners": {
+    "claude": {
+      "type": "claude_agent",
+      "available": true,
+      "authenticated": true,
+      "auth_failed_at": null,
+      "version": "2.1.0",
+      "detail": ""
+    }
+  },
+  "scratch": {"path": "/scratch/torca", "free_gb": 120.5, "total_gb": 500.0},
+  "memory": {"free_gb": 64.0, "total_gb": 125.0}
+}
