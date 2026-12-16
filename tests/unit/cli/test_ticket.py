@@ -72,21 +72,23 @@ def line(title: str = "t", **keys: Any) -> dict[str, Any]:
     return {"title": title, "repo": "api", **keys}
 
 
-def start_run(store: Store, prefect: FakePrefectIO, ticket_id: int, installation: str) -> str:
+def start_run(
+    store: Store, prefect: FakePrefectIO, ticket_id: int, installation: str, name: str = "tickets"
+) -> str:
     """Claim the ticket and give it a Running job run, as intake and a worker would."""
-    tracker = TicketsTracker(store=store)
-    item = tracker.get(ItemRef(tracker="tickets", id=str(ticket_id)))
+    tracker = TicketsTracker(name, store=store)
+    item = tracker.get(ItemRef(tracker=name, id=str(ticket_id)))
     assert item is not None
     assert tracker.claim(item, f"claim-{ticket_id}-{installation}", 1).ok
     info = prefect._create(
         prefect.JOB_DEPLOYMENT,
         parameters={},
-        idempotency_key=f"torca:{installation}:tickets:{ticket_id}:r1",
+        idempotency_key=f"torca:{installation}:{name}:{ticket_id}:r1",
         name=None,
         tags=[
             "torca",
-            f"torca-ticket:tickets/{ticket_id}",
-            f"torca-key:torca:{installation}:tickets:{ticket_id}:r1",
+            f"torca-ticket:{name}/{ticket_id}",
+            f"torca-key:torca:{installation}:{name}:{ticket_id}:r1",
         ],
         work_queue_name="default",
         scheduled_time=None,
@@ -340,3 +342,15 @@ def test_json_batch_failed_prerequisite(store: Store) -> None:
     assert out[2]["error"] == "prerequisite line 2 failed"
     assert "unknown prerequisite" in out[3]["error"]
     assert store.list_tickets() == []
+
+
+def test_named_tickets_tracker_finds_runs(
+    config_folder: Path, store: Store, prefect: FakePrefectIO
+) -> None:
+    """Intake tags runs with the configured tracker name; the commands must look for that one."""
+    # "board" sorts before the default "tickets" tracker the loader adds, so it is the one used.
+    (config_folder / "torca.toml").write_text(CONFIG + '\n[trackers.board]\ntype = "tickets"\n')
+    add()
+    run_id = start_run(store, prefect, 1, "inst", name="board")
+    assert "cancelled 1 run(s)" in ok("cancel", "1")
+    assert prefect.get_run(run_id).state.type is StateType.CANCELLING  # type: ignore[union-attr]

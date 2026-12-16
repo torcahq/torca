@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 from collections.abc import Iterator, Mapping
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from torca.plugins import (
     CheckResult,
@@ -39,7 +39,23 @@ from torca.plugins import (
 )
 from torca.store import Store, StoreError, Ticket
 
-__all__ = ["TicketsTracker"]
+if TYPE_CHECKING:
+    from torca.config.schema import TorcaConfig
+
+__all__ = ["DEFAULT_NAME", "TicketsTracker", "tracker_name"]
+
+DEFAULT_NAME = "tickets"
+"""The tracker name when ``torca.toml`` declares no ``type = "tickets"`` tracker."""
+
+
+def tracker_name(config: TorcaConfig) -> str:
+    """The name of the Bridge's torca tickets tracker: the first ``[trackers.<name>]`` (by name)
+    with ``type = "tickets"``, else :data:`DEFAULT_NAME`.
+
+    It is the ``<tracker>`` of every job key and ``torca-ticket:<tracker>/<id>`` run tag, so
+    intake, report and the ``torca ticket`` commands must all use this one rule."""
+    names = sorted(n for n, t in config.trackers.items() if t.type == "tickets")
+    return names[0] if names else DEFAULT_NAME
 
 _CLAIMABLE = (ItemState.READY, ItemState.RETRY)
 _CLAIMED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW)
@@ -76,7 +92,7 @@ class TicketsTracker:
 
     def __init__(
         self,
-        name: str = "tickets",
+        name: str = DEFAULT_NAME,
         config: Mapping[str, object] | None = None,
         secrets: SecretResolver | None = None,
         *,

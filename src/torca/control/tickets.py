@@ -32,9 +32,8 @@ from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent
-from torca.trackers.tickets import TicketsTracker
+from torca.trackers.tickets import TicketsTracker, tracker_name
 
-TRACKER = "tickets"
 #: Budget of one Prefect call for ``show``, which works without the server.
 _SHOW_TIMEOUT_S = 5.0
 
@@ -226,7 +225,7 @@ def _open(config_path: str | None) -> _Context:
     config = load_config(config_path)
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
-    return _Context(config, store, TicketsTracker(TRACKER, store=store))
+    return _Context(config, store, TicketsTracker(tracker_name(config), store=store))
 
 
 def _require(ctx: _Context, ticket_id: int) -> Ticket:
@@ -236,8 +235,8 @@ def _require(ctx: _Context, ticket_id: int) -> Ticket:
     return ticket
 
 
-def _ref(ticket_id: int) -> ItemRef:
-    return ItemRef(tracker=TRACKER, id=str(ticket_id))
+def _ref(ctx: _Context, ticket_id: int) -> ItemRef:
+    return ItemRef(tracker=ctx.tracker.name, id=str(ticket_id))
 
 
 def _creator() -> str:
@@ -405,7 +404,7 @@ def _ticket_runs(ctx: _Context, runs: JobRuns, ticket_id: int) -> list[prefect_i
         data_dir(ctx.config.bridge.data_dir)
     )
     own = f"torca-key:torca:{installation}:"
-    found = runs.find_runs([f"torca-ticket:{TRACKER}/{ticket_id}"])
+    found = runs.find_runs([f"torca-ticket:{ctx.tracker.name}/{ticket_id}"])
     return [r for r in found if any(tag.startswith(own) for tag in r.tags)]
 
 
@@ -482,7 +481,7 @@ def cancel(config_path: str | None, ticket_id: int) -> CancelView:
     ctx = _open(config_path)
     with _errors():
         ticket = _require(ctx, ticket_id)
-        ctx.tracker.cancel(_ref(ticket.id), "cancelled by torca ticket cancel")
+        ctx.tracker.cancel(_ref(ctx, ticket.id), "cancelled by torca ticket cancel")
         cancelled = _cancel_runs(ctx, ticket.id) if ticket.runs else []
     return CancelView(id=ticket.id, state=ItemState.CANCELLED, cancelled_runs=cancelled)
 
@@ -492,5 +491,5 @@ def requeue(config_path: str | None, ticket_id: int, *, reset: bool) -> RequeueV
     ctx = _open(config_path)
     with _errors():
         ticket = _require(ctx, ticket_id)
-        ctx.tracker.requeue(_ref(ticket.id), reset=reset)
+        ctx.tracker.requeue(_ref(ctx, ticket.id), reset=reset)
     return RequeueView(id=ticket.id, state=ItemState.READY)
