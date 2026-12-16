@@ -138,7 +138,6 @@ CHILD_STATE_FILE = "worker-child.json"
 TERMINAL_PHASES = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
 
 _SEEN_SUFFIX = ".seen"
-_HOST_TAG = "torca-host:"
 _GB = 1024**3
 
 
@@ -737,7 +736,7 @@ class Watchkeeper:
         crashed = TerminalState(StateType.CRASHED, "Crashed")
         try:
             runs = self.io.find_runs(
-                [f"{_HOST_TAG}{self.host.name}"], [StateType.RUNNING, StateType.PENDING]
+                [_prefect_io.host_tag(self.host.name)], [StateType.RUNNING, StateType.PENDING]
             )
             swept: list[str] = []
             for run in runs:

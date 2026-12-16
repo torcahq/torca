@@ -1,0 +1,495 @@
+"""The publish step of the job core (M1-E7-S5): verify, deny-globs, fencing, push and PR."""
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from torca.config.schema import HostConfig
+from torca.contracts.jobresult import JobResult, VerifyResult
+from torca.contracts.jobspec import JobSpec
+from torca.core.job import JobFenced, pr_body, run_job
+from torca.host.guards import GuardResult, auth_failed_at
+from torca.host.workspace import job_dir_name
+from torca.model import JobPhase, Outcome
+from torca.plugins import (
+    CredentialPlan,
+    PublisherAuthError,
+    PublishRequest,
+    PublishResult,
+    RunContext,
+    RunnerProbe,
+    RunnerRequest,
+    RunnerResult,
+)
+from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.testing.fake_publisher import FakePublisher
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell, flock and process groups"),
+    pytest.mark.timeout(120),
+]
+
+GIT = shutil.which("git") or "git"
+SLUG = "example-org/web"
+BRANCH = "torca/42-fix-login/r1"
+
+
+# ----------------------------------------------------------------------------------------- helpers
+
+
+class Ports:
+    """Recording JobPorts with a scripted fencing check."""
+
+    def __init__(self, fence: list[bool] | None = None) -> None:
+        self.fence_answers = list(fence or [])
+        self.fence_calls = 0
+        self.reports: list[JobResult] = []
+        self.declines: list[str] = []
+        self.phases: list[JobPhase] = []
+        self.cancel = threading.Event()
+
+    def guards(self) -> list[GuardResult]:
+        return []
+
+    def decline(self, reason: str) -> None:
+        self.declines.append(reason)
+
+    def report(self, result: JobResult) -> None:
+        self.reports.append(result)
+
+    def set_phase(self, phase: JobPhase) -> None:
+        self.phases.append(phase)
+
+    def fence(self) -> bool:
+        self.fence_calls += 1
+        return self.fence_answers.pop(0) if self.fence_answers else True
+
+    def cancel_requested(self) -> bool:
+        return self.cancel.is_set()
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(cwd),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.org",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.org",
+    }
+    done = subprocess.run(  # noqa: S603 - fixed program, test input only
+        [GIT, *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def remote_ref(publisher: FakePublisher, branch: str) -> str | None:
+    """The commit of ``branch`` on the fake remote, or None."""
+    out = subprocess.run(  # noqa: S603 - fixed program, test input only
+        [GIT, "--git-dir", str(publisher.remote_path(SLUG)), "rev-parse", "--verify", "-q",
+         f"refs/heads/{branch}"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    return out.stdout.strip() or None
+
+
+@pytest.fixture
+def publisher(tmp_path: Path) -> FakePublisher:
+    """A fake forge whose ``example-org/web`` has ``main`` and an existing ``feature/login``."""
+    pub = FakePublisher(tmp_path / "forge")
+    pub.create_repo(SLUG)
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "main")
+    (seed / "README.md").write_text("hello\n")
+    _git(seed, "add", "--all")
+    _git(seed, "commit", "-q", "-m", "first")
+    _git(seed, "checkout", "-q", "-b", "feature/login")
+    (seed / "login.txt").write_text("work in progress\n")
+    _git(seed, "add", "--all")
+    _git(seed, "commit", "-q", "-m", "wip")
+    _git(seed, "push", "-q", pub.remote_url(SLUG), "main", "feature/login")
+    return pub
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> dict[str, str]:
+    home = tmp_path / "user-home"
+    home.mkdir()
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "HOME": str(home)}
+
+
+def host() -> HostConfig:
+    return HostConfig.model_validate({"name": "test-host", "limit": 2})
+
+
+def make_spec(publisher: FakePublisher, script: str = "success", **over: Any) -> JobSpec:
+    data: dict[str, Any] = {
+        "schema": "torca.jobspec/1",
+        "installation": "a1b2",
+        "job_key": "torca:a1b2:tickets:42:r1",
+        "item": {
+            "tracker": "tickets",
+            "id": "42",
+            "title": "Fix login",
+            "url": "https://tracker.example.org/42",
+        },
+        "run": 1,
+        "project": "web",
+        "route": "default",
+        "repo": {"url": publisher.remote_url(SLUG), "base_branch": "main", "slug": SLUG},
+        "branch": BRANCH,
+        "prompt": f"Fix the login.\n\ntorca-fake: {script}\n",
+        "runner": {"name": "fake", "type": "fake", "limits": {"timeout_s": 60}},
+        "publish": {"publisher": "fake", "pr_labels": ["agent"]},
+    }
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(data.get(key), dict):
+            data[key] = {**data[key], **value}
+        else:
+            data[key] = value
+    return JobSpec.model_validate(data)
+
+
+def run(
+    spec: JobSpec,
+    ports: Ports,
+    publisher: object,
+    tmp_path: Path,
+    env: Mapping[str, str],
+    **kw: Any,
+) -> JobResult:
+    kw.setdefault("sleep", lambda _s: None)
+    return run_job(
+        spec,
+        ports,
+        host(),
+        state_dir=tmp_path / "state",
+        scratch=tmp_path / "scratch",
+        environ=env,
+        publisher_factory=lambda _spec: publisher,  # type: ignore[arg-type,return-value]
+        **kw,
+    )
+
+
+def job_root(tmp_path: Path, spec: JobSpec) -> Path:
+    return tmp_path / "scratch" / "jobs" / job_dir_name(spec.job_key)
+
+
+class FileRunner:
+    """A runner that leaves ``files`` (uncommitted) in the clone and succeeds."""
+
+    def __init__(self, files: Mapping[str, str]) -> None:
+        self.files = dict(files)
+
+    def probe(self) -> RunnerProbe:
+        return RunnerProbe(available=True, authenticated=True)
+
+    def credentials(self) -> CredentialPlan:
+        return CredentialPlan()
+
+    def run(self, req: RunnerRequest, ctx: RunContext) -> RunnerResult:
+        for name, text in self.files.items():
+            path = req.workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return RunnerResult(outcome=Outcome.SUCCESS, detail="", summary_md="Wrote the files.")
+
+
+# ------------------------------------------------------------------------------ acceptance criteria
+
+
+def test_success_opens_pr_on_run_branch(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher)
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert [r.outcome for r in ports.reports] == [Outcome.SUCCESS]
+    assert result.branch == BRANCH
+    assert result.commit is not None
+    assert remote_ref(publisher, BRANCH) == result.commit
+    prs = publisher.pull_requests()
+    assert len(prs) == 1
+    pr = prs[0]
+    assert result.pr_url == pr["url"]
+    assert (pr["head"], pr["base"], pr["title"]) == (BRANCH, "main", "Fix login")
+    assert pr["draft"] is False
+    assert pr["labels"] == ["agent"]
+    assert "https://tracker.example.org/42" in pr["body_md"]
+    assert spec.job_key in pr["body_md"]
+    # Fenced right before the push and again before the pull request call.
+    assert ports.fence_calls == 2
+    assert JobPhase.PUBLISHING in ports.phases
+
+
+def test_push_to_fast_forward_no_new_pr(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    before = remote_ref(publisher, "feature/login")
+    ports = Ports()
+    spec = make_spec(
+        publisher,
+        repo={"start_ref": "feature/login"},
+        publish={"push_to": "feature/login"},
+    )
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert result.branch == "feature/login"
+    after = remote_ref(publisher, "feature/login")
+    assert after == result.commit
+    assert after != before
+    # Fast-forward: the old tip is an ancestor of the new one.
+    _git(publisher.remote_path(SLUG), "merge-base", "--is-ancestor", str(before), str(after))
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []
+    assert result.pr_url is None
+    assert ports.fence_calls == 1
+
+
+def test_no_changes_no_push(publisher: FakePublisher, tmp_path: Path, env: dict[str, str]) -> None:
+    ports = Ports()
+    spec = make_spec(publisher, "no_changes", verify={"commands": ["exit 1"]})
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.NO_CHANGES
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []
+    assert ports.fence_calls == 0
+    assert result.verify.ran is False
+    assert (result.branch, result.commit, result.pr_url) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("on_fail", "outcome", "pushed", "draft"),
+    [
+        ("draft_pr", Outcome.SUCCESS, True, True),
+        ("fail", Outcome.TASK_FAILED, False, None),
+        ("ignore", Outcome.SUCCESS, True, False),
+    ],
+)
+def test_verify_fail_modes(
+    publisher: FakePublisher,
+    tmp_path: Path,
+    env: dict[str, str],
+    on_fail: str,
+    outcome: Outcome,
+    pushed: bool,
+    draft: bool | None,
+) -> None:
+    ports = Ports()
+    verify = {
+        "commands": ["echo checking", "echo 'assert 1 == 2: boom' >&2; exit 3"],
+        "on_fail": on_fail,
+    }
+    spec = make_spec(publisher, verify=verify)
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is outcome, result.detail
+    assert result.verify.ran is True
+    assert result.verify.passed is False
+    assert "boom" in result.verify.tail
+    assert "exit 3" in result.verify.tail
+    prs = publisher.pull_requests()
+    if not pushed:
+        assert remote_ref(publisher, BRANCH) is None
+        assert prs == []
+        assert result.pr_url is None
+        assert result.detail == "verify failed"
+        return
+    assert remote_ref(publisher, BRANCH) == result.commit
+    assert len(prs) == 1
+    assert prs[0]["draft"] is draft
+    assert result.pr_url == prs[0]["url"]
+    assert "boom" in prs[0]["body_md"]
+    assert "Verify (failed)" in prs[0]["body_md"]
+    assert "boom" in (job_root(tmp_path, spec) / "logs" / "verify.log").read_text()
+
+
+def test_fenced_job_does_not_push(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    ports = Ports(fence=[False])
+    spec = make_spec(publisher)
+    with caplog.at_level("WARNING"), pytest.raises(JobFenced) as info:
+        run(spec, ports, publisher, tmp_path, env)
+
+    assert info.value.where == "push"
+    assert ports.reports == []
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []
+    root = job_root(tmp_path, spec)
+    assert (root / "repo" / ".git").is_dir(), "the workspace is kept"
+    assert any("fenced" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------------------- more
+
+
+def test_deny_glob_task_failed(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher)
+    runner = FileRunner({"src/app.py": "print('hi')\n", "config/.env.local": "TOKEN=FAKE\n"})
+    result = run(spec, ports, publisher, tmp_path, env, runner_factory=lambda _s: runner)
+
+    assert result.outcome is Outcome.TASK_FAILED
+    assert "config/.env.local" in result.detail
+    assert "deny-globs" in result.detail
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []
+    assert ports.fence_calls == 0
+
+
+def test_fenced_before_pr_pushes_but_reports_nothing(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports(fence=[True, False])
+    spec = make_spec(publisher)
+    with pytest.raises(JobFenced) as info:
+        run(spec, ports, publisher, tmp_path, env)
+    assert info.value.where == "pull request"
+    assert ports.reports == []
+    assert remote_ref(publisher, BRANCH) is not None
+    assert publisher.pull_requests() == []
+    assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()
+
+
+def test_verify_passed_opens_ready_pr(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher, verify={"commands": ["test -f README.md && echo verified-ok"]})
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.SUCCESS
+    assert (result.verify.ran, result.verify.passed) == (True, True)
+    assert "verified-ok" in result.verify.tail
+    pr = publisher.pull_requests()[0]
+    assert pr["draft"] is False
+    assert "Verify (passed)" in pr["body_md"]
+
+
+def test_verify_timeout_fails(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    verify = {"commands": ["sleep 30"], "timeout_s": 1, "on_fail": "fail"}
+    spec = make_spec(publisher, verify=verify)
+    result = run(spec, ports, publisher, tmp_path, env)
+    assert result.outcome is Outcome.TASK_FAILED
+    assert "timed out" in result.verify.tail
+
+
+class AuthFailingPublisher(FakePublisher):
+    def publish(self, req: PublishRequest, *, workspace: Path | None = None) -> PublishResult:
+        raise PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} GitHub answered 401 for POST /pulls")
+
+
+def test_publisher_auth_error_is_auth_expired(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    failing = AuthFailingPublisher(publisher.root)
+    spec = make_spec(publisher)
+    result = run(spec, ports, failing, tmp_path, env)
+
+    assert result.outcome is Outcome.AUTH_EXPIRED
+    assert result.detail.startswith(PUBLISHER_AUTH_DETAIL)
+    # A rejected forge token is not the runner's login: no sticky runner flag.
+    assert auth_failed_at(tmp_path / "state", "fake") is None
+
+
+def test_unavailable_forge_is_infra_failure(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher)
+    # Clone works (the remote is a local path); the forge goes away before the push.
+    calls = {"n": 0}
+
+    class Flaky(FakePublisher):
+        def git_auth(self, repo: Any) -> None:
+            return None
+
+        def publish(self, req: PublishRequest, *, workspace: Path | None = None) -> PublishResult:
+            calls["n"] += 1
+            self.set_unavailable(True)
+            return super().publish(req, workspace=workspace)
+
+    result = run(spec, ports, Flaky(publisher.root), tmp_path, env)
+    publisher.set_unavailable(False)
+    assert result.outcome is Outcome.INFRA_FAILURE
+    assert result.detail.startswith("publish failed:")
+    assert calls["n"] == 1
+
+
+def test_after_push_fault_point(
+    publisher: FakePublisher,
+    tmp_path: Path,
+    env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TORCA_FAULTS", '{"job.after_push": "raise"}')
+    ports = Ports()
+    spec = make_spec(publisher)
+    result = run(spec, ports, publisher, tmp_path, env)
+    assert remote_ref(publisher, BRANCH) is not None
+    assert publisher.pull_requests() == []
+    assert result.outcome is Outcome.INFRA_FAILURE
+    assert "job.after_push" in result.detail
+
+
+def test_no_publisher_keeps_commits_in_workspace(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher)
+    result = run_job(
+        spec,
+        ports,
+        host(),
+        state_dir=tmp_path / "state",
+        scratch=tmp_path / "scratch",
+        environ=env,
+        sleep=lambda _s: None,
+    )
+    assert result.outcome is Outcome.SUCCESS
+    assert remote_ref(publisher, BRANCH) is None
+    assert result.pr_url is None
+    assert ports.fence_calls == 0
+
+
+def test_pr_body_redacts_and_fences_the_tail(publisher: FakePublisher) -> None:
+    from torca.redact import get_redactor
+
+    secret = "FAKE-secret-value-0123456789"  # noqa: S105 - a test value
+    get_redactor().register(secret)
+    spec = make_spec(publisher)
+    verify = VerifyResult(ran=True, passed=False, tail=f"```\nleaked {secret}\n")
+    body = pr_body(spec, f"Done. Token was {secret}.", verify)
+    assert secret not in body
+    assert "````text" in body
+    assert "Ticket: https://tracker.example.org/42" in body
+
+
+def test_host_tag_has_one_home() -> None:
+    """The flow tags its run with the tag the host's orphan sweep searches (M1-E4-S4)."""
+    from torca import prefect_io
+    from torca.flows import job as job_flow
+
+    assert job_flow.host_tag is prefect_io.host_tag
+    assert prefect_io.host_tag("worker-1") == f"{prefect_io.HOST_TAG_PREFIX}worker-1"
