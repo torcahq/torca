@@ -28,6 +28,7 @@ GROUPS = [
     "config",
     "backup",
     "restore",
+    "connect",
 ]
 
 EXCEPTIONS = [
