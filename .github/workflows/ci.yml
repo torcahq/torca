@@ -107,6 +107,36 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  chaos:
+    runs-on: ubuntu-24.04
+    # C7 can wait up to 5 minutes for Prefect to free a killed control run's concurrency slot.
+    timeout-minutes: 20
+    env:
+      TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      # Every test starts its own Prefect server and stack; one test file per xdist worker.
+      # `-m` replaces the one in pyproject.toml.
+      - run: >-
+          uv run --no-sync pytest -n 2 --dist loadfile -m "chaos and not quarantine"
+          tests/chaos
+      - name: Upload server and worker logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: chaos-logs
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -171,7 +201,7 @@ jobs:
   # The only check that branch protection requires. Every other job must be listed in `needs`.
   ci-ok:
     if: always()
-    needs: [lint, types, unit, integration, secrets, changelog]
+    needs: [lint, types, unit, integration, chaos, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
