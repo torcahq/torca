@@ -1,0 +1,252 @@
+"""Resolve one ticket and the configuration into one ``JobSpec`` (SPEC §6.1, §4.2, §8.4 step 2).
+
+Settings come in three layers: ``[defaults]``, then the project, then the ticket's own overrides.
+The result depends only on the arguments: no I/O, no clock, no randomness.
+"""
+
+import re
+from collections.abc import Mapping
+from urllib.parse import urlsplit
+
+from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
+from torca.contracts.jobspec import (
+    CleanupPolicy,
+    ContextRepo,
+    JobItem,
+    JobSpec,
+    PublishSpec,
+    RepoRef,
+    RunnerSpec,
+    VerifySpec,
+)
+from torca.contracts.parts import Limits
+from torca.model import Outcome, WorkItem, branch_name, job_key
+
+DEFAULT_TEMPLATE = """\
+You are working on ticket {item.id}: {item.title}
+
+{item.body}
+
+Work in the current directory (a fresh clone of {repo.slug}, branch {branch}).
+Commit your changes locally. Do not push. Do not open a pull request.
+Finish with a short summary of what you changed and how you tested it.
+Finish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; \
+write none if there is nothing.
+"""
+"""The built-in prompt template (used when a project sets no ``prompt.template``)."""
+
+TRUNCATION_MARKER = "\n\n[body truncated]"
+
+_ITEM_FIELDS = ("tracker", "id", "external_ref", "title", "body", "url")
+_REPO_FIELDS = ("url", "base_branch", "start_ref", "slug")
+_PLACEHOLDER = re.compile(r"\{(?:(item|repo)\.([A-Za-z_]\w*)|(branch))\}")
+# Anything shaped like a name placeholder: used to refuse typos such as ``{item.titel}``.
+_NAMELIKE = re.compile(r"\{\s*[A-Za-z_]\w*(?:\.\w+)?\s*\}")
+
+
+class ResolveError(ValueError):
+    """A ticket that cannot be turned into a job with this configuration."""
+
+
+# ------------------------------------------------------------------------------ project lookup
+
+
+def _repo_slug(repo: str) -> str:
+    """``owner/name`` of a repository given as a slug, an https URL or an scp-style address."""
+    text = repo.strip().rstrip("/").removesuffix(".git")
+    if "://" in text:
+        text = urlsplit(text).path
+    elif re.match(r"^[^/@\s]+@[^/:\s]+:", text):
+        text = text.split(":", 1)[1]
+    return "/".join(text.strip("/").split("/")[-2:]).lower()
+
+
+def project_for(item: WorkItem, cfg: TorcaConfig) -> str | None:
+    """The name of the project that owns ``item``, or ``None``.
+
+    An item that names a repository belongs to the project whose ``repo`` is that repository (a
+    slug such as ``owner/name`` or a clone URL; the first match in name order wins). An item
+    without a repository belongs to the project it names.
+    """
+    if item.repo:
+        wanted = _repo_slug(item.repo)
+        if not wanted:
+            return None
+        for name in sorted(cfg.projects):
+            if _repo_slug(cfg.projects[name].repo) == wanted:
+                return name
+        return None
+    return item.project if item.project in cfg.projects else None
+
+
+# ----------------------------------------------------------------------------------- the prompt
+
+
+def _text(value: object) -> str:
+    return "" if value is None else str(value)
+
+
+def _truncate(body: str, max_bytes: int) -> str:
+    raw = body.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return body
+    return raw[:max_bytes].decode("utf-8", errors="ignore") + TRUNCATION_MARKER
+
+
+def render_prompt(
+    template: str | None,
+    item: JobItem,
+    repo: RepoRef,
+    branch: str,
+    *,
+    append: str = "",
+    max_body_bytes: int | None = None,
+) -> str:
+    """Fill ``template`` (the built-in one for ``None``) with the item, repo and branch.
+
+    Only ``{item.<field>}``, ``{repo.<field>}`` and ``{branch}`` are replaced, in one pass, so a
+    value is never read as a template: braces in a ticket body stay as they are. Other braces
+    (for example JSON) stay too, but a name-like placeholder that does not exist is an error.
+    The body is cut to ``max_body_bytes`` (UTF-8) and ``append`` follows the result.
+    """
+    text = DEFAULT_TEMPLATE if template is None else template
+    body = item.body if max_body_bytes is None else _truncate(item.body, max_body_bytes)
+    values: dict[str, Mapping[str, object]] = {
+        "item": {**{f: getattr(item, f) for f in _ITEM_FIELDS}, "body": body},
+        "repo": {f: getattr(repo, f) for f in _REPO_FIELDS},
+    }
+
+    def fill(match: re.Match[str]) -> str:
+        group, field, bare = match.groups()
+        if bare:
+            return branch
+        if field not in values[group]:
+            raise ResolveError(f"unknown prompt field {{{group}.{field}}}")
+        return _text(values[group][field])
+
+    unknown = [m for m in _NAMELIKE.findall(text) if not _PLACEHOLDER.fullmatch(m)]
+    if unknown:
+        raise ResolveError(f"unknown prompt field {unknown[0]}")
+    rendered = _PLACEHOLDER.sub(fill, text)
+    return f"{rendered.rstrip()}\n\n{append.strip()}\n" if append.strip() else rendered
+
+
+# ------------------------------------------------------------------------------------ the job
+
+
+def effective_priority(item: WorkItem) -> int:
+    """The priority intake sorts by: the item's own, 0 to 100, higher first (SPEC §4.1)."""
+    return min(100, max(0, item.priority))
+
+
+def _budget_allowed(runner: RunnerConfig) -> bool:
+    """Whether a budget is passed: ``enforce_budget`` on, or ``"auto"`` with an API-key login."""
+    if runner.enforce_budget == "auto":
+        return runner.credentials != "host_login"
+    return runner.enforce_budget is True
+
+
+def resolve_job(
+    item: WorkItem,
+    project: str,
+    cfg: TorcaConfig,
+    run: int,
+    installation: str,
+) -> JobSpec:
+    """Build the ``JobSpec`` of run number ``run`` of ``item`` in ``project``.
+
+    ``model``, ``timeout_s``, ``max_turns``, ``route`` and ``runner`` come from the ticket's
+    overrides, else the project, else ``[defaults]``. ``budget_usd`` comes from the ticket, else
+    the project, and only when the runner enforces budgets; a zero budget counts as none.
+    """
+    proj: ProjectConfig | None = cfg.projects.get(project)
+    if proj is None:
+        raise ResolveError(f"unknown project {project!r}")
+    over, base = item.overrides, cfg.defaults
+
+    def pick[T](ticket: T | None, own: T | None, default: T) -> T:
+        for value in (ticket, own):
+            if value is not None:
+                return value
+        return default
+
+    runner_name = pick(over.runner, proj.runner, base.runner)
+    route_name = pick(over.route, proj.route, base.route)
+    runner_cfg = cfg.runners.get(runner_name)
+    if runner_cfg is None:
+        raise ResolveError(f"unknown runner {runner_name!r}")
+    route_cfg = cfg.routes.get(route_name)
+    if route_cfg is None:
+        raise ResolveError(f"unknown route {route_name!r}")
+
+    budget = pick(over.budget_usd, proj.budget_usd, None) if _budget_allowed(runner_cfg) else None
+    limits = Limits(
+        timeout_s=pick(over.timeout_s, proj.timeout_s, base.timeout_s),
+        max_turns=pick(over.max_turns, proj.max_turns, base.max_turns),
+        budget_usd=budget or None,
+    )
+    runner = RunnerSpec(
+        name=runner_name,
+        type=runner_cfg.type,
+        model=pick(over.model, proj.model, base.model),
+        limits=limits,
+        # The worker needs these to start the agent; the raw ``options`` table may override them.
+        options={
+            "permission_mode": runner_cfg.permission_mode,
+            "repo_settings": proj.repo_settings or runner_cfg.repo_settings,
+            **runner_cfg.options,
+        },
+    )
+
+    max_body = cfg.intake.max_body_bytes
+    job_item = JobItem(
+        tracker=item.ref.tracker,
+        id=item.ref.id,
+        external_ref=item.external_ref,
+        title=item.title,
+        body=_truncate(item.body, max_body),
+        url=item.url,
+    )
+    repo = RepoRef(
+        url=proj.repo,
+        base_branch=proj.base_branch,
+        start_ref=item.start_ref,
+        slug=_repo_slug(item.repo or proj.repo),
+    )
+    branch = branch_name(proj.branch_prefix, item.ref.id, item.title, run)
+    # ``job_item.body`` is already cut, so the renderer does not cut (or mark) it a second time.
+    prompt = render_prompt(proj.prompt.template, job_item, repo, branch, append=proj.prompt.append)
+    return JobSpec(
+        installation=installation,
+        job_key=job_key(installation, item.ref.tracker, item.ref.id, run),
+        item=job_item,
+        run=run,
+        project=project,
+        route=route_name,
+        requires=list(route_cfg.requires),
+        repo=repo,
+        branch=branch,
+        prompt=prompt,
+        runner=runner,
+        verify=VerifySpec(
+            commands=list(proj.verify.commands),
+            timeout_s=proj.verify.timeout_s,
+            on_fail=proj.verify.on_fail,
+        ),
+        publish=PublishSpec(
+            publisher=proj.publisher,
+            # A push onto an existing branch opens no new pull request (R31, F4).
+            open_pr=proj.open_pr and item.push_to is None,
+            draft=proj.draft,
+            pr_labels=list(proj.pr_labels),
+            push_to=item.push_to,
+        ),
+        cleanup=CleanupPolicy(
+            rebuildable=list(proj.cleanup.rebuildable),
+            delete_repo_on=[Outcome(o) for o in proj.cleanup.delete_repo_on],
+            keep_failed_h=proj.cleanup.keep_failed_h,
+        ),
+        after_job=list(proj.after_job),
+        context_repos=[ContextRepo(url=c.url, dest=c.dest) for c in proj.context_repos],
+        mirror_path=proj.mirror_path,
+    )
