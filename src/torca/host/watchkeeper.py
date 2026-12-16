@@ -1,0 +1,1091 @@
+"""The Watchkeeper (``torca worker run``): keeps one Prefect worker child alive while the host is
+healthy (SPEC §3.2, §8.5, R31).
+
+What it does, in order:
+
+- **At start** it kills what a previous instance left behind: the process group of its old worker
+  child (recorded in ``<state_dir>/worker-child.json``) and the agent process groups recorded in
+  non-terminal ``meta.json`` files, which it then marks ``lost``. Then the **orphan sweep** sets
+  every run tagged ``torca-host:<me>`` that is Running or Pending to Crashed (their processes
+  belonged to the previous instance; V5 is confirmed, so the tag is there). Then clean-up stage 2.
+- **Routes** are computed once at start: ``routes = "auto"`` takes every route queue whose
+  ``requires`` is a subset of the host's capabilities (:func:`select_routes`), else the explicit
+  list. Queue names come from :func:`torca.prefect_io.queue_for`.
+- **One child** ``prefect worker start --pool torca --type process --name <host> --limit <limit>
+  --work-queue …`` runs in its own process group, with an environment that has no inherited
+  ``PREFECT_*`` variable except torca's own (:func:`torca.prefect_io.isolated_env`). When it exits
+  on its own it is restarted with exponential backoff (:data:`BACKOFF_START_S` doubling up to
+  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`).
+- **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure stops the child when no
+  job is running (so the host pulls nothing); the child is started again once the checks pass.
+  Then the host report ``torca_host_<name>`` is published.
+- **Clean-up stage 2** (SPEC §11.7, R24) at start and hourly: a kept ``repo/`` of a finished job is
+  deleted once it is older than the job's ``keep_failed_h``; never one of an active job.
+- **Sticky auth flag** per runner, ``<state_dir>/auth_failed/<runner>`` (SPEC §9.1): while it is
+  set, ``runner_auth:<runner>`` fails. It is cleared by :func:`clear_auth_flag` (what
+  ``torca worker check --probe`` calls when the deep probe passes) and, for a ``claude_agent``
+  runner with a host login, when ``~/.claude/.credentials.json`` changed since the flag was first
+  seen **and** holds a non-empty access token that has not expired (M0 spike, F17: the file also
+  changes on routine refreshes, so a change alone is not enough).
+- A warning is logged when the wall clock moves backwards or jumps by more than
+  ``lease_timeout_s`` against the monotonic clock (WSL2 after sleep).
+
+The V16 fallback (kill the ``pgid`` of a run that turns Cancelling) is not built: V16 is confirmed,
+the job flow kills its agent itself (``docs/prefect-notes.md``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import logging
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+import torca
+from torca import paths
+from torca import prefect_io as _prefect_io
+from torca.config.schema import HostConfig, RunnerConfig
+from torca.contracts.hostreport import (
+    DiskInfo,
+    GuardStatus,
+    HostReport,
+    RunnerStatus,
+    RunningJob,
+    SlotInfo,
+)
+from torca.contracts.pauses import PausesEnvelope
+from torca.host import guards as _guards
+from torca.host.capabilities import capabilities_of, satisfies
+from torca.host.checks import HostCheck, accepting, blocked_runners, host_checks
+from torca.host.process import kill_group as _kill_group
+from torca.model import JobPhase, Pause
+from torca.plugins import CheckResult, RunnerProbe
+from torca.plugins import load as load_plugin
+from torca.prefect_io import RouteInfo, RunInfo, StateInfo, StateType, TerminalState
+
+__all__ = [
+    "AUTH_FLAG_DIR",
+    "BACKOFF_MAX_S",
+    "BACKOFF_START_S",
+    "CHECK_INTERVAL_S",
+    "CLEANUP_INTERVAL_S",
+    "INSTANCE_LOCK",
+    "STABLE_AFTER_S",
+    "AlreadyRunning",
+    "Child",
+    "Clock",
+    "JobMeta",
+    "PopenChild",
+    "PrefectPort",
+    "SystemClock",
+    "Watchkeeper",
+    "auth_flag_at",
+    "auth_flag_path",
+    "child_env",
+    "clear_auth_flag",
+    "credential_file",
+    "read_jobs",
+    "select_routes",
+    "set_auth_flag",
+    "spawn_child",
+    "worker_command",
+    "worker_queues",
+]
+
+log = logging.getLogger(__name__)
+
+CHECK_INTERVAL_S = 30.0
+"""How often the host checks run and the host report is published (``host_report_interval``)."""
+
+CLEANUP_INTERVAL_S = 3600.0
+"""How often clean-up stage 2 runs."""
+
+TICK_S = 1.0
+"""How often the loop looks at the child."""
+
+BACKOFF_START_S = 2.0
+"""Delay before the first restart of a child that exited on its own."""
+
+BACKOFF_MAX_S = 60.0
+"""Longest delay between two restarts."""
+
+STABLE_AFTER_S = 60.0
+"""A child that ran this long resets the backoff when it exits."""
+
+STOP_GRACE_S = 10.0
+"""Time a stopped child gets between SIGTERM and SIGKILL."""
+
+AUTH_FLAG_DIR = "auth_failed"
+"""``<state_dir>/auth_failed/<runner>``: the sticky per-machine auth flag (SPEC §9.1)."""
+
+CHILD_STATE_FILE = "worker-child.json"
+"""Records the running child's process group, so a restarted Watchkeeper can kill a survivor."""
+
+TERMINAL_PHASES = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
+
+_SEEN_SUFFIX = ".seen"
+_HOST_TAG = "torca-host:"
+_GB = 1024**3
+
+
+# ------------------------------------------------------------------------------------ the ports
+
+
+class PrefectPort(Protocol):
+    """The part of :mod:`torca.prefect_io` the Watchkeeper uses (the module or a
+    :class:`~torca.testing.fake_prefect_io.FakePrefectIO`)."""
+
+    def find_runs(
+        self, tags: Iterable[str], states: Iterable[StateType] | None = None, *, limit: int = ...
+    ) -> list[RunInfo]: ...
+
+    def set_run_state(
+        self,
+        run_id: str,
+        state: StateType | TerminalState | StateInfo,
+        force: bool = False,
+        *,
+        message: str | None = None,
+    ) -> bool: ...
+
+    def publish_host_report(self, report: HostReport) -> HostReport: ...
+
+    def read_pauses(self) -> PausesEnvelope: ...
+
+    def read_variable(self, name: str) -> Any: ...  # noqa: ANN401 - any JSON value
+
+
+class Clock(Protocol):
+    """Wall and monotonic time, in seconds."""
+
+    def time(self) -> float: ...
+
+    def monotonic(self) -> float: ...
+
+
+class SystemClock:
+    """The real clocks."""
+
+    def time(self) -> float:
+        return time.time()
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+
+class Child(Protocol):
+    """A started worker child."""
+
+    @property
+    def pid(self) -> int: ...
+
+    def poll(self) -> int | None:
+        """The exit code, or ``None`` while it runs."""
+        ...
+
+    def stop(self, grace_s: float) -> None:
+        """SIGTERM to its process group, SIGKILL after ``grace_s`` seconds; waits for it."""
+        ...
+
+
+class PopenChild:
+    """A child started by :func:`spawn_child`; it leads its own process group."""
+
+    def __init__(self, popen: subprocess.Popen[bytes]) -> None:
+        self._popen = popen
+
+    @property
+    def pid(self) -> int:
+        return self._popen.pid
+
+    def poll(self) -> int | None:
+        return self._popen.poll()
+
+    def stop(self, grace_s: float) -> None:
+        if self._popen.poll() is not None:
+            return
+        # Only the child's own group: flow-run processes run in groups of their own (V11) and
+        # are left to finish; a restarted Watchkeeper deals with survivors.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self._popen.pid, signal.SIGTERM)
+        try:
+            self._popen.wait(grace_s)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self._popen.pid, signal.SIGKILL)
+            self._popen.wait()
+
+
+def spawn_child(argv: Sequence[str], env: Mapping[str, str]) -> Child:
+    """Start ``argv`` with exactly ``env``, in a new session (its own process group)."""
+    popen = subprocess.Popen(  # noqa: S603 - argv built by worker_command(), no shell
+        list(argv), env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True
+    )
+    return PopenChild(popen)
+
+
+Spawn = Callable[[Sequence[str], Mapping[str, str]], Child]
+Checks = Callable[[int], list[CheckResult]]
+
+
+# --------------------------------------------------------------------------- routes and command
+
+
+def select_routes(
+    host: HostConfig, capabilities: Iterable[str], routes: Mapping[str, RouteInfo]
+) -> list[str]:
+    """The routes this host subscribes to.
+
+    ``routes = "auto"``: every route in ``routes`` (as :func:`torca.prefect_io.read_routes`
+    returns them, in priority order) whose ``requires`` is a subset of ``capabilities``. An
+    explicit list is used as it is.
+    """
+    if host.routes != "auto":
+        return list(host.routes)
+    caps = set(capabilities)
+    return [name for name, info in routes.items() if satisfies(info.requires, caps)]
+
+
+def worker_queues(routes: Iterable[str], runners: Iterable[str]) -> list[str]:
+    """The work queues of ``routes`` for ``runners`` (one per route in Release 1), in order and
+    without duplicates."""
+    names = list(runners) or [""]
+    queues: list[str] = []
+    for route in routes:
+        for runner in names:
+            queue = _prefect_io.queue_for(route, runner)
+            if queue not in queues:
+                queues.append(queue)
+    return queues
+
+
+def prefect_command() -> list[str]:
+    """The ``prefect`` executable of this Python environment."""
+    exe = Path(sys.executable).with_name("prefect")
+    return [str(exe)] if exe.exists() else [sys.executable, "-m", "prefect"]
+
+
+def worker_command(
+    host: HostConfig,
+    queues: Sequence[str],
+    *,
+    pool: str = _prefect_io.POOL,
+    prefect: Sequence[str] | None = None,
+) -> list[str]:
+    """``prefect worker start --pool <pool> --type process --name <host> --limit <limit>
+    --work-queue <q> …`` (SPEC §8.5)."""
+    argv = [
+        *(prefect if prefect is not None else prefect_command()),
+        "worker",
+        "start",
+        "--pool",
+        pool,
+        "--type",
+        _prefect_io.POOL_TYPE,
+        "--name",
+        host.name,
+        "--limit",
+        str(host.limit),
+    ]
+    for queue in queues:
+        argv += ["--work-queue", queue]
+    return argv
+
+
+def child_env(
+    api_url: str, prefect_home: Path | str, parent: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The child's environment: ``parent`` without any ``PREFECT_*`` variable, plus torca's own
+    Prefect settings (SPEC §8.5, R23, R30)."""
+    return _prefect_io.isolated_env(api_url, prefect_home, parent)
+
+
+# ------------------------------------------------------------------------------------ job metas
+
+
+@dataclass(frozen=True)
+class JobMeta:
+    """What the Watchkeeper reads from one ``<scratch>/jobs/<job>/meta.json``."""
+
+    root: Path
+    job_key: str
+    phase: str
+    pgid: int | None
+    outcome: str | None
+    updated_at: float
+    """Wall time of the last update (``updated_at``, else the file's mtime)."""
+    created_at: float | None
+    keep_failed_h: float
+    slot: int | None
+    data: dict[str, Any] = field(repr=False)
+
+    @property
+    def active(self) -> bool:
+        """Not finished: the phase is not terminal and no outcome is recorded yet."""
+        return self.phase not in TERMINAL_PHASES and self.outcome is None
+
+    @property
+    def meta_path(self) -> Path:
+        return self.root / "meta.json"
+
+
+def _iso_ts(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _read_meta(root: Path) -> JobMeta | None:
+    path = root / "meta.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mtime = path.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    spec = data.get("spec")
+    cleanup = spec.get("cleanup") if isinstance(spec, dict) else None
+    keep = cleanup.get("keep_failed_h") if isinstance(cleanup, dict) else None
+    outcome = data.get("outcome")
+    return JobMeta(
+        root=root,
+        job_key=str(data.get("job_key") or root.name),
+        phase=str(data.get("phase") or ""),
+        pgid=_int_or_none(data.get("pgid")),
+        outcome=outcome if isinstance(outcome, str) and outcome else None,
+        updated_at=_iso_ts(data.get("updated_at")) or mtime,
+        created_at=_iso_ts(data.get("created_at")),
+        keep_failed_h=float(keep) if isinstance(keep, int | float) and keep >= 0 else 48.0,
+        slot=_int_or_none(data.get("slot")),
+        data=data,
+    )
+
+
+def read_jobs(scratch: Path) -> list[JobMeta]:
+    """Every readable ``meta.json`` under ``<scratch>/jobs``, by folder name."""
+    jobs_dir = scratch / "jobs"
+    try:
+        roots = sorted(p for p in jobs_dir.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return []
+    return [meta for root in roots if (meta := _read_meta(root)) is not None]
+
+
+def _write_meta(job: JobMeta, **fields: object) -> None:
+    data = dict(job.data)
+    data.update(fields)
+    data["updated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    tmp = job.root / f".meta-{os.getpid()}.json"
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, job.meta_path)
+
+
+def _rmtree(path: Path) -> None:
+    def onexc(func: Callable[..., Any], p: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if isinstance(exc, PermissionError):
+            with contextlib.suppress(OSError):
+                os.chmod(os.path.dirname(p), stat.S_IRWXU)
+            func(p)
+            return
+        raise exc
+
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path, onexc=onexc)
+
+
+def _boot_time() -> float | None:
+    """When this machine booted (``btime`` of ``/proc/stat``), or ``None``."""
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+# ----------------------------------------------------------------------------- sticky auth flag
+
+
+def auth_flag_path(state_dir: Path, runner: str) -> Path:
+    """``<state_dir>/auth_failed/<runner>``."""
+    return state_dir / AUTH_FLAG_DIR / runner
+
+
+def set_auth_flag(state_dir: Path, runner: str, *, now: datetime | None = None) -> None:
+    """Set the sticky auth flag of ``runner`` (the job core does this on ``auth_expired``)."""
+    path = auth_flag_path(state_dir, runner)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text((now or datetime.now(UTC)).isoformat(timespec="seconds") + "\n", "utf-8")
+
+
+def auth_flag_at(state_dir: Path, runner: str) -> datetime | None:
+    """When the sticky flag of ``runner`` was set, or ``None`` if it is not set.
+
+    Also honours the flag store of :mod:`torca.host.guards` (``auth_failed.json``).
+    """
+    path = auth_flag_path(state_dir, runner)
+    if path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                parsed = datetime.fromisoformat(text)
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        try:
+            return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+        except OSError:
+            return datetime.now(UTC)
+    legacy = _guards.auth_failed_at(state_dir, runner)
+    if legacy is not None:
+        try:
+            parsed = datetime.fromisoformat(legacy)
+        except ValueError:
+            return datetime.now(UTC)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def clear_auth_flag(state_dir: Path, runner: str) -> bool:
+    """Clear the sticky auth flag of ``runner``; True if it was set.
+
+    ``torca worker check --probe`` calls this when the runner's deep probe passes.
+    """
+    was_set = auth_flag_at(state_dir, runner) is not None
+    path = auth_flag_path(state_dir, runner)
+    path.unlink(missing_ok=True)
+    path.with_name(path.name + _SEEN_SUFFIX).unlink(missing_ok=True)
+    _guards.clear_auth_failed(state_dir, runner)
+    return was_set
+
+
+def credential_file(cfg: RunnerConfig, environ: Mapping[str, str] | None = None) -> Path | None:
+    """The login file whose change may clear the flag, or ``None`` (only a probe clears it).
+
+    Release 1: a ``claude_agent`` runner with ``credentials = "host_login"`` uses
+    ``~/.claude/.credentials.json`` (M0 spike, F17).
+    """
+    if cfg.type != "claude_agent" or cfg.credentials != "host_login":
+        return None
+    env = os.environ if environ is None else environ
+    home = Path(env.get("HOME") or Path.home())
+    return home / ".claude" / ".credentials.json"
+
+
+def _fingerprint(path: Path) -> str:
+    try:
+        st = path.stat()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "absent"
+    return f"{st.st_mtime_ns}:{digest}"
+
+
+def _logged_in(path: Path, now: float) -> bool:
+    """``claudeAiOauth.accessToken`` is set and ``expiresAt`` (ms) is in the future."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        oauth = data.get("claudeAiOauth") or {}
+        token = oauth.get("accessToken")
+        expires = oauth.get("expiresAt")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return bool(token) and isinstance(expires, int | float) and expires / 1000 > now
+
+
+# ---------------------------------------------------------------------------------- watchkeeper
+
+
+def _default_probe(name: str, cfg: RunnerConfig, state_dir: Path) -> Callable[[], RunnerProbe]:
+    def probe() -> RunnerProbe:
+        try:
+            cls = load_plugin("runner", cfg.type)
+        except (ValueError, ImportError) as exc:
+            return RunnerProbe(available=False, detail=str(exc))
+        try:
+            runner: Any = cls(name, cfg, state_dir=state_dir)
+        except TypeError:  # a runner without config (the built-in ``fake``)
+            runner = cls()
+        result = runner.probe()
+        if not isinstance(result, RunnerProbe):
+            return RunnerProbe(available=False, detail="probe() returned no RunnerProbe")
+        return result
+
+    return probe
+
+
+INSTANCE_LOCK = "watchkeeper.lock"
+"""File in the state folder that one running Watchkeeper holds an ``flock`` on."""
+
+
+class AlreadyRunning(RuntimeError):
+    """Another Watchkeeper holds this host's instance lock."""
+
+
+class Watchkeeper:
+    """One host's Watchkeeper. Drive it with :meth:`run` (or :meth:`start` and :meth:`tick`).
+
+    Every outside effect is a parameter, so that unit tests use fakes: ``io`` (Prefect),
+    ``read_routes``, ``spawn`` (the child), ``kill_group`` (surviving process groups),
+    ``checks`` (``running_jobs -> results``; default :func:`host_checks`), ``clock``.
+    """
+
+    def __init__(
+        self,
+        host: HostConfig,
+        *,
+        io: PrefectPort,
+        read_routes: Callable[[], Mapping[str, RouteInfo]],
+        api_url: str,
+        prefect_home: Path,
+        state_dir: Path,
+        runners: Mapping[str, RunnerConfig] | None = None,
+        scratch: Path | None = None,
+        capabilities: Iterable[str] | None = None,
+        probes: Mapping[str, Callable[[], RunnerProbe]] | None = None,
+        spawn: Spawn = spawn_child,
+        kill_group: Callable[[int], bool] = _kill_group,
+        checks: Checks | None = None,
+        clock: Clock | None = None,
+        environ: Mapping[str, str] | None = None,
+        pool: str = _prefect_io.POOL,
+        prefect: Sequence[str] | None = None,
+        lease_timeout_s: float = 300,
+        check_interval_s: float = CHECK_INTERVAL_S,
+        cleanup_interval_s: float = CLEANUP_INTERVAL_S,
+        boot_time: Callable[[], float | None] = _boot_time,
+    ) -> None:
+        self.host = host
+        self.io = io
+        self._read_routes = read_routes
+        self.api_url = api_url
+        self.prefect_home = Path(prefect_home)
+        self.state_dir = Path(state_dir)
+        self.runners: dict[str, RunnerConfig] = dict(runners or {})
+        self.scratch = (
+            Path(scratch)
+            if scratch is not None
+            else Path(host.scratch)
+            if host.scratch
+            else paths.data_dir() / "work"
+        )
+        self.capabilities = sorted(
+            set(capabilities) if capabilities is not None else capabilities_of(host)
+        )
+        self.probes: dict[str, Callable[[], RunnerProbe]] = (
+            dict(probes)
+            if probes is not None
+            else {n: _default_probe(n, c, self.state_dir) for n, c in self.runners.items()}
+        )
+        self._spawn = spawn
+        self._kill_group = kill_group
+        self._checks = checks or self._host_checks
+        self.clock: Clock = clock or SystemClock()
+        self._environ = dict(os.environ if environ is None else environ)
+        self.pool = pool
+        self._prefect = prefect
+        self.lease_timeout_s = lease_timeout_s
+        self.check_interval_s = check_interval_s
+        self.cleanup_interval_s = cleanup_interval_s
+        self._boot_time = boot_time
+
+        self.routes: list[str] = []
+        self.queues: list[str] = []
+        self.child: Child | None = None
+        self.healthy = False
+        self.results: list[CheckResult] = []
+        self.swept = False
+        self.last_report: HostReport | None = None
+        self._child_started = 0.0
+        self._backoff = 0.0
+        self._next_start = 0.0
+        self._next_check = 0.0
+        self._next_cleanup = 0.0
+        self._clock_offset: float | None = None
+        self._routes_known = False
+        self._lock_fd: int | None = None
+
+    # --------------------------------------------------------------------------------- start
+
+    def acquire_instance_lock(self) -> None:
+        """Hold ``<state_dir>/watchkeeper.lock`` (an ``flock``) for the life of this object.
+
+        Start-up kills the process groups of unfinished jobs and sets this host's runs to
+        Crashed; a second Watchkeeper on the host would do that to the first one's live jobs.
+        Raises :class:`AlreadyRunning` when another process holds the lock."""
+        if self._lock_fd is not None:
+            return
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        path = self.state_dir / INSTANCE_LOCK
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise AlreadyRunning(
+                f"another Watchkeeper is running on this host (lock {path})"
+            ) from None
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+        self._lock_fd = fd
+
+    def release_instance_lock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    def start(self) -> None:
+        """Start-up: take the instance lock, kill survivors, orphan sweep, clean-up stage 2,
+        compute routes."""
+        self.acquire_instance_lock()
+        self.kill_survivors()
+        self.sweep_orphans()
+        self.cleanup_stage2()
+        self._next_cleanup = self.clock.monotonic() + self.cleanup_interval_s
+        self.compute_routes()
+
+    def compute_routes(self) -> list[str]:
+        """Compute :attr:`routes` and :attr:`queues` (once, at start)."""
+        if self.host.routes == "auto":
+            try:
+                available = self._read_routes()
+            except _prefect_io.PrefectError as exc:
+                log.warning("cannot read the routes yet: %s", exc)
+                return self.routes
+        else:
+            available = {}
+        self.routes = select_routes(self.host, self.capabilities, available)
+        self.queues = worker_queues(self.routes, self.runners)
+        if not self.queues:
+            log.warning(
+                "host %s matches no route (capabilities: %s); the worker will not start",
+                self.host.name,
+                ", ".join(self.capabilities) or "none",
+            )
+        else:
+            log.info("host %s polls queue(s) %s", self.host.name, ", ".join(self.queues))
+        self._routes_known = True
+        return self.routes
+
+    def kill_survivors(self) -> list[int]:
+        """Kill the old child's group and the agent groups of non-terminal ``meta.json`` files;
+        mark those jobs ``lost``. Returns the process groups signalled."""
+        killed: list[int] = []
+        old = self._read_child_state()
+        if old is not None and self._try_kill(old):
+            killed.append(old)
+        self._child_state_path().unlink(missing_ok=True)
+        boot = self._boot_time()
+        for job in read_jobs(self.scratch):
+            if job.phase in TERMINAL_PHASES:
+                continue
+            if job.pgid is not None and job.outcome is None:
+                # A pgid recorded before the last boot cannot be alive; its number may be reused.
+                stale = boot is not None and job.updated_at < boot
+                if not stale and self._try_kill(job.pgid):
+                    killed.append(job.pgid)
+            try:
+                _write_meta(job, phase=JobPhase.LOST.value, lost_reason="watchkeeper restarted")
+            except OSError as exc:
+                log.warning("cannot update %s: %s", job.meta_path, exc)
+        return killed
+
+    def _try_kill(self, pgid: int) -> bool:
+        try:
+            done = self._kill_group(pgid)
+        except (ValueError, OSError) as exc:
+            log.warning("cannot kill process group %d: %s", pgid, exc)
+            return False
+        if done:
+            log.warning("killed surviving process group %d", pgid)
+        return done
+
+    def sweep_orphans(self) -> list[str]:
+        """Set every Running or Pending run tagged ``torca-host:<me>`` to Crashed (SPEC §8.5).
+
+        Until this has worked once, the child is not started (a new child's runs would be swept
+        too). Returns the run ids.
+        """
+        crashed = TerminalState(StateType.CRASHED, "Crashed")
+        try:
+            runs = self.io.find_runs(
+                [f"{_HOST_TAG}{self.host.name}"], [StateType.RUNNING, StateType.PENDING]
+            )
+            swept: list[str] = []
+            for run in runs:
+                if self.io.set_run_state(
+                    run.id,
+                    crashed,
+                    force=True,
+                    message=f"orphan: the Watchkeeper of {self.host.name} restarted",
+                ):
+                    swept.append(run.id)
+        except _prefect_io.PrefectError as exc:
+            log.warning("orphan sweep failed, will retry: %s", exc)
+            return []
+        if swept:
+            log.warning("orphan sweep: %d run(s) set to Crashed", len(swept))
+        self.swept = True
+        return swept
+
+    def cleanup_stage2(self) -> list[Path]:
+        """Delete kept ``repo/`` folders of finished jobs older than their ``keep_failed_h``
+        (SPEC §11.7 stage 2). Never touches an active job. Returns the folders deleted."""
+        now = self.clock.time()
+        deleted: list[Path] = []
+        for job in read_jobs(self.scratch):
+            repo = job.root / "repo"
+            if job.active or not (repo.exists() or repo.is_symlink()):
+                continue
+            if now - job.updated_at < job.keep_failed_h * 3600:
+                continue
+            try:
+                _rmtree(repo)
+            except OSError as exc:
+                log.warning("cannot delete %s: %s", repo, exc)
+                continue
+            deleted.append(repo)
+            with contextlib.suppress(OSError):
+                _write_meta(job, cleaned_stage2_at=datetime.now(UTC).isoformat(timespec="seconds"))
+        if deleted:
+            log.info("clean-up stage 2 deleted %d kept checkout(s)", len(deleted))
+        return deleted
+
+    # --------------------------------------------------------------------------------- checks
+
+    def running_jobs(self) -> list[JobMeta]:
+        """Jobs of this host that are not finished (from ``meta.json``)."""
+        return [job for job in read_jobs(self.scratch) if job.active]
+
+    def _prefect_ping(self) -> bool:
+        self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+        return True
+
+    def _pauses(self) -> list[Pause]:
+        try:
+            return list(self.io.read_pauses().pauses)
+        except (_prefect_io.PrefectError, ValueError):
+            return []
+
+    def _host_checks(self, running: int) -> list[CheckResult]:
+        return host_checks(
+            self.host,
+            prefect_ping=self._prefect_ping,
+            probe=self.probes,
+            state_dir=self.state_dir,
+            pauses=self._pauses(),
+            running_jobs=running,
+        )
+
+    def update_auth_flags(self) -> list[str]:
+        """Clear flags whose login file changed to a valid login; returns the runners cleared."""
+        cleared: list[str] = []
+        now = self.clock.time()
+        for name, cfg in self.runners.items():
+            if auth_flag_at(self.state_dir, name) is None:
+                continue
+            cred = credential_file(cfg, self._environ)
+            if cred is None:
+                continue
+            seen_path = auth_flag_path(self.state_dir, name).with_name(name + _SEEN_SUFFIX)
+            current = _fingerprint(cred)
+            try:
+                seen = seen_path.read_text(encoding="utf-8").strip()
+            except OSError:
+                seen_path.parent.mkdir(parents=True, exist_ok=True)
+                seen_path.write_text(current + "\n", encoding="utf-8")
+                continue
+            if current != seen and _logged_in(cred, now):
+                clear_auth_flag(self.state_dir, name)
+                log.warning("login of runner %s changed and is valid: auth flag cleared", name)
+                cleared.append(name)
+        return cleared
+
+    def _with_auth_flags(self, results: list[CheckResult]) -> list[CheckResult]:
+        out = list(results)
+        for name in self.runners:
+            at = auth_flag_at(self.state_dir, name)
+            if at is None:
+                continue
+            check_name = f"runner_auth:{name}"
+            out = [r for r in out if not (isinstance(r, HostCheck) and r.name == check_name)]
+            out.append(
+                HostCheck(
+                    name=check_name,
+                    ok=False,
+                    runner=name,
+                    detail=f"login of {name} failed at {at.isoformat(timespec='seconds')}; "
+                    "log in again, then run `torca worker check --probe`",
+                )
+            )
+        return out
+
+    def check(self) -> bool:
+        """Run the host checks and decide whether the child should run; returns that."""
+        self.update_auth_flags()
+        running = len(self.running_jobs())
+        try:
+            results = self._checks(running)
+        except Exception as exc:  # a broken check must stop intake, not the Watchkeeper
+            log.exception("host checks raised")
+            results = [HostCheck(name="checks", ok=False, detail=f"checks raised: {exc}")]
+        self.results = self._with_auth_flags(results)
+        blocked = blocked_runners(self.results)
+        all_blocked = bool(self.runners) and set(self.runners) <= blocked
+        healthy = accepting(self.results) and not all_blocked
+        if healthy != self.healthy:
+            failed = [
+                f"{getattr(r, 'name', '?')}: {r.detail}"
+                for r in self.results
+                if not r.ok and getattr(r, "hard", True)
+            ]
+            if healthy:
+                log.info("host checks pass")
+            else:
+                log.warning("host checks fail: %s", "; ".join(failed))
+        self.healthy = healthy
+        if not healthy and self.child is not None:
+            if running == 0:
+                log.warning("stopping the worker child: hard check failed and no job is running")
+                self.stop_child()
+            else:
+                log.info("hard check failed; %d job(s) running, the child stays", running)
+        return healthy
+
+    # ---------------------------------------------------------------------------------- child
+
+    @property
+    def child_running(self) -> bool:
+        return self.child is not None and self.child.poll() is None
+
+    def _child_state_path(self) -> Path:
+        return self.state_dir / CHILD_STATE_FILE
+
+    def _read_child_state(self) -> int | None:
+        try:
+            data = json.loads(self._child_state_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        pgid = data.get("pgid") if isinstance(data, dict) else None
+        return pgid if isinstance(pgid, int) and pgid > 1 else None
+
+    def start_child(self) -> Child:
+        """Start the worker child now."""
+        argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
+        env = child_env(self.api_url, self.prefect_home, self._environ)
+        child = self._spawn(argv, env)
+        self.child = child
+        self._child_started = self.clock.monotonic()
+        log.info("started the worker child (pid %d)", child.pid)
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            self._child_state_path().write_text(
+                json.dumps({"pgid": child.pid, "started_at": self.clock.time()}), "utf-8"
+            )
+        except OSError as exc:
+            log.warning("cannot record the child: %s", exc)
+        return child
+
+    def stop_child(self) -> None:
+        """Stop the child (not counted as a crash)."""
+        child, self.child = self.child, None
+        if child is not None:
+            child.stop(STOP_GRACE_S)
+            log.info("stopped the worker child (pid %d)", child.pid)
+        self._child_state_path().unlink(missing_ok=True)
+
+    def _watch_child(self, now: float) -> None:
+        child = self.child
+        if child is None:
+            return
+        code = child.poll()
+        if code is None:
+            return
+        self.child = None
+        self._child_state_path().unlink(missing_ok=True)
+        ran = now - self._child_started
+        if ran >= STABLE_AFTER_S or self._backoff == 0:
+            self._backoff = BACKOFF_START_S
+        else:
+            self._backoff = min(self._backoff * 2, BACKOFF_MAX_S)
+        self._next_start = now + self._backoff
+        log.warning(
+            "the worker child exited with code %s after %.0f s; restart in %.0f s",
+            code,
+            ran,
+            self._backoff,
+        )
+
+    def _want_child(self) -> bool:
+        return self.healthy and self.swept and bool(self.queues)
+
+    # ---------------------------------------------------------------------------------- report
+
+    def build_report(self) -> HostReport:
+        """The host report (SPEC §4.4) from the last check."""
+        running = self.running_jobs()
+        jobs: list[RunningJob] = []
+        for job in running:
+            with contextlib.suppress(ValueError):
+                jobs.append(
+                    RunningJob(job_key=job.job_key, phase=JobPhase(job.phase), slot=job.slot)
+                )
+        guards = [
+            GuardStatus(name=str(getattr(r, "name", "check")), ok=r.ok, detail=r.detail)
+            for r in self.results
+        ]
+        runners: dict[str, RunnerStatus] = {}
+        for name, cfg in self.runners.items():
+            flagged = auth_flag_at(self.state_dir, name)
+            probe = self._probe(name)
+            runners[name] = RunnerStatus(
+                type=cfg.type,
+                available=probe.available,
+                authenticated=bool(probe.authenticated) and flagged is None,
+                auth_failed_at=flagged,
+                version=probe.version,
+                detail=probe.detail,
+            )
+        return HostReport(
+            host=self.host.name,
+            version=torca.__version__,
+            ts=datetime.fromtimestamp(self.clock.time(), tz=UTC),
+            accepting=self.healthy and self.child_running,
+            draining=False,
+            routes=list(self.routes),
+            capabilities=list(self.capabilities),
+            running=jobs,
+            slots=SlotInfo(limit=self.host.limit, used=len(running)),
+            guards=guards,
+            runners=runners,
+            scratch=self._disk(),
+        )
+
+    def _probe(self, name: str) -> RunnerProbe:
+        probe = self.probes.get(name)
+        if probe is None:
+            return RunnerProbe(available=False, detail="no probe")
+        try:
+            return _guards.cached_probe(
+                self.state_dir, name, probe, ttl_s=self.host.guards.probe_ttl_s
+            )
+        except Exception as exc:
+            return RunnerProbe(available=False, detail=f"probe raised {type(exc).__name__}")
+
+    def _disk(self) -> DiskInfo | None:
+        path = self.scratch
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            usage = shutil.disk_usage(path)
+        except OSError:
+            return None
+        return DiskInfo(
+            path=str(self.scratch),
+            free_gb=round(usage.free / _GB, 1),
+            total_gb=round(usage.total / _GB, 1),
+        )
+
+    def publish(self) -> HostReport | None:
+        """Build and publish the host report; ``None`` if Prefect refused or is down."""
+        report = self.build_report()
+        try:
+            self.last_report = self.io.publish_host_report(report)
+        except (_prefect_io.PrefectError, ValueError) as exc:
+            log.warning("cannot publish the host report: %s", exc)
+            return None
+        return self.last_report
+
+    # ------------------------------------------------------------------------------------ loop
+
+    def _check_clock(self) -> None:
+        offset = self.clock.time() - self.clock.monotonic()
+        previous, self._clock_offset = self._clock_offset, offset
+        if previous is None:
+            return
+        jump = offset - previous
+        if jump < -1.0 or jump > self.lease_timeout_s:
+            log.warning(
+                "the host clock jumped by %+.0f s (sleep or clock change); "
+                "leases and report times may look stale",
+                jump,
+            )
+
+    def tick(self) -> None:
+        """One step of the loop: watch the child, check and report when due, clean up hourly,
+        start or stop the child."""
+        now = self.clock.monotonic()
+        self._check_clock()
+        self._watch_child(now)
+        if now >= self._next_cleanup:
+            self.cleanup_stage2()
+            self._next_cleanup = now + self.cleanup_interval_s
+        if now >= self._next_check:
+            if not self.swept:
+                self.sweep_orphans()
+            if not self._routes_known:
+                self.compute_routes()
+            self.check()
+            self._next_check = now + self.check_interval_s
+            due_report = True
+        else:
+            due_report = False
+        if self.child is None and self._want_child() and now >= self._next_start:
+            self.start_child()
+        if due_report:
+            self.publish()
+
+    def run_once(self) -> HostReport | None:
+        """Start-up, one check and one report; no child is started (``worker run --once``)."""
+        self.start()
+        try:
+            self.check()
+            return self.publish()
+        finally:
+            self.release_instance_lock()
+
+    def run(self, stop: threading.Event, tick_s: float = TICK_S) -> None:
+        """Run until ``stop`` is set, then shut down cleanly."""
+        self.start()
+        try:
+            while not stop.is_set():
+                self.tick()
+                stop.wait(tick_s)
+        finally:
+            self.shutdown()
+            self.release_instance_lock()
+
+    def shutdown(self) -> None:
+        """Stop the child and publish a last report that says the host is not accepting."""
+        log.info("Watchkeeper shutting down")
+        self.stop_child()
+        self.healthy = False
+        self.publish()
