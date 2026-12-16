@@ -1,18 +1,317 @@
-"""The ``job`` flow: runs one job on a worker (SPEC §8.5).
+"""The ``job`` flow: runs one job on a worker (SPEC §8.5, §8.7, §9.2).
 
 Deployed on the pool as ``job/pool`` by :func:`torca.prefect_io.apply` with this module as its
-entrypoint (:data:`torca.prefect_io.JOB_ENTRYPOINT`). The name and parameter are final; the body is
-not written yet.
+entrypoint (:data:`torca.prefect_io.JOB_ENTRYPOINT`). The flow is a thin Prefect wrapper around
+:func:`torca.core.job.run_job`; :class:`PrefectJobPorts` connects the core to Prefect:
+
+- ``guards`` runs the host's Release 1 guards (:func:`~torca.host.guards.run_guards`) with the
+  pauses read from ``torca_pauses`` and a probe of the job's runner;
+- ``decline`` first asks :func:`~torca.prefect_io.reschedule_self` for a delay of
+  ``decline_delay_s`` ± 30 %. V4 showed that a flow cannot put its own run back to Scheduled
+  (``docs/prefect-notes.md``), so that raises :class:`~torca.prefect_io.DeclineUnsupported` and the
+  flow takes the chosen fallback: it **returns** ``Cancelled(name="Declined")`` and reports
+  ``declined``; intake submits the next run number, and the report flow's policy counts declines up
+  to ``max_declines`` (then ``infra_failure``);
+- ``report`` submits the report run (key ``report:<job_key>``);
+- ``fence`` reads the run's own state (60 s budget): anything but Running, or no answer, is
+  fenced;
+- at start the run gets the tag ``torca-host:<name>`` (V5).
+
+The run ends by **returning** the state of :data:`~torca.prefect_io.OUTCOME_PREFECT_STATE` for the
+outcome (V4). A Prefect cancel arrives as ``TerminationSignal`` (V16): the core reports
+``cancelled``, and the agent's process group recorded in ``meta.json`` is killed in ``finally``.
+A fenced job reports nothing and ends ``Crashed`` (the reconciler owns its outcome).
+
+The host's settings come from ``host.toml`` in the torca config folder (``TORCA_CONFIG_DIR``), the
+state folder from ``XDG_STATE_HOME``, as for every torca process on the host.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
+import logging
+import os
+import threading
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from prefect import flow
+from prefect.exceptions import TerminationSignal
+
+from torca import paths, prefect_io
+from torca.config.load import load_host_config
+from torca.config.schema import HostConfig, RetryConfig
+from torca.contracts.jobresult import JobResult
+from torca.contracts.jobspec import JobSpec
+from torca.core.job import (
+    JOB_ID_ENV,
+    SLOT_ENV,
+    JobFenced,
+    ReportUndelivered,
+    RunnerFactory,
+    RunnerSetup,
+    default_runner_factory,
+    parse_spec,
+    run_job,
+    scratch_path,
+)
+from torca.host.guards import GuardContext, GuardResult, default_guards, run_guards
+from torca.host.process import kill_group
+from torca.host.workspace import job_dir_name
+from torca.model import JobPhase, Outcome, Pause
+from torca.plugins import Publisher, RunnerProbe, load
+from torca.policy import decline_backoff
+from torca.prefect_io import host_tag
+from torca.redact import get_redactor
+
+__all__ = [
+    "FAKE_PUBLISHER_ROOT_VAR",
+    "PrefectJobPorts",
+    "host_tag",
+    "job",
+    "publisher_factory",
+    "terminal_state",
+]
+
+log = logging.getLogger(__name__)
+
+FAKE_PUBLISHER_ROOT_VAR = "TORCA_FAKE_PUBLISHER_ROOT"
+"""Folder of the ``fake`` publisher's remotes on this host (default ``<state>/fake_publisher``)."""
+
+DEFAULT_TOKEN_SECRET = "github_token"  # noqa: S105 - the name of a host.toml secret, not a token
+"""``host.toml`` ``[secrets]`` entry used for the publisher's token when there is none named after
+the publisher."""
+
+_MESSAGE_MAX = 500
 
 
-@flow(name="job")
+def _logger() -> logging.Logger | logging.LoggerAdapter[logging.Logger]:
+    """Prefect's run logger inside a flow run (shipped to the API), else this module's."""
+    from prefect import get_run_logger
+    from prefect.exceptions import MissingContextError
+
+    try:
+        return get_run_logger()
+    except MissingContextError:
+        return log
+
+
+def _run_id() -> str | None:
+    from prefect.runtime import flow_run
+
+    rid = flow_run.id
+    return str(rid) if rid else None
+
+
+# ------------------------------------------------------------------------------------- publisher
+
+
+def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpec], Publisher]:
+    """Build the job's publisher from ``publish.publisher`` and this host's ``[secrets]``.
+
+    Release 1 publishes with the host-side ``github`` publisher (R31 Q-A). Its token is the
+    ``host.toml`` secret named like the publisher, else ``github_token``. The name ``fake`` selects
+    the test publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``.
+    """
+
+    def build(spec: JobSpec) -> Publisher:
+        name = spec.publish.publisher
+        if name == "fake":
+            root = os.environ.get(FAKE_PUBLISHER_ROOT_VAR) or str(state_dir / "fake_publisher")
+            cls = load("publisher", "fake")
+            return cls(root)  # type: ignore[return-value]
+        token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
+        cls = load("publisher", "github")
+        return cls(token=token)  # type: ignore[return-value]
+
+    return build
+
+
+# ----------------------------------------------------------------------------------------- ports
+
+
+class PrefectJobPorts:
+    """:class:`~torca.core.job.JobPorts` on Prefect, for one job run."""
+
+    def __init__(
+        self,
+        host_cfg: HostConfig,
+        *,
+        spec: JobSpec | None,
+        state_dir: Path,
+        scratch: Path,
+        run_id: str | None,
+        runner_factory: RunnerFactory = default_runner_factory,
+        environ: dict[str, str] | None = None,
+        io: Any = prefect_io,  # noqa: ANN401 - the module or its test double
+    ) -> None:
+        self._host = host_cfg
+        self._spec = spec
+        self._state_dir = state_dir
+        self._scratch = scratch
+        self._run_id = run_id
+        self._runner_factory = runner_factory
+        self._environ = dict(os.environ if environ is None else environ)
+        self._io = io
+        self.cancel = threading.Event()
+        self.declined: str | None = None
+        self.reports: list[JobResult] = []
+
+    def _probes(self) -> dict[str, Callable[[], RunnerProbe]]:
+        spec = self._spec
+        if spec is None:
+            return {}
+        setup = RunnerSetup(
+            name=spec.runner.name,
+            type=spec.runner.type,
+            state_dir=self._state_dir,
+            environ=self._environ,
+            pass_env=(*self._host.pass_env, SLOT_ENV, JOB_ID_ENV),
+        )
+        factory = self._runner_factory
+        return {spec.runner.name: lambda: factory(setup).probe()}
+
+    def _pauses(self) -> list[Pause]:
+        try:
+            return list(self._io.read_pauses().pauses)
+        except prefect_io.PauseStoreMissing:
+            return []
+        except Exception as exc:
+            _logger().warning("could not read the pauses, checking without them: %s", exc)
+            return []
+
+    def guards(self) -> list[GuardResult]:
+        ctx = GuardContext(
+            host=self._host,
+            scratch_path=self._scratch,
+            running_jobs=0,
+            job=self._spec,
+            pauses=self._pauses(),
+        )
+        return run_guards(ctx, default_guards(self._state_dir, self._probes()))
+
+    def decline(self, reason: str) -> None:
+        """Try to put the run back (V4); in Release 1 that is refused and the flow ends the run
+        ``Cancelled``/``Declined`` instead."""
+        self.declined = reason
+        key = self._spec.job_key if self._spec is not None else "unknown"
+        delay = decline_backoff(key, RetryConfig().decline_delay_s)
+        try:
+            self._io.reschedule_self(delay)
+        except prefect_io.DeclineUnsupported:
+            _logger().warning("declined (%s): ending the run Cancelled/Declined (V4)", reason)
+
+    def report(self, result: JobResult) -> None:
+        self._io.submit_report(result)
+        self.reports.append(result)
+
+    def set_phase(self, phase: JobPhase) -> None:
+        _logger().info("phase %s", phase.value)
+
+    def fence(self) -> bool:
+        """True while the run is still Running on the server (SPEC §9.2)."""
+        if self._run_id is None:
+            return True
+        try:
+            state = self._io.get_run_state(self._run_id)
+        except Exception as exc:
+            _logger().warning("fenced: cannot read the run's state: %s", exc)
+            return False
+        if state is None or state.type is not prefect_io.StateType.RUNNING:
+            what = "none" if state is None else f"{state.type.value}/{state.name}"
+            _logger().warning("fenced: the run is %s, not Running", what)
+            return False
+        return True
+
+    def cancel_requested(self) -> bool:
+        return self.cancel.is_set()
+
+
+# ------------------------------------------------------------------------------------ the flow
+
+
+def terminal_state(outcome: Outcome, message: str = "") -> Any:  # noqa: ANN401 - a Prefect State
+    """The Prefect state a job run returns for ``outcome`` (SPEC §8.7, V4)."""
+    from prefect.states import Cancelled, Completed, Crashed, Failed
+
+    kind, name = prefect_io.OUTCOME_PREFECT_STATE[outcome]
+    build = {
+        prefect_io.StateType.COMPLETED: Completed,
+        prefect_io.StateType.FAILED: Failed,
+        prefect_io.StateType.CRASHED: Crashed,
+        prefect_io.StateType.CANCELLED: Cancelled,
+    }[kind]
+    text = get_redactor().redact(message)[:_MESSAGE_MAX] or outcome.value
+    return build(name=name, message=text)
+
+
+def _kill_agent(scratch: Path, job_key: str | None) -> None:
+    """Kill the agent's process group recorded in ``meta.json``, if it survived (V16)."""
+    if not job_key:
+        return
+    meta = scratch / "jobs" / job_dir_name(job_key) / "meta.json"
+    try:
+        pgid = json.loads(meta.read_text(encoding="utf-8")).get("pgid")
+    except (OSError, ValueError):
+        return
+    if isinstance(pgid, int) and pgid > 1:
+        with contextlib.suppress(OSError, ValueError):
+            if kill_group(pgid):
+                _logger().warning("killed the agent's process group %d", pgid)
+
+
+def _job_key(spec: Any) -> str | None:  # noqa: ANN401 - the raw parameter
+    if isinstance(spec, dict):
+        key = spec.get("job_key")
+        return key if isinstance(key, str) and key else None
+    return None
+
+
+@flow(name="job", retries=0, persist_result=False)
 def job(spec: dict[str, Any]) -> object:
     """Run the job described by ``spec`` (a ``torca.jobspec/1`` payload, SPEC §4.2)."""
-    raise NotImplementedError("the job flow is not implemented yet")
+    host_cfg = load_host_config()
+    state_dir = paths.state_dir()
+    scratch = scratch_path(host_cfg)
+    run_id = _run_id()
+    logger = _logger()
+    try:
+        prefect_io.add_tags_self([host_tag(host_cfg.name)])
+    except Exception as exc:
+        logger.warning("could not tag the run with its host: %s", exc)
+
+    try:
+        parsed: JobSpec | None = parse_spec(spec)
+    except Exception:
+        parsed = None  # run_job declines it
+    ports = PrefectJobPorts(
+        host_cfg, spec=parsed, state_dir=state_dir, scratch=scratch, run_id=run_id
+    )
+    key = _job_key(spec)
+    try:
+        result = run_job(
+            spec,
+            ports,
+            host_cfg,
+            state_dir=state_dir,
+            scratch=scratch,
+            publisher_factory=publisher_factory(host_cfg, state_dir),
+            run_ref=run_id or "",
+        )
+    except JobFenced as exc:
+        logger.warning("fenced: %s; the workspace is kept", exc)
+        return terminal_state(Outcome.INFRA_FAILURE, f"fenced before the {exc.where}")
+    except ReportUndelivered as exc:
+        logger.error("the report of %s was not delivered; the workspace is kept", key)
+        result = exc.result
+    except TerminationSignal:
+        # A cancel outside the core's own handling (V16): nothing ran that needs a report.
+        ports.cancel.set()
+        logger.warning("cancelled")
+        return terminal_state(Outcome.CANCELLED, "cancelled")
+    finally:
+        _kill_agent(scratch, key)
+    logger.info("job %s ended %s", result.job_key, result.outcome.value)
+    return terminal_state(result.outcome, result.detail)
