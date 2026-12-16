@@ -1,0 +1,1 @@
+`torca repos serve` and `torca repos authorize`: a worker SSH key on the Bridge can be pinned to git fetch and push on torca repos (and only those), with one `authorized_keys` line; see [docs/repos-ssh.md](docs/repos-ssh.md).
