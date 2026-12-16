@@ -1,0 +1,86 @@
+"""The built-in plug-in table: names, lazy loading and errors (SPEC §5, R31)."""
+
+import subprocess
+import sys
+import types
+
+import pytest
+
+from torca import plugins
+from torca.plugins import (
+    NOTIFIERS,
+    PUBLISHERS,
+    RUNNERS,
+    TRACKERS,
+    PluginLoadError,
+    UnknownPluginError,
+    available,
+    load,
+)
+
+
+def test_builtin_table_lists_types() -> None:
+    assert available("tracker") == ["tickets"]
+    assert available("runner") == ["claude_agent", "fake"]
+    assert available("publisher") == ["fake", "github"]
+    assert available("notifier") == ["command", "fake", "stdout"]
+    assert set(TRACKERS) == {"tickets"}
+    assert set(RUNNERS) == {"claude_agent", "fake"}
+    assert set(PUBLISHERS) == {"github", "fake"}
+    assert set(NOTIFIERS) == {"stdout", "command", "fake"}
+
+
+def test_available_imports_nothing() -> None:
+    code = (
+        "import sys, torca.plugins as p\n"
+        "[p.available(k) for k in ('tracker','runner','publisher','notifier')]\n"
+        "bad = [m for m in sys.modules if m.startswith(('torca.runners.', 'torca.trackers',"
+        " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
+        "sys.exit(1 if bad else 0)\n"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", code], check=False)  # noqa: S603
+    assert done.returncode == 0
+
+
+@pytest.mark.parametrize("kind", ["tracker", "runner", "publisher", "notifier"])
+def test_unknown_type_lists_available(kind: plugins.PluginKind) -> None:
+    with pytest.raises(UnknownPluginError) as info:
+        load(kind, "nope")
+    message = str(info.value)
+    assert "'nope'" in message
+    for name in available(kind):
+        assert name in message
+
+
+def test_unknown_kind() -> None:
+    with pytest.raises(UnknownPluginError, match="runner"):
+        available("widget")  # type: ignore[arg-type]
+
+
+def test_lazy_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The fake runner is implemented later; stand in for its module.
+    class FakeRunner:
+        pass
+
+    module = types.ModuleType("torca.runners.fake")
+    module.FakeRunner = FakeRunner  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torca.runners.fake", module)
+    for name in ("claude_agent_sdk", "torca.runners.claude_agent"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    assert load("runner", "fake") is FakeRunner
+
+    assert "claude_agent_sdk" not in sys.modules
+    assert "torca.runners.claude_agent" not in sys.modules
+
+
+def test_missing_module_is_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(RUNNERS, "ghost", "torca.runners.no_such_module.Ghost")
+    with pytest.raises(PluginLoadError, match="ghost"):
+        load("runner", "ghost")
+
+
+def test_missing_class_is_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(RUNNERS, "ghost", "torca.paths.NoSuchClass")
+    with pytest.raises(PluginLoadError, match="NoSuchClass"):
+        load("runner", "ghost")
