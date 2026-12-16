@@ -12,6 +12,7 @@ from torca.config.schema import (
     TorcaConfig,
     parse_duration,
 )
+from torca.model import Outcome
 
 NOTES = Path(__file__).parents[3] / "docs" / "agent-sdk-notes.md"
 
@@ -117,6 +118,21 @@ def test_invalid_project_values(key, value):
     project = {"repo": "https://example.com/r.git", "publisher": "github", key: value}
     with pytest.raises(ValidationError):
         TorcaConfig.model_validate({"projects": {"api": project}})
+
+
+def test_delete_repo_on_uses_outcome_values():
+    default = TorcaConfig.model_validate(
+        {"projects": {"api": {"repo": "https://example.com/r.git", "publisher": "github"}}}
+    )
+    assert default.projects["api"].cleanup.delete_repo_on == [Outcome.SUCCESS, Outcome.NO_CHANGES]
+    names = [o.value for o in Outcome]
+    project = {
+        "repo": "https://example.com/r.git",
+        "publisher": "github",
+        "cleanup": {"delete_repo_on": names},
+    }
+    config = TorcaConfig.model_validate({"projects": {"api": project}})
+    assert config.projects["api"].cleanup.delete_repo_on == list(Outcome)
 
 
 def test_ssh_repo_url_accepted():
