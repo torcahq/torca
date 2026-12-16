@@ -67,7 +67,14 @@ def version_and_tables(path: Path) -> tuple[int, set[str]]:
 
 def test_migrations_from_empty_and_old(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     latest = len(store_module.MIGRATIONS)
-    wanted = {"tickets", "ticket_events", "events", "notifications", "tickets_state"}
+    wanted = {
+        "tickets",
+        "ticket_events",
+        "events",
+        "notifications",
+        "tickets_state",
+        "quota_windows",
+    }
 
     empty = tmp_path / "empty" / DB_NAME
     empty.parent.mkdir()
