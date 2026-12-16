@@ -39,6 +39,9 @@ LEASE_TIMEOUT_S = 10
 HEARTBEAT_S = 2
 """Prefect worker heartbeat of the test workers, well inside :data:`LEASE_TIMEOUT_S`."""
 
+QUOTA_PAUSE_S = 5
+"""``[quota] default_pause``, as long as the reset of the C4 script (``quota(resets_in=5)``)."""
+
 RECONCILE = {
     "interval_s": 3,
     "lease_timeout_s": LEASE_TIMEOUT_S,
@@ -87,6 +90,9 @@ class ChaosStack(Stack):
         # (`flows/reconcile.py` builds its deps without the configured pool), so the lease needs
         # the default name here.
         data["prefect"]["pool"] = prefect_io.POOL
+        # C4: a pause lasts until the runner's reset time, or `default_pause` when that time has
+        # passed by the time the report runs (the report can start more than 5 s after the job).
+        data["quota"] = {"default_pause": QUOTA_PAUSE_S}
         data["notify"] = {
             "channels": {
                 "log": {
