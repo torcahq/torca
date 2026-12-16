@@ -63,6 +63,7 @@ from torca.host.workspace import job_dir_name
 from torca.model import JobPhase, Outcome, Pause
 from torca.plugins import Publisher, RunnerProbe, load
 from torca.policy import decline_backoff
+from torca.prefect_io import host_tag
 from torca.redact import get_redactor
 
 __all__ = [
@@ -84,11 +85,6 @@ DEFAULT_TOKEN_SECRET = "github_token"  # noqa: S105 - the name of a host.toml se
 the publisher."""
 
 _MESSAGE_MAX = 500
-
-
-def host_tag(name: str) -> str:
-    """The tag a job run gets on the host that runs it (V5)."""
-    return f"torca-host:{name}"
 
 
 def _logger() -> logging.Logger | logging.LoggerAdapter[logging.Logger]:

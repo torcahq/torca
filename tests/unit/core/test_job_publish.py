@@ -484,3 +484,12 @@ def test_pr_body_redacts_and_fences_the_tail(publisher: FakePublisher) -> None:
     assert secret not in body
     assert "````text" in body
     assert "Ticket: https://tracker.example.org/42" in body
+
+
+def test_host_tag_has_one_home() -> None:
+    """The flow tags its run with the tag the host's orphan sweep searches (M1-E4-S4)."""
+    from torca import prefect_io
+    from torca.flows import job as job_flow
+
+    assert job_flow.host_tag is prefect_io.host_tag
+    assert prefect_io.host_tag("worker-1") == f"{prefect_io.HOST_TAG_PREFIX}worker-1"

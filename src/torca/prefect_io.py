@@ -66,6 +66,7 @@ __all__ = [
     "FENCING_TIMEOUT_S",
     "HOME_VAR",
     "HOST_REPORT_PREFIX",
+    "HOST_TAG_PREFIX",
     "INSTALL_VARIABLE",
     "INTAKE_DEPLOYMENT",
     "JOB_DEPLOYMENT",
@@ -393,6 +394,16 @@ def queue_for(route: str, runner_name: str) -> str:
 def report_key(job_key: str) -> str:
     """Idempotency key of the report run of ``job_key``."""
     return f"report:{job_key}"
+
+
+HOST_TAG_PREFIX = "torca-host:"
+"""Prefix of the tag a job run adds to itself at start (V5); the host's orphan sweep finds its
+runs by it."""
+
+
+def host_tag(host: str) -> str:
+    """The ``torca-host:<name>`` tag of a job run on ``host``."""
+    return f"{HOST_TAG_PREFIX}{host}"
 
 
 def job_tags(spec: JobSpec) -> list[str]:
