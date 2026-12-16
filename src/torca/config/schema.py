@@ -134,6 +134,7 @@ class PrefectConfig(_Table):
     """``[prefect]``: an external Prefect server."""
 
     api_url: Name = "http://127.0.0.1:4210/api"
+    ui_url: Name | None = None
     pool: Name = "torca"
 
 

@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
+from torca.config.schema import PrefectConfig
 from torca.control import tickets as control
 from torca.model import ItemState
 from torca.plugins import ItemRef
@@ -132,6 +133,31 @@ def test_show_without_prefect_still_shows_the_ticket(store: Store, prefect: Fake
     view = json.loads(ok("show", "1", "--json"))
     assert view["run_url"] is None
     assert "unavailable" in view["run_error"]
+
+
+@pytest.mark.parametrize(
+    ("ui_url", "base"),
+    [
+        (None, "http://127.0.0.1:4210"),
+        ("https://prefect.example.com", "https://prefect.example.com"),
+        ("https://prefect.example.com/", "https://prefect.example.com"),
+        ("https://example.com/prefect/", "https://example.com/prefect"),
+        ("https://user:secret@prefect.example.com", "https://prefect.example.com"),
+    ],
+)
+def test_run_url(ui_url: str | None, base: str) -> None:
+    prefect = PrefectConfig(ui_url=ui_url)
+    assert control._run_url(prefect, "abc") == f"{base}/runs/flow-run/abc"
+
+
+def test_show_uses_ui_url(config_folder: Path, store: Store, prefect: FakePrefectIO) -> None:
+    table = '\n[prefect]\nui_url = "https://prefect.example.com/"\n'
+    (config_folder / "torca.toml").write_text(CONFIG + table)
+    add()
+    run_id = start_run(store, prefect, 1, "inst")
+    url = f"https://prefect.example.com/runs/flow-run/{run_id}"
+    assert json.loads(ok("show", "1", "--json"))["run_url"] == url
+    assert url in ok("show", "1")
 
 
 def test_add_options_and_body_file(store: Store, tmp_path: Path) -> None:
