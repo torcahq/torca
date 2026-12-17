@@ -3,6 +3,7 @@
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +85,40 @@ def test_missing_class_is_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(RUNNERS, "ghost", "torca.paths.NoSuchClass")
     with pytest.raises(PluginLoadError, match="NoSuchClass"):
         load("runner", "ghost")
+
+
+def test_plugins_discovered() -> None:
+    """The tables come from ``PLUGIN_NAME`` in the plug-in packages, plus the explicit fakes."""
+    assert plugins._discover("torca.notifiers") == {
+        "command": "torca.notifiers.command.CommandNotifier",
+        "stdout": "torca.notifiers.stdout.StdoutNotifier",
+    }
+    assert plugins._discover("torca.publishers") == {
+        "github": "torca.publishers.github.GithubPublisher",
+        "repos": "torca.publishers.repos.ReposPublisher",
+    }
+    # Sub-packages are included.
+    assert plugins._discover("torca.runners") == {
+        "claude_agent": "torca.runners.claude_agent.runner.ClaudeAgentRunner"
+    }
+    kinds: tuple[plugins.PluginKind, ...] = ("runner", "publisher", "notifier")
+    for kind in kinds:
+        for name in available(kind):
+            assert getattr(load(kind, name), "PLUGIN_NAME", name) == name
+
+
+def test_duplicate_plugin_name_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path
+    package = root / "dupe_plugins_pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "sub" / "__init__.py").write_text("")
+    (package / "one.py").write_text('class One:\n    PLUGIN_NAME = "pager"\n')
+    (package / "sub" / "two.py").write_text('class Two:\n    PLUGIN_NAME = "pager"\n')
+    monkeypatch.syspath_prepend(str(root))
+    with pytest.raises(plugins.DuplicatePluginError, match="two plug-ins named 'pager'") as caught:
+        plugins._discover("dupe_plugins_pkg")
+    assert "dupe_plugins_pkg.one.One" in str(caught.value)
+    assert "dupe_plugins_pkg.sub.two.Two" in str(caught.value)
+    with pytest.raises(plugins.DuplicatePluginError, match="two runner plug-ins named 'fake'"):
+        plugins._merge("runner", {"fake": "a.B"}, {"fake": "c.D"})
