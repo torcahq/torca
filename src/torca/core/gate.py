@@ -1,8 +1,8 @@
 """The merge gate: wait for CI, then merge pull requests one at a time per project (SPEC §3.2).
 
 The gate runs as a reconcile step (the pass is already serial and retrying), so "one at a time"
-needs no Prefect object of its own. This module holds the decision logic; the step that calls
-:func:`gate_step` is registered separately. See ``docs/gate.md``.
+needs no Prefect object of its own. This module holds the decision logic; the reconcile step
+:mod:`torca.core.steps.gate` calls :func:`gate_step` with :func:`gate_forge`. See ``docs/gate.md``.
 
 For each project with ``[projects.<p>.gate] enabled = true``:
 
@@ -31,12 +31,13 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 
+from torca import plugins
 from torca.config.schema import ProjectConfig, TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
-from torca.forges import CheckStatus, Forge, MergeMethod
+from torca.forges import CheckStatus, Forge, MergeMethod, is_forge
 from torca.model import ItemState
 from torca.plugins import (
     ItemRef,
@@ -46,6 +47,7 @@ from torca.plugins import (
     TrackerUnavailable,
 )
 from torca.promote import PROMOTED_EVENT
+from torca.publishers.github_app import app_kwargs
 from torca.redact import redact
 from torca.store import Store, StoreError, Ticket
 
@@ -59,6 +61,7 @@ __all__ = [
     "GateSettings",
     "QueueEntry",
     "decide",
+    "gate_forge",
     "gate_queue",
     "gate_settings",
     "gate_step",
@@ -114,6 +117,31 @@ def gated_projects(config: TorcaConfig) -> list[str]:
         for name, proj in config.projects.items()
         if proj.gate.enabled and proj.promote_via is not None
     )
+
+
+def gate_forge(config: TorcaConfig, project: str) -> Forge | None:
+    """The forge the gate merges ``project``'s pull requests with: its ``promote_via`` publisher,
+    built from the plug-in table with its write credentials, as ``torca promote`` builds it.
+
+    ``None`` when the project has no ``promote_via``. Raises :class:`PublisherError` when that
+    publisher is not configured, cannot be loaded or is not a forge.
+    """
+    via = config.projects[project].promote_via
+    if via is None:
+        return None
+    cfg = config.publishers.get(via)
+    if cfg is None:
+        raise PublisherError(f'no publisher "{via}" (promote_via)')
+    try:
+        cls = plugins.load("publisher", cfg.type)
+    except (plugins.UnknownPluginError, plugins.PluginLoadError) as error:
+        raise PublisherError(f'promote_via "{via}": {error}') from error
+    if not is_forge(cls):
+        raise PublisherError(f'promote_via "{via}" has type "{cfg.type}", which is not a forge')
+    kwargs = app_kwargs(cfg)
+    if cfg.api_url:
+        kwargs["api_url"] = cfg.api_url
+    return cast(Forge, cls(**kwargs))
 
 
 # ------------------------------------------------------------------------------------ queue
