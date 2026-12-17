@@ -150,7 +150,11 @@ def test_version_skew_refused(
     checks: list[HostCheck],
     install: dict[str, Any],
     message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # This test's own build may come from a checkout without tags (CI's shallow clone), which only
+    # warns; the refusal is what is under test here.
+    monkeypatch.setattr("torca.control.worker._untagged", lambda _version: False)
     prefect.variables[prefect_io.INSTALL_VARIABLE] = install
     result = _join("--limit", "1")
     assert result.exit_code == 5
