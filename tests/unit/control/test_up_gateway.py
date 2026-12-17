@@ -74,7 +74,10 @@ def test_gateway_started_and_prefect_on_loopback(tmp_path: Path, fakes: dict[str
     assert fakes["binds"] == ["127.0.0.1:4210"]
     assert ("gateway", "run") in fakes["spawned"]
     assert view.gateway == "started"
-    assert view.join_command == "torca worker join https://<gateway-address> --no-service"
+    assert view.join_command == (
+        "torca worker join https://<gateway-address>/api "
+        "--token <run: torca hosts token add NAME> --no-service"
+    )
     assert any("torca hosts token add <host>" in note for note in view.notes)
     assert not any("--bind <private-address>" in note for note in view.notes)
 
