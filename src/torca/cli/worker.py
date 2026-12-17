@@ -32,7 +32,8 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
     cfg = load_config(config)
     state = paths.state_dir()
     home = paths.data_dir() / "prefect"
-    prefect_io.configure(host.bridge.api_url, home, state_dir=state)
+    token = control.host_token(host)
+    prefect_io.configure(host.bridge.api_url, home, state_dir=state, api_key=token)
     return Watchkeeper(
         host,
         io=prefect_io,
@@ -43,6 +44,7 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
         runners=cfg.runners,
         pool=cfg.prefect.pool,
         lease_timeout_s=cfg.reconcile.lease_timeout_s,
+        api_key=token,
     )
 
 

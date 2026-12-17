@@ -347,11 +347,21 @@ def worker_command(
 
 
 def child_env(
-    api_url: str, prefect_home: Path | str, parent: Mapping[str, str] | None = None
+    api_url: str,
+    prefect_home: Path | str,
+    parent: Mapping[str, str] | None = None,
+    *,
+    api_key: str | None = None,
 ) -> dict[str, str]:
     """The child's environment: ``parent`` without any ``PREFECT_*`` variable, plus torca's own
-    Prefect settings (SPEC §8.5, R23, R30)."""
-    return _prefect_io.isolated_env(api_url, prefect_home, parent)
+    Prefect settings (SPEC §8.5, R23, R30).
+
+    ``api_key`` is the host's gateway token (``host.toml [bridge] token``), set as
+    ``PREFECT_API_KEY`` so the Prefect worker and its flow runs reach the Bridge through the
+    gateway (SPEC §10.1). The job's agent and verify commands never get it: their environment is
+    built by :func:`torca.host.process.scrub_env`, which drops every ``PREFECT_*`` variable.
+    """
+    return _prefect_io.isolated_env(api_url, prefect_home, parent, api_key=api_key)
 
 
 # ------------------------------------------------------------------------------------ job metas
@@ -605,8 +615,10 @@ class Watchkeeper:
         check_interval_s: float = CHECK_INTERVAL_S,
         cleanup_interval_s: float = CLEANUP_INTERVAL_S,
         boot_time: Callable[[], float | None] = _boot_time,
+        api_key: str | None = None,
     ) -> None:
         self.host = host
+        self._api_key = api_key or None
         self.io = io
         self._read_routes = read_routes
         self.api_url = api_url
@@ -985,7 +997,7 @@ class Watchkeeper:
             log.warning("no work queue to poll (no runner available); the worker does not start")
             return None
         argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
-        env = child_env(self.api_url, self.prefect_home, self._environ)
+        env = child_env(self.api_url, self.prefect_home, self._environ, api_key=self._api_key)
         child = self._spawn(argv, env)
         self.child = child
         self._child_started = self.clock.monotonic()
