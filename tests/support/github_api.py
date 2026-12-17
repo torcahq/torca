@@ -36,6 +36,21 @@ Each endpoint and its documentation:
 - ``GET /repos/{o}/{r}/pulls/{n}``
   https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
 
+GitHub App endpoints (seed with ``add_app``, ``install_app`` and ``add_manifest_code``):
+
+- ``GET /app`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#get-the-authenticated-app
+- ``GET /users/{o}/installation`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#get-a-user-installation-for-the-authenticated-app
+- ``POST /app/installations/{id}/access_tokens`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
+- ``POST /app-manifests/{code}/conversions`` (no authentication)
+  https://docs.github.com/en/rest/apps/apps#create-a-github-app-from-a-manifest
+
+An installation token acts as the user ``<slug>[bot]`` with ``write`` on the repositories it was
+minted for and sees no other repository. JWTs are checked for their RS256 signature, ``iss`` and
+a lifetime of at most ten minutes, not against the clock; token expiry is not enforced.
+
 Pagination: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
 Rate limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 
@@ -47,6 +62,7 @@ permission lookup. Timestamps come from a counter, so runs are repeatable.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -59,6 +75,9 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 import httpx
 import pytest
 import respx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 __all__ = ["GithubEmulator", "RecordedRequest", "github_api"]
 
@@ -118,6 +137,15 @@ class _Repo:
 
 
 @dataclass
+class _App:
+    app_id: int
+    slug: str
+    public_key: rsa.RSAPublicKey
+    installations: dict[str, int] = field(default_factory=dict)  # owner (casefolded) -> id
+    selected: dict[int, set[str] | None] = field(default_factory=dict)  # id -> repos or all
+
+
+@dataclass
 class _Fault:
     path_glob: str
     status: int
@@ -167,6 +195,11 @@ class GithubEmulator:
         self._logins: dict[str, str] = {}
         self._repos: dict[str, _Repo] = {}
         self._faults: list[_Fault] = []
+        self._apps: dict[int, _App] = {}
+        self._manifest_codes: dict[str, dict[str, Any]] = {}
+        self._token_scope: dict[str, set[str]] = {}
+        #: Installation tokens minted so far, in order.
+        self.minted: list[str] = []
         self._ticks = 0
         self._last_id = 0
         router.route(url__regex=rf"^{re.escape(self.base_url)}(?=[/?]|$)").mock(
@@ -231,6 +264,38 @@ class GithubEmulator:
         """Close an open pull request without merging it."""
         issue, _ = self._open_pull(slug, number)
         self._set_state(issue, "closed", self._seeded_repo(slug).owner)
+
+    def add_app(self, app_id: int, private_key_pem: str, slug: str = "torca-test") -> None:
+        """Add a GitHub App whose JWTs are signed with ``private_key_pem``."""
+        key = serialization.load_pem_private_key(private_key_pem.encode(), password=None)
+        assert isinstance(key, rsa.RSAPrivateKey)
+        self._apps[app_id] = _App(app_id, slug, key.public_key())
+
+    def install_app(self, app_id: int, owner: str, repos: Sequence[str] | None = None) -> int:
+        """Install the app on ``owner`` for ``repos`` (names without owner), or all; the id."""
+        app = self._apps[app_id]
+        installation = app.installations.get(owner.casefold()) or self._next_id()
+        app.installations[owner.casefold()] = installation
+        app.selected[installation] = None if repos is None else {r.casefold() for r in repos}
+        self._know(owner)
+        return installation
+
+    def uninstall_app(self, app_id: int, owner: str) -> None:
+        app = self._apps[app_id]
+        installation = app.installations.pop(owner.casefold())
+        app.selected.pop(installation, None)
+
+    def add_manifest_code(self, code: str, app_id: int, pem: str, slug: str = "torca-test") -> None:
+        """A code of the manifest flow that converts to this app (and adds it)."""
+        self.add_app(app_id, pem, slug)
+        self._manifest_codes[code] = {
+            "id": app_id,
+            "slug": slug,
+            "html_url": f"{self._web_url}/apps/{slug}",
+            "pem": pem,
+            "client_secret": "client-secret-" + code,
+            "webhook_secret": None,
+        }
 
     def fail_next(self, path_glob: str, status: int, times: int = 1) -> None:
         """Answer the next ``times`` requests whose path matches ``path_glob`` with ``status``.
@@ -335,17 +400,109 @@ class GithubEmulator:
         if fault is not None:
             return fault
         try:
+            # Split before decoding, so that an encoded "/" stays inside its label name.
+            segments = [unquote(s) for s in raw_path.strip("/").split("/")]
+            if request.method == "POST" and segments[:1] == ["app-manifests"]:
+                return self._convert(segments)
             scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme == "Bearer" and token.count(".") == 2:
+                return self._app_route(request.method, segments, self._app_of(token), body)
             login = self._tokens.get(token) if scheme == "Bearer" else None
             if login is None:
                 raise _ApiError(401, "Bad credentials")
             if bad_json:
                 raise _ApiError(400, "Problems parsing JSON")
-            # Split before decoding, so that an encoded "/" stays inside its label name.
-            segments = [unquote(s) for s in raw_path.strip("/").split("/")]
+            scope = self._token_scope.get(token)
+            slug = "/".join(segments[1:3]).casefold()
+            if scope is not None and segments[:1] == ["repos"] and slug not in scope:
+                raise _not_found()
             return self._route(request.method, segments, query, body, login)
         except _ApiError as e:
             return httpx.Response(e.status, json=e.payload)
+
+    # ------------------------------------------------------------------------------- GitHub App
+
+    def _app_of(self, jwt: str) -> _App:
+        def unb64(part: str) -> bytes:
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        bad = _ApiError(401, "A JSON web token could not be decoded")
+        try:
+            head, claims_part, signature = jwt.split(".")
+            header = json.loads(unb64(head))
+            claims = json.loads(unb64(claims_part))
+            app = self._apps[int(claims["iss"])]
+        except (ValueError, KeyError, TypeError):
+            raise bad from None
+        if header.get("alg") != "RS256":
+            raise bad
+        try:
+            app.public_key.verify(
+                unb64(signature),
+                f"{head}.{claims_part}".encode(),
+                padding.PKCS1v15(),
+                hashes.SHA256(),
+            )
+        except InvalidSignature:
+            raise bad from None
+        if not isinstance(claims.get("iat"), int) or not isinstance(claims.get("exp"), int):
+            raise bad
+        if not 0 < claims["exp"] - claims["iat"] <= 660:
+            raise _ApiError(401, "'Expiration time' claim ('exp') is too far in the future")
+        return app
+
+    def _app_route(self, method: str, seg: list[str], app: _App, body: Any) -> httpx.Response:
+        match method, seg:
+            case "GET", ["app"]:
+                url = f"{self._web_url}/apps/{app.slug}"
+                return httpx.Response(
+                    200, json={"id": app.app_id, "slug": app.slug, "html_url": url}
+                )
+            case "GET", ["users", owner, "installation"]:
+                installation = app.installations.get(owner.casefold())
+                if installation is None:
+                    raise _not_found()
+                return httpx.Response(200, json={"id": installation, "app_id": app.app_id})
+            case "POST", ["app", "installations", number, "access_tokens"]:
+                return self._mint(app, number, body if isinstance(body, dict) else {})
+        raise _not_found()
+
+    def _mint(self, app: _App, number: str, body: dict[str, Any]) -> httpx.Response:
+        installation = int(number) if number.isdecimal() else -1
+        owner = next((o for o, i in app.installations.items() if i == installation), None)
+        if owner is None:
+            raise _not_found()
+        wanted = [str(r).casefold() for r in body.get("repositories") or []]
+        selected = app.selected[installation]
+        names = {
+            r.name.casefold()
+            for r in self._repos.values()
+            if r.owner.casefold() == owner and (selected is None or r.name.casefold() in selected)
+        }
+        if any(name not in names for name in wanted):
+            raise _invalid(
+                "There is at least one repository that does not exist or is not accessible to"
+                " the parent installation."
+            )
+        scope = {f"{owner}/{name}" for name in (wanted or names)}
+        token = f"ghs_{app.app_id}x{len(self.minted) + 1:04d}" + "A" * 24
+        bot = self._know(f"{app.slug}[bot]")
+        for slug in scope:
+            self._repos[slug].grants[bot.casefold()] = "write"
+        self._tokens[token] = bot
+        self._token_scope[token] = scope
+        self.minted.append(token)
+        expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        permissions = {"contents": "write", "pull_requests": "write", "issues": "write"}
+        permissions["metadata"] = "read"
+        return httpx.Response(
+            201, json={"token": token, "expires_at": expires, "permissions": permissions}
+        )
+
+    def _convert(self, seg: list[str]) -> httpx.Response:
+        if len(seg) != 3 or seg[2] != "conversions" or seg[1] not in self._manifest_codes:
+            raise _not_found()
+        return httpx.Response(201, json=self._manifest_codes.pop(seg[1]))
 
     def _take_fault(self, path: str) -> httpx.Response | None:
         for fault in self._faults:
