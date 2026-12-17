@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -137,22 +140,56 @@ def mem_available_gb(meminfo: str) -> float | None:
     return None
 
 
+def vm_stat_available_gb(vm_stat: str) -> float | None:
+    """Free plus inactive pages of a macOS ``vm_stat`` output in GiB, or ``None`` if the text
+    lacks the page size or either count."""
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    free = re.search(r"^Pages free:\s+(\d+)\.", vm_stat, re.MULTILINE)
+    inactive = re.search(r"^Pages inactive:\s+(\d+)\.", vm_stat, re.MULTILINE)
+    if size is None or free is None or inactive is None:
+        return None
+    return (int(free.group(1)) + int(inactive.group(1))) * int(size.group(1)) / _GB
+
+
+def _run_vm_stat() -> str:
+    return subprocess.run(
+        ["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=1, check=True
+    ).stdout
+
+
 class MemoryFreeGuard:
-    """``MemAvailable`` must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7)."""
+    """Available memory must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7).
+
+    Linux reads ``MemAvailable``; macOS counts the free and inactive pages of ``vm_stat``.
+    Passing ``meminfo`` or ``vm_stat`` picks that reader; with neither, the platform does.
+    """
 
     name = "memory_free"
 
-    def __init__(self, meminfo: Callable[[], str] | None = None) -> None:
+    def __init__(
+        self,
+        meminfo: Callable[[], str] | None = None,
+        *,
+        vm_stat: Callable[[], str] | None = None,
+    ) -> None:
+        if meminfo is None and vm_stat is None and sys.platform == "darwin":
+            vm_stat = _run_vm_stat
+        self._vm_stat = vm_stat
         self._meminfo = meminfo or (lambda: Path("/proc/meminfo").read_text(encoding="utf-8"))
 
     def check(self, ctx: GuardContext) -> GuardResult:
         limit = ctx.host.guards.min_free_ram_gb
+        source = "/proc/meminfo" if self._vm_stat is None else "vm_stat"
         try:
-            available = mem_available_gb(self._meminfo())
-        except OSError as exc:
-            return _result(self.name, False, f"cannot read /proc/meminfo: {exc}")
+            if self._vm_stat is None:
+                available = mem_available_gb(self._meminfo())
+            else:
+                available = vm_stat_available_gb(self._vm_stat())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return _result(self.name, False, f"cannot read {source}: {exc}")
         if available is None:
-            return _result(self.name, False, "MemAvailable not found in /proc/meminfo")
+            missing = "MemAvailable" if self._vm_stat is None else "free and inactive pages"
+            return _result(self.name, False, f"{missing} not found in {source}")
         if available < limit:
             return _result(self.name, False, f"{available:.1f} GB available, need {limit:g}")
         return _result(self.name, True, f"{available:.1f} GB available, need {limit:g}")
