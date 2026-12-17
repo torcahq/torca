@@ -19,6 +19,7 @@ from torca.cli import (
     down,
     intake,
     pause,
+    promote,
     remote,
     repos,
     restore,
@@ -156,5 +157,6 @@ for _name, _module in {
     "up": up,
     "down": down,
     "review": review,
+    "promote": promote,
 }.items():
     app.add_typer(_module.app, name=_name)
