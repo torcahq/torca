@@ -1,0 +1,21 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "hello",
+  "protocols": [
+    "torca.cloud/1"
+  ],
+  "torca_version": "1.1.0",
+  "installation": "a1b2",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "policy": {
+    "accept": [
+      "tickets"
+    ],
+    "share": [
+      "tickets",
+      "logs"
+    ]
+  },
+  "clock": "2026-12-16T10:00:00Z"
+}

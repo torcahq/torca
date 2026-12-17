@@ -1,0 +1,27 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX7C9SY5G6T7V8W9X0Y1Z2A",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "This ticket changed while you were looking at it.",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:08Z"
+    }
+  ]
+}

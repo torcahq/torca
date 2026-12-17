@@ -1,0 +1,46 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "hello_answer",
+  "protocol": "torca.cloud/1",
+  "bridge_id": "brg_7Kq2",
+  "bridge_name": "Bridge",
+  "scopes": [
+    "share",
+    "tickets"
+  ],
+  "keys": [
+    {
+      "key_id": "test-2026-1",
+      "alg": "ed25519",
+      "public_key": "6htCAFdAuE08OD3AcRJr0xzVM4CPan0QEy5hWTecjQQ",
+      "not_after": "2027-12-16T00:00:00Z",
+      "signed_by": null,
+      "signature": null
+    },
+    {
+      "key_id": "test-2027-1",
+      "alg": "ed25519",
+      "public_key": "-8iePZ8wsvJPYjFgdnFyAFhbQMX25VkOfW-cHEXxMnE",
+      "not_after": null,
+      "signed_by": "test-2026-1",
+      "signature": "rB_VFbdxf6wUyURBq9EN5-D3QkTFX1Dy0hBW-OZLZDBYLKCMGPluzTtthuqUCy3HO1MxHuHS8_HcekEnunXtAA"
+    }
+  ],
+  "intervals": {
+    "watched_s": 3,
+    "working_s": 15,
+    "idle_s": 30
+  },
+  "limits": {
+    "max_body_bytes": 1048576,
+    "max_records": 500,
+    "max_events": 500,
+    "max_log_chunk_bytes": 65536,
+    "max_gap_events": 50000
+  },
+  "position": {
+    "events": 1200,
+    "ticket_events": 310
+  },
+  "clock": "2026-12-16T10:00:01Z"
+}

@@ -1,0 +1,5 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "rotate_answer",
+  "old_token_expires_at": "2026-12-17T10:00:00Z"
+}
