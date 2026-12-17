@@ -27,6 +27,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[prefect]` | `api_url` | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
 | torca `[prefect]` | `ui_url` | `api_url` without `/api` | the Prefect UI as you open it, used for run links, e.g. `"https://prefect.example.com"` |
 | torca `[prefect]` | `pool` | `torca` | work pool name; workers need the same value |
+| torca `[prefect]` | `database_url` | SQLite | secret ref to the PostgreSQL URL of the server `torca up` starts, see [up.md](up.md) |
+| torca `[prefect]` | `database_tls` | on unless loopback | `true` or `false`: TLS to that database |
+| torca `[prefect]` | `database_wait_s` | `120` | how long `torca up` waits for that database to accept a connection |
 | torca `[defaults]` | `model` | `sonnet` | model, unless the project or ticket says otherwise |
 | torca `[defaults]` | `timeout_s` | `2h` | time limit of a job |
 | torca `[defaults]` | `max_turns` | `200` | turn limit of the agent |
@@ -101,6 +104,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
+| torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
@@ -234,6 +234,12 @@ def decide(
         elif outcome is Outcome.AUTH_EXPIRED and is_publisher_auth(result):
             pause = publisher_auth_pause(spec, now)
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
+
+    # A pause is an operator decision: nothing counts, and no next run is submitted here. The
+    # ticket is `ready` again, and intake leaves it there while the pause holds.
+    if outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+        edge = _edge(src, ItemState.READY, _release_id(src), "deferred: declined, paused")
+        return Decision(outcome, edge, "ready", Counted.NONE)
 
     # `declined` up to `max_declines`, then it is an `infra_failure`.
     if outcome is Outcome.DECLINED:

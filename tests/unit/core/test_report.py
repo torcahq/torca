@@ -12,7 +12,7 @@ import pytest
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import JobResult, VerifyResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult, VerifyResult
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
     FINISHED_EVENT,
@@ -451,6 +451,34 @@ def test_declines_become_infra_after_max(tmp_path: Path) -> None:
     item = env.item()
     # The second decline is the second in a row: treated as an infra failure.
     assert (item.state, item.runs, item.infra_failures) == (ItemState.CLAIMED, 3, 1)
+
+
+# ------------------------------------------------------------------------- declines for a pause
+
+
+def test_paused_declines_count_nothing_and_never_block(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    for run in range(1, 9):
+        if run > 1:
+            _start_run(env, run)
+        out = env.report(_result(Outcome.DECLINED, run=run, decline_reason=DECLINE_PAUSED))
+        item = env.item()
+        assert out.next_job_key is None
+        assert (item.state, item.attempts, item.infra_failures) == (ItemState.READY, 0, 0)
+
+    assert env.job_runs() == [_key(run) for run in range(1, 9)]  # nothing requeued here
+    assert env.intake_runs() == 0  # the next poll is soon enough
+    assert env.notifier.sent() == []
+
+
+def test_paused_decline_neither_adds_to_nor_ends_a_row_of_declines(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    env.report(_result(Outcome.DECLINED, detail="guard disk_free"))
+    env.report(_result(Outcome.DECLINED, run=2, decline_reason=DECLINE_PAUSED))
+    _start_run(env, 3)
+    env.report(_result(Outcome.DECLINED, run=3, detail="guard disk_free"))
+
+    assert env.item().infra_failures == 1
 
 
 # ------------------------------------------------------------------------------- criterion 5

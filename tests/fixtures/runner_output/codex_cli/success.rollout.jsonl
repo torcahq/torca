@@ -1,0 +1,1 @@
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":42.0,"window_minutes":300,"resets_at":1797541200},"secondary":{"used_percent":10.0,"window_minutes":10080,"resets_at":1798000000}}}}

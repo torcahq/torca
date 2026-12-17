@@ -12,15 +12,20 @@ stored as fixed-width UTC strings, so that text order is time order.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
+import pkgutil
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal
 
+from torca import store_migrations
 from torca.model import ItemState, TicketOverrides, check_item_transition
 from torca.paths import data_dir
 from torca.redact import redact
@@ -44,80 +49,34 @@ BUSY_TIMEOUT_MS = 5000
 
 TicketEventKind = Literal["comment", "claim", "release", "state", "link", "reset", "flag"]
 
+
+def _load_migrations(package: ModuleType) -> tuple[tuple[str, ...], ...]:
+    """The ``STATEMENTS`` of the modules of ``package``, in the order of their numbers.
+
+    Raises :class:`ImportError` unless every module is named ``m<NNNN>_<name>`` and the numbers are
+    1..N with no gap and no repeat.
+    """
+    numbered: list[tuple[int, str]] = []
+    for module in pkgutil.iter_modules(package.__path__):
+        match = re.fullmatch(r"m([0-9]{4})_\w+", module.name)
+        if match is None:
+            raise ImportError(f"{package.__name__}.{module.name}: not named m<NNNN>_<name>")
+        numbered.append((int(match[1]), module.name))
+    numbered.sort()
+    if [number for number, _ in numbered] != list(range(1, len(numbered) + 1)):
+        names = ", ".join(name for _, name in numbered)
+        raise ImportError(
+            f"{package.__name__}: migration numbers must be 1..N with no gap and no repeat, "
+            f"found {names}"
+        )
+    return tuple(
+        importlib.import_module(f"{package.__name__}.{name}").STATEMENTS for _, name in numbered
+    )
+
+
 #: Forward migrations: entry ``n`` (from 0) takes the schema from version ``n`` to ``n + 1``.
-#: Only ever append; a released entry is never edited.
-MIGRATIONS: tuple[tuple[str, ...], ...] = (
-    (
-        """CREATE TABLE tickets (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project TEXT NOT NULL,
-            repo TEXT,
-            title TEXT NOT NULL,
-            body TEXT NOT NULL,
-            labels_json TEXT NOT NULL,
-            priority INTEGER NOT NULL CHECK (priority BETWEEN 0 AND 100),
-            state TEXT NOT NULL,
-            runs INTEGER NOT NULL DEFAULT 0,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            infra_failures INTEGER NOT NULL DEFAULT 0,
-            claim_id TEXT,
-            external_ref TEXT UNIQUE,
-            start_ref TEXT,
-            push_to TEXT,
-            branch TEXT,
-            pr_url TEXT,
-            cost_usd REAL,
-            created_by TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )""",
-        """CREATE TABLE ticket_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ticket_id INTEGER NOT NULL REFERENCES tickets (id),
-            ts TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK (
-                kind IN ('comment', 'claim', 'release', 'state', 'link', 'reset', 'flag')
-            ),
-            body TEXT NOT NULL,
-            dedup_key TEXT UNIQUE,
-            data_json TEXT NOT NULL
-        )""",
-        """CREATE TABLE events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            type TEXT NOT NULL,
-            job_key TEXT,
-            ticket_id INTEGER,
-            dedup_key TEXT UNIQUE,
-            data_json TEXT NOT NULL
-        )""",
-        """CREATE TABLE notifications (
-            dedup_key TEXT PRIMARY KEY,
-            last_sent_at TEXT NOT NULL,
-            count INTEGER NOT NULL
-        )""",
-    ),
-    (
-        "CREATE INDEX tickets_state ON tickets (state, priority)",
-        "CREATE INDEX tickets_updated_at ON tickets (updated_at)",
-        "CREATE INDEX ticket_events_ticket ON ticket_events (ticket_id, kind)",
-    ),
-    (
-        "ALTER TABLE tickets ADD COLUMN after_json TEXT NOT NULL DEFAULT '[]'",
-        "ALTER TABLE tickets ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '{}'",
-    ),
-    (
-        """CREATE TABLE quota_windows (
-            account TEXT NOT NULL,
-            window TEXT NOT NULL,
-            utilization REAL NOT NULL,
-            resets_at TEXT,
-            seen_at TEXT NOT NULL,
-            PRIMARY KEY (account, window)
-        )""",
-    ),
-    ("ALTER TABLE tickets ADD COLUMN batch TEXT",),
-)
+#: Each is a module of :mod:`torca.store_migrations`; a released one is never edited.
+MIGRATIONS: tuple[tuple[str, ...], ...] = _load_migrations(store_migrations)
 
 
 class StoreError(Exception):

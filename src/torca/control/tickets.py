@@ -28,6 +28,7 @@ from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
+from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
 from torca.model import ItemState, TicketOverrides
@@ -185,6 +186,8 @@ class TicketDetailView(TicketView):
     summary: str | None
     run_url: str | None
     run_state: str | None
+    #: Why a ``ready`` ticket is held by a pause, such as ``project paused``.
+    waiting: str | None
     #: Why the run could not be looked up.
     run_error: str | None
     #: The files the latest reported run changed; see ``JobResult.changed_files``.
@@ -238,6 +241,8 @@ class JobRuns(Protocol):
     def get_run(self, run_id: str) -> prefect_io.RunInfo: ...
 
     def cancel_run(self, run_id: str, message: str = ...) -> bool: ...
+
+    def read_pauses(self) -> PausesEnvelope: ...
 
 
 def connect(config: TorcaConfig, timeout_s: float = prefect_io.DEFAULT_TIMEOUT_S) -> JobRuns:
@@ -434,10 +439,13 @@ def list_tickets(
     states: Collection[ItemState] = (),
     since: datetime | None = None,
     attention: bool = False,
+    project: str | None = None,
+    batch: str | None = None,
 ) -> TicketListView:
     """Tickets by priority, or with ``since`` those changed from then on, oldest change first.
 
-    The filters combine. A ``since`` without a time zone is read as UTC.
+    The filters combine. A ``since`` without a time zone is read as UTC. ``batch`` is the id
+    that ``ticket add --from`` gave.
     """
     ctx = _open(config_path)
     with _errors():
@@ -454,6 +462,10 @@ def list_tickets(
             tickets = ctx.store.list_tickets()
         if states:
             tickets = [t for t in tickets if t.state in states]
+        if project is not None:
+            tickets = [t for t in tickets if t.project == project]
+        if batch is not None:
+            tickets = [t for t in tickets if t.batch == batch]
         views = [
             TicketView(**_fields(t, _current_flags(t.state, ctx.store.ticket_events(t.id))))
             for t in tickets
@@ -491,6 +503,23 @@ def _resolved(ctx: _Context, ticket_id: int) -> dict[str, Any]:
         return {"error": str(error)}
 
 
+def _paused(ctx: _Context, project: str, runner: str | None) -> str | None:
+    """What an active pause holds back of this ticket; ``None`` if nothing or unknown."""
+    try:
+        held = connect(ctx.config, _SHOW_TIMEOUT_S).read_pauses().pauses
+    except (prefect_io.PrefectError, OSError, ValueError):
+        return None
+    now = datetime.now(UTC)
+    scopes = {(p.scope.kind, p.scope.value) for p in held if p.active_at(now)}
+    if ("project", project) in scopes:
+        return "project paused"
+    if any(kind == "all" for kind, _ in scopes):
+        return "all work paused"
+    if ("runner", runner) in scopes:
+        return "runner paused"
+    return None
+
+
 def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     """One ticket with its history. An unreachable Prefect only leaves out the run URL."""
     ctx = _open(config_path)
@@ -522,6 +551,9 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             if found:
                 run_url = _run_url(ctx.config.prefect, found[-1].id)
                 run_state = found[-1].state.name if found[-1].state else None
+    waiting = None
+    if ticket.state is ItemState.READY:
+        waiting = _paused(ctx, ticket.project, resolved.get("runner"))
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
@@ -536,6 +568,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_url=run_url,
             run_state=run_state,
             run_error=run_error,
+            waiting=waiting,
             changed_files=changed,
             resolved=resolved,
             promotions=promotions,

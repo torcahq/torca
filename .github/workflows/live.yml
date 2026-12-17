@@ -1,0 +1,39 @@
+# One tiny real job with a logged-in agent. Run by hand before a release: docs/live-tests.md.
+# Never add another trigger: the self-hosted runner holds an agent login.
+name: live
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: torca runner to test
+        type: string
+        default: claude
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  live:
+    # The environment requires a maintainer's approval before the job reaches the machine.
+    environment: live
+    runs-on: [self-hosted, torca-live]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
+      - run: uv sync --locked
+      # `-m` replaces the one in pyproject.toml. The input goes through the environment, so that
+      # it is never part of the script.
+      - env:
+          TORCA_LIVE_RUNNER: ${{ inputs.runner }}
+        run: uv run --no-sync pytest -m live tests/live -v
