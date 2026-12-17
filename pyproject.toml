@@ -20,6 +20,8 @@ dependencies = [
 keyring = ["keyring>=25"]
 # The `claude_agent` runner. Pinned to the version tested in docs/agent-sdk-notes.md.
 claude = ["claude-agent-sdk==0.2.195"]
+# `torca mcp`, the planning agent's server (docs/mcp.md).
+mcp = ["mcp>=2.3,<3"]
 
 [project.scripts]
 torca = "torca.cli.main:app"
@@ -37,6 +39,8 @@ dev = [
     # Same pin as the `claude` extra, so that the runner's unit tests (fake transport, no binary run)
     # and types see the SDK after a plain `uv sync`.
     "claude-agent-sdk==0.2.195",
+    # Same range as the `mcp` extra, for the tests of `torca mcp`.
+    "mcp>=2.3,<3",
     "mypy>=1.14",
     "pytest>=8",
     "pytest-cov>=6",
