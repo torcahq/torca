@@ -74,12 +74,18 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
 | torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
 | torca `[trackers.<name>]` | `allowed_actors` | `[]` | GitHub logins trusted to apply the label without write access |
-| torca `[trackers.<name>]` | `token` | **required** | secret ref of the GitHub token |
+| torca `[trackers.<name>]` | `token` | **required** | secret ref of the GitHub token; not with `auth = "app"` |
 | torca `[trackers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server |
+| torca `[trackers.<name>]` | `auth` | `token` | `app`: use the GitHub App `app_id` instead of `token` ([github-app.md](github-app.md)) |
+| torca `[trackers.<name>]` | `app_id` | none | with `auth = "app"`: the GitHub App's id |
+| torca `[trackers.<name>]` | `private_key` | `""` | with `auth = "app"`: secret ref of the app's private key |
 | torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
 | torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server; the Bridge uses it, workers do not yet |
+| torca `[publishers.<name>]` | `auth` | `token` | `app`: the Bridge mints GitHub App installation tokens; no `token` or `read_token`, and only for `promote_via` ([github-app.md](github-app.md)) |
+| torca `[publishers.<name>]` | `app_id` | none | with `auth = "app"`: the GitHub App's id |
+| torca `[publishers.<name>]` | `private_key` | `""` | with `auth = "app"`: secret ref (`file:`) of the app's private key |
 | torca `[routes.<name>]` | `requires` | `[]` | capabilities a worker must have; `[routes.default]` is built in |
 | torca `[routes.<name>]` | `priority` | `10` | lower numbers are served first |
 | torca `[notify]` | `cooldown` | `30m` | time before the same notice is sent again |
