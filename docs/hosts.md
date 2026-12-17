@@ -8,8 +8,8 @@ A worker declines a job when its host fails a guard. Besides disk, memory, login
   `"off"` turns the check off).
 - **clock**: the host's clock differs from the Prefect server's by more than `[guards] max_clock_skew_s` (default
   `120`). A wrong clock breaks leases. The server time comes from the `Date` header of `[bridge] api_url` and is
-  cached for 10 minutes, so a corrected clock can take that long to pass. If the server cannot be asked, the check
-  passes and says so.
+  cached for 10 minutes, so a corrected clock can take that long to pass. If the server cannot be asked, or does
+  not answer within 1 second, the check passes and says so.
 
 Both are set in `host.toml`. They run before each job; `torca worker check` and the host report do not include them.
 
