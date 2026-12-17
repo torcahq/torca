@@ -28,9 +28,9 @@ from typing import Any, Literal, Protocol
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.core.report import FINISHED_EVENT
+from torca.forges import Forge
 from torca.model import ItemState
 from torca.plugins import ItemRef, PublishRequest, TrackerAdapter
-from torca.publishers.github import GithubPublisher
 from torca.store import Store, Ticket
 
 __all__ = [
@@ -87,7 +87,7 @@ class PromoteTarget:
     branch_prefix: str
     labels: tuple[str, ...]
     """The project's ``pr_labels``."""
-    forge: GithubPublisher
+    forge: Forge
     pusher: BranchPusher
     has_verify: bool
     """The project has verify commands; without them a result counts as verified."""
