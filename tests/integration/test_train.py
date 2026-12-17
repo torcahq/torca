@@ -134,9 +134,16 @@ class Env:
                 subprocess.run(["sh", "-c", cmd], cwd=work, check=False).returncode == 0  # noqa: S603, S607
                 for cmd in spec.verify.commands
             )
+            # As core.job.publish reports it: a failed verify is task_failed "verify failed".
             outcome = Outcome.SUCCESS if passed else Outcome.TASK_FAILED
+            result = JobResult(
+                job_key=spec.job_key,
+                outcome=outcome,
+                detail="" if passed else "verify failed",
+                verify={"ran": True, "passed": passed},
+            )
             deps = cast(ReportDeps, SimpleNamespace(store=self.store))
-            report_pass(JobResult(job_key=spec.job_key, outcome=outcome), deps)
+            report_pass(result, deps)
             self.test_runs.append(spec.job_key)
             ran += 1
         return ran

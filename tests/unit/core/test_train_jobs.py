@@ -66,8 +66,8 @@ def test_candidate_job(gate: dict[str, object], commands: list[str]) -> None:
     assert spec.runner.type == "merge"
     assert spec.runner.options == {"base": build.branch, "empty_commit": True}
     assert spec.repo.start_ref == build.branch
-    assert spec.branch == build.branch
-    assert spec.publish.push_to == build.branch
+    assert spec.branch == f"{build.branch}-r2"
+    assert spec.publish.push_to is None  # the repos publisher refuses push_to
     assert not spec.publish.open_pr
     assert spec.verify.commands == commands
     assert spec.verify.on_fail == "fail"

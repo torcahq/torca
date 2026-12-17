@@ -36,6 +36,8 @@ class FakeGit:
     base: str = "b0"
     conflicts: set[int] = field(default_factory=set)
     refused: set[int] = field(default_factory=set)
+    pairs: list[tuple[int, int]] = field(default_factory=list)
+    """``(a, b)``: ``b`` conflicts when merged after ``a`` (not with the base)."""
     builds: list[tuple[str, list[int]]] = field(default_factory=list)
     pushed: list[str] = field(default_factory=list)
     move_base_after_heads: int | None = None
@@ -52,8 +54,8 @@ class FakeGit:
     def build(self, name: str, base: str, results: Sequence[Result]) -> Build:
         tickets = [r.ticket for r in results]
         self.builds.append((base, tickets))
-        for r in results:
-            if r.ticket in self.conflicts:
+        for i, r in enumerate(results):
+            if r.ticket in self.conflicts or any((a, r.ticket) in self.pairs for a in tickets[:i]):
                 return Build(ok=False, conflict_ticket=r.ticket, files=("a.txt",))
         return Build(ok=True, branch=f"torca/batch/{name}", commit=f"c-{name}")
 
@@ -148,6 +150,23 @@ def test_conflict_is_left_out_and_handed_on(store: Store) -> None:
     assert handed == [(rs[1].ticket, "b0", ["a.txt"])]
     assert out.landed == [rs[0].ticket, rs[2].ticket]
     assert tester.runs == [[rs[0].ticket, rs[2].ticket]]
+
+
+def test_conflict_only_within_the_batch_waits_for_the_next_pass(store: Store) -> None:
+    rs = results(3, store)
+    git, tester = FakeGit(pairs=[(rs[0].ticket, rs[1].ticket)]), FakeTester(store)
+    handed: list[int] = []
+    train = Train("web", git, tester, store, on_conflict=lambda r, _b, _f: handed.append(r.ticket))
+    out = train.run(rs)
+    assert handed == []  # it merges cleanly on the base alone: no landing.conflict
+    assert out.left_out == []
+    assert out.deferred == [rs[1].ticket]
+    assert out.landed == [rs[0].ticket, rs[2].ticket]
+    assert ("b0", [rs[1].ticket]) in git.builds  # built alone on the base
+    assert not events(store, RED_EVENT)
+    # The next pass, on the new base, tries it again.
+    out = Train("web", git, FakeTester(store), store).run([rs[1]])
+    assert out.landed == [rs[1].ticket]
 
 
 def test_max_batch_caps_the_candidate(store: Store) -> None:
@@ -295,6 +314,34 @@ def test_report_of_a_test_job_is_recorded_for_its_candidate(store: Store) -> Non
         ("k3", Outcome.INFRA_FAILURE, None),
     ):
         jk = job_key("inst", TRAIN_TRACKER, f"my.app.{key}", 1)
-        report_pass(JobResult(job_key=jk, outcome=outcome), deps)
+        report_pass(JobResult(job_key=jk, outcome=outcome, detail="verify failed"), deps)
         assert tested(store, "my.app", key) is want
     assert [e.data["key"] for e in store.list_events() if e.type == LOST_EVENT] == ["k3"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "detail", "verify", "want"),
+    [
+        ("success", "", None, True),
+        ("timeout", "verify timed out", None, False),
+        ("task_failed", "verify failed", {"ran": True, "passed": False}, False),
+        ("task_failed", "the test said no", {"ran": True, "passed": False}, False),
+        ("task_failed", "merge_conflict: a.txt", None, None),
+        ("task_failed", "no base branch to merge", None, None),
+        ("task_failed", "commit abc by an e-mail outside allowed_emails", None, None),
+        ("task_failed", "workflow_push_refused: .github/workflows/ci.yml", None, None),
+        ("infra_failure", "publish failed: x", None, None),
+    ],
+)
+def test_report_verdict_only_for_a_failed_test(
+    store: Store, outcome: str, detail: str, verify: dict[str, bool] | None, want: bool | None
+) -> None:
+    from torca.contracts.jobresult import JobResult
+    from torca.core.train import record_report, tested
+    from torca.model import Outcome, job_key
+
+    jk = job_key("inst", "train", "app.k1", 1)
+    result = JobResult(job_key=jk, outcome=Outcome(outcome), detail=detail, verify=verify or {})
+    record_report(store, "app.k1", 1, result)
+    assert tested(store, "app", "k1") is want
+    assert len(events(store, LOST_EVENT)) == (1 if want is None else 0)
