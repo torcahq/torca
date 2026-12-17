@@ -1,0 +1,509 @@
+"""``torca up`` and ``torca down``: the whole Bridge on one machine (SPEC §7 ``up``, J0, R6, R23).
+
+``up`` writes a minimal ``torca.toml`` when there is none, starts torca's own Prefect server
+(:mod:`torca.prefect_server`) unless an external one is named, runs ``bridge apply`` and starts
+``torca bridge run`` and ``torca worker run`` as detached children. Each child gets torca's
+isolated Prefect environment, logs to ``<state dir>/<name>.log`` and has its pid in
+``<state dir>/<name>.pid``. ``down`` stops what those pid files name; it never signals a process
+that is not the torca command the pid file was written for. Both are safe to run again.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import FrameType
+from urllib.parse import urlsplit
+
+from torca import bridge, paths, prefect_server
+from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
+from torca.config.schema import HostBridge, TorcaConfig
+from torca.control import PrefectUnavailable, ViewModel
+from torca.control import bridge as bridge_control
+from torca.prefect_io import isolated_env
+
+# Process helpers of the server module: the same liveness and group-kill rules for every child.
+from torca.prefect_server import (
+    _alive,
+    _cmdline,
+    _is_loopback,
+    _kill_group,
+    _read_pid,
+    _set_pdeathsig,
+)
+
+__all__ = ["DownView", "StartError", "UpView", "down", "up"]
+
+STOP_TIMEOUT_S = 20.0
+"""How long ``down`` waits after SIGTERM before it sends SIGKILL."""
+
+READY_TIMEOUT_S = 120.0
+"""How long ``up`` waits for a child to take its lock (the Bridge or the Watchkeeper lock)."""
+
+WATCHKEEPER_LOCK = "watchkeeper.lock"  # torca.host.watchkeeper.INSTANCE_LOCK
+
+DOCS_URL = "https://github.com/torcahq/torca/blob/main/docs"
+
+CONFIG_TEMPLATE = """\
+# torca configuration, written by `torca up`. torca never changes this file again.
+# Every key: {docs}/configuration.md
+# Setting up and running torca: {docs}/operations.md
+
+[bridge]
+# Part of every job key: do not change it once tickets have run.
+installation = "{installation}"
+
+[prefect]
+# The Prefect server of this Bridge (`torca up --bind` serves it).
+api_url = "{api_url}"
+
+# Next: add a [publishers.<name>] table and a [projects.<name>] table, see operations.md.
+"""
+
+
+class StartError(RuntimeError):
+    """A child (the Bridge or the worker) exited before it was ready; the CLI exits 1."""
+
+
+class UpView(ViewModel):
+    """The result of ``up``."""
+
+    config: str
+    config_written: bool
+    api_url: str
+    server: str
+    """``started``, ``running`` or ``external``."""
+    bridge: str
+    """``started`` or ``running``."""
+    worker: str
+    """``started``, ``running``, ``skipped`` or ``disabled``."""
+    dashboard_url: str
+    join_command: str
+    logs: str
+    notes: list[str]
+
+
+class DownView(ViewModel):
+    """The result of ``down``; each part is ``stopped`` or ``not running``."""
+
+    worker: str
+    bridge: str
+    server: str
+    notes: list[str]
+
+
+# ----------------------------------------------------------------------------- the config
+
+
+def config_file(config_path: str | os.PathLike[str] | None) -> Path:
+    """The ``torca.toml`` that :func:`torca.config.load.load_config` would read."""
+    named = config_path or os.environ.get(CONFIG_VAR)
+    return Path(named).expanduser() if named else paths.config_dir() / "torca.toml"
+
+
+def _api_url(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ConfigError(Path("--external"), [("", "expected an http:// or https:// address")])
+    base = url.rstrip("/")
+    return base if base.endswith("/api") else base + "/api"
+
+
+def _bind_of(api_url: str, source: Path) -> str:
+    """``HOST:PORT`` that serves ``api_url`` (``[prefect] api_url`` of an existing file)."""
+    parts = urlsplit(api_url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if parts.scheme != "http" or not parts.hostname or port is None:
+        raise ConfigError(
+            source,
+            [
+                (
+                    "prefect.api_url",
+                    f"{api_url} is not an http://HOST:PORT address this machine can serve; "
+                    "pass --external URL to use that server",
+                )
+            ],
+        )
+    host = parts.hostname
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _same(a: str, b: str) -> bool:
+    return a.rstrip("/") == b.rstrip("/")
+
+
+def _write_config(path: Path, api_url: str) -> None:
+    data = paths.data_dir()
+    installation = paths.installation_id(data)
+    text = CONFIG_TEMPLATE.format(docs=DOCS_URL, installation=installation, api_url=api_url)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as handle:  # never overwrites
+        handle.write(text)
+
+
+# ---------------------------------------------------------------------------- the children
+
+
+@dataclass(frozen=True)
+class _Child:
+    """One torca command ``up`` runs: ``torca <args>``, with ``<name>.pid`` and ``<name>.log``."""
+
+    name: str
+    args: tuple[str, ...]
+    state: Path
+
+    @property
+    def pid_path(self) -> Path:
+        return self.state / f"{self.name}.pid"
+
+    @property
+    def log_path(self) -> Path:
+        return self.state / f"{self.name}.log"
+
+    def is_ours(self, pid: int) -> bool:
+        """``pid`` is alive and runs ``torca <args>``."""
+        if not _alive(pid):
+            return False
+        cmd = _cmdline(pid) or []
+        n = len(self.args)
+        return any(tuple(cmd[i : i + n]) == self.args for i in range(len(cmd) - n + 1))
+
+    def running_pid(self) -> int | None:
+        """The pid from the pid file if it is still this command; a stale file is removed."""
+        pid = _read_pid(self.pid_path)
+        if pid is not None and self.is_ours(pid):
+            return pid
+        self.pid_path.unlink(missing_ok=True)
+        return None
+
+
+def torca_command() -> list[str]:
+    """The ``torca`` script of this interpreter's environment, never one from ``PATH``."""
+    exe = Path(sys.executable).with_name("torca")
+    if exe.is_file() and os.access(exe, os.X_OK):
+        return [str(exe)]
+    return [sys.executable, "-c", "from torca.cli.main import app; app()"]
+
+
+def child_env(
+    cfg: TorcaConfig, config_path: Path | None, host_config_path: Path | None
+) -> dict[str, str]:
+    """torca's isolated Prefect environment (SPEC R23) plus the chosen config files."""
+    env = isolated_env(cfg.prefect.api_url, bridge.prefect_home(cfg))
+    if config_path is not None:
+        env[CONFIG_VAR] = str(config_path.expanduser().resolve())
+    if host_config_path is not None:
+        env[HOST_CONFIG_VAR] = str(host_config_path.expanduser().resolve())
+    return env
+
+
+def _log_tail(path: Path, limit: int = 3000) -> str:
+    try:
+        return path.read_text(errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+def _spawn(child: _Child, env: dict[str, str], *, foreground: bool) -> subprocess.Popen[bytes]:
+    child.state.mkdir(parents=True, exist_ok=True)
+    with child.log_path.open("ab") as log_file:
+        popen = subprocess.Popen(  # noqa: S603
+            [*torca_command(), *child.args],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=not foreground,
+            preexec_fn=_set_pdeathsig if foreground else None,
+        )
+    tmp = child.pid_path.with_suffix(".pid.tmp")
+    tmp.write_text(f"{popen.pid}\n", encoding="utf-8")
+    tmp.replace(child.pid_path)
+    return popen
+
+
+def _wait_ready(
+    child: _Child, popen: subprocess.Popen[bytes], ready: Callable[[], bool], timeout_s: float
+) -> None:
+    """Wait until ``ready()``; raise :class:`StartError` if the child exits first."""
+    deadline = time.monotonic() + timeout_s
+    while not ready():
+        code = popen.poll()
+        if code is not None:
+            child.pid_path.unlink(missing_ok=True)
+            raise StartError(
+                f"`torca {' '.join(child.args)}` exited with code {code}; "
+                f"see {child.log_path}:\n{_log_tail(child.log_path)}"
+            )
+        if time.monotonic() >= deadline:
+            return  # still starting; it keeps running, `torca down` stops it
+        time.sleep(0.25)
+
+
+def lock_held(path: Path) -> bool:
+    """Whether another process holds an ``flock`` on ``path``. Creates nothing."""
+    try:
+        handle = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(handle)
+    return False
+
+
+def _host_config_file(host_config_path: Path | None) -> Path:
+    named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
+    return Path(named).expanduser() if named else paths.config_dir() / "host.toml"
+
+
+# ------------------------------------------------------------------------------------- up
+
+
+def _server(
+    cfg: TorcaConfig, bind: str, data: Path, *, foreground: bool
+) -> tuple[str, prefect_server.ServerSpec]:
+    spec = prefect_server.ServerSpec(
+        home=prefect_server.default_home(data), bind=bind, ui_url=cfg.prefect.ui_url
+    )
+    current = prefect_server.status(spec)
+    if current.running:
+        deadline = time.monotonic() + prefect_server.STARTUP_TIMEOUT_S
+        while not current.healthy:
+            if time.monotonic() >= deadline or not current.running:
+                raise PrefectUnavailable(
+                    f"torca's Prefect server (pid {current.pid}) runs but {spec.health_url} "
+                    f"does not answer; see {spec.log_path}"
+                )
+            time.sleep(0.5)
+            current = prefect_server.status(spec)
+        return "running", spec
+    try:
+        prefect_server.start(spec, foreground=foreground)
+    except prefect_server.ServerError as error:
+        raise PrefectUnavailable(str(error)) from None
+    return "started", spec
+
+
+def up(
+    config_path: Path | None,
+    host_config_path: Path | None = None,
+    *,
+    bind: str | None = None,
+    external: str | None = None,
+    worker: bool = True,
+    foreground: bool = False,
+    on_ready: Callable[[UpView], None] | None = None,
+) -> UpView:
+    """Start the server, apply, start the Bridge and the worker; see the module docstring.
+
+    Raises :class:`ConfigError` when the existing ``[prefect] api_url`` disagrees with ``bind``
+    or ``external``, :class:`PrefectUnavailable` when the server cannot be started (a busy port)
+    or the Prefect objects cannot be applied, and :class:`StartError` when a child exits at once.
+    With ``foreground``, the server, the Bridge and the worker are stopped when this function
+    returns: after ``on_ready`` it waits for Ctrl-C (or SIGTERM, or a child that exits).
+    """
+    path = config_file(config_path)
+    notes: list[str] = []
+    if external is not None:
+        api_url = _api_url(external)
+        if bind is not None:
+            raise ConfigError(Path("--bind"), [("", "cannot be used with --external")])
+    else:
+        if bind is None:
+            bind = (
+                _bind_of(load_config(path).prefect.api_url, path)
+                if path.exists()
+                else prefect_server.DEFAULT_BIND
+            )
+        try:
+            api_url = prefect_server.ServerSpec(home=Path(), bind=bind).api_url
+        except ValueError as error:
+            raise ConfigError(Path("--bind"), [("", str(error))]) from None
+
+    written = False
+    if path.exists():
+        existing = load_config(path).prefect.api_url
+        if not _same(existing, api_url):
+            given = f"--external {external}" if external is not None else f"--bind {bind}"
+            raise ConfigError(
+                path,
+                [
+                    (
+                        "prefect.api_url",
+                        f"is {existing}, but {given} means {api_url}; change one of them "
+                        "(torca up never edits an existing torca.toml)",
+                    )
+                ],
+            )
+    else:
+        _write_config(path, api_url)
+        written = True
+    cfg = load_config(path)
+    data = paths.data_dir(cfg.bridge.data_dir)
+    state = paths.state_dir(cfg.bridge.state_dir)
+    data.mkdir(parents=True, exist_ok=True)
+    state.mkdir(parents=True, exist_ok=True)
+
+    spec: prefect_server.ServerSpec | None = None
+    if bind is not None:  # unset only with --external
+        server, spec = _server(cfg, bind, data, foreground=foreground)
+    else:
+        server = "external"
+
+    bridge_control.apply(path)
+
+    env = child_env(cfg, path, host_config_path)
+    started: list[tuple[_Child, subprocess.Popen[bytes]]] = []
+    try:
+        bridge_child = _Child("bridge", ("bridge", "run"), state)
+        if bridge.bridge_running(data):
+            bridge_state = "running"
+        else:
+            popen = _spawn(bridge_child, env, foreground=foreground)
+            started.append((bridge_child, popen))
+            _wait_ready(bridge_child, popen, lambda: bridge.bridge_running(data), READY_TIMEOUT_S)
+            bridge_state = "started"
+
+        worker_child = _Child("worker", ("worker", "run"), state)
+        host_file = _host_config_file(host_config_path)
+        keeper_lock = paths.state_dir() / WATCHKEEPER_LOCK
+        if not worker:
+            worker_state = "disabled"
+        elif worker_child.running_pid() is not None or lock_held(keeper_lock):
+            worker_state = "running"
+        elif not host_file.exists() and not _same(api_url, HostBridge().api_url):
+            worker_state = "skipped"
+            notes.append(
+                f"no worker started: there is no {host_file} and its default Bridge address is "
+                f"not {api_url}; run `torca worker join {api_url.removesuffix('/api')} "
+                "--no-service`, then `torca up` again"
+            )
+        else:
+            popen = _spawn(worker_child, env, foreground=foreground)
+            started.append((worker_child, popen))
+            _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
+            worker_state = "started"
+    except BaseException:
+        if foreground:  # detached children that started keep running; `torca up` again resumes
+            _stop_started(started)
+            if spec is not None and server == "started":
+                prefect_server.stop(spec, STOP_TIMEOUT_S)
+        raise
+
+    base = api_url.removesuffix("/api")
+    if spec is not None and _is_loopback(spec.host):
+        notes.append(
+            "the server listens on loopback only; for workers on other machines run "
+            "`torca down`, then `torca up --bind <private-address>:4210` "
+            "(and change [prefect] api_url to match)"
+        )
+    view = UpView(
+        config=str(path),
+        config_written=written,
+        api_url=api_url,
+        server=server,
+        bridge=bridge_state,
+        worker=worker_state,
+        dashboard_url=cfg.prefect.ui_url or base,
+        join_command=f"torca worker join {cfg.prefect.ui_url or base} --no-service",
+        logs=str(state),
+        notes=notes,
+    )
+    if on_ready is not None:
+        on_ready(view)
+    if foreground:
+        try:
+            _wait_foreground([p for _, p in started])
+        finally:
+            _stop_started(started)
+            if spec is not None and server == "started":
+                prefect_server.stop(spec, STOP_TIMEOUT_S)
+    return view
+
+
+def _stop_started(started: Sequence[tuple[_Child, subprocess.Popen[bytes]]]) -> None:
+    for child, popen in reversed(started):
+        if popen.poll() is None:
+            _kill_group(popen.pid, STOP_TIMEOUT_S, popen)
+        child.pid_path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _sigterm_interrupts() -> Iterator[None]:
+    """SIGTERM ends the foreground wait as Ctrl-C does."""
+
+    def on_term(signum: int, _frame: FrameType | None) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _wait_foreground(popens: Sequence[subprocess.Popen[bytes]]) -> None:
+    """Until Ctrl-C or SIGTERM (raised as :class:`KeyboardInterrupt`) or a child exits."""
+    with _sigterm_interrupts():
+        while popens:
+            for popen in popens:
+                if popen.poll() is not None:
+                    raise StartError(
+                        f"a child (pid {popen.pid}) exited with code {popen.returncode}"
+                    )
+            time.sleep(0.5)
+
+
+# ----------------------------------------------------------------------------------- down
+
+
+def _stop_child(child: _Child) -> bool:
+    pid = child.running_pid()
+    if pid is None:
+        return False
+    _kill_group(pid, STOP_TIMEOUT_S)
+    child.pid_path.unlink(missing_ok=True)
+    return True
+
+
+def down(config_path: Path | None) -> DownView:
+    """Stop the worker, the Bridge and the server that ``up`` started. Idempotent.
+
+    Only processes named by ``up``'s pid files (and torca's own server pid file) are signalled:
+    SIGTERM to their process group, SIGKILL after 20 s. An external server is never touched.
+    """
+    cfg = load_config(config_file(config_path))
+    data = paths.data_dir(cfg.bridge.data_dir)
+    state = paths.state_dir(cfg.bridge.state_dir)
+    notes: list[str] = []
+
+    worker = _stop_child(_Child("worker", ("worker", "run"), state))
+    if lock_held(paths.state_dir() / WATCHKEEPER_LOCK):
+        notes.append("a worker that torca up did not start is still running; it was left alone")
+    bridge_stopped = _stop_child(_Child("bridge", ("bridge", "run"), state))
+    if bridge.bridge_running(data):
+        notes.append("a Bridge that torca up did not start is still running; it was left alone")
+    spec = prefect_server.ServerSpec(home=prefect_server.default_home(data))
+    server = prefect_server.stop(spec, STOP_TIMEOUT_S)
+
+    def word(stopped: bool) -> str:
+        return "stopped" if stopped else "not running"
+
+    return DownView(
+        worker=word(worker), bridge=word(bridge_stopped), server=word(server), notes=notes
+    )
