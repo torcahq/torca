@@ -15,7 +15,7 @@ from torca.config.schema import HostConfig, RunnerConfig
 from torca.control import worker as control
 from torca.host.checks import HostCheck
 from torca.host.process import scrub_env
-from torca.host.watchkeeper import Watchkeeper, child_env
+from torca.host.watchkeeper import BACKOFF_MAX_S, REFUSED_DETAIL, Watchkeeper, child_env
 from torca.plugins import CheckResult, RunnerProbe
 from torca.prefect_io import RouteInfo
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -176,3 +176,88 @@ def test_gateway_check() -> None:
     assert "not the gateway" in direct.detail
     for check in (ok, revoked, direct):
         assert TOKEN not in check.detail
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def time(self) -> float:
+        return 1_700_000_000.0 + self.now
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _RevokedIO(FakePrefectIO):
+    """The gateway refuses the token: every read is a 401."""
+
+    def __init__(self) -> None:
+        super().__init__(installation="a1b2")
+        self.refused = False
+
+    def read_variable(self, name: str) -> Any:
+        if self.refused:
+            raise prefect_io.PrefectAuthRefused(f"read_variable {name}: Prefect API answered 401")
+        return super().read_variable(name)
+
+
+class _Exits(_Child):
+    def __init__(self, pid: int) -> None:
+        super().__init__(pid)
+        self.code: int | None = None
+
+    def poll(self) -> int | None:
+        return self.code
+
+
+def test_refused_token_keeps_the_child_stopped(tmp_path: Path) -> None:
+    """The child exits on its first 401; the Watchkeeper checks at once, says why, and does not
+    start it again while the gateway refuses the token."""
+    host = HostConfig.model_validate(
+        {
+            "name": "host-a",
+            "limit": 1,
+            "scratch": str(tmp_path / "scratch"),
+            "guards": {"min_free_disk_gb": 0, "min_free_ram_gb": 0},
+        }
+    )
+    io = _RevokedIO()
+    clock = _Clock()
+    children: list[_Exits] = []
+
+    def spawn(argv: Sequence[str], env: Mapping[str, str]) -> _Exits:
+        children.append(_Exits(40000 + len(children)))
+        return children[-1]
+
+    keeper = Watchkeeper(
+        host,
+        io=io,
+        read_routes=lambda: {"default": RouteInfo(name="default", requires=())},
+        api_url=API_URL,
+        prefect_home=tmp_path / "prefect-home",
+        state_dir=tmp_path / "state",
+        runners={"fake": RunnerConfig.model_validate({"type": "fake"})},
+        probes={"fake": lambda: RunnerProbe(available=True, authenticated=True)},
+        spawn=spawn,
+        kill_group=lambda pgid: True,
+        prefect=["prefect"],
+        boot_time=lambda: None,
+        api_key=TOKEN,
+        clock=clock,
+    )
+    keeper.start()
+    keeper.tick()
+    assert len(children) == 1
+    assert keeper.healthy
+
+    io.refused = True
+    children[0].code = 1  # Prefect's worker gives up on a 4xx
+    keeper.tick()
+    assert not keeper.healthy
+    prefect = next(r for r in keeper.results if getattr(r, "name", "") == "prefect")
+    assert prefect.detail == REFUSED_DETAIL
+    for _ in range(3):  # past every backoff and check: still not started
+        clock.now += BACKOFF_MAX_S
+        keeper.tick()
+    assert len(children) == 1

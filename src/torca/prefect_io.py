@@ -93,6 +93,7 @@ __all__ = [
     "LogLine",
     "ObjectKind",
     "PauseStoreMissing",
+    "PrefectAuthRefused",
     "PrefectError",
     "PrefectNotConfigured",
     "PrefectUnavailable",
@@ -227,6 +228,11 @@ class PrefectUnavailable(PrefectError, _ControlPrefectUnavailable):
 
     Also a :class:`torca.control.PrefectUnavailable`, so the CLI exits with code 3 for it.
     """
+
+
+class PrefectAuthRefused(PrefectError):
+    """The API answered 401: the gateway refuses this host's token (revoked, or not the one it
+    issued). Not transient: calling again with the same token gets the same answer."""
 
 
 class PrefectNotConfigured(PrefectError):
@@ -737,10 +743,10 @@ def _call[T](op: str, fn: Callable[[SyncPrefectClient], T], budget_s: float | No
         except Exception as exc:
             if not _transient(exc):
                 if isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
                     body = exc.response.text[:500]
-                    raise PrefectError(
-                        f"{op}: Prefect API answered {exc.response.status_code}: {body}"
-                    ) from exc
+                    refused = PrefectAuthRefused if status == 401 else PrefectError
+                    raise refused(f"{op}: Prefect API answered {status}: {body}") from exc
                 raise
             attempt += 1
             pause = min(0.25 * 2**attempt, _MAX_BACKOFF_S, deadline - time.monotonic())
