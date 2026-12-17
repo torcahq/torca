@@ -6,7 +6,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -22,10 +22,25 @@ TicketId = Annotated[int, typer.Argument(metavar="ID", help="The ticket's number
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 
 
+#: The label and ``resolved_choice`` key of each line of ``show``'s "Resolved" block.
+_RESOLVED_ROWS = (
+    ("tier", "tier"),
+    ("size", "size"),
+    ("runner", "runner"),
+    ("model", "model"),
+    ("timeout", "timeout_s"),
+    ("max turns", "max_turns"),
+    ("budget", "budget_usd"),
+)
+
+
 @contextlib.contextmanager
 def _failures() -> Iterator[None]:
     try:
         yield
+    except control.UnknownChoice as error:
+        typer.echo(redact(f"error: {error}"), err=True)
+        raise typer.Exit(2) from None
     except control.TicketError as error:
         typer.echo(redact(f"error: {error}"), err=True)
         raise typer.Exit(1) from None
@@ -112,6 +127,8 @@ def add(
     timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
     max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
     route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    tier: Annotated[str | None, typer.Option(metavar="T", help="A tier of torca.toml.")] = None,
+    size: Annotated[str | None, typer.Option(metavar="S", help="A size of torca.toml.")] = None,
     start_ref: Annotated[
         str | None, typer.Option(metavar="B", help="Start from this branch.")
     ] = None,
@@ -144,6 +161,8 @@ def add(
         "timeout_s": timeout,
         "max_turns": max_turns,
         "route": route,
+        "tier": tier,
+        "size": size,
         "start_ref": start_ref,
         "push_to": push_to,
         "external_ref": external_ref,
@@ -224,6 +243,18 @@ def list_command(
             )
 
 
+def _resolved_lines(resolved: dict[str, Any]) -> list[str]:
+    if "error" in resolved:
+        return [f"  cannot resolve: {_clean(resolved['error'])}"]
+    values = {**resolved, **resolved["limits"]}
+    lines = []
+    for name, key in _RESOLVED_ROWS:
+        value, layer = values[key], resolved["layers"][key]
+        text = "-" if value is None else _clean(str(value))
+        lines.append(f"  {name}: {text}" + (f" ({layer})" if layer else ""))
+    return lines
+
+
 @app.command()
 def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
@@ -266,6 +297,9 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     for p in view.promotions:
         line = f"Promoted {p.at.isoformat()} by {p.source} ({p.mode}): {p.pr_url or '-'}"
         typer.echo(_clean(line))
+    typer.echo("Resolved:")
+    for line in _resolved_lines(view.resolved):
+        typer.echo(line)
     for name, text in (("body", view.body), ("summary", view.summary)):
         if text:
             typer.echo(f"{name}:\n{_block(text)}")
