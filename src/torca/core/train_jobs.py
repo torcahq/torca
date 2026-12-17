@@ -13,7 +13,9 @@
 - the **test** (:class:`JobTester`): one job on a worker per candidate, submitted like any job.
   It has no agent: the project's ``merge`` runner with ``empty_commit`` (so the job verifies and
   publishes), the gate's ``test`` commands (default: the project's verify) as its verify with
-  ``on_fail = "fail"``, and its push goes to the candidate branch in the entry. Its job key is
+  ``on_fail = "fail"``. It pushes its own branch ``<candidate branch>-r<run>`` (under the
+  result prefix, no ``push_to``: the ``repos`` publisher refuses one), so the candidate branch the
+  train lands from is never touched by a worker. Its job key is
   ``torca:<installation>:train:<project>.<key>:r<n>``; the report flow hands the result to
   :func:`~torca.core.train.record_report` instead of a ticket. The Bridge never runs project code.
 
@@ -232,7 +234,7 @@ def candidate_job(
     return spec.model_copy(
         update={
             "repo": spec.repo.model_copy(update={"start_ref": build.branch}),
-            "branch": build.branch,
+            "branch": f"{build.branch}-r{run}",
             "runner": spec.runner.model_copy(
                 update={"options": {"base": build.branch, "empty_commit": True}}
             ),
@@ -240,7 +242,7 @@ def candidate_job(
                 commands=list(commands), timeout_s=proj.verify.timeout_s, on_fail="fail"
             ),
             "publish": spec.publish.model_copy(
-                update={"open_pr": False, "draft": False, "push_to": build.branch}
+                update={"open_pr": False, "draft": False, "push_to": None}
             ),
         }
     )

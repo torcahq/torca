@@ -10,8 +10,9 @@ A gate in ``mode = "batch"`` does not merge results one at a time. Each pass of 
 2. drops a result whose commits carry an e-mail outside the project's ``allowed_emails`` (the
    identity guard; remembered like a failure);
 3. builds the **candidate**: the base plus every result as a ``--no-ff`` merge commit, in order. A
-   result that conflicts is left out and handed to the landing actions (R2-LAND-ACT) as a
-   ``landing.conflict``; the rest go on;
+   result that conflicts is left out; the rest go on. When it also conflicts built alone on the
+   base, it is handed to the landing actions (R2-LAND-ACT) as a ``landing.conflict``; when it
+   conflicts only with another result of the batch, it waits for the next pass;
 4. tests the candidate once. Green: the base is fast-forwarded to it (never forced) and each
    result reaches ``done`` through the normal reconcile path. Red: the set is split in halves,
    both halves are tested at once, and the search recurses into the red halves until the failing
@@ -176,6 +177,9 @@ class TrainOutcome:
     landed: list[int] = field(default_factory=list)
     failed: list[int] = field(default_factory=list)
     left_out: list[int] = field(default_factory=list)
+    """Left out for a conflict with the base and handed to the landing actions."""
+    deferred: list[int] = field(default_factory=list)
+    """Left out for a conflict with another result of the batch only; tried in the next pass."""
     refused: list[int] = field(default_factory=list)
     commit: str | None = None
 
@@ -249,20 +253,37 @@ def _lost(store: Store, project: str, key: str) -> int:
     return int(row[0])
 
 
-_VERDICT = {Outcome.SUCCESS: True, Outcome.TASK_FAILED: False, Outcome.TIMEOUT: False}
+VERIFY_FAILED_DETAIL = "verify failed"
+"""The detail of a job whose verify failed with ``on_fail = "fail"``
+(:func:`torca.core.job.publish`)."""
+
+
+def _verdict(result: JobResult) -> bool | None:
+    """Green, red, or None for a run without a verdict (see :func:`record_report`)."""
+    if result.outcome is Outcome.SUCCESS:
+        return True
+    if result.outcome is Outcome.TIMEOUT:
+        return False
+    if result.outcome is Outcome.TASK_FAILED and (
+        result.detail == VERIFY_FAILED_DETAIL or (result.verify.ran and not result.verify.passed)
+    ):
+        return False
+    return None
 
 
 def record_report(store: Store, item_id: str, run: int, result: JobResult) -> None:
     """Record the result of a test job (``item_id`` is ``<project>.<key>``).
 
-    ``success`` is green; ``task_failed`` (the test failed) and ``timeout`` are red; any other
-    outcome is a run without a verdict, started again by the next pass.
+    ``success`` is green; ``timeout`` and a ``task_failed`` whose verify failed (the test) are red.
+    Any other outcome is a run without a verdict, started again by the next pass: that includes a
+    ``task_failed`` that is not a test failure (a deny-glob or identity refusal, a refused
+    workflow push, a merge-runner failure), which says nothing about the results.
     """
     project, _, key = item_id.rpartition(".")
     if not project or not key:
         _log.warning("train: test job %s has no project and key", result.job_key)
         return
-    verdict = _VERDICT.get(result.outcome)
+    verdict = _verdict(result)
     if verdict is None:
         record_lost(store, project, key, run, f"{result.outcome.value}: {result.detail}")
     else:
@@ -318,7 +339,7 @@ class Train:
             base = self.git.base_head()
             queue = self._guard(base, queue, out)
             included = self._build_candidate(base, queue[: self.max_batch], out)
-            queue = [r for r in queue if r.ticket not in out.left_out]
+            queue = [r for r in queue if r.ticket not in out.left_out + out.deferred]
             if not included:
                 return out
             top = self._candidate(base, included)
@@ -397,7 +418,22 @@ class Train:
             bad = next((r for r in included if r.ticket == build.conflict_ticket), None)
             if bad is None:
                 raise RuntimeError(f"the build named an unknown ticket {build.conflict_ticket}")
+            first = included[0] is bad  # merged first: it conflicts with the base itself
             included.remove(bad)
+            if not first:
+                alone = self.git.build(
+                    f"train-{candidate_key(self.project, base, [bad])}", base, [bad]
+                )
+                if alone.ok:
+                    # It conflicts only with another result of this batch: not a conflict with
+                    # the base, so it waits for the next pass instead of the landing actions.
+                    out.deferred.append(bad.ticket)
+                    _log.info(
+                        "train %s: ticket %s conflicts with the batch; next pass",
+                        self.project,
+                        bad.ticket,
+                    )
+                    continue
             out.left_out.append(bad.ticket)
             _log.info("train %s: ticket %s conflicts; left out", self.project, bad.ticket)
             self.on_conflict(bad, base, build.files)
