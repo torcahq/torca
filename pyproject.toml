@@ -24,6 +24,8 @@ keyring = ["keyring>=25"]
 claude = ["claude-agent-sdk==0.2.195"]
 # `torca mcp`, the planning agent's server (docs/mcp.md).
 mcp = ["mcp>=2.3,<3"]
+# `torca gateway run` (docs/gateway.md).
+gateway = ["starlette>=0.40", "uvicorn>=0.30", "websockets>=15"]
 
 [project.scripts]
 torca = "torca.cli.main:app"
@@ -51,9 +53,13 @@ dev = [
     "pytest-xdist>=3.6",
     "respx>=0.22",
     "ruff>=0.9",
+    # Same ranges as the `gateway` extra, for the gateway's tests and types.
+    "starlette>=0.40",
     "towncrier>=24.8",
     "types-jsonschema>=4",
     "types-pyyaml>=6",
+    "uvicorn>=0.30",
+    "websockets>=15",
 ]
 
 [build-system]
