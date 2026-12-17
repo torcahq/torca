@@ -361,6 +361,9 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert [r.id for r in prefect_io.find_runs([f"torca-key:{spec.job_key}"])] == [first.id]
     scheduled = prefect_io.find_runs(["torca-ticket:tickets/idem"], [StateType.SCHEDULED])
     assert [r.id for r in scheduled] == [first.id]
+    queued = prefect_io.find_runs([], [StateType.SCHEDULED], queues=["default"])
+    assert first.id in [r.id for r in queued]
+    assert prefect_io.find_runs([], [StateType.SCHEDULED], queues=["no-such-queue"]) == []
 
     # A run that has not started is cancelled at once.
     assert prefect_io.cancel_run(first.id)

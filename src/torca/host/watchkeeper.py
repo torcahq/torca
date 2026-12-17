@@ -34,7 +34,8 @@ What it does, in order:
   refusal. An unreadable variable (Prefect down) changes nothing.
 - **Drain** (``torca worker drain``): while ``<state_dir>/drain`` exists the host reports
   ``draining`` with no free slot, and no child is started. A running child is stopped only once no
-  job and no flow run of this host is left, because stopping it kills them (``docs/drain.md``).
+  job, no flow run of this host and no run of its queues that it may be starting is left (checked
+  every :data:`CHECK_INTERVAL_S`), because stopping it kills them (``docs/drain.md``).
 - A warning is logged when the wall clock moves backwards or jumps by more than
   ``lease_timeout_s`` against the monotonic clock (WSL2 after sleep).
 
@@ -165,7 +166,12 @@ class PrefectPort(Protocol):
     :class:`~torca.testing.fake_prefect_io.FakePrefectIO`)."""
 
     def find_runs(
-        self, tags: Iterable[str], states: Iterable[StateType] | None = None, *, limit: int = ...
+        self,
+        tags: Iterable[str],
+        states: Iterable[StateType] | None = None,
+        *,
+        limit: int = ...,
+        queues: Iterable[str] | None = ...,
     ) -> list[RunInfo]: ...
 
     def set_run_state(
@@ -634,6 +640,7 @@ class Watchkeeper:
         """Why ``torca_install`` refuses this torca, or ``None`` while it is compatible."""
         self._next_install_check: float | None = None
         self._was_draining = False
+        self._drain_read_failed = False
 
     # --------------------------------------------------------------------------------- start
 
@@ -962,19 +969,39 @@ class Watchkeeper:
         )
 
     def _drained(self) -> bool:
-        """Whether the child can be stopped without killing anything: no unfinished job, and no
-        flow run of this host (a job's run still works after its outcome is in ``meta.json``).
-        False while Prefect cannot say."""
+        """Whether the child can be stopped without killing anything: no unfinished job, no
+        flow run of this host (a job's run still works after its outcome is in ``meta.json``)
+        and no run of its queues that the child may be starting. False while Prefect cannot say."""
         if self.running_jobs():
             return False
+        states = [StateType.PENDING, StateType.RUNNING, StateType.CANCELLING]
+        own = _prefect_io.host_tag(self.host.name)
         try:
-            return not self.io.find_runs(
-                [_prefect_io.host_tag(self.host.name)],
-                [StateType.PENDING, StateType.RUNNING, StateType.CANCELLING],
+            busy = bool(self.io.find_runs([own], states)) or (
+                bool(self.queues)
+                and any(
+                    self._may_be_starting_here(run)
+                    for run in self.io.find_runs([], states, queues=self.queues)
+                )
             )
         except _prefect_io.PrefectError as exc:
-            log.warning("draining: cannot read the flow runs, the child stays: %s", exc)
+            if not self._drain_read_failed:
+                log.warning("draining: cannot read the flow runs, the child stays: %s", exc)
+                self._drain_read_failed = True
             return False
+        self._drain_read_failed = False
+        return not busy
+
+    def _may_be_starting_here(self, run: RunInfo) -> bool:
+        """Whether a run of this host's queues can be one the child has just claimed. The job
+        flow adds the host tag only once it runs, and a run that starts again still carries the
+        tag of its earlier host."""
+        prefix = _prefect_io.host_tag("")
+        if not any(tag.startswith(prefix) for tag in run.tags):
+            return True
+        if run.state is not None and run.state.type is StateType.PENDING:
+            return True
+        return run.run_count > 1
 
     def _check_install(self, now: float) -> None:
         """Read ``torca_install`` (at most every :data:`INSTALL_CHECK_TTL_S`) and refuse to run
@@ -1134,7 +1161,7 @@ class Watchkeeper:
             due_report = True
         else:
             due_report = False
-        if draining and self.child is not None and self._drained():
+        if draining and due_report and self.child is not None and self._drained():
             log.info("drained: stopping the worker child")
             self.stop_child()
         if self.child is None and self._want_child() and now >= self._next_start:
