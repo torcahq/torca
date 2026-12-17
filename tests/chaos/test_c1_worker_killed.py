@@ -115,10 +115,6 @@ def test_c1_lease_requeue(chaos_stack: ChaosStack) -> None:
     assert stack.notices().count("host_offline") == 1, stack.notices()
 
 
-# Quarantined: intermittently the killed run reads as `cancelled` (Cancelling recorded before the
-# sweep's Crashed, then the V16 rule in prefect_io.outcome_for_run) and the ticket is cancelled
-# instead of requeued. A real bug, tracked as R11-FIX-C1; un-quarantine with that fix.
-@pytest.mark.quarantine
 def test_c1_orphan_sweep(chaos_stack: ChaosStack) -> None:
     stack = chaos_stack
     ticket, victim, _survivor = _hang_on_a_worker(stack)

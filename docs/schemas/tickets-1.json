@@ -1,0 +1,176 @@
+{
+  "$defs": {
+    "StoryTicket": {
+      "additionalProperties": false,
+      "description": "One ticket. It names either `project` or `repo`.",
+      "oneOf": [
+        {
+          "properties": {
+            "project": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "project"
+          ]
+        },
+        {
+          "properties": {
+            "repo": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo"
+          ]
+        }
+      ],
+      "properties": {
+        "ref": {
+          "description": "A name for this ticket, unique in the file.",
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "title": {
+          "description": "One line.",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "body": {
+          "description": "Markdown, with a '## <name>' heading per required section.",
+          "title": "Body",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A configured project.",
+          "title": "Project"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The repository of a configured project, as owner/name or URL.",
+          "title": "Repo"
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How hard the ticket is.",
+          "title": "Tier"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How big the ticket is.",
+          "title": "Size"
+        },
+        "after": {
+          "default": [],
+          "description": "Tickets to wait for: a ref in this file (text) or a ticket id (number).",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Higher runs first.",
+          "title": "Priority"
+        },
+        "labels": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ref",
+        "title",
+        "body"
+      ],
+      "title": "StoryTicket",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A story file: tickets that are added together.",
+  "properties": {
+    "schema": {
+      "const": "torca.tickets/1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "tickets": {
+      "items": {
+        "$ref": "#/$defs/StoryTicket"
+      },
+      "minItems": 1,
+      "title": "Tickets",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "tickets"
+  ],
+  "title": "StoryFile",
+  "type": "object"
+}

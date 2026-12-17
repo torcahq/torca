@@ -155,6 +155,16 @@ def test_jobresult_without_windows_still_parses() -> None:
     ]
 
 
+def test_jobresult_base_commit_optional() -> None:
+    data = _fixture("jobresult")
+    assert "base_commit" not in data
+    assert JobResult.model_validate(data).base_commit is None
+
+    data["base_commit"] = "a" * 40
+    result = JobResult.model_validate_json(JobResult.model_validate(data).to_json())
+    assert result.base_commit == "a" * 40
+
+
 def test_contract_defaults_fill_schema() -> None:
     envelope = PausesEnvelope(installation="a1b2")
     assert json.loads(envelope.to_json()) == {

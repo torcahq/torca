@@ -240,6 +240,10 @@ class GithubEmulator:
         """
         self._faults.append(_Fault(path_glob, status, times))
 
+    def advance(self, seconds: int) -> None:
+        """Move the emulator's clock forward (each write already moves it by one second)."""
+        self._ticks += seconds
+
     # -------------------------------------------------------------------------------------- state
 
     def _now(self) -> str:

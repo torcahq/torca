@@ -2,7 +2,8 @@
 
 ``intake`` and ``reconcile`` run on an interval, ``report`` only when a job flow submits it. All
 three are served by one ``prefect.serve()`` call in this process, so the Bridge needs no work
-pool, queue or second worker of its own; only the ``job`` deployment lives on the pool.
+pool, queue or second worker of its own; only the ``job`` deployment lives on the pool. With a
+``github_issues`` tracker configured, ``github_issues`` is served too, on the intake interval.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 PREFECT_HOME_DIR = "prefect-client"
 
 #: The control flows, by the name their deployment has on the server.
-CONTROL_FLOWS = ("intake", "reconcile", "report")
+CONTROL_FLOWS = ("intake", "reconcile", "report", "github_issues")
 
 #: File (in the data folder) that a running Bridge holds an exclusive ``flock`` on.
 LOCK_NAME = "bridge.lock"
@@ -87,11 +88,22 @@ def configure_prefect(cfg: TorcaConfig) -> None:
 
 
 def _default_flows() -> dict[str, Flow[..., Any]]:
+    from torca.flows.github_issues import github_issues
     from torca.flows.intake import intake
     from torca.flows.reconcile import reconcile
     from torca.flows.report import report
 
-    return {"intake": intake, "reconcile": reconcile, "report": report}
+    return {
+        "intake": intake,
+        "reconcile": reconcile,
+        "report": report,
+        "github_issues": github_issues,
+    }
+
+
+def feeds_github_issues(cfg: TorcaConfig) -> bool:
+    """Whether a ``github_issues`` tracker is configured, so the feeder flow is served."""
+    return any(t.type == "github_issues" for t in cfg.trackers.values())
 
 
 def control_deployments(
@@ -100,8 +112,9 @@ def control_deployments(
     """The deployments ``serve_control`` serves.
 
     ``intake`` and ``reconcile`` get an interval schedule and a deployment concurrency limit of 1
-    that cancels a run that would overlap the running one; ``report`` has neither. ``flows``
-    replaces the flow functions (tests only), by name.
+    that cancels a run that would overlap the running one; ``report`` has neither.
+    ``github_issues`` is there only when :func:`feeds_github_issues`, and scheduled as ``intake``.
+    ``flows`` replaces the flow functions (tests only), by name.
     """
     # Imported here, not from prefect.client, which only torca.prefect_io may import.
     from prefect.deployments.runner import ConcurrencyLimitConfig  # type: ignore[attr-defined]
@@ -110,28 +123,35 @@ def control_deployments(
     one_at_a_time = ConcurrencyLimitConfig(limit=1, collision_strategy="CANCEL_NEW")
     name = prefect_io.SERVED_DEPLOYMENT_NAME
     # Called outside an event loop, ``to_deployment`` returns the deployment, not a coroutine.
-    return cast(
-        "list[RunnerDeployment]",
-        [
-            chosen["intake"].to_deployment(
+    deployments = [
+        chosen["intake"].to_deployment(
+            name,
+            interval=timedelta(seconds=cfg.intake.poll_interval_s),
+            concurrency_limit=one_at_a_time,
+            tags=["torca"],
+        ),
+        chosen["reconcile"].to_deployment(
+            name,
+            interval=timedelta(seconds=cfg.reconcile.interval_s),
+            concurrency_limit=one_at_a_time,
+            tags=["torca"],
+        ),
+        chosen["report"].to_deployment(name, tags=["torca"]),
+    ]
+    if feeds_github_issues(cfg):
+        deployments.append(
+            chosen["github_issues"].to_deployment(
                 name,
                 interval=timedelta(seconds=cfg.intake.poll_interval_s),
                 concurrency_limit=one_at_a_time,
                 tags=["torca"],
-            ),
-            chosen["reconcile"].to_deployment(
-                name,
-                interval=timedelta(seconds=cfg.reconcile.interval_s),
-                concurrency_limit=one_at_a_time,
-                tags=["torca"],
-            ),
-            chosen["report"].to_deployment(name, tags=["torca"]),
-        ],
-    )
+            )
+        )
+    return cast("list[RunnerDeployment]", deployments)
 
 
 def serve_control(cfg: TorcaConfig, flows: Mapping[str, Flow[..., Any]] | None = None) -> None:
-    """Serve ``intake``, ``reconcile`` and ``report`` until the process is stopped.
+    """Serve the control flows (:func:`control_deployments`) until the process is stopped.
 
     Call :func:`configure_prefect` first. Blocks; SIGINT and SIGTERM end it cleanly.
     """

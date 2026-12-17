@@ -132,6 +132,11 @@ if cancelled:
   quickly, the engine reports Crashed ("Execution was aborted by a termination signal") before the
   worker writes Cancelled. The job flow must catch it and return `Cancelled`; the reconciler should
   also read a run whose history contains `Cancelling` followed by `Crashed` as cancelled (V16).
+- **Not every `Cancelling` is a cancel.** The engine sets its own `Cancelling` ("Flow run was
+  cancelled.") on some SIGTERMs, for example when a restarted Watchkeeper kills the processes its
+  dead predecessor's worker left (chaos C1). So torca's `cancel_run` starts its state message with
+  `[torca cancel]`, and only a history with that mark reads as cancelled; a SIGTERM in the job flow
+  is a cancel only if the run's history has it. Anything else is an `infra_failure` (lost run).
 - **The flow-run process is in its own process group** (a child of the worker, not in the
   worker's group, V11). Killing the worker's process group does not kill its running flow-run
   processes, so the Watchkeeper cannot rely on a group kill of the worker child; it keeps the

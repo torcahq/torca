@@ -83,6 +83,7 @@ __all__ = [
     "REPORT_TAG_PREFIX",
     "ROUTE_KEY",
     "SERVED_DEPLOYMENT_NAME",
+    "TORCA_CANCEL_MARK",
     "VARIABLE_MAX_BYTES",
     "Change",
     "ChangeAction",
@@ -126,6 +127,8 @@ __all__ = [
     "set_run_state",
     "submit_job",
     "submit_report",
+    "torca_cancel_message",
+    "torca_cancel_requested",
     "trigger",
     "update_pauses",
     "write_variable",
@@ -365,19 +368,44 @@ exception the flow did not catch); the report carries the real outcome.
 """
 
 
+TORCA_CANCEL_MARK = "[torca cancel]"
+"""Start of the message of every ``Cancelling``/``Cancelled`` state :func:`cancel_run` sets: it
+tells torca's own cancels (``torca ticket cancel``, a withdrawn ticket) from a ``Cancelling`` that
+Prefect sets by itself, for example when a killed worker's flow-run process gets SIGTERM."""
+
+
+def torca_cancel_message(message: str) -> str:
+    """``message`` with :data:`TORCA_CANCEL_MARK` in front (once)."""
+    if message.startswith(TORCA_CANCEL_MARK):
+        return message
+    return f"{TORCA_CANCEL_MARK} {message}"
+
+
+def torca_cancel_requested(history: Sequence[StateInfo]) -> bool:
+    """True if torca asked to cancel the run: a ``Cancelling`` or ``Cancelled`` state of
+    ``history`` carries :data:`TORCA_CANCEL_MARK`."""
+    return any(
+        h.type in (StateType.CANCELLING, StateType.CANCELLED)
+        and (h.message or "").startswith(TORCA_CANCEL_MARK)
+        for h in history
+    )
+
+
 def outcome_for_run(state: StateInfo | None, history: Sequence[StateInfo] = ()) -> Outcome | None:
     """Read a job run's outcome from its Prefect state when there is no report (SPEC §8.7).
 
     ``None`` while the run is not final. The report's outcome always wins over this reading;
     ambiguous states read as the first matching row of :data:`OUTCOME_PREFECT_STATE`
     (``Cancelled``/``Deferred`` → ``quota_exhausted``, plain ``Failed`` → ``task_failed``).
-    A run that went ``Cancelling`` → ``Crashed`` reads as ``cancelled`` (V16): the flow-run process
-    can be marked Crashed when it exits quickly after SIGTERM.
+    A run that went ``Cancelling`` → ``Crashed`` reads as ``cancelled`` (V16) only when torca asked
+    for the cancel (:func:`torca_cancel_requested`): the flow-run process can be marked Crashed when
+    it exits quickly after SIGTERM. A ``Cancelling`` torca did not set (Prefect's engine sets one
+    when a worker's process group is killed) is not a cancel: that run is an ``infra_failure``.
     """
     if state is None or not state.type.is_final:
         return None
     if state.type is StateType.CRASHED:
-        if any(h.type is StateType.CANCELLING for h in history):
+        if torca_cancel_requested(history):
             return Outcome.CANCELLED
         return Outcome.INFRA_FAILURE
     for outcome, terminal in OUTCOME_PREFECT_STATE.items():
@@ -871,9 +899,11 @@ def cancel_run(run_id: str, message: str = "cancelled by torca") -> bool:
 
     A run a worker has picked up (Pending, Running) goes to ``Cancelling``; its worker then sends
     SIGTERM (V16). A run no worker has picked up (Scheduled, Paused) goes straight to
-    ``Cancelled``. A final run is left alone (False).
+    ``Cancelled``. A final run is left alone (False). The state's message starts with
+    :data:`TORCA_CANCEL_MARK`, so a later reading knows torca asked for the cancel.
     """
     rid = _uuid(run_id)
+    message = torca_cancel_message(message)
     from prefect.client.schemas.responses import SetStateStatus
     from prefect.states import Cancelled, Cancelling
 
