@@ -61,7 +61,7 @@ from torca.host.guards import GuardContext, GuardResult, default_guards, run_gua
 from torca.host.process import kill_group
 from torca.host.workspace import job_dir_name
 from torca.model import JobPhase, Outcome, Pause
-from torca.plugins import Publisher, RunnerProbe, load
+from torca.plugins import Publisher, PublisherError, RunnerProbe, load
 from torca.policy import decline_backoff
 from torca.prefect_io import host_tag
 from torca.redact import get_redactor
@@ -109,19 +109,33 @@ def _run_id() -> str | None:
 
 
 def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpec], Publisher]:
-    """Build the job's publisher from ``publish.publisher`` and this host's ``[secrets]``.
+    """Build the job's publisher from ``publish.type``, ``publish.publisher`` and ``host.toml``.
 
-    Release 1 publishes with the host-side ``github`` publisher (R31 Q-A). Its token is the
-    ``host.toml`` secret named like the publisher, else ``github_token``. The name ``fake`` selects
-    the test publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``.
+    ``publish.type`` chooses the kind: ``"repos"`` pushes into the Bridge's torca repos with
+    :class:`~torca.publishers.repos.ReposPublisher` (SSH settings from ``host.toml`` ``[repos]``,
+    no token); ``"github"`` publishes with the host-side ``github`` publisher (R31 Q-A), whose
+    token is the ``host.toml`` secret named like the publisher, else ``github_token``. Without
+    ``publish.type`` (a JobSpec from an older Bridge) the name decides: ``fake`` selects the test
+    publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``, anything else
+    ``github``. Any other type is a :class:`~torca.plugins.PublisherError`.
     """
 
     def build(spec: JobSpec) -> Publisher:
         name = spec.publish.publisher
-        if name == "fake":
+        kind = spec.publish.type
+        if kind == "repos":
+            cls = load("publisher", "repos")
+            return cls(  # type: ignore[return-value]
+                ssh_key=host_cfg.repos.ssh_key,
+                ssh_command=host_cfg.repos.ssh_command,
+                installation=spec.installation,
+            )
+        if kind is None and name == "fake":
             root = os.environ.get(FAKE_PUBLISHER_ROOT_VAR) or str(state_dir / "fake_publisher")
             cls = load("publisher", "fake")
             return cls(root)  # type: ignore[return-value]
+        if kind not in (None, "github"):
+            raise PublisherError(f"unknown publish.type {kind!r} for publisher {name!r}")
         token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
         cls = load("publisher", "github")
         return cls(token=token)  # type: ignore[return-value]
