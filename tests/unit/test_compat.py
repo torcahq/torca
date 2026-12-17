@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from packaging.version import Version
 
-from torca import compat
+from torca import compat, prefect_io
 from torca.compat import features_in_use, required_worker_version
 from torca.config.schema import TorcaConfig
 
@@ -22,7 +22,7 @@ def make(**projects: str) -> TorcaConfig:
 def test_no_features_floor_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(compat, "FEATURE_MIN_VERSION", {"repos_publisher": "0.2.0"})
     monkeypatch.setattr(compat, "features_in_use", lambda cfg: set())
-    assert required_worker_version(make(app="github")) == compat.MIN_WORKER_VERSION
+    assert required_worker_version(make(app="github")) == prefect_io.MIN_WORKER_VERSION
 
 
 def test_runner_queues_always_in_use() -> None:

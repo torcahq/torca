@@ -58,7 +58,7 @@ scrape_configs:
 | `torca_runs_unfinished` | gauge | `route`, `state` | job runs that are scheduled, pending, running, paused or cancelling |
 | `torca_hosts` | gauge | `state` | hosts with a `fresh` or `stale` report |
 | `torca_host_free_slots` | gauge | `host` | free job slots; 0 while the host is draining or not accepting |
-| `torca_pauses_active` | gauge | `scope_kind` | pauses in force: `all`, `project`, `host`, `runner` |
+| `torca_pauses_active` | gauge | `scope_kind` | pauses in force: `all`, `project`, `host`, `runner`, `account` |
 
 Notes:
 
