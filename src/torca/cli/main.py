@@ -22,6 +22,7 @@ from torca.cli import (
     resume,
     status,
     ticket,
+    ticket_guide,  # noqa: F401 - adds "ticket guide"
     worker,
 )
 from torca.cli.common import CliOptions

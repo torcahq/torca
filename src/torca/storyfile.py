@@ -1,0 +1,297 @@
+"""The story file format ``torca.tickets/1``: many tickets in one YAML or JSON file (SPEC §5.1b).
+
+:func:`load` reads a file and checks its shape, :func:`validate` checks it against one
+installation's configuration. A file is taken whole or not at all, so both report every problem
+they find. Nothing here creates tickets.
+"""
+
+import json
+import re
+import sys
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from torca.config.resolve import project_for
+from torca.config.schema import TorcaConfig
+from torca.model import WorkItem
+from torca.plugins import ItemRef
+
+SCHEMA_NAME = "torca.tickets/1"
+TITLE_MAX_CHARS = 256
+
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_HEADING = re.compile(r" {0,3}##[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+
+Text = Annotated[str, Field(min_length=1)]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+def _one_target(schema: dict[str, Any]) -> None:
+    """Say in the JSON schema that a ticket names a project or a repo, not both."""
+    schema["oneOf"] = [
+        {"required": [key], "properties": {key: {"type": "string"}}} for key in ("project", "repo")
+    ]
+
+
+class StoryTicket(_Model):
+    """One ticket. It names either `project` or `repo`."""
+
+    model_config = ConfigDict(json_schema_extra=_one_target)
+
+    ref: Text = Field(description="A name for this ticket, unique in the file.")
+    title: Annotated[str, Field(min_length=1, max_length=TITLE_MAX_CHARS)] = Field(
+        description="One line."
+    )
+    body: str = Field(description="Markdown, with a '## <name>' heading per required section.")
+    project: Text | None = Field(default=None, description="A configured project.")
+    repo: Text | None = Field(
+        default=None, description="The repository of a configured project, as owner/name or URL."
+    )
+    tier: Text | None = Field(default=None, description="How hard the ticket is.")
+    size: Text | None = Field(default=None, description="How big the ticket is.")
+    after: list[int | str] = Field(
+        default=[],
+        description="Tickets to wait for: a ref in this file (text) or a ticket id (number).",
+    )
+    priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
+        default=None, description="Higher runs first."
+    )
+    labels: list[Text] = []
+
+
+class StoryFile(_Model):
+    """A story file: tickets that are added together."""
+
+    schema_name: Literal["torca.tickets/1"] = Field(alias="schema")
+    tickets: Annotated[list[StoryTicket], Field(min_length=1)]
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    """One thing wrong with a story file.
+
+    ``ref`` is the ticket's ref, ``#<position>`` (from 1) for a ticket without one, or ``""``
+    for the file itself. ``field`` is ``""`` when no single field is at fault.
+    """
+
+    ref: str
+    field: str
+    message: str
+
+    def __str__(self) -> str:
+        where = f"ticket {self.ref}" if self.ref else "file"
+        parts = (where, self.field, self.message)
+        return ": ".join(part for part in parts if part)
+
+
+class StoryFileError(ValueError):
+    """A story file that cannot be read; ``problems`` lists all that is wrong with it."""
+
+    def __init__(self, problems: Iterable[Problem]) -> None:
+        self.problems = list(problems)
+        super().__init__("\n".join(str(problem) for problem in self.problems))
+
+
+def json_schema() -> dict[str, Any]:
+    """The JSON schema of a story file (published as ``docs/schemas/tickets-1.json``)."""
+    return StoryFile.model_json_schema()
+
+
+# --------------------------------------------------------------------------------------- reading
+
+
+def _file_error(message: str) -> StoryFileError:
+    return StoryFileError([Problem("", "", message)])
+
+
+def _parse(text: str, *, json_only: bool) -> object:
+    try:
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as error:
+            if json_only:
+                raise _file_error(f"not valid JSON: {error}") from None
+        return yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise _file_error(f"not valid YAML or JSON{where}") from None
+    except (ValueError, RecursionError) as error:  # such as an impossible date, or deep nesting
+        raise _file_error(f"cannot be parsed: {error}") from None
+
+
+def _ticket_name(data: object, index: int) -> str:
+    """How problems name the ticket at ``index`` of the parsed file."""
+    try:
+        ref = data["tickets"][index]["ref"]  # type: ignore[index]  # any shape; see except
+    except (KeyError, IndexError, TypeError):
+        ref = None
+    return ref if isinstance(ref, str) and ref else f"#{index + 1}"
+
+
+def _shape_problems(error: ValidationError, data: object) -> list[Problem]:
+    problems: dict[Problem, None] = {}  # ordered, without repeats
+    for item in error.errors(include_url=False, include_input=False):
+        loc, ref, message = item["loc"], "", item["msg"]
+        if len(loc) > 1 and loc[0] == "tickets" and isinstance(loc[1], int):
+            ref, loc = _ticket_name(data, loc[1]), loc[2:]
+        if len(loc) > 2 and loc[0] == "after":  # one error per member of the union
+            loc, message = loc[:2], "expected a ref (text) or a ticket id (number)"
+        elif item["type"] == "extra_forbidden":
+            message = "unknown key"
+        elif item["type"] == "missing":
+            message = "required key is missing"
+        problems[Problem(ref, ".".join(str(part) for part in loc), message)] = None
+    return list(problems)
+
+
+def load(path: str | Path) -> StoryFile:
+    """Read the story file at ``path``, or standard input for ``"-"``, as YAML or JSON.
+
+    A ``.json`` file must be JSON. Raises :class:`StoryFileError` when the file cannot be read or
+    does not have the format's shape; call :func:`validate` on the result.
+    """
+    try:
+        raw = sys.stdin.buffer.read() if str(path) == "-" else Path(path).read_bytes()
+        text = raw.decode("utf-8-sig")
+    except OSError as error:
+        raise _file_error(f"cannot read: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise _file_error("not a UTF-8 file") from None
+    data = _parse(text, json_only=str(path).lower().endswith(".json"))
+    try:
+        return StoryFile.model_validate(data)
+    except ValidationError as error:
+        raise StoryFileError(_shape_problems(error, data)) from None
+
+
+# ------------------------------------------------------------------------------------ validation
+
+
+def _headings(body: str) -> set[str]:
+    """The ``##`` headings of a markdown text, leaving out fenced code blocks."""
+    headings: set[str] = set()
+    fence = ""
+    for line in body.splitlines():
+        marker = _FENCE.fullmatch(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        elif heading := _HEADING.fullmatch(line):
+            headings.add(heading[1])
+    return headings
+
+
+def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
+    now = datetime.now(UTC)  # project_for reads only repo and project
+    item = WorkItem(
+        ref=ItemRef(tracker="storyfile", id=ticket.ref),
+        repo=ticket.repo,
+        project=ticket.project or "",
+        title=ticket.title,
+        created_at=now,
+        updated_at=now,
+    )
+    return project_for(item, config) is not None
+
+
+def _ticket_problems(
+    ticket: StoryTicket, config: TorcaConfig, refs: Collection[str], ids: Collection[int]
+) -> Iterable[tuple[str, str]]:
+    """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
+    if not ticket.ref.strip():
+        yield "ref", "must not be blank"
+    if not ticket.title.strip():
+        yield "title", "must not be blank"
+    elif len(ticket.title.splitlines()) > 1:
+        yield "title", "must be one line"
+
+    limit = config.intake.max_body_bytes
+    size = len(ticket.body.encode("utf-8", errors="surrogatepass"))
+    if size > limit:
+        yield "body", f"is {size} bytes; the limit is {limit} ([intake] max_body_bytes)"
+    headings = _headings(ticket.body)
+    for name in config.tickets.required_sections:
+        if name not in headings:
+            yield "body", f'missing section "## {name}"'
+
+    if (ticket.project is None) == (ticket.repo is None):
+        yield "project", "give either project or repo"
+    elif not _knows_project(ticket, config):
+        if ticket.repo is None:
+            yield "project", f'unknown project "{ticket.project}"'
+        else:
+            yield "repo", f'no project has the repository "{ticket.repo}"'
+
+    if ticket.tier is not None and ticket.tier not in config.tiers:
+        yield "tier", f'unknown tier "{ticket.tier}"'
+    if ticket.size is not None and ticket.size not in config.sizes:
+        yield "size", f'unknown size "{ticket.size}"'
+
+    for wanted in ticket.after:
+        if isinstance(wanted, str) and wanted not in refs:
+            yield "after", f'no ticket in this file has the ref "{wanted}"'
+        elif isinstance(wanted, int) and wanted not in ids:
+            yield "after", f"no ticket {wanted}"
+
+
+def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
+    """A shortest way from ``start`` along ``graph`` back to it, or ``None``."""
+    paths = [[start]]
+    seen: set[str] = set()
+    for path in paths:  # grows while read: a breadth-first search
+        for after in graph[path[-1]]:
+            if after == start:
+                return [*path, start]
+            if after not in seen:
+                seen.add(after)
+                paths.append([*path, after])
+    return None
+
+
+def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
+    graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
+    for ticket in tickets:
+        graph[ticket.ref] += [a for a in ticket.after if isinstance(a, str) and a in graph]
+    cycles: list[list[str]] = []
+    reported: set[str] = set()
+    for ref in graph:
+        if ref not in reported and (cycle := _path_back(graph, ref)):
+            cycles.append(cycle)
+            reported.update(cycle)
+    return cycles
+
+
+def validate(doc: StoryFile, config: TorcaConfig, existing_ids: Collection[int]) -> list[Problem]:
+    """Every problem of ``doc`` with this configuration; an empty list means it can be added.
+
+    ``existing_ids`` are the ids of the tickets that ``after`` may name.
+    """
+    refs = [ticket.ref for ticket in doc.tickets]
+    known = set(refs)
+    seen: set[str] = set()
+    problems: list[Problem] = []
+    for ticket in doc.tickets:
+        if ticket.ref in seen:
+            problems.append(Problem(ticket.ref, "ref", "used by more than one ticket"))
+        seen.add(ticket.ref)
+        problems += [
+            Problem(ticket.ref, field, message)
+            for field, message in _ticket_problems(ticket, config, known, existing_ids)
+        ]
+    problems += [
+        Problem(cycle[0], "after", f"dependency cycle: {' after '.join(cycle)}")
+        for cycle in _cycles(doc.tickets)
+    ]
+    return problems

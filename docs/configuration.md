@@ -152,6 +152,20 @@ So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket'
 others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
 chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
 
+## Story tickets
+
+`[tickets]` sets what every ticket of a [story file](writing-tickets.md) must hold.
+
+```toml
+[tickets]
+required_sections = ["Why", "What to build", "Tests"]
+```
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
+| `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
+
 ## torca repos and promote
 
 A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
