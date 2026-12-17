@@ -125,9 +125,18 @@ def test_bare_queue_polled_while_kept(
     keeper.tick()
     assert queues_of(spawner.calls[0][0]) == ["default@claude", "default@codex", "default"]
 
-    # `bridge apply` deleted the empty bare queue: the next child start no longer polls it.
+    # `bridge apply` retired the empty bare queue. It still exists, so the running child keeps
+    # polling it harmlessly and is not restarted for it.
     routes["default"] = RouteInfo("default", (), queues=("default@claude", "default@codex"))
-    spawner.last.code = 1
+    first = spawner.last
+    for _ in range(3):
+        clock.advance(keeper.check_interval_s)
+        keeper.tick()
+    assert not first.stopped
+    assert len(spawner.calls) == 1
+
+    # The next child start no longer polls it.
+    first.code = 1
     keeper.tick()  # the child exited: restarted after the backoff
     clock.advance(BACKOFF_START_S)
     keeper.tick()

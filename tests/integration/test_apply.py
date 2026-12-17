@@ -336,8 +336,8 @@ def test_apply_keeps_bare_queue_with_runs(server: PrefectServer) -> None:
     kept = keyed[ObjectKind.WORK_QUEUE, "gpu"]
     assert kept.action is ChangeAction.KEPT
     assert kept.detail == "queue gpu kept: 1 runs left (old workers)"
-    # The pool's default queue cannot be deleted: it stops being a route queue instead.
-    assert keyed[ObjectKind.WORK_QUEUE, "default"].action is ChangeAction.DELETE
+    # An empty bare queue is retired: it stops being a route queue but is not deleted.
+    assert keyed[ObjectKind.WORK_QUEUE, "default"].action is ChangeAction.RETIRE
     queues = _queues()
     assert "gpu" in queues
     assert prefect_io.parse_route_description(queues["default"].description) is None
@@ -352,7 +352,8 @@ def test_apply_keeps_bare_queue_with_runs(server: PrefectServer) -> None:
 
     keyed = _by_key(prefect_io.apply(_config()))
 
-    assert keyed[ObjectKind.WORK_QUEUE, "gpu"].action is ChangeAction.DELETE
-    assert "gpu" not in _queues()
+    assert keyed[ObjectKind.WORK_QUEUE, "gpu"].action is ChangeAction.RETIRE
+    # Still there (a worker started earlier still polls it), but no longer a route queue.
+    assert prefect_io.parse_route_description(_queues()["gpu"].description) is None
     assert prefect_io.read_routes(POOL)["gpu"].queues == ("gpu@claude",)
     assert all(c.action is ChangeAction.UNCHANGED for c in prefect_io.apply(_config()))
