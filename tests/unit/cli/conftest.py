@@ -10,5 +10,6 @@ def config_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "config"
     folder.mkdir()
     monkeypatch.delenv("TORCA_CONFIG", raising=False)
+    monkeypatch.delenv("TORCA_BRIDGE", raising=False)
     monkeypatch.setenv("TORCA_CONFIG_DIR", str(folder))
     return folder

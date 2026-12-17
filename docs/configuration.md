@@ -65,7 +65,12 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
 | torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
 | torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
-| torca `[trackers.<name>]` | `type` | **required** | only `tickets`, which is built in |
+| torca `[trackers.<name>]` | `type` | **required** | `tickets` (the queue; `[trackers.tickets]` is built in) or `github_issues` (imports labelled issues as tickets, see [Importing issues](github-issues.md#importing-issues)). The keys below are only for `github_issues` |
+| torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
+| torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
+| torca `[trackers.<name>]` | `allowed_actors` | `[]` | GitHub logins trusted to apply the label without write access |
+| torca `[trackers.<name>]` | `token` | **required** | secret ref of the GitHub token |
+| torca `[trackers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server |
 | torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
 | torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
