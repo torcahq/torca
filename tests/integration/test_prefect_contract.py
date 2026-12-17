@@ -260,6 +260,8 @@ def test_v6_variable_size_limit(contract: tuple[PrefectServer, Any]) -> None:
     assert prefect_io.read_variable("torca_v6_4kb") == four_kb
     prefect_io.write_variable("torca_v6_4kb", {"pad": "y"})  # overwrite
     assert prefect_io.read_variable("torca_v6_4kb") == {"pad": "y"}
+    assert prefect_io.delete_variable("torca_v6_4kb")
+    assert not prefect_io.delete_variable("torca_v6_4kb")  # already gone
     with pytest.raises(prefect_io.VariableTooLarge):
         prefect_io.write_variable("torca_v6_16kb", {"pad": "x" * 16 * 1024})
     with pytest.raises(ValueError, match="may only hold"):
