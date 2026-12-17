@@ -1,1 +1,0 @@
-A `github_issues` tracker now shows each imported ticket's progress on its issue: a `torca:*` state label, and a comment for the pull request, a block and done. See "Progress on the issue" in `docs/github-issues.md`.

@@ -1,1 +1,0 @@
-Sandbox wrappers for jobs (`torca.host.sandbox`): the exact `bwrap` (read-only root, writable workspace) and `systemd-run --user --scope` (memory, CPU and task limits) command lines, and checks that tell whether either works on a host; jobs do not use them yet (see `docs/sandbox.md`).

@@ -1,1 +1,0 @@
-`torca hosts forget NAME` removes a worker host that left, hosts silent for 7 days are forgotten automatically (`[reconcile] host_forget_after_s`), and new `load` and `clock` guards make an overloaded host or one with a wrong clock decline jobs.

@@ -1,1 +1,0 @@
-A `github_issues` tracker imports trusted, labelled GitHub issues as torca tickets: `torca bridge run` serves the `github_issues` flow on the intake interval when one is configured. See "Importing issues" in `docs/github-issues.md`.

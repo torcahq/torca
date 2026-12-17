@@ -1,1 +1,0 @@
-The worker now deletes the folders of finished jobs (with their logs and results) after 14 days; set `[janitor] job_keep_days` in `host.toml` to change that, or run `torca janitor [--dry-run]` by hand.

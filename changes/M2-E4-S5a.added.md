@@ -1,1 +1,0 @@
-`torca.codestore_batch.build_batch` builds a batch branch in a torca repos entry by merging result branches in order in a temporary worktree, and reports the first conflict with its ticket and files (see `docs/repos.md`).

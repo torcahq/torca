@@ -1,1 +1,0 @@
-New `repos` publisher: a worker pushes its result branch into the project's torca repos entry on the Bridge over SSH (or `file://` on the Bridge itself), with no forge token and no pull request; not yet selectable in config.
