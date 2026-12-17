@@ -89,6 +89,7 @@ from torca.core import outage, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.report import parse_job_key
+from torca.core.steps import landing_act
 from torca.model import ItemState, Outcome, Pause, WorkItem, job_key
 from torca.notify import notify
 from torca.pauses import expire
@@ -848,6 +849,8 @@ class _Pass:
                 data={"pr_url": pr_url, "to": ItemState.DONE.value},
             )
         elif state == "closed":
+            if landing_act.superseded(self.deps.store, pr_url):
+                return  # a rebuild replaced it (docs/landing.md): not a rejection
             note = (
                 f"The pull request {pr_url} was closed without a merge, so the ticket is blocked. "
                 f"Requeue it with `torca ticket requeue {item.ref.id}` if the work is still wanted."

@@ -57,6 +57,9 @@ HOST_LOST_DETAIL = "host lost:"
 """Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
 whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
 
+MERGE_RUNNER_TYPE = "merge"
+"""``RunnerSpec.type`` of the ``merge`` runner, whose runs the landing step queues."""
+
 DECLINE_JITTER = 0.3
 """``declined`` is retried after ``decline_delay_s`` ± 30 % (SPEC §9.1)."""
 
@@ -246,6 +249,14 @@ def decide(
         elif outcome is Outcome.AUTH_EXPIRED and is_publisher_auth(result):
             pause = publisher_auth_pause(spec, now)
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
+
+    # A `merge` run (docs/landing.md) is not the agent's work: it never counts as an attempt and
+    # is never retried here. The result waits in review again, whatever the run ended with, and
+    # the landing step decides what follows (another merge run, a rebuild or `blocked`).
+    if spec.runner.type == MERGE_RUNNER_TYPE and outcome is not Outcome.CANCELLED:
+        edge = _edge(src, ItemState.IN_REVIEW, "T4", "merge run ended: the result waits again")
+        comment_kind: CommentKind | None = "summary" if outcome is Outcome.SUCCESS else None
+        return Decision(outcome, edge, None, Counted.NONE, comment_kind=comment_kind)
 
     # A pause is an operator decision: nothing counts, and no next run is submitted here. The
     # ticket is `ready` again, and intake leaves it there while the pause holds.
