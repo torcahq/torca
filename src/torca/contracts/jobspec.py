@@ -126,6 +126,27 @@ class ContextRepo(WireModel):
     dest: WorkspacePath
 
 
+DEFAULT_GIT_NAME = "torca"
+"""Commit author and committer name when no ``[git]`` identity is configured."""
+
+DEFAULT_GIT_EMAIL = "torca@localhost"
+"""Commit author and committer e-mail when no ``[git]`` identity is configured."""
+
+
+class GitSpec(WireModel):
+    """The commit identity of the job (``[projects.<p>.git]`` over ``[defaults.git]``).
+
+    Every commit in the clone, by the agent, its tools or torca, carries ``name`` and ``email``.
+    A push is refused when a commit being published has an author or committer e-mail that matches
+    none of ``allowed_emails`` (``fnmatch`` globs, case-insensitive); ``email`` itself always
+    matches, and an empty list allows only ``email``.
+    """
+
+    name: str = Field(default=DEFAULT_GIT_NAME, min_length=1)
+    email: str = Field(default=DEFAULT_GIT_EMAIL, min_length=1)
+    allowed_emails: list[str] = Field(default_factory=list)
+
+
 class JobSpec(Contract):
     """The payload of one job run (``torca.jobspec/1``).
 
@@ -153,6 +174,7 @@ class JobSpec(Contract):
     after_job: list[str] = Field(default_factory=list)
     context_repos: list[ContextRepo] = Field(default_factory=list)
     mirror_path: str | None = None
+    git: GitSpec = Field(default_factory=GitSpec)
 
     @model_validator(mode="after")
     def _consistent_and_small(self) -> Self:

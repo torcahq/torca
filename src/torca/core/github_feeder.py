@@ -58,6 +58,7 @@ from torca.config.secrets import SecretResolver
 from torca.control.tickets import LineInput, _add, _Context
 from torca.model import ItemState
 from torca.plugins import TrackerError, TrackerUnavailable
+from torca.publishers.github_app import shared_app
 from torca.store import Store, Ticket
 from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue, _repo_path
 from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
@@ -179,6 +180,13 @@ def feeds_for(
                 token=tracker.token,
                 api_url=tracker.api_url or DEFAULT_API_URL,
                 resolver=resolver,
+                app=(
+                    shared_app(
+                        tracker.app_id, tracker.private_key, tracker.api_url or DEFAULT_API_URL
+                    )
+                    if tracker.auth == "app" and tracker.app_id is not None
+                    else None
+                ),
             ),
             tracker.allowed_actors,
         )

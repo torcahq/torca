@@ -115,6 +115,7 @@ def test_healthy_exit_0(fake: Prefect, http: respx.MockRouter, tmp_path: Path) -
             "publisher:github",
             "hosts:default",
             "projects",
+            "identity",
             "backup",
         )
     ]
@@ -286,3 +287,28 @@ def test_json_output(fake: Prefect, http: respx.MockRouter) -> None:
         view = json.loads(result.stdout)
         assert set(view) == {"ready", "prefect_reachable", "checks"}
         assert set(view["checks"][0]) == {"name", "ok", "hard", "skipped", "detail"}
+
+
+def test_public_repo_without_identity_warns(
+    fake: Prefect, http: respx.MockRouter, config_file: Path
+) -> None:
+    http.get(REPO).mock(return_value=httpx.Response(200, json={"private": False}))
+
+    result = _run("--json", "doctor")
+
+    assert result.exit_code == 0, result.output
+    row = _rows(result)["identity"]
+    assert (row["ok"], row["hard"]) == (False, False)
+    assert "app" in str(row["detail"])
+
+    config_file.write_text(CONFIG + '[projects.app.git]\nemail = "bot@example.org"\n')
+    row = _rows(_run("--json", "doctor"))["identity"]
+    assert row["ok"] is True
+
+
+def test_private_repo_without_identity_is_fine(fake: Prefect, http: respx.MockRouter) -> None:
+    http.get(REPO).mock(return_value=httpx.Response(200, json={"private": True}))
+
+    row = _rows(_run("--json", "doctor"))["identity"]
+
+    assert row["ok"] is True

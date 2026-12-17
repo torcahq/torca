@@ -1,0 +1,1 @@
+`torca bridge apply` publishes the minimum worker version from the features in use (`0.2.0` once a project uses a `repos` publisher), and a running worker that is too old stops its Prefect worker child and reports the host check `version`; running jobs carry on.
