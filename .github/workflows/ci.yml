@@ -77,6 +77,26 @@ jobs:
           uv run --no-sync pytest -n auto
           -m "not integration and not chaos and not live and not quarantine"
 
+  # Unit tests only: integration and chaos tests stay on Linux.
+  unit-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      # This `-m` replaces the one in pyproject.toml, as in `unit`.
+      - run: >-
+          uv run --no-sync pytest -n auto
+          -m "not integration and not chaos and not live and not quarantine"
+          tests/unit
+
   integration:
     name: integration (py${{ matrix.python-version }}, prefect ${{ matrix.prefect }})
     # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
@@ -238,7 +258,7 @@ jobs:
   # The only check that branch protection requires. Every other job must be listed in `needs`.
   ci-ok:
     if: always()
-    needs: [lint, types, unit, integration, chaos, secrets, changelog]
+    needs: [lint, types, unit, unit-macos, integration, chaos, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
