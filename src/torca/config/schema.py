@@ -282,7 +282,7 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``github`` or ``gitlab`` publisher that promotes from the Bridge's repos entry.
     promote_via: Name | None = None
 
 
@@ -618,8 +618,10 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type != "github":
-                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+            elif target.type not in ("github", "gitlab"):
+                problems.append(
+                    ("promote_via", f'publisher "{via}" must have type = "github" or "gitlab"')
+                )
         own = self.publishers.get(project.publisher)
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"

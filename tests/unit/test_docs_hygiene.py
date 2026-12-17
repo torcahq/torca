@@ -24,6 +24,7 @@ PUBLIC_HOSTS = {
     "claude.ai",
     "docs.astral.sh",
     "github.com",
+    "gitlab.com",
     "img.shields.io",
     "prefect.io",
     "raw.githubusercontent.com",
