@@ -238,6 +238,12 @@ torca worker check --probe
 it sends the `[secrets]` whose names start with `github` (`github_token`, or named like a `github` publisher) to
 the GitHub API to find out, never other secrets, and does not check write access.
 
+`worker join` and `worker check` also warn (`code_store`) when this host cannot reach torca repos on the Bridge: they
+run `git ls-remote` over SSH (with `host.toml` `[repos]`, 10 s timeout) on every `allowed_repos` entry that is an
+`ssh://` URL with `/repos/` in its path and `.git` at the end. Other forms, such as `host:repos/app.git`, are not
+checked. It tests read access only, not a push. See [Git over SSH for torca repos](repos-ssh.md) for the key and
+`known_hosts`.
+
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
 
