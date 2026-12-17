@@ -4,9 +4,10 @@ fake Prefect, a scripted publisher and an injected clock."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -30,13 +31,15 @@ from torca.plugins import (
     ItemRef,
     Notification,
     Publisher,
+    PublisherAuthError,
     PublisherError,
     PullRequestState,
     TrackerUnavailable,
 )
 from torca.policy import HOST_LOST_DETAIL
 from torca.prefect_io import POOL, PrefectUnavailable, StateType, TerminalState, host_tag
-from torca.store import DB_NAME, Store
+from torca.promote import PromoteResult, PromoteTarget
+from torca.store import DB_NAME, Store, Ticket
 from torca.testing.fake_notifier import FakeNotifier
 from torca.testing.fake_prefect_io import FakePrefectIO, FakeRun
 from torca.trackers.tickets import TicketsTracker
@@ -931,3 +934,49 @@ def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool
     env.advance(901)
 
     assert env.reconcile().kinds() == [RepairKind.ROUTE_STARVED]
+
+
+# ------------------------------------------------------------------------- forge outages
+
+
+def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.config = _config(
+        publishers={"repos": {"type": "repos"}, "github": {"type": "github"}},
+        projects={
+            "api": {
+                "repo": "https://example.com/example-org/api.git",
+                "publisher": "repos",
+                "promote": "on_pass",
+                "promote_via": "github",
+            }
+        },
+    )
+    ticket = env.add()
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ?, branch = ? WHERE id = ?",
+            (ItemState.IN_REVIEW.value, "torca/1-fix-login/r1", ticket),
+        )
+    error: list[Exception] = [PublisherError("GitHub answered 502 for POST /pulls: ")]
+
+    def promote(item: Ticket, *args: object, **kwargs: object) -> PromoteResult:
+        if error:
+            raise error[0]
+        return PromoteResult(item.id, str(item.branch), pr_url=PR, pushed_commit="abc")
+
+    monkeypatch.setattr("torca.core.reconcile.promote", promote)
+    target = SimpleNamespace(has_verify=False)
+    deps = replace(env.deps(), promote_target=lambda project: cast("PromoteTarget", target))
+
+    for _ in range(4):
+        reconcile_pass(deps)
+    assert [n.kind for n in env.notifier.sent()] == ["forge_down"]
+
+    error[:] = [PublisherAuthError("GitHub answered 401 for POST /pulls")]
+    reconcile_pass(deps)  # neither a failure nor a success
+    assert len(env.notifier.sent()) == 1
+
+    error.clear()
+    reconcile_pass(deps)
+    assert [n.kind for n in env.notifier.sent()] == ["forge_down", "resumed"]
+    assert env.notifier.sent()[1].body_md == "GitHub reachable again; 4 passes failed."
