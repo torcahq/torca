@@ -136,6 +136,40 @@ def test_migration_adds_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert "batch" not in columns
 
 
+def test_migration_host_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from torca.store_migrations import m0006_host_tokens
+
+    path = tmp_path / DB_NAME
+    before = store_module.MIGRATIONS.index(m0006_host_tokens.STATEMENTS)
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:before])
+        Store(path)
+    assert "host_tokens" not in version_and_tables(path)[1]
+
+    upgraded = Store(path)
+    version, tables = version_and_tables(path)
+    assert (version, "host_tokens" in tables) == (len(store_module.MIGRATIONS), True)
+    db = sqlite3.connect(path)
+    try:
+        columns = [row[1] for row in db.execute("PRAGMA table_info(host_tokens)")]
+    finally:
+        db.close()
+    assert columns == [
+        "id",
+        "host",
+        "prefix",
+        "hash",
+        "created_at",
+        "created_by",
+        "last_used_at",
+        "revoked_at",
+    ]
+    row = upgraded.add_host_token("worker-1", "torca_h_AAAA", "scrypt$x", "cli:octo-maintainer")
+    assert upgraded.find_host_token("torca_h_AAAA") == row
+    with pytest.raises(sqlite3.IntegrityError):  # the prefix is unique
+        upgraded.add_host_token("worker-2", "torca_h_AAAA", "scrypt$y", "cli:octo-maintainer")
+
+
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / DB_NAME
     Store(path)
