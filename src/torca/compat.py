@@ -1,0 +1,45 @@
+"""The minimum worker version, from the features an installation uses.
+
+``torca bridge apply`` publishes :func:`required_worker_version` as ``min_worker_version`` in the
+``torca_install`` variable; workers check it at ``worker join``, ``worker check`` and on every
+Watchkeeper tick (:func:`torca.control.worker.check_compatibility`). A feature that old workers
+would get wrong gets a line in :data:`FEATURE_MIN_VERSION` and a test in :func:`features_in_use`,
+so the bump follows from the configuration.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from packaging.version import Version
+
+from torca.prefect_io import MIN_WORKER_VERSION
+
+if TYPE_CHECKING:
+    from torca.config.schema import TorcaConfig
+
+__all__ = ["FEATURE_MIN_VERSION", "features_in_use", "required_worker_version"]
+
+FEATURE_MIN_VERSION: dict[str, str] = {
+    # A ``type = "repos"`` publisher (Release 1.1): older workers ignore the type and build a
+    # ``github`` publisher.
+    "repos_publisher": "0.2.0",
+}
+"""Feature → the first torca version that understands it."""
+
+
+def features_in_use(cfg: TorcaConfig) -> set[str]:
+    """The features of :data:`FEATURE_MIN_VERSION` that ``cfg`` uses."""
+    used: set[str] = set()
+    for project in cfg.projects.values():
+        publisher = cfg.publishers.get(project.publisher)
+        if publisher is not None and publisher.type == "repos":
+            used.add("repos_publisher")
+    return used
+
+
+def required_worker_version(cfg: TorcaConfig) -> str:
+    """The oldest torca a worker may run: the highest of :data:`MIN_WORKER_VERSION` and the
+    versions of the features in use."""
+    candidates = [MIN_WORKER_VERSION, *(FEATURE_MIN_VERSION[f] for f in features_in_use(cfg))]
+    return max(candidates, key=Version)
