@@ -1,0 +1,6 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "logs_answer",
+  "next_offset": 122,
+  "stop": false
+}

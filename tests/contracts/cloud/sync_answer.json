@@ -1,0 +1,42 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync_answer",
+  "position": {
+    "events": 1201,
+    "ticket_events": 311
+  },
+  "requests": [
+    {
+      "id": "01JFX6B8RX4F5S6T7V8W9X0Y1Z",
+      "name": "ticket.cancel",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "ticket_id": 42
+      },
+      "expect": {
+        "state": "running",
+        "changed_at": "2026-12-16T09:55:00Z",
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": "2026-12-16T10:00:09Z",
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "Fj7hBuu0bu97U7CMhkCeuq7qsmN7DypzbAQ-pbf0okk6z2uekDrtvzVwQFvIE0LYNi2TmVIT-k9Lsq8o65puAw"
+    }
+  ],
+  "topics": [
+    {
+      "name": "log:0b5e7c3a-run-1",
+      "since": "2026-12-16T10:00:01Z",
+      "args": {}
+    }
+  ],
+  "next_interval_s": 3,
+  "resync": false,
+  "rotate": false,
+  "clock": "2026-12-16T10:00:04Z"
+}
