@@ -10,6 +10,7 @@ from typer.testing import CliRunner, Result
 from torca import prefect_io
 from torca.cli.main import app
 from torca.contracts.base import CONTRACT_MAJOR
+from torca.control import PolicyRefused
 from torca.control import worker as control
 from torca.host import capabilities
 from torca.host.checks import HostCheck
@@ -194,3 +195,23 @@ def test_published_minimum_accepts_untagged_builds(own: str) -> None:
         "min_worker_version": prefect_io.MIN_WORKER_VERSION,
     }
     control.check_compatibility(install, own_version=own)
+
+
+@pytest.mark.parametrize(
+    ("own", "accepted"),
+    [
+        ("0.1.dev92+gb04fd2311", True),  # a checkout without tags: version unknown, warn only
+        ("0.0.0", True),  # no git metadata at all
+        ("0.1.1.dev44+gb04fd2311", False),  # a real build after v0.1.0: older than 0.2.0
+        ("0.1.0", False),
+        ("0.2.0", True),
+        ("0.2.1.dev3+gabc1234", True),
+    ],
+)
+def test_minimum_with_untagged_and_real_builds(own: str, accepted: bool) -> None:
+    install = {"contract_major": CONTRACT_MAJOR, "min_worker_version": "0.2.0"}
+    if accepted:
+        control.check_compatibility(install, own_version=own)
+    else:
+        with pytest.raises(PolicyRefused, match="version skew"):
+            control.check_compatibility(install, own_version=own)
