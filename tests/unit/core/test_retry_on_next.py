@@ -97,3 +97,37 @@ def test_failure_on_last_step_starts_the_chain_again(tmp_path: Path) -> None:
     assert _runner(env, 2) == "claude"
     assert _submitted(env, 2)["failed_step"] == 2
     assert first_step(env.store.list_events(1), 3) == 0
+
+
+def test_retry_on_next_into_a_downgrade_step_comments_once(tmp_path: Path) -> None:
+    """A counted failure on the tier's last own step moves the next run to a downgrade step; the
+    report pass says so on the ticket, as intake does (R29: no silent downgrade)."""
+    cfg = _tiers()
+    high = cfg.tiers["high"].model_copy(
+        update={"chain": cfg.tiers["high"].chain[:2], "allow_downgrade": True}
+    )
+    light = high.model_copy(
+        update={
+            "describe": "Easy",
+            "chain": cfg.tiers["high"].chain[2:],
+            "allow_downgrade": False,
+            "retry_on_next": False,
+        }
+    )
+    cfg = cfg.model_copy(update={"tiers": {"high": high, "light": light}})
+    env = _env(tmp_path, cfg)
+
+    def downgrade_comments() -> list[str]:
+        events = env.store.ticket_events(1)
+        return [e.body for e in events if e.kind == "comment" and e.body.startswith("ran on tier")]
+
+    env.report(_result(Outcome.TASK_FAILED, detail="tests failed"))
+    assert _runner(env, 2) == "other"
+    assert downgrade_comments() == []
+
+    env.report(_result(Outcome.TASK_FAILED, run=2, detail="tests failed"))
+    assert _runner(env, 3) == "third"
+    assert (_submitted(env, 3)["tier"], _submitted(env, 3)["tier_step"]) == ("light", 2)
+    (body,) = downgrade_comments()
+    assert body.startswith("ran on tier light: run 2 failed on tier step 1")
+    assert "instead of tier high" in body

@@ -594,11 +594,11 @@ def _requeue(
     if project is None:
         raise ResolveError(f"ticket {ref} belongs to no configured project")
     # Imported here: intake imports this module.
-    from torca.core.intake import first_step, step_specs
+    from torca.core.intake import downgrade_comment, first_step, step_specs
 
     cfg = deps.config
     first = resolve_job(item, project, cfg, next_run, key.installation)
-    specs, tiers, _ = step_specs(item, project, cfg, first)
+    specs, tiers, downgrade = step_specs(item, project, cfg, first)
     ticket_id = _ticket_id(ref)
     events = deps.store.list_events(ticket_id) if ticket_id is not None else []
     # retry_on_next (R29): after a counted failure the next run starts at the step after the one
@@ -629,6 +629,13 @@ def _requeue(
     if failed is not None:
         data["failed_step"] = failed
     _event(deps, ticket_id, "job.submitted", next_key, data)
+    if downgrade[index]:  # R29: a downgrade is never silent, here as at intake.
+        why = (
+            f"run {key.run} failed on tier step {failed} and the tier has `retry_on_next`"
+            if failed is not None
+            else f"tier step {index} is next after an earlier failed step"
+        )
+        downgrade_comment(tracker, ref, spec, tiers[index], tiers[0], why)
     return next_key
 
 

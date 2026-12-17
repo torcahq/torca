@@ -80,7 +80,9 @@ step's index `tier_step` and the `runner`.
 With `retry_on_next = true` on the ticket's own tier, a counted failure (a failed task or a timeout that is retried)
 starts the next run at the step after the one that failed. The report pass records that step as `failed_step` in the
 next run's `job.submitted` event, and later runs of the ticket (an intake hand-out after a decline, for example) start
-after it too. After a failure on the last step, the next run starts at the first step again. Infrastructure failures,
+after it too. When the step after the failed one belongs to a lower tier (`allow_downgrade`), the report pass adds the same
+one-time ticket comment as a hand-out does, for example `ran on tier light: run 2 failed on tier step 1 …`. After a
+failure on the last step, the next run starts at the first step again. Infrastructure failures,
 declines and quota stops do not move the ticket along the chain: the next run keeps the step order it had.
 
 A retry submitted by the report pass goes straight to its step's queue; when that step is paused, the worker declines
