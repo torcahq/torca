@@ -181,6 +181,18 @@ class SizeConfig(_Table):
         return self
 
 
+class GitConfig(_Table):
+    """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
+
+    Each key unset in the project comes from ``[defaults.git]``; unset there too, ``name`` and
+    ``email`` are torca's own identity and ``allowed_emails`` is exactly ``email``.
+    """
+
+    name: Name | None = None
+    email: Name | None = None
+    allowed_emails: list[Name] | None = None
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -191,6 +203,7 @@ class DefaultsConfig(_Table):
     route: Name = "default"
     tier: Name | None = None
     size: Name | None = None
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class VerifyConfig(_Table):
@@ -261,6 +274,7 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"

@@ -449,6 +449,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `identity` | no project with a public GitHub repository (as its publisher check read it) is left without a `[git]` identity | warning |
 | `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
@@ -570,6 +571,10 @@ Release 1 has **no sandbox** (it is planned for Release 2). Know what that means
   environment, but not out of its reach.
 - Ticket text and repository content can contain instructions that steer the agent. Only let people you trust add
   tickets, and only build repositories you trust.
+- Without a configured identity git invents one from the user and host name, and an agent may copy an address it
+  finds in the repository's history; merge commits keep every agent commit in the public history. So torca sets the
+  [commit identity](configuration.md#commit-identity) in every clone and refuses to push commits by any other
+  e-mail. Set `[defaults.git]` to an address you are happy to publish.
 
 To restrict the agent, set the mode per runner in the **Bridge's** `torca.toml`:
 
