@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from torca import prefect_io
+from torca import compat, prefect_io
 from torca.config.schema import TorcaConfig
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.contracts.pauses import PausesEnvelope
@@ -123,8 +123,8 @@ def test_apply_creates_all_objects(server: PrefectServer) -> None:
     keyed = _by_key(changes)
     expected = {
         (ObjectKind.WORK_POOL, POOL),
-        (ObjectKind.WORK_QUEUE, "default"),
-        (ObjectKind.WORK_QUEUE, "gpu"),
+        (ObjectKind.WORK_QUEUE, "default@claude"),
+        (ObjectKind.WORK_QUEUE, "gpu@claude"),
         (ObjectKind.DEPLOYMENT, prefect_io.JOB_DEPLOYMENT),
         (ObjectKind.VARIABLE, prefect_io.PAUSES_VARIABLE),
         (ObjectKind.VARIABLE, prefect_io.INSTALL_VARIABLE),
@@ -145,14 +145,15 @@ def test_apply_creates_all_objects(server: PrefectServer) -> None:
     assert got["pool"].type == "process"
     assert got["pool"].base_job_template, "the process worker's default job template is set"
     queues = got["queues"]
-    assert set(queues) == {"default", "gpu"}  # no `control` queue (R31, O5)
-    assert queues["gpu"].priority == 1
-    assert queues["default"].priority == 10
+    # Prefect's own `default` queue, and no `control` queue (R31, O5).
+    assert set(queues) == {"default", "default@claude", "gpu@claude"}
+    assert queues["gpu@claude"].priority == 1
+    assert queues["default@claude"].priority == 10
     dep = got["deployment"]
     assert got["flow"].name == "job"
     assert dep.entrypoint == prefect_io.JOB_ENTRYPOINT == "torca.flows.job:job"
     assert dep.work_pool_name == POOL
-    assert dep.work_queue_name == "default"
+    assert dep.work_queue_name == "default@claude"
     assert dep.pull_steps in (None, [])
     assert not dep.schedules
     assert set(dep.parameter_openapi_schema["properties"]) == {"spec"}
@@ -163,7 +164,7 @@ def test_apply_creates_all_objects(server: PrefectServer) -> None:
     assert prefect_io.read_variable(prefect_io.INSTALL_VARIABLE) == {
         "installation": INSTALLATION,
         "contract_major": CONTRACT_MAJOR,
-        "min_worker_version": prefect_io.MIN_WORKER_VERSION,
+        "min_worker_version": compat.required_worker_version(_config()),
     }
 
 
@@ -194,8 +195,8 @@ def test_apply_updates_changed_objects(server: PrefectServer) -> None:
 
     keyed = _by_key(prefect_io.apply(cfg))
 
-    assert keyed[ObjectKind.WORK_QUEUE, "default"].action is ChangeAction.UPDATE
-    assert keyed[ObjectKind.WORK_QUEUE, "gpu"].action is ChangeAction.UPDATE
+    assert keyed[ObjectKind.WORK_QUEUE, "default@claude"].action is ChangeAction.UPDATE
+    assert keyed[ObjectKind.WORK_QUEUE, "gpu@claude"].action is ChangeAction.UPDATE
     assert keyed[ObjectKind.DEPLOYMENT, prefect_io.JOB_DEPLOYMENT].action is ChangeAction.UPDATE
     assert keyed[ObjectKind.WORK_POOL, POOL].action is ChangeAction.UNCHANGED
     routes = prefect_io.read_routes(POOL)
@@ -217,9 +218,9 @@ def test_apply_dry_run_changes_nothing(server: PrefectServer) -> None:
 
     keyed = _by_key(prefect_io.apply(changed, dry_run=True))
 
-    assert keyed[ObjectKind.WORK_QUEUE, "default"].action is ChangeAction.UPDATE
-    assert keyed[ObjectKind.WORK_QUEUE, "cpu"].action is ChangeAction.CREATE
-    assert keyed[ObjectKind.WORK_QUEUE, "gpu"].action is ChangeAction.REMOVED
+    assert keyed[ObjectKind.WORK_QUEUE, "default@claude"].action is ChangeAction.UPDATE
+    assert keyed[ObjectKind.WORK_QUEUE, "cpu@claude"].action is ChangeAction.CREATE
+    assert keyed[ObjectKind.WORK_QUEUE, "gpu@claude"].action is ChangeAction.REMOVED
     assert _snapshot() == before
 
 
@@ -247,7 +248,7 @@ def test_removed_route_reported_not_deleted(server: PrefectServer) -> None:
 
     keyed = _by_key(prefect_io.apply(_config({"default": {}})))
 
-    removed = keyed[ObjectKind.WORK_QUEUE, "gpu"]
+    removed = keyed[ObjectKind.WORK_QUEUE, "gpu@claude"]
     assert removed.action is ChangeAction.REMOVED
     assert "kept" in removed.detail
     assert set(prefect_io.read_routes(POOL)) == {"default", "gpu"}
@@ -272,3 +273,86 @@ def test_pauses_variable_preserved(server: PrefectServer) -> None:
     assert changes[ObjectKind.VARIABLE, prefect_io.INSTALL_VARIABLE].action is ChangeAction.UPDATE
     assert prefect_io.read_variable(prefect_io.PAUSES_VARIABLE) == stored
     assert len(prefect_io.read_pauses().pauses) == 1
+
+
+def _queues() -> dict[str, Any]:
+    from prefect.client.orchestration import SyncPrefectClient
+
+    def read(client: SyncPrefectClient) -> dict[str, Any]:
+        return {q.name: q for q in client.read_work_queues(work_pool_name=POOL)}
+
+    return prefect_io._call("queues", read)
+
+
+def test_apply_creates_route_runner_queues(server: PrefectServer) -> None:
+    runners = {"claude": {"type": "fake"}, "codex": {"type": "fake"}}
+    cfg = _config(runners=runners)
+
+    keyed = _by_key(prefect_io.apply(cfg))
+
+    names = {"default@claude", "default@codex", "gpu@claude", "gpu@codex"}
+    for name in names:
+        assert keyed[ObjectKind.WORK_QUEUE, name].action is ChangeAction.CREATE
+    queues = _queues()
+    assert names <= set(queues)
+    for name in names:
+        route, runner = prefect_io.parse_queue(name)
+        assert runner in runners
+        assert queues[name].priority == (1 if route == "gpu" else 10)
+        requires = ["gpu", "cuda"] if route == "gpu" else []
+        assert queues[name].description == prefect_io.route_description(requires)
+    routes = prefect_io.read_routes(POOL)
+    assert list(routes) == ["gpu", "default"]
+    assert set(routes["gpu"].queues) == {"gpu@claude", "gpu@codex"}
+    assert routes["gpu"].requires == ("gpu", "cuda")
+    assert all(c.action is ChangeAction.UNCHANGED for c in prefect_io.apply(cfg))
+
+
+def test_apply_keeps_bare_queue_with_runs(server: PrefectServer) -> None:
+    from prefect.client.orchestration import SyncPrefectClient
+
+    prefect_io.apply(_config())
+    gpu = prefect_io.route_description(["gpu", "cuda"])
+
+    def release_1(client: SyncPrefectClient) -> None:
+        """The queues Release 1 wrote: bare `<route>` names; one run waits in `gpu`."""
+        default = client.read_work_queue_by_name("default", work_pool_name=POOL)
+        client.update_work_queue(default.id, description=prefect_io.route_description([]))
+        client.create_work_queue(name="gpu", description=gpu, priority=1, work_pool_name=POOL)
+        dep = client.read_deployment_by_name(prefect_io.JOB_DEPLOYMENT)
+        # A Scheduled run whose parameters are not checked: only its queue matters here.
+        client.request(
+            "POST",
+            "/deployments/{id}/create_flow_run",
+            path_params={"id": dep.id},
+            json={"work_queue_name": "gpu", "enforce_parameter_schema": False},
+        ).raise_for_status()
+
+    prefect_io._call("release 1", release_1)
+    assert set(prefect_io.read_routes(POOL)["gpu"].queues) == {"gpu@claude", "gpu"}
+
+    keyed = _by_key(prefect_io.apply(_config()))
+
+    kept = keyed[ObjectKind.WORK_QUEUE, "gpu"]
+    assert kept.action is ChangeAction.KEPT
+    assert kept.detail == "queue gpu kept: 1 runs left (old workers)"
+    # The pool's default queue cannot be deleted: it stops being a route queue instead.
+    assert keyed[ObjectKind.WORK_QUEUE, "default"].action is ChangeAction.DELETE
+    queues = _queues()
+    assert "gpu" in queues
+    assert prefect_io.parse_route_description(queues["default"].description) is None
+    assert prefect_io.read_routes(POOL)["default"].queues == ("default@claude",)
+
+    def take_run(client: SyncPrefectClient) -> None:
+        for run in client.read_flow_runs():
+            if run.work_queue_name == "gpu":
+                client.delete_flow_run(run.id)
+
+    prefect_io._call("take run", take_run)
+
+    keyed = _by_key(prefect_io.apply(_config()))
+
+    assert keyed[ObjectKind.WORK_QUEUE, "gpu"].action is ChangeAction.DELETE
+    assert "gpu" not in _queues()
+    assert prefect_io.read_routes(POOL)["gpu"].queues == ("gpu@claude",)
+    assert all(c.action is ChangeAction.UNCHANGED for c in prefect_io.apply(_config()))

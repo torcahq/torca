@@ -1,8 +1,10 @@
 """A whole torca installation on one machine, for the end-to-end tests (``test_e2e*.py``).
 
 One harness Prefect server, ``torca bridge run``, two ``torca worker run`` processes (Worker 1 has
-no declared capability, Worker 2 declares ``special``), the fake runner, and the fake publisher on
-bare repositories. Tickets are added and read with the ``torca`` command line, as a user would.
+no declared capability, Worker 2 declares ``special``), the fake runner, a ``codex_cli`` runner
+``codex`` whose stub binary (``tests/fixtures/bin/codex``) and login are on Worker 2 alone, and the
+fake publisher on bare repositories. Tickets are added and read with the ``torca`` command line,
+as a user would.
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ from torca.testing.prefect_harness import ManagedProcess, PrefectServer, build_e
 SLUG = "example-org/web"
 CAPABILITY = "special"
 WORKERS = ("worker-1", "worker-2")
+CODEX = "codex"
+"""A second runner, available on Worker 2 only (its stub ``codex`` is on that worker's ``PATH``)."""
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 GIT = shutil.which("git") or "git"
 TIMEOUT = 150.0
 """Longest wait for a ticket to reach a state (a job takes a few seconds on an idle machine)."""
@@ -94,11 +99,20 @@ class Stack:
                     },
                     "prefect": {"api_url": self.server.api_url, "pool": "torca-e2e"},
                     "defaults": {"runner": "fake", "timeout_s": 120},
-                    "runners": {"fake": {"type": "fake"}},
+                    "runners": {
+                        "fake": {"type": "fake"},
+                        CODEX: {"type": "codex_cli"},
+                    },
                     "routes": {"default": {}, "special": {"requires": [CAPABILITY]}},
                     "projects": {
                         "web": {"repo": self.repo_url, "publisher": "fake", "route": "default"},
                         "rare": {"repo": self.repo_url, "publisher": "fake", "route": "special"},
+                        "coded": {
+                            "repo": self.repo_url,
+                            "publisher": "fake",
+                            "route": "default",
+                            "runner": CODEX,
+                        },
                     },
                     "retry": {"infra_backoff": [6, 6, 6]},
                     "intake": {"poll_interval_s": 2, "lookahead": 4},
@@ -129,6 +143,9 @@ class Stack:
             encoding="utf-8",
         )
         (host / "home").mkdir()
+        if name == WORKERS[1]:  # a Codex login; the stub binary comes with `PATH` (_spawn)
+            (host / "home" / ".codex").mkdir()
+            (host / "home" / ".codex" / "auth.json").write_text("{}", encoding="utf-8")
         return path
 
     def start(self) -> None:
@@ -159,6 +176,11 @@ class Stack:
         (home / "home").mkdir(exist_ok=True)
         if host is not None:  # the job flow finds host.toml in the config folder
             extra["TORCA_CONFIG_DIR"] = str(host.parent)
+            if host.parent.name == WORKERS[1]:
+                extra["PATH"] = os.pathsep.join([str(FIXTURES / "bin"), os.environ["PATH"]])
+                extra["TORCA_TEST_CODEX_FIXTURE"] = str(
+                    FIXTURES / "runner_output" / "codex_cli" / "success.jsonl"
+                )
         cmd = [torca_exe(), "--config", str(self.config)]
         self.processes[name] = self.server.start_process(
             [*cmd, *args], name=name, scratch_dir=home / "prefect-scratch", extra_env=extra
