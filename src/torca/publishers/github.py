@@ -117,7 +117,7 @@ class GithubPublisher:
         app_id: int | None = None,
         private_key: str = "",
         app: GithubApp | None = None,
-        required_checks: list[str] | Literal["branch_protection"] = "branch_protection",
+        config: Config | None = None,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -128,7 +128,7 @@ class GithubPublisher:
         if app is None and app_id is not None:
             app = shared_app(app_id, private_key, self._api_url)
         self._app = app
-        self._required_checks = required_checks
+        self._required_checks = (config or GithubPublisher.Config()).required_checks
 
     # ------------------------------------------------------------------------------------ secrets
 

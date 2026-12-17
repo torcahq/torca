@@ -165,8 +165,7 @@ def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
 
 
 def _can_promote(cls: object) -> bool:
-    """A full :class:`~torca.forges.Forge`, or (until M2-E4-S1b gives ``GithubPublisher``
-    ``check_status`` and ``merge``) one with the two methods promote calls."""
+    """A full :class:`~torca.forges.Forge`, or one with the two methods promote calls."""
     return is_forge(cls) or all(
         callable(getattr(cls, name, None)) for name in ("git_auth", "open_pull_request")
     )

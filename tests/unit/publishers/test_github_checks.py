@@ -30,8 +30,15 @@ def api(github_api: GithubEmulator, monkeypatch: pytest.MonkeyPatch) -> GithubEm
     return github_api
 
 
-def _forge(login: str = "boss", **kwargs: object) -> GithubPublisher:
-    return GithubPublisher(token=f"env:TORCA_{login.upper()}", **kwargs)  # type: ignore[arg-type]
+def _config(keys: dict[str, object]) -> GithubPublisher.Config:
+    model = plugins.validate_config("publisher", "github", keys)
+    assert isinstance(model, GithubPublisher.Config)
+    return model
+
+
+def _forge(login: str = "boss", *, read_token: str = "", **keys: object) -> GithubPublisher:
+    token = f"env:TORCA_{login.upper()}"
+    return GithubPublisher(token=token, read_token=read_token, config=_config(keys))
 
 
 def _open(forge: GithubPublisher, *, draft: bool = False) -> str:
@@ -133,14 +140,9 @@ def test_merge_errors_raise(api: GithubEmulator) -> None:
 
 
 def test_required_checks_config_key() -> None:
-    def validate(keys: dict[str, object]) -> object:
-        model = plugins.validate_config("publisher", "github", keys)
-        assert isinstance(model, GithubPublisher.Config)
-        return model.required_checks
-
-    assert validate({}) == "branch_protection"
-    assert validate({"required_checks": ["test"]}) == ["test"]
+    assert _config({}).required_checks == "branch_protection"
+    assert _config({"required_checks": ["test"]}).required_checks == ["test"]
     with pytest.raises(ValidationError):
-        validate({"required_checks": "all"})
+        _config({"required_checks": "all"})
     with pytest.raises(ValidationError):
-        validate({"required_check": []})
+        _config({"required_check": []})
