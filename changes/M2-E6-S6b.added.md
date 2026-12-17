@@ -1,1 +1,0 @@
-torca repos now deletes the result branches of `done` and `cancelled` tickets after `[repos] keep_days` (default 30, `0` never), in the reconcile pass at most once a day per entry or by hand with `torca repos prune [--project P] [--dry-run]`.

@@ -1,1 +1,0 @@
-Tiers may name a chain of up to five `{ runner, model }` steps, with a `budget_factor` per step and the new `allow_downgrade` and `retry_on_next` keys; the resolver lists every step of a ticket ([Tier chains](docs/tiers.md)). Jobs still run on the first step.

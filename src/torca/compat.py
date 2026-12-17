@@ -25,10 +25,11 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # ``github`` publisher.
     "repos_publisher": "0.2.0",
     # Work queues ``<route>@<runner>`` (docs/queues.md): older workers poll the bare ``<route>``
-    # queue, which gets no new runs. The first build after 0.2.0 (a dev build reads 0.2.1.devN).
+    # queue, which gets no new runs. First released in 1.0.0; the minimum is the first development
+    # build that has it, so that the 1.0.0 release candidates pass.
     "runner_queues": "0.2.1.dev0",
     # Quota pauses of ``account:<provider>/<label>`` (M2-E7-S3): older workers cannot parse the
-    # scope. Any configured runner can be paused that way. The first build after 0.2.0.
+    # scope. Any configured runner can be paused that way. Released in 1.0.0; minimum as above.
     "account_scope": "0.2.1.dev0",
 }
 """Feature → the first torca version that understands it."""

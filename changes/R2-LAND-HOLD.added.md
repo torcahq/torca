@@ -1,1 +1,0 @@
-Intake now holds a ticket whose `touches` overlap the files of another in-flight ticket of the same repository, with the reason `overlaps ticket <id>: <path>`; `[projects.<p>.landing]` sets `hold_on_overlap` and the `shared` files that never count (see `docs/landing.md`).

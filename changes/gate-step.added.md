@@ -1,1 +1,0 @@
-The merge gate now runs: the reconcile step `gate` merges the pull requests of each project with `[projects.<p>.gate] enabled = true` one at a time, once their CI checks are green, and blocks a ticket whose checks are red, naming the failing checks. The forge is the project's `promote_via` publisher.
