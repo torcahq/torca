@@ -268,10 +268,14 @@ def first_step(events: Sequence[Event], n_steps: int) -> int:
 
 
 def _candidates(
-    items: Sequence[WorkItem], cfg: TorcaConfig, installation: str, store: Store | None = None
+    items: Sequence[WorkItem],
+    cfg: TorcaConfig,
+    installation: str,
+    deps: IntakeDeps | None = None,
 ) -> tuple[list[Candidate], list[WorkItem], dict[ItemRef, str]]:
     """Resolve every item: candidates (with all their tier steps), items no project matches,
-    and resolve failures."""
+    and resolve failures. With ``deps``, a torca ticket starts at the step after its recorded
+    ``failed_step`` (``retry_on_next``); other trackers' tickets have no store events."""
     candidates: list[Candidate] = []
     unmatched: list[WorkItem] = []
     failed: dict[ItemRef, str] = {}
@@ -287,8 +291,9 @@ def _candidates(
             failed[item.ref] = f"cannot resolve: {exc}"
             continue
         start = 0
-        if len(specs) > 1 and store is not None and item.ref.id.isdigit():
-            start = first_step(store.list_events(int(item.ref.id)), len(specs))
+        ticket_id = _ticket_id(deps, item.ref) if deps is not None else None
+        if len(specs) > 1 and deps is not None and ticket_id is not None:
+            start = first_step(deps.store.list_events(ticket_id), len(specs))
         candidates.append(Candidate(item, spec, specs, tiers, downgrade, first_step=start))
     return candidates, unmatched, failed
 
@@ -413,14 +418,28 @@ def _downgrade_comment(deps: IntakeDeps, c: Candidate) -> None:
     """Say once per ticket and tier that a run went to a lower tier, and why."""
     own = c.tiers[0] if c.tiers else None
     why = c.skipped or "no step of its own tier could start"
+    downgrade_comment(deps.tracker, c.item.ref, c.spec, c.tier, own, why)
+
+
+def downgrade_comment(
+    tracker: TrackerAdapter,
+    ref: ItemRef,
+    spec: JobSpec,
+    tier: str | None,
+    own: str | None,
+    why: str,
+) -> None:
+    """Say once per ticket and tier (R29: no silent downgrade) that run ``spec.run`` goes to the
+    lower tier ``tier`` instead of the ticket's own tier ``own``, and why. Used by intake and by
+    the report pass's ``retry_on_next`` requeue; a failed comment is only logged."""
     body = (
-        f"ran on tier {c.tier}: {why}. Run {c.spec.run} uses `{c.spec.runner.name}`"
-        f"{f' ({c.spec.runner.model})' if c.spec.runner.model else ''} instead of tier {own}."
+        f"ran on tier {tier}: {why}. Run {spec.run} uses `{spec.runner.name}`"
+        f"{f' ({spec.runner.model})' if spec.runner.model else ''} instead of tier {own}."
     )
     try:
-        deps.tracker.comment(c.item.ref, body, f"intake.downgrade:{c.item.ref.id}:{c.tier}")
+        tracker.comment(ref, body, f"intake.downgrade:{ref.id}:{tier}")
     except (TrackerError, TrackerUnavailable) as exc:  # a comment never stops the pass
-        _log.warning("downgrade comment on %s failed: %s", c.item.ref, exc)
+        _log.warning("downgrade comment on %s failed: %s", ref, exc)
 
 
 def _refresh_bases(deps: IntakeDeps, selected: Sequence[Candidate]) -> dict[str, str]:
@@ -658,7 +677,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         _log.warning("tracker %s unavailable, intake pass skipped: %s", deps.tracker.name, exc)
         return Plan()
 
-    candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps.store)
+    candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps)
     now = deps.clock()
     would_pause = _enforce_budgets(deps, now, dry_run)
     pauses = [*deps.prefect.read_pauses().pauses, *would_pause]

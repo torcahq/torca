@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from tests.unit.test_plan import INTERVAL, NOW, cand, host, pause
 from tests.unit.test_resolve_chains import make_cfg, make_item
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunningJob
-from torca.core.intake import IntakeDeps, intake_pass, step_specs
+from torca.contracts.parts import ItemRef
+from torca.core.intake import IntakeDeps, _candidates, intake_pass, step_specs
 from torca.plan import Candidate, Plan, PlanInputs, plan
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.store import DB_NAME, Store
@@ -265,3 +267,23 @@ def test_intake_event_on_first_step(tmp_path: Path) -> None:
     (submitted,) = [e for e in store.list_events(ticket.id) if e.type == "job.submitted"]
     assert (submitted.data["tier"], submitted.data["tier_step"]) == ("high", 0)
     assert not [e for e in store.ticket_events(ticket.id) if e.kind == "comment"]
+
+
+def test_first_step_only_from_torca_tickets(tmp_path: Path) -> None:
+    """A recorded ``failed_step`` belongs to a torca ticket: another tracker's item with the same
+    number starts at the first step."""
+    store, io, _ = _intake_env(tmp_path, [])
+    cfg = make_cfg()
+    ticket = store.add_ticket(project="app", title="Fix it", created_by="cli:tester")[0]
+    store.append_event(
+        "job.submitted", dedup_key="seed", job_key="k", ticket_id=ticket.id, data={"failed_step": 0}
+    )
+    deps = IntakeDeps(config=cfg, tracker=TicketsTracker(store=store), prefect=io, store=store)
+    own = make_item().model_copy(update={"ref": ItemRef(tracker="tickets", id=str(ticket.id))})
+    other = make_item().model_copy(update={"ref": ItemRef(tracker="github", id=str(ticket.id))})
+
+    (c,), _, _ = _candidates([own], cfg, INST, deps)
+    assert c.first_step == 1
+    github = replace(deps, tracker=cast(Any, object()))
+    (c,), _, _ = _candidates([other], cfg, INST, github)
+    assert c.first_step == 0
