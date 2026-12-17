@@ -61,9 +61,9 @@ from pydantic import ValidationError
 from torca import __version__
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
-from torca.contracts.base import ContractVersionError
+from torca.contracts.base import ContractVersionError, truncate_utf8_tail
 from torca.contracts.event import JobEvent
-from torca.contracts.jobresult import JobResult, VerifyResult
+from torca.contracts.jobresult import VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
@@ -399,6 +399,10 @@ class PublishOutcome:
     published: PublishResult | None = None
 
 
+_VERIFY_TAIL_SLACK = 256
+"""Bytes kept free in the verify tail for the command line, the status line and redaction."""
+
+
 def run_verify(
     spec: JobSpec,
     ws: Workspace,
@@ -435,7 +439,10 @@ def run_verify(
             cwd=ws.repo,
         )
         out = "\n".join(t.rstrip("\n") for t in (res.stdout_tail, res.stderr_tail) if t.strip())
-        chunks.append(f"$ {cmd}\n{out}".rstrip("\n"))
+        # Leave room for the "$ <cmd>" line and the status line: the tail keeps only the end, and
+        # the verify-failure pause reads the failing command from it.
+        room = VERIFY_TAIL_MAX_BYTES - len(cmd.encode("utf-8")) - _VERIFY_TAIL_SLACK
+        chunks.append(f"$ {cmd}\n{truncate_utf8_tail(out, max(room, 0))}".rstrip("\n"))
         if res.timed_out:
             chunks.append(f"[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
@@ -770,12 +777,16 @@ class _Job:
 
     def _work(self, spec: JobSpec) -> tuple[Outcome, str, RunnerResult | None]:
         self._phase(JobPhase.PREPARING)
-        self.ws = ws = Workspace.create(self.scratch, spec, base_env=self.environ)
-        self._check_cancel()
         publisher = self.publisher_factory(spec) if self.publisher_factory is not None else None
+        # Only git sees the publisher's environment (GIT_SSH_COMMAND for repos); the runner's
+        # environment is built from self.environ below.
+        git_env = getattr(publisher, "git_env", None)
+        base_env = {**self.environ, **git_env()} if callable(git_env) else self.environ
+        self.ws = ws = Workspace.create(self.scratch, spec, base_env=base_env)
+        self._check_cancel()
         if self.git_token is None and publisher is not None:
             self.git_token = publisher.git_auth(spec.repo)
-        self._clone(ws, spec)
+        self._clone(ws, spec, publisher)
         if spec.context_repos:
             ws.clone_context_repos(spec.context_repos, self.git_token)
         self._check_cancel()
@@ -835,12 +846,19 @@ class _Job:
             outcome, detail = done.outcome, done.detail
         return outcome, detail, res
 
-    def _clone(self, ws: Workspace, spec: JobSpec) -> None:
+    def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
+        clone_source = getattr(publisher, "clone_source", None)
+        url = (
+            clone_source(spec.repo, spec.repo.local_path)
+            if callable(clone_source)
+            else spec.repo.url
+        )
+        log.info("job %s: cloning from %s", spec.job_key, get_redactor().redact(url))
         delay = CLONE_BACKOFF_S
         for attempt in range(1, CLONE_TRIES + 1):
             try:
                 ws.clone(
-                    spec.repo.url,
+                    url,
                     self.git_token,
                     spec.repo.base_branch,
                     start_ref=spec.repo.start_ref,
@@ -872,9 +890,16 @@ class _Job:
 
     def _classify(self, exc: BaseException) -> tuple[Outcome, str]:
         text = get_redactor().redact(str(exc))
-        if isinstance(exc, _Cancelled) or not isinstance(exc, Exception):
-            # KeyboardInterrupt, or Prefect's TerminationSignal (a BaseException) on cancel.
+        if isinstance(exc, _Cancelled | KeyboardInterrupt):
             return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+        if not isinstance(exc, Exception):
+            # Prefect's TerminationSignal (SIGTERM): a cancel only if one was asked for. A killed
+            # worker's process group gets SIGTERM too; that run was lost, not cancelled.
+            with contextlib.suppress(Exception):
+                if self.ports.cancel_requested():
+                    return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+            name = type(exc).__name__
+            return Outcome.INFRA_FAILURE, f"terminated without a cancel ({name}: {text})"
         with contextlib.suppress(Exception):
             if self.ports.cancel_requested():
                 return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})"
@@ -972,6 +997,7 @@ class _Job:
             started_at=self.started_at,
             ended_at=_now(),
             log_path=str(self.ws.logs) if self.ws is not None else None,
+            base_commit=self.ws.base_commit if self.ws is not None else None,
             events=list(self.events),
             verify=self.verify,
             **published,

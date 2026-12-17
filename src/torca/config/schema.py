@@ -140,6 +140,40 @@ class PrefectConfig(_Table):
     pool: Name = "torca"
 
 
+class TierStep(_Table):
+    """One step of a tier's ``chain``."""
+
+    runner: Name
+    model: Name
+
+
+def _one_step(chain: list[TierStep]) -> list[TierStep]:
+    if len(chain) != 1:
+        raise ValueError("a chain has exactly one step; multi-step chains are Release 2")
+    return chain
+
+
+class TierConfig(_Table):
+    """``[tiers.<t>]``: how hard a ticket is, as the runner and model that take it."""
+
+    describe: Name
+    chain: Annotated[list[TierStep], AfterValidator(_one_step)]
+
+
+class SizeConfig(_Table):
+    """``[sizes.<s>]``: how big a ticket is, as the limits it sets. At least one is set."""
+
+    timeout_s: PositiveDuration | None = None
+    max_turns: PositiveInt | None = None
+    budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def _sets_a_limit(self) -> Self:
+        if self.timeout_s is None and self.max_turns is None and self.budget_usd is None:
+            raise ValueError("set at least one of timeout_s, max_turns or budget_usd")
+        return self
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -148,6 +182,8 @@ class DefaultsConfig(_Table):
     max_turns: PositiveInt = 200
     runner: Name = "claude"
     route: Name = "default"
+    tier: Name | None = None
+    size: Name | None = None
 
 
 class VerifyConfig(_Table):
@@ -200,6 +236,8 @@ class ProjectConfig(_Table):
     max_turns: PositiveInt | None = None
     runner: Name | None = None
     route: Name | None = None
+    tier: Name | None = None
+    size: Name | None = None
     repo: RepoUrl
     base_branch: Name = "main"
     branch_prefix: Name = "torca"
@@ -237,10 +275,47 @@ class RunnerConfig(_Table):
     options: dict[str, Any] = {}
 
 
-class TrackerConfig(_Table):
-    """``[trackers.<t>]``."""
+def _github_repo(value: str) -> str:
+    if not _GITHUB_REPO.fullmatch(value) or {".", ".."} & set(value.split("/")):
+        raise ValueError('expected a GitHub repository as "owner/name"')
+    return value
 
-    type: Literal["tickets"]
+
+_GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+GithubRepo = Annotated[str, AfterValidator(_github_repo)]
+_GITHUB_ISSUES_KEYS = ("repos", "ready_label", "allowed_actors", "token", "api_url")
+
+
+class TrackerConfig(_Table):
+    """``[trackers.<t>]``.
+
+    ``"tickets"`` is the Bridge's own queue. ``"github_issues"`` is a feeder: it imports trusted,
+    labelled issues of ``repos`` as torca tickets (:mod:`torca.core.github_feeder`).
+    """
+
+    type: Literal["tickets", "github_issues"]
+    #: ``github_issues``: the repositories (``owner/name``) whose issues are imported.
+    repos: list[GithubRepo] = []
+    #: ``github_issues``: the label that asks for work.
+    ready_label: Name = "agent"
+    #: ``github_issues``: GitHub logins trusted to apply the ready label without write access.
+    allowed_actors: list[Name] = []
+    #: ``github_issues``: the GitHub token, as a secret reference.
+    token: SecretRef = ""
+    #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
+    api_url: Name | None = None
+
+    @model_validator(mode="after")
+    def _keys_of_type(self) -> Self:
+        if self.type == "tickets":
+            extra = [key for key in _GITHUB_ISSUES_KEYS if key in self.model_fields_set]
+            if extra:
+                raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
+        else:
+            missing = [key for key in ("repos", "token") if not getattr(self, key)]
+            if missing:
+                raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
+        return self
 
 
 class PublisherConfig(_Table):
@@ -254,6 +329,8 @@ class PublisherConfig(_Table):
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
+    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    api_url: Name | None = None
 
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
@@ -342,6 +419,15 @@ class ReposConfig(_Table):
     path: Name | None = None
 
 
+class TicketsConfig(_Table):
+    """``[tickets]``: what a story file's tickets must hold (``torca ticket guide``)."""
+
+    #: Each must be a ``## <name>`` heading in a ticket's body.
+    required_sections: list[Name] = ["Why", "What to build", "Tests"]
+    #: Shown by the guide; unset means one made of the required sections.
+    body_template: str | None = None
+
+
 #: Entries that exist even when the file does not mention them.
 _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
     "trackers": {"tickets": {"type": "tickets"}},
@@ -367,6 +453,9 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    tiers: dict[Name, TierConfig] = {}
+    sizes: dict[Name, SizeConfig] = {}
+    tickets: TicketsConfig = Field(default_factory=TicketsConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -396,6 +485,39 @@ class TorcaConfig(_Table):
             )
             for name, project in self.projects.items()
             for key, message in self._promote_problems(project)
+        ]
+        if problems:
+            raise ValidationError.from_exception_data(type(self).__name__, problems)
+        return self
+
+    @model_validator(mode="after")
+    def _tier_and_size_references(self) -> Self:
+        references: list[tuple[tuple[str | int, ...], str, str, dict[str, Any]]] = [
+            (("tiers", name, "chain", index, "runner"), "runner", step.runner, self.runners)
+            for name, tier in self.tiers.items()
+            for index, step in enumerate(tier.chain)
+        ]
+        owners: list[tuple[tuple[str, ...], DefaultsConfig | ProjectConfig]] = [
+            (("defaults",), self.defaults),
+            *((("projects", name), project) for name, project in self.projects.items()),
+        ]
+        for loc, owner in owners:
+            if owner.tier is not None:
+                references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
+            if owner.size is not None:
+                references.append(((*loc, "size"), "size", owner.size, self.sizes))
+        problems = [
+            InitErrorDetails(
+                type=PydanticCustomError(
+                    "value_error",
+                    "{message}",
+                    {"message": f'unknown {kind} "{target}": there is no [{kind}s.{target}] table'},
+                ),
+                loc=loc,
+                input=None,
+            )
+            for loc, kind, target, known in references
+            if target not in known
         ]
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)

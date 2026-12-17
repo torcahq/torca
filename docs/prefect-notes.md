@@ -132,6 +132,11 @@ if cancelled:
   quickly, the engine reports Crashed ("Execution was aborted by a termination signal") before the
   worker writes Cancelled. The job flow must catch it and return `Cancelled`; the reconciler should
   also read a run whose history contains `Cancelling` followed by `Crashed` as cancelled (V16).
+- **Not every `Cancelling` is a cancel.** The engine sets its own `Cancelling` ("Flow run was
+  cancelled.") on some SIGTERMs, for example when a restarted Watchkeeper kills the processes its
+  dead predecessor's worker left (chaos C1). So torca's `cancel_run` starts its state message with
+  `[torca cancel]`, and only a history with that mark reads as cancelled; a SIGTERM in the job flow
+  is a cancel only if the run's history has it. Anything else is an `infra_failure` (lost run).
 - **The flow-run process is in its own process group** (a child of the worker, not in the
   worker's group, V11). Killing the worker's process group does not kill its running flow-run
   processes, so the Watchkeeper cannot rely on a group kill of the worker child; it keeps the
@@ -139,6 +144,23 @@ if cancelled:
   worker does to its running flows is V15 (Release 1.1).
 - **The agent's process group survives a cancel** unless the flow kills it (V16, case `slow`).
 - **Variable names** may only hold lowercase letters, digits, `-` and `_` (V6).
+
+## The embedded server (`torca.prefect_server`)
+
+`torca.prefect_server` starts, checks and stops a Prefect server that belongs to torca, for the coming `torca up`
+(V14 is not measured yet; the external server unit stays the documented set-up until then). It runs
+`prefect server start` from torca's own environment as a child in a new session, with:
+
+- `PREFECT_HOME` = `<data dir>/prefect` (SQLite `prefect.db`, `server.log`, `server.pid` in it);
+- every inherited `PREFECT_*` variable removed, then torca's own set, so the user's profile or `PREFECT_API_URL`
+  never reaches it;
+- analytics off, host and port from `--bind` (default `127.0.0.1:4210`) and `PREFECT_UI_API_URL` from
+  `[prefect].ui_url` plus `/api` (default `http://<bind>/api`).
+
+Start refuses a busy port and waits up to 60 s for `GET /api/health`. Stop sends SIGTERM to the server's process group,
+then SIGKILL after 20 s. A pid file whose process is gone, is not `prefect server start` or has another
+`PREFECT_HOME` is removed and that process is never signalled. A bind address that is not loopback logs a warning:
+the API has no authentication (V13).
 
 ## Not in Release 1
 

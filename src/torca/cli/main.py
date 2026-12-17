@@ -3,6 +3,7 @@
 import importlib
 import logging
 import pkgutil
+import sys
 from enum import IntEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -10,6 +11,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
+from torca.cli import remote
 from torca.cli.common import CliOptions
 from torca.config.load import ConfigError
 from torca.control import (
@@ -105,10 +107,16 @@ def main(
         typer.Option("--verbose", "-v", count=True, help="Log more (-vv for debugging output)."),
     ] = 0,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Log errors only.")] = False,
+    on: Annotated[
+        str | None,
+        typer.Option("--on", metavar="HOST", help="Run the command on the Bridge over SSH."),
+    ] = None,
 ) -> None:
     """Ticket orchestration for AI coding agents."""
     if verbose and quiet:
         raise typer.BadParameter("--verbose and --quiet cannot be used together")
+    if (host := remote.bridge_host(on)) is not None:
+        raise typer.Exit(remote.run(host, sys.argv[1:], sys.stdin))
     ctx.obj = CliOptions(config_path, host_config_path, json_output, min(verbose, 2), quiet)
     _configure_logging(min(verbose, 2), quiet)
 
