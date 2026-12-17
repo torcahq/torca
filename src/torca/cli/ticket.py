@@ -167,6 +167,10 @@ def add(
         str | None, typer.Option(metavar="PROJECT", help="A project of torca.toml.")
     ] = None,
     label: Annotated[list[str] | None, typer.Option(metavar="L", help="Repeatable.")] = None,
+    touches: Annotated[
+        list[str] | None,
+        typer.Option(metavar="PATH", help="A file, folder/ or glob it will change. Repeatable."),
+    ] = None,
     priority: Annotated[
         int | None, typer.Option(metavar="N", help="0 to 100, higher first (default 50).")
     ] = None,
@@ -221,6 +225,7 @@ def add(
         "body": _body(body, body_file) if json_source is None else body or body_file,
         "repo": repo,
         "labels": label or None,
+        "touches": touches or None,
         "priority": priority,
         "after": _after(after or []) or None,
         "model": model,
@@ -348,6 +353,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("project", view.project),
         ("priority", view.priority),
         ("labels", ", ".join(view.labels) or None),
+        ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
         ("after", ", ".join(str(i) for i in view.after) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
