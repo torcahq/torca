@@ -1,0 +1,239 @@
+# The torca Cloud protocol, `torca.cloud/1`
+
+The connector on a Bridge (`torca cloud run`) talks to torca Cloud with this protocol. This page is for
+people who build or check another side of it: the service, a fake, a proxy. The models live in
+`src/torca/contracts/cloud/`, the JSON Schema in [`schemas/cloud-1.json`](schemas/cloud-1.json), and
+golden examples for every message in `tests/contracts/cloud/`.
+
+## Calls
+
+All calls are HTTPS `POST` from the connector to the service, JSON (gzip allowed), with
+`Authorization: Bearer <connection token>`. The connector never listens on a port.
+
+| Path | Sends | Answer |
+|---|---|---|
+| `/connect/v1/hello` | `hello` | `hello_answer` |
+| `/connect/v1/sync` | `sync` | `sync_answer` |
+| `/connect/v1/logs` | `logs` | `logs_answer` |
+| `/connect/v1/rotate` | `rotate` | `rotate_answer` |
+| `/connect/v1/bye` | `bye` | `bye_answer` |
+
+Every message is a JSON object with two fixed members:
+
+```json
+{"schema": "torca.cloud/1", "message": "sync", "...": "..."}
+```
+
+`schema` names the protocol and its major; `message` names the message. A message of another major is
+a version error, not a validation error.
+
+### Refusals
+
+Any call the service does not carry out is answered with a `refusal` and an HTTP error status:
+
+```json
+{"schema": "torca.cloud/1", "message": "refusal",
+ "refusal": {"code": "upgrade_required", "reason": "…", "retry_after_s": null,
+             "protocols": ["torca.cloud/2"]}}
+```
+
+The same `refusal` object is used when a Bridge does not run a request (inside a `RequestResult`) and
+when a topic may not be answered. Codes (`RefusalCode`):
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `bad_request` | 400 | the body does not match the schema |
+| `unauthorized` | 401 | token unknown, revoked or expired |
+| `other_instance` | 409 | another connector instance uses this token |
+| `other_installation` | 409 | the token belongs to another installation |
+| `too_large` | 413 | over a limit sent in `hello_answer.limits` |
+| `upgrade_required` | 426 | no common major; `protocols` lists what the service speaks |
+| `rate_limited` | 429 | wait `retry_after_s` |
+| `unavailable` | 500, 503 | retry with back-off |
+| `unknown_request` | — | the Bridge has no handler of that name, or the arguments do not fit |
+| `bad_signature` | — | the signature does not verify under a pinned key |
+| `wrong_bridge` | — | the request names another Bridge or epoch |
+| `expired` | — | outside `not_before` … `expires_at` in corrected Bridge time |
+| `replay` | — | the request id was seen before |
+| `scope_not_accepted` | — | the scope is not in `[cloud] accept` |
+| `changed` | — | what the person saw is no longer true |
+| `not_shared` | — | a topic needs a section the Bridge does not share |
+| `foreign` | — | the subject (a run) is not this installation's |
+| `failed` | — | the handler ran and gave an error; `reason` is its message, redacted |
+
+A receiver keeps a code it does not know as text.
+
+## Forward compatibility
+
+Within major 1 changes are additive only.
+
+- A receiver **ignores fields it does not know**, at every level. Nothing fails.
+- A record of a **kind it does not know** is kept as an untyped record and ignored; it never enters
+  typed data.
+- An **event type it does not know** parses like any other event.
+- Enumerated values (ticket states, phases, outcomes, refusal codes) are strings; an unknown value is
+  kept as it is.
+- A new major needs both sides to list it: the connector in `hello.protocols`, the service in its
+  answer (`protocol`) or in a `426` refusal.
+
+The one exception is a request's `args`: they are strict, because a request whose meaning is not fully
+understood must not run.
+
+## Records, events, topics
+
+A **record** is the current state of one thing:
+
+```json
+{"kind": "queue", "key": "default", "rev": "<sha-256 hex>", "as_of": "2026-12-16T10:00:00Z",
+ "data": {"route": "default", "unstarted": 3, "running": 1, "hosts": ["worker-1"], "no_host": false}}
+```
+
+The connector sends a record only when its `rev` changed, and a `removed` entry (`{kind, key}`) when
+the thing is gone. `rev` is opaque to the service; the connector computes it as the SHA-256 of the
+canonical JSON of `data` (floats written as text first).
+
+R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
+
+| Kind | Key | Shared section |
+|---|---|---|
+| `host` | host name | state |
+| `queue` | route | state |
+| `ticket` | ticket id | state (`title`, `branch`, `pr_url`, `touches` only with `tickets`) |
+| `ticket_text` | ticket id | `tickets` |
+| `run` | job key | state |
+| `result` | ticket id | `tickets` |
+| `pause` | scope | state |
+| `budget` | `<scope>/<period>` | state |
+| `quota` | `<runner>/<window>` | state |
+| `project` | name | state (all but `name` only with `config`) |
+| `notice` | notice id | state |
+| `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
+
+An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
+actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
+
+A **topic** is what someone looks at now, named `<source>:<argument>`, e.g. `log:<run id>`. The
+service lists topics in `sync_answer.topics`; the connector answers `log:` topics with `logs` calls.
+
+Times are RFC 3339 in UTC with `Z`.
+
+## Requests
+
+The service sends requests to a Bridge in `sync_answer.requests`:
+
+```json
+{"id": "01JFX6B8RX4F5S6T7V8W9X0Y1Z", "name": "ticket.cancel", "scope": "tickets",
+ "bridge_id": "brg_7Kq2", "epoch": "01JFX3Q5ZK0000000000000000",
+ "args": {"ticket_id": 42},
+ "expect": {"state": "running", "changed_at": "2026-12-16T09:55:00Z", "digest": null},
+ "created_by": "cloud:mem_3Fq9", "created_at": "2026-12-16T10:00:04Z",
+ "not_before": "2026-12-16T10:00:09Z", "expires_at": "2026-12-16T10:05:04Z",
+ "key_id": "test-2026-1", "signature": "<base64url>"}
+```
+
+`expect` is what the person saw; only the members given are checked. A service must not rely on an
+`expect` member added in a later minor with a Bridge whose `hello` names an older torca. The Bridge
+reports in its next `sync`:
+
+```json
+{"id": "01JFX7C9SY5G6T7V8W9X0Y1Z2A", "state": "refused",
+ "refusal": {"code": "changed", "reason": "This ticket changed while you were looking at it."},
+ "result": {}, "finished_at": "2026-12-16T10:00:08Z"}
+```
+
+`state` is `done`, `refused` (a check failed, nothing ran), `failed` (the handler gave an error) or
+`unknown` (started before a crash, not run again).
+
+## Canonical JSON
+
+Signatures and `rev` are computed over the canonical JSON of a value. It is the UTF-8 encoding of the
+JSON text written by these rules:
+
+1. **Objects**: members sorted by key in ascending order of code points. Every key must be ASCII, so
+   code-point order and UTF-16 order (JavaScript's default sort) agree. A non-ASCII key is an error.
+   Keys are unique.
+2. **Whitespace**: none. Members are separated by `,`, key and value by `:`.
+3. **Strings**: written between `"`. Only these are escaped: `"` as `\"`, `\` as `\\`, and the control
+   characters U+0000 to U+001F: `\b`, `\t`, `\n`, `\f`, `\r` for those five, `\u00xx` with lower-case
+   hex for the others. Everything else, including `/`, U+007F and all non-ASCII characters, is written
+   as itself in UTF-8. Lone surrogates are an error. (This is what `JSON.stringify` writes.)
+4. **Numbers**: integers only, in decimal, with no leading zeros, no `+`, no fraction and no exponent,
+   in the range −(2⁵³−1) … 2⁵³−1. A number with a fraction or exponent is an error: a signed message
+   carries none.
+5. **Literals**: `true`, `false`, `null`.
+
+Examples (`tests/contracts/cloud/signing.json` has more):
+
+| Value | Canonical bytes (UTF-8) |
+|---|---|
+| `{"b": 1, "a": [true, false, null], "A": "x", "_": {}}` | `{"A":"x","_":{},"a":[true,false,null],"b":1}` |
+| `{"nested": {"z": {"y": [], "x": ""}, "a": 1}}` | `{"nested":{"a":1,"z":{"x":"","y":[]}}}` |
+| `{"text": "Grüße, 東京 ✓"}` | `{"text":"Grüße, 東京 ✓"}` |
+| `{"s": "tab⇥new⏎"}` (a tab and a newline) | `{"s":"tab\tnew\n"}` |
+| `1.5`, `{"ключ": 1}`, `9007199254740992` | error |
+
+## What is signed
+
+Requests are signed with Ed25519 by the service and checked by the Bridge against keys pinned at
+`torca cloud connect` (SPEC-R3-UI §7.2). The signed bytes are:
+
+```
+prefix || canonical_json(object without its top-level "signature" member)
+```
+
+| What | Prefix (ASCII, ending in a newline, 0x0A) |
+|---|---|
+| a request | `torca.cloud/1 request\n` |
+| the next signing key, signed by the current one | `torca.cloud/1 key\n` |
+
+- The object is the JSON object **as received**, every member included, **unknown ones too**; only
+  the top-level `signature` member is left out. A receiver must not rebuild the object from a parsed
+  model: that drops members it does not know, and a field added in a later minor would break every
+  signature.
+- `signature` is the 64-byte Ed25519 signature, base64url without padding. `key_id` names the key and
+  is itself signed.
+- Public keys are the raw 32 bytes, base64url without padding.
+
+For the request above, the signed bytes start:
+
+```
+torca.cloud/1 request
+{"args":{"ticket_id":42},"bridge_id":"brg_7Kq2","created_at":"2026-12-16T10:00:04Z",…
+```
+
+`signing.json` holds the full bytes and a valid signature made with a **fake, public test key** (seed
+`torca-cloud-test-key-NOT-SECRET!`, key id `test-2026-1`). Never use that key anywhere but tests.
+
+**Key change.** `hello_answer.keys` lists the current key and, when one is planned, the next. The next
+key carries `signed_by` (the current key id) and `signature` over the `key` prefix and the canonical
+JSON of the key object without `signature`. A key that does not chain to a pinned one needs
+`torca cloud connect` again.
+
+**Where the primitive comes from.** `torca.contracts.cloud.signing` defines the bytes and the
+`Signer`/`Verifier` interfaces only. torca has no direct dependency that provides Ed25519; choosing
+one is part of R3-CMDCORE. The tests check the example signatures with `cryptography`, which is
+installed in the development environment.
+
+## Plug-in seams on the Bridge
+
+`src/torca/cloud/registry.py` defines how the connector is extended; each entry is one new module and
+is found by scanning its package (no list to edit):
+
+| Seam | Package | Entry |
+|---|---|---|
+| `Collector` | `torca.cloud.collect` | `KIND`, `collect(ctx)` returns the current `KindData` of that kind |
+| `RequestHandler` | `torca.cloud.commands` | `NAME`, `SCOPE`, `Args`, `run(ctx, args, expect)` |
+| `TopicSource` | `torca.cloud.topics` | `SOURCE`, `SHARE`, `answer(ctx, topic)`, a generator of messages |
+| record kind | `torca.contracts.cloud.kinds` | one `KindData` subclass with `KIND` |
+| request arguments | `torca.contracts.cloud.requests` | one `RequestArgs` subclass with `NAME`, `SCOPE` |
+
+`Executor` is the protocol of the one component that runs a request through the checks, in order
+(R3-CMDCORE). Module names starting with `_` are helpers and are not scanned.
+
+## Regenerating the schema
+
+```sh
+uv run python -m torca.contracts.cloud.schema > docs/schemas/cloud-1.json
+```
+
+A test fails while the file is out of date.
