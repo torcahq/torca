@@ -594,6 +594,8 @@ class GuardsConfig(_Table):
     extra_disk_paths: list[Name] = []
     min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
     probe_ttl_s: Duration = 600
+    #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
+    max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
 
 class HostReposConfig(_Table):
