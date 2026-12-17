@@ -599,15 +599,49 @@ def _requeue(
         return None  # Not ours (cancelled, or claimed by someone else meanwhile).
     if project is None:
         raise ResolveError(f"ticket {ref} belongs to no configured project")
-    spec = resolve_job(item, project, deps.config, next_run, key.installation)
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
+    # Imported here: intake imports this module.
+    from torca.core.intake import downgrade_comment, first_step, step_specs
+
+    cfg = deps.config
+    first = resolve_job(item, project, cfg, next_run, key.installation)
+    specs, tiers, downgrade = step_specs(item, project, cfg, first)
     ticket_id = _ticket_id(ref)
+    events = deps.store.list_events(ticket_id) if ticket_id is not None else []
+    # retry_on_next (R29): after a counted failure the next run starts at the step after the one
+    # that failed, and that index is recorded for later runs. Infra failures, declines and quota
+    # keep the step order (and any step recorded before).
+    tier = cfg.tiers.get(tiers[0]) if tiers[0] is not None else None
+    failed: int | None = None
+    if plan.counted is Counted.ATTEMPT and tier is not None and tier.retry_on_next:
+        submitted = next(
+            (e for e in events if e.type == "job.submitted" and e.job_key == result.job_key),
+            None,
+        )
+        step = submitted.data.get("tier_step") if submitted is not None else None
+        failed = step if isinstance(step, int) and not isinstance(step, bool) else 0
+        index = failed + 1 if failed + 1 < len(specs) else 0
+    else:
+        index = first_step(events, len(specs))
+    spec = specs[index]
+    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
     _event(deps, ticket_id, "item.claimed", next_key, {"claim_id": claim_id, "run": next_run})
-    data = {
+    data: dict[str, Any] = {
         "run_id": run.id,
         "scheduled_at": None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),
+        "runner": spec.runner.name,
+        "tier": tiers[index],
+        "tier_step": index,
     }
+    if failed is not None:
+        data["failed_step"] = failed
     _event(deps, ticket_id, "job.submitted", next_key, data)
+    if downgrade[index]:  # R29: a downgrade is never silent, here as at intake.
+        why = (
+            f"run {key.run} failed on tier step {failed} and the tier has `retry_on_next`"
+            if failed is not None
+            else f"tier step {index} is next after an earlier failed step"
+        )
+        downgrade_comment(tracker, ref, spec, tiers[index], tiers[0], why)
     return next_key
 
 
