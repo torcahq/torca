@@ -291,6 +291,8 @@ def test_refused_token_writes_nothing(config_folder: Path, service: StubService)
         ("http://localhost:9000", True),
         ("http://[::1]:9000", True),
         ("http://connect.example.org", False),
+        ("http://127.evil.example.org", False),
+        ("http://localhost.example.org", False),
         ("https://user@connect.example.org", False),
         ("https://connect.example.org/?x=1", False),
         ("ftp://connect.example.org", False),
@@ -312,7 +314,7 @@ def test_http_service_never_follows_redirects() -> None:
         installation="a1b2",
         epoch="e",
         instance_id="i",
-        clock="2026-12-16T10:00:00Z",  # type: ignore[arg-type]
+        clock="2026-12-16T10:00:00Z",
     )
     answer = json.loads((GOLDEN / "hello_answer.json").read_text())
     refusal = json.loads((GOLDEN / "refusal.json").read_text())

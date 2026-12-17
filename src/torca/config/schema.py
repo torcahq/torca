@@ -4,6 +4,7 @@ Only keys that Release 1 reads exist here; any other key is an error. Cross-refe
 between tables are checked by :mod:`torca.config.load`.
 """
 
+import ipaddress
 import os
 import re
 import socket
@@ -432,13 +433,15 @@ class TicketsConfig(_Table):
 CLOUD_SCOPES = ("tickets", "author", "config")
 #: Sections a Bridge can share in ``[cloud] share`` (SPEC-R3-UI §4.3); ``state`` is always shared.
 CLOUD_SHARES = ("tickets", "logs", "config", "prefect")
-_LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
 
 
 def is_loopback_host(host: str) -> bool:
-    """True for ``localhost``, ``127.0.0.0/8`` and ``::1``."""
+    """True for ``localhost`` and loopback addresses (``127.0.0.0/8``, ``::1``)."""
     host = host.lower().strip("[]")
-    return host in _LOOPBACK_NAMES or host.startswith("127.") or host.endswith(".localhost")
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def _cloud_url(value: str) -> str:
