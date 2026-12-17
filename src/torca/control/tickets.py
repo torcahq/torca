@@ -31,7 +31,7 @@ from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
-from torca.model import ItemState, TicketOverrides
+from torca.model import ItemState, TicketOverrides, Touches
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
@@ -86,6 +86,7 @@ class LineInput(BaseModel):
     tier: Filled | None = None
     size: Filled | None = None
     labels: list[Filled] | None = None
+    touches: Touches | None = None
     external_ref: Filled | None = None
     #: Ticket ids (integers) and external refs (strings).
     after: list[int | str] | None = None
@@ -178,6 +179,7 @@ class TicketDetailView(TicketView):
 
     body: str
     labels: list[str]
+    touches: list[str]
     infra_failures: int
     start_ref: str | None
     push_to: str | None
@@ -326,6 +328,7 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         created_by=created_by or _creator(),
         body=ticket.body or "",
         labels=ticket.labels or (),
+        touches=ticket.touches or (),
         priority=50 if ticket.priority is None else ticket.priority,
         external_ref=ticket.external_ref,
         start_ref=ticket.start_ref,
@@ -559,6 +562,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
             body=ticket.body,
             labels=list(ticket.labels),
+            touches=list(ticket.touches),
             infra_failures=ticket.infra_failures,
             start_ref=ticket.start_ref,
             push_to=ticket.push_to,
