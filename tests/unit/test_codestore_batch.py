@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from torca.codestore import CodeStore, CodeStoreError
-from torca.codestore_batch import TMP_DIR_NAME, build_batch
+from torca.codestore_batch import TMP_DIR_NAME, build_batch, commit_emails, push_base
 
 GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -205,3 +205,40 @@ def test_global_config_not_read(entry: Entry, tmp_path: Path) -> None:
     (tmp_path / "home" / ".gitconfig").write_text("[broken\n")
     result = build_batch(entry.path, "main", "b1", [(1, "torca/1")])
     assert result.ok
+
+
+def test_commit_emails_lists_the_results_own_commits(entry: Entry) -> None:
+    head = entry.result("torca/1", "one.txt", "1\n")
+    found = commit_emails(entry.path, head, "main")
+    assert found == [(head, "test@example.org", "test@example.org")]
+    assert commit_emails(entry.path, "main", "main") == []
+    assert_no_worktree(entry)
+
+
+def test_push_base_fast_forwards_and_never_forces(entry: Entry, tmp_path: Path) -> None:
+    origin = tmp_path / "origin.git"
+    entry.result("torca/1", "one.txt", "1\n")
+    built = build_batch(entry.path, "main", "b1", [(1, "torca/1")])
+    assert built.commit is not None
+    assert push_base(entry.path, f"file://{origin}", "main", built.commit)
+    assert git(origin, "rev-parse", "main").strip() == built.commit
+    assert refs(entry.path)["refs/heads/main"] == built.commit
+
+    # The forge's base moves elsewhere: the old candidate is no fast-forward and is refused.
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(origin), str(other))
+    entry.commit(other, "else.txt", "x\n")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    moved = git(origin, "rev-parse", "main").strip()
+    entry.result("torca/2", "two.txt", "2\n")
+    stale = build_batch(entry.path, "main", "b2", [(2, "torca/2")])
+    assert stale.commit is not None
+    assert push_base(entry.path, f"file://{origin}", "main", stale.commit) is False
+    assert git(origin, "rev-parse", "main").strip() == moved
+
+
+def test_push_base_refuses_a_credential_url_and_the_result_prefix(entry: Entry) -> None:
+    with pytest.raises(CodeStoreError, match="credential"):
+        push_base(entry.path, "https://user:secret@example.org/app.git", "main", "main")
+    with pytest.raises(CodeStoreError, match="result prefix"):
+        push_base(entry.path, "file:///nowhere", "torca/x", "main")
