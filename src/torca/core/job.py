@@ -50,6 +50,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -73,6 +74,7 @@ from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
 from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
+from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
 from torca.host.size_watch import GB, SizeWatch
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
@@ -90,6 +92,7 @@ from torca.model import JobPhase, Outcome
 from torca.paths import data_dir
 from torca.paths import state_dir as default_state_dir
 from torca.plugins import (
+    CredentialPlan,
     PluginLoadError,
     Publisher,
     PublisherAuthError,
@@ -314,8 +317,12 @@ def default_runner_factory(setup: RunnerSetup) -> Runner:
 class _AgentProcessHost(ProcessHost):
     """The ProcessHost a runner gets: it also records each started process group."""
 
-    def __init__(self, on_pgid: Callable[[int], None]) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        on_pgid: Callable[[int], None],
+        wrap: Callable[[list[str]], list[str]] | None = None,
+    ) -> None:
+        super().__init__(wrap=wrap)
         self._on_pgid = on_pgid
 
     def run(
@@ -846,8 +853,11 @@ class _Job:
             pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV, *identity),
         )
         self.runner = runner = self.runner_factory(setup)
+        creds: CredentialPlan | None = None
         with contextlib.suppress(Exception):
-            self.keep_home = bool(runner.credentials().keep_home)
+            creds = runner.credentials()
+        self.keep_home = bool(creds is not None and creds.keep_home)
+        sandbox = self._sandbox_wrap(ws, spec, creds)
         req = RunnerRequest(
             job_key=spec.job_key,
             workspace=ws.repo,
@@ -865,7 +875,7 @@ class _Job:
             return (watch is not None and watch.exceeded) or self.ports.cancel_requested()
 
         ctx = RunContext(
-            process=_AgentProcessHost(ws.record_pgid),
+            process=_AgentProcessHost(ws.record_pgid, sandbox),
             emit=self._emit,
             cancel_requested=cancel_requested if watch is not None else self.ports.cancel_requested,
             log_dir=ws.logs,
@@ -904,12 +914,56 @@ class _Job:
                 detail=detail,
                 environ=self.environ,
                 pass_env=self.host_cfg.pass_env,
+                process_host=ProcessHost(wrap=sandbox),
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
             if self.published is not None and self.published.commit:
                 self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
+
+    def _sandbox_wrap(
+        self, ws: Workspace, spec: JobSpec, creds: CredentialPlan | None
+    ) -> Callable[[list[str]], list[str]] | None:
+        """The ``wrap`` for this job's agent and verify processes; None for ``[sandbox] mode =
+        "none"``.
+
+        Writable: the workspace, the job tmp, the job's ``logs/`` (runners write their result
+        files there) and, unless the runner keeps the real ``HOME``, the job's ``home/``. The
+        runner's ``CredentialPlan.binds`` are added with ``~`` expanded, read-only unless
+        ``writable``; a bind that does not exist is skipped. Raises
+        :class:`torca.host.sandbox.SandboxError` for a plan that would undo the sandbox.
+        """
+        cfg = self.host_cfg.sandbox
+        if cfg.mode == "none":
+            return None
+        binds = [Bind(ws.logs, writable=True)]
+        if not self.keep_home:
+            binds.append(Bind(ws.home, writable=True))
+        home = Path(self.environ.get("HOME") or Path.home())
+        for hb in creds.binds if creds is not None else []:
+            raw = hb.path
+            path = home / raw[2:] if raw.startswith("~/") else home if raw == "~" else Path(raw)
+            if not path.exists():
+                log.warning("job %s: sandbox bind %s does not exist; skipped", spec.job_key, path)
+                continue
+            binds.append(Bind(path, writable=hb.writable))
+        plan = SandboxPlan(
+            workspace=ws.repo,
+            job_tmp=ws.tmp,
+            binds=binds,
+            memory_max=cfg.memory_max,
+            cpu_quota=cfg.cpu_quota,
+            tasks_max=cfg.tasks_max,
+        )
+        mode = cfg.mode
+        unit = "torca-job-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", spec.job_key)[:100]
+
+        def wrap_argv(argv: list[str]) -> list[str]:
+            # A unit name per process: a transient scope's name must be unique while it runs.
+            return wrap(mode, plan, argv, unit_name=f"{unit}-{uuid.uuid4().hex[:8]}")
+
+        return wrap_argv
 
     def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
         clone_source = getattr(publisher, "clone_source", None)
@@ -978,6 +1032,8 @@ class _Job:
             return Outcome.INFRA_FAILURE, f"disk full: {text}"
         if isinstance(exc, TransientGitError):
             return Outcome.INFRA_FAILURE, f"clone failed after {CLONE_TRIES} tries: {text}"
+        if isinstance(exc, SandboxError):
+            return Outcome.INFRA_FAILURE, f"sandbox: {text}"
         if isinstance(exc, WorkspaceError):
             return Outcome.INFRA_FAILURE, f"workspace: {text}"
         if isinstance(exc, UnknownPluginError | PluginLoadError):

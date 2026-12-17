@@ -1,0 +1,1 @@
+Sandboxing: `host.toml [sandbox] mode` (`bwrap`, `systemd` or `bwrap+systemd`) runs every agent and verify command inside that sandbox, publishes the capability `sandbox:<mode>` while it works, and declines jobs when it does not.
