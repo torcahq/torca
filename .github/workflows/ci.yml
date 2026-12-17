@@ -76,6 +76,8 @@ jobs:
           -m "not integration and not chaos and not live and not quarantine"
 
   integration:
+    # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -110,6 +112,8 @@ jobs:
           retention-days: 7
 
   chaos:
+    # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     # C7 can wait up to 5 minutes for Prefect to free a killed control run's concurrency slot.
     timeout-minutes: 20
@@ -211,7 +215,8 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: echo "$NEEDS"
-      # A skipped job counts as passed: `changelog` does not run on pushes.
+      # A skipped job counts as passed: `changelog` does not run on pushes, `integration` and
+      # `chaos` not on pull requests (the merge queue runs them before anything reaches main).
       - name: Fail if a needed job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
