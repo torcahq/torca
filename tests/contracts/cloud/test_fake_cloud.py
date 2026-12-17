@@ -547,3 +547,8 @@ def test_async_transport(fake: FakeCloud, token: FakeToken) -> None:
             return response.status_code
 
     assert asyncio.run(run()) == 200
+
+
+def test_hello_without_protocols_uses_the_default(http: httpx.Client) -> None:
+    body = {k: v for k, v in _load("hello").items() if k != "protocols"}
+    assert http.post("/connect/v1/hello", json=body).status_code == 200

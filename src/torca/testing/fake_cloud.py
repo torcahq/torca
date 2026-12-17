@@ -738,7 +738,7 @@ class FakeCloud:
 
     def _hello(self, entry: FakeToken, body: dict[str, Any], _message: Message) -> BaseModel:
         bridge = entry.bridge
-        if not set(body["protocols"]) & set(self.protocols):
+        if not set(body.get("protocols", [PROTOCOL])) & set(self.protocols):
             raise _Refused(
                 RefusalCode.UPGRADE_REQUIRED,
                 "no common protocol version",
