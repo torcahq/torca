@@ -436,11 +436,13 @@ class ReposConfig(_Table):
 
     ``ssh_host`` is how workers reach the Bridge over SSH (``host`` or ``user@host``); unset
     means only a worker on the Bridge machine can use it. ``path`` unset means
-    ``<data dir>/repos``.
+    ``<data dir>/repos``. ``keep_days`` is how long the result branches of a ``done`` or
+    ``cancelled`` ticket stay in the store after its last change; ``0`` never prunes them.
     """
 
     ssh_host: Name | None = None
     path: Name | None = None
+    keep_days: NonNegativeInt = 30
 
 
 class KindConfig(_Table):
