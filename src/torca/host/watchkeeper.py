@@ -10,7 +10,10 @@ What it does, in order:
   belonged to the previous instance; V5 is confirmed, so the tag is there). Then clean-up stage 2.
 - **Routes** are computed once at start: ``routes = "auto"`` takes every route queue whose
   ``requires`` is a subset of the host's capabilities (:func:`select_routes`), else the explicit
-  list. Queue names come from :func:`torca.prefect_io.queue_for`.
+  list. The child polls ``<route>@<runner>`` (:func:`torca.prefect_io.queue_for`) for every
+  runner configured here whose probe says available, and the bare ``<route>`` queue of Release 1
+  while ``bridge apply`` keeps it (read again at each child start; docs/queues.md). When the set of
+  available runners changes, the child is restarted between jobs.
 - **One child** ``prefect worker start --pool torca --type process --name <host> --limit <limit>
   --work-queue …`` runs in its own process group, with an environment that has no inherited
   ``PREFECT_*`` variable except torca's own (:func:`torca.prefect_io.isolated_env`). When it exits
@@ -281,17 +284,33 @@ def select_routes(
     return [name for name, info in routes.items() if satisfies(info.requires, caps)]
 
 
-def worker_queues(routes: Iterable[str], runners: Iterable[str]) -> list[str]:
-    """The work queues of ``routes`` for ``runners`` (one per route in Release 1), in order and
-    without duplicates."""
-    names = list(runners) or [""]
+def worker_queues(
+    routes: Iterable[str], runners: Iterable[str], bare: Iterable[str] = ()
+) -> list[str]:
+    """The work queues of ``routes`` for ``runners`` (``<route>@<runner>``), in order and without
+    duplicates; a route in ``bare`` also gets its bare ``<route>`` queue (Release 1, kept by
+    ``bridge apply`` while it has runs)."""
+    names = list(runners)
+    kept = set(bare)
     queues: list[str] = []
     for route in routes:
-        for runner in names:
-            queue = _prefect_io.queue_for(route, runner)
+        candidates = [_prefect_io.queue_for(route, runner) for runner in names]
+        if route in kept:
+            candidates.append(route)
+        for queue in candidates:
             if queue not in queues:
                 queues.append(queue)
     return queues
+
+
+def bare_queues(routes: Mapping[str, RouteInfo]) -> set[str]:
+    """The bare ``<route>`` queues (Release 1) among the queues of ``routes``."""
+    return {
+        name
+        for info in routes.values()
+        for name in info.queues
+        if _prefect_io.parse_queue(name)[1] is None
+    }
 
 
 def prefect_command() -> list[str]:
@@ -623,6 +642,10 @@ class Watchkeeper:
 
         self.routes: list[str] = []
         self.queues: list[str] = []
+        self.runner_set: list[str] = []
+        """The runners whose queues the child polls: configured here and available."""
+        self._bare: set[str] = set()
+        self._runners_pending: list[str] | None = None
         self.child: Child | None = None
         self.healthy = False
         self.results: list[CheckResult] = []
@@ -692,12 +715,18 @@ class Watchkeeper:
         else:
             available = {}
         self.routes = select_routes(self.host, self.capabilities, available)
-        self.queues = worker_queues(self.routes, self.runners)
-        if not self.queues:
+        self._bare = bare_queues(available)
+        self.runner_set = self.available_runners()
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+        if not self.routes:
             log.warning(
                 "host %s matches no route (capabilities: %s); the worker will not start",
                 self.host.name,
                 ", ".join(self.capabilities) or "none",
+            )
+        elif not self.queues:
+            log.warning(
+                "no runner is available on host %s; the worker will not start", self.host.name
             )
         else:
             log.info("host %s polls queue(s) %s", self.host.name, ", ".join(self.queues))
@@ -912,8 +941,49 @@ class Watchkeeper:
         pgid = data.get("pgid") if isinstance(data, dict) else None
         return pgid if isinstance(pgid, int) and pgid > 1 else None
 
-    def start_child(self) -> Child:
-        """Start the worker child now."""
+    def available_runners(self) -> list[str]:
+        """The runners configured here whose (cached) probe says available. A runner whose auth
+        flag is set stays: the auth guard declines its jobs."""
+        return [name for name in self.runners if self._probe(name).available]
+
+    def _refresh_bare_queues(self) -> None:
+        """Read the pool's queues again: the bare ``<route>`` queues ``bridge apply`` keeps."""
+        try:
+            self._bare = bare_queues(self._read_routes())
+        except _prefect_io.PrefectError as exc:
+            log.warning("cannot read the queues, keeping the last list: %s", exc)
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+
+    def _check_runner_set(self) -> None:
+        """Note a change of :meth:`available_runners`; apply it (restart the child on the new
+        queues) only while no job runs, else at a later tick."""
+        runners = self.available_runners()
+        if runners != self.runner_set:
+            if self._runners_pending != runners:
+                log.info(
+                    "available runners changed: %s -> %s",
+                    ", ".join(self.runner_set) or "none",
+                    ", ".join(runners) or "none",
+                )
+            self._runners_pending = runners
+        else:
+            self._runners_pending = None
+
+    def _apply_runner_set(self) -> None:
+        if self._runners_pending is None or self.running_jobs():
+            return
+        self.runner_set, self._runners_pending = self._runners_pending, None
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+        if self.child is not None:
+            log.info("restarting the worker child for the new runner queues")
+            self.stop_child()
+
+    def start_child(self) -> Child | None:
+        """Start the worker child now (``None`` if no queue is left to poll)."""
+        self._refresh_bare_queues()
+        if not self.queues:
+            log.warning("no work queue to poll (no runner available); the worker does not start")
+            return None
         argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
         env = child_env(self.api_url, self.prefect_home, self._environ)
         child = self._spawn(argv, env)
@@ -1156,11 +1226,14 @@ class Watchkeeper:
                 self.sweep_orphans()
             if not self._routes_known:
                 self.compute_routes()
+            else:
+                self._check_runner_set()
             self.check()
             self._next_check = now + self.check_interval_s
             due_report = True
         else:
             due_report = False
+        self._apply_runner_set()
         if draining and due_report and self.child is not None and self._drained():
             log.info("drained: stopping the worker child")
             self.stop_child()

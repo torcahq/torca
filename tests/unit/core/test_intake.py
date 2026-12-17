@@ -171,7 +171,7 @@ def test_claim_confirm_submit_order(env: Env) -> None:
     assert item.runs == 1
     run = env.prefect.run_by_key(key)
     assert run is not None
-    assert run.work_queue_name == "default"
+    assert run.work_queue_name == "default@claude"
     events = env.store.list_events(int(ref.id))
     assert [e.type for e in events] == ["item.claimed", "job.submitted"]
     assert all(e.job_key == key for e in events)
