@@ -101,9 +101,10 @@ from torca.plugins import (
     RunnerRequest,
     RunnerResult,
     UnknownPluginError,
+    WorkflowPushRefused,
     load,
 )
-from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
 from torca.redact import get_redactor, redact_model
 from torca.testing import faults
 
@@ -563,6 +564,7 @@ def publish(
        ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
        fencing check raises :class:`_Fenced` (the caller sends no report).
 
+    A push refused for workflow files is ``task_failed`` with detail ``workflow_push_refused: …``.
     A rejected forge token is ``auth_expired`` with detail ``publisher auth: …``; any other
     publishing error is ``infra_failure``. With no ``publisher`` the commits stay in the workspace
     (``torca dev run-job``).
@@ -640,6 +642,9 @@ def publish(
         return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
     except (DeniedFile, IdentityRefused) as exc:
         return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
+    except WorkflowPushRefused as exc:
+        text = f"{WORKFLOW_PUSH_DETAIL} {redact(', '.join(exc.paths))}"
+        return PublishOutcome(Outcome.TASK_FAILED, text, verify)
     except (PushRefused, WorkspaceError, PublisherError) as exc:
         return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify)
     return PublishOutcome(Outcome.SUCCESS, detail, verify, result)

@@ -48,6 +48,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `open_pr` | `true` | open a pull request |
 | torca `[projects.<name>]` | `draft` | `false` | open it as a draft |
 | torca `[projects.<name>]` | `pr_labels` | `["agent"]` | labels of the pull request |
+| torca `[projects.<name>]` | `workflow_push` | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | torca `[projects.<name>]` | `after_job` | `[]` | shell commands run on the worker after every job, 60 s each |
 | torca `[projects.<name>]` | `mirror_path` | none | local mirror on the worker that speeds up clones |
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |

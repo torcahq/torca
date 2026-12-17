@@ -107,6 +107,8 @@ class PublishSpec(WireModel):
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
     push_to: str | None = None
+    workflow_push: bool = False
+    """The worker's token may change CI workflow files; added within major 1."""
 
 
 class CleanupPolicy(WireModel):
