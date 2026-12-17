@@ -76,15 +76,23 @@ def test_no_tiers_unchanged():
 
 
 def test_tier_sets_runner_and_model():
-    cfg = make_cfg(defaults={"tier": "high"}, project={"model": "p-model", "runner": "claude"})
+    cfg = make_cfg(defaults={"tier": "high"})
     assert runner_of(cfg)[:2] == ("other", "h-model")
+
+
+def test_project_keys_beat_defaults_tier():
+    cfg = make_cfg(defaults={"tier": "high"}, project={"model": "p-model", "runner": "claude"})
+    assert runner_of(cfg)[:2] == ("claude", "p-model")
+    # The project's own tier beats its pinned keys only in a higher layer: the ticket's.
+    assert runner_of(cfg, tier="high")[:2] == ("other", "h-model")
 
 
 def test_size_sets_limits():
     cfg = make_cfg(defaults={"size": "M"}, project={"max_turns": 20})
-    assert runner_of(cfg)[2:] == (500, 50, 6)
+    # The project's own max_turns beats the [defaults] size, which beats [defaults] keys.
+    assert runner_of(cfg)[2:] == (500, 20, 6)
     # A higher size changes only what it names.
-    assert runner_of(cfg, size="L")[2:] == (3600, 50, 6)
+    assert runner_of(cfg, size="L")[2:] == (3600, 20, 6)
 
 
 def test_ticket_tier_beats_project():

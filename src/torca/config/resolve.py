@@ -1,7 +1,9 @@
 """Resolve one ticket and the configuration into one ``JobSpec`` (SPEC §6.1, §4.2, §8.4 step 2).
 
-Settings come in layers, each beating the one before: ``[defaults]`` keys, project keys, the tier
-and size named by ``[defaults]``, by the project and by the ticket, then the ticket's own overrides.
+Settings come in three layers, each beating the one before: ``[defaults]``, the project, the
+ticket's overrides. In the project and the ticket, the layer's own keys beat the tier and size it
+names; in ``[defaults]`` (whose keys always have values) its tier and size beat its keys. So a
+project that pins ``model`` keeps it even when ``[defaults]`` names a tier.
 The result depends only on the arguments: no I/O, no clock, no randomness.
 """
 
@@ -189,9 +191,12 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
         chosen.update({k: (v, layer) for k, v in values.items() if v is not None})
 
     keys = ("runner", "model", "timeout_s", "max_turns")
+    # [defaults] keys always have values, so its own tier and size beat them. In the project and
+    # the ticket, the layer's own keys beat its tier and size; a higher layer beats a lower one
+    # whole. So a project that pins a model keeps it under a [defaults] tier.
     apply("defaults", {k: getattr(base, k) for k in keys})
-    apply("project", {k: getattr(proj, k) for k in (*keys, "budget_usd")})
-    for layer, source in (("defaults", base), ("project", proj), ("ticket", over)):
+    layers = (("defaults", base, ()), ("project", proj, (*keys, "budget_usd")))
+    for layer, source, own_keys in (*layers, ("ticket", over, (*keys, "budget_usd"))):
         if source.tier is not None:
             tier = cfg.tiers.get(source.tier)
             if tier is None:
@@ -204,7 +209,7 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
                 raise ResolveError(f"unknown size {source.size!r}")
             apply(layer, {"size": source.size})
             apply(f"{layer}.size", size.model_dump())
-    apply("ticket", {k: getattr(over, k) for k in (*keys, "budget_usd")})
+        apply(layer, {k: getattr(source, k) for k in own_keys})
 
     runner_name = chosen["runner"][0]
     runner_cfg = cfg.runners.get(runner_name)
@@ -245,9 +250,10 @@ def resolve_job(
     """Build the ``JobSpec`` of run number ``run`` of ``item`` in ``project``.
 
     ``route`` comes from the ticket's overrides, else the project, else ``[defaults]``. So do
-    ``model``, ``runner``, ``timeout_s`` and ``max_turns``, except that a tier (``runner``,
-    ``model``) or a size (the limits it names) beats the project and ``[defaults]`` keys, see the
-    module docstring. ``budget_usd`` comes from the ticket, else a size, else the project, and
+    ``model``, ``runner``, ``timeout_s`` and ``max_turns``; within each layer a tier (``runner``,
+    ``model``) or a size (the limits it names) gives way to that layer's own keys, see the
+    module docstring. ``budget_usd`` comes from the ticket, else the project (its key, then its
+    size), else a ``[defaults]`` size, and
     only when the runner enforces budgets; a zero budget counts as none.
     """
     proj, chosen = _choose(item, project, cfg)

@@ -142,16 +142,12 @@ size = "M"          # optional
 | `[sizes.<name>]` | `timeout_s`, `max_turns`, `budget_usd` | limits of a job; each is optional, at least one is set |
 | `[defaults]`, `[projects.<name>]` | `tier`, `size` | optional; must name a `[tiers.<name>]` or `[sizes.<name>]` table |
 
-A ticket may name a `tier` and a `size` too. From lowest to highest precedence:
+A ticket may name a `tier` and a `size` too. There are three layers, from lowest to highest precedence: `[defaults]`,
+the project, the ticket. In a project or a ticket, its own keys (`model`, `runner`, `timeout_s`, `max_turns`,
+`budget_usd`) beat the `tier` and `size` it names. In `[defaults]` it is the other way round: its `tier` and `size`
+beat its keys, which always have values.
 
-1. `[defaults]` keys (`model`, `runner`, `timeout_s`, `max_turns`)
-2. project keys (the same, and `budget_usd`)
-3. the `tier` and `size` of `[defaults]`
-4. the `tier` and `size` of the project
-5. the `tier` and `size` of the ticket
-6. the ticket's own `model`, `runner`, `timeout_s`, `max_turns` and `budget_usd`
-
-So a tier or size in `[defaults]` beats a project's `model` or limits. A size changes only the limits it names; the
+So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket's tier beats the project's `model`. A size changes only the limits it names; the
 others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
 chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
 
