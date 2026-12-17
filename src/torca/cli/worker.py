@@ -13,6 +13,7 @@ import typer
 from torca import paths, prefect_io
 from torca.cli.common import CliOptions, emit_json, options
 from torca.config.load import config_paths_for_children, load_config, load_host_config
+from torca.config.schema import parse_duration
 from torca.control import PolicyRefused, PrefectUnavailable
 from torca.control import worker as control
 from torca.host.service import System
@@ -179,6 +180,33 @@ def check(
     problem = control.failed(view)
     if problem is not None:
         raise problem
+
+
+@app.command()
+def drain(
+    ctx: typer.Context,
+    wait: Annotated[
+        bool, typer.Option("--wait", help="Return only when the running jobs are finished.")
+    ] = False,
+    timeout: Annotated[str, typer.Option(help="How long --wait waits, e.g. 30m or 2h.")] = "2h",
+    undrain: Annotated[bool, typer.Option("--undrain", help="Take new jobs again.")] = False,
+) -> None:
+    """Stop taking new jobs and let the running ones finish."""
+    chosen = options(ctx)
+    if wait and undrain:
+        raise typer.BadParameter("cannot be used with --undrain", param_hint="--wait")
+    try:
+        timeout_s = parse_duration(timeout)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--timeout") from None
+    view = control.drain(
+        host_config_path=chosen.host_config, wait=wait, timeout_s=timeout_s, undrain=undrain
+    )
+    if chosen.json_output:
+        emit_json(view)
+    elif not chosen.quiet:
+        state = "draining" if view.draining else "not draining"
+        typer.echo(f"host {view.host}: {state}; unfinished jobs: {len(view.running)}")
 
 
 service_app = typer.Typer(

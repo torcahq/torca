@@ -8,14 +8,17 @@ login. Neither starts a Watchkeeper, takes its lock or touches a running job.
 
 from __future__ import annotations
 
+import getpass
 import inspect
 import logging
 import os
 import re
 import shlex
 import shutil
+import time
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -45,7 +48,7 @@ from torca.control import (
 from torca.control.up import WATCHKEEPER_LOCK, lock_held
 from torca.host import capabilities, service
 from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
-from torca.host.watchkeeper import clear_auth_flag
+from torca.host.watchkeeper import DRAIN_FILE, clear_auth_flag, read_jobs
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
 from torca.redact import redact
@@ -55,6 +58,7 @@ log = logging.getLogger(__name__)
 __all__ = [
     "CheckRow",
     "CheckView",
+    "DrainView",
     "JoinView",
     "ProbeRow",
     "PurgePlan",
@@ -62,6 +66,7 @@ __all__ = [
     "check",
     "check_compatibility",
     "connect",
+    "drain",
     "failed",
     "join",
     "make_runner",
@@ -585,3 +590,68 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
             f"variable {purge.variable}; delete it on the Bridge ({purge.api_url}): {problem}"
         )
     return ServiceView(path=str(result.path), removed=result.removed, purged=purged)
+
+
+# ------------------------------------------------------------------------------------ drain
+
+DRAIN_POLL_S = 2.0
+"""How often ``drain --wait`` looks at the job folders."""
+
+
+class DrainView(ViewModel):
+    """The result of ``worker drain``."""
+
+    host: str
+    draining: bool
+    running: list[str] = Field(default_factory=list)
+    """Keys of the unfinished jobs."""
+
+
+def drain(
+    *,
+    host_config_path: Path | None = None,
+    wait: bool = False,
+    timeout_s: float = 7200,
+    undrain: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> DrainView:
+    """Write (or, with ``undrain``, remove) the stop file the Watchkeeper honours (SPEC §11.3).
+
+    Only local files are touched, so it works without the Bridge. With ``wait`` it returns once
+    no job is unfinished, and raises :class:`PartialSuccess` after ``timeout_s``; the drain stays.
+    """
+    host = load_host_config(host_config_path)
+    stop_file = paths.state_dir() / DRAIN_FILE
+    scratch = Path(host.scratch) if host.scratch else paths.data_dir() / "work"
+
+    def running() -> list[str]:
+        return [job.job_key for job in read_jobs(scratch) if job.active]
+
+    if undrain:
+        stop_file.unlink(missing_ok=True)
+        return DrainView(host=host.name, draining=False, running=running())
+    if not stop_file.exists():  # a repeated drain keeps who started it, and when
+        stop_file.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
+        stop_file.write_text(f"by {_user()} at {stamp}\n", encoding="utf-8")
+    left = running()
+    if wait:
+        deadline = clock() + timeout_s
+        while left:
+            if not stop_file.exists():
+                raise PolicyRefused("the drain was undone while waiting")
+            if clock() >= deadline:
+                raise PartialSuccess(
+                    f"{host.name} is still draining; unfinished job(s): {', '.join(left)}"
+                )
+            sleep(DRAIN_POLL_S)
+            left = running()
+    return DrainView(host=host.name, draining=True, running=left)
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):  # no name for this uid (a container)
+        return f"uid {os.getuid()}"
