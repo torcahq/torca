@@ -19,7 +19,15 @@ NOTES = Path(__file__).parents[3] / "docs" / "agent-sdk-notes.md"
 
 @pytest.mark.parametrize(
     "value",
-    ["", "env:TORCA_TOKEN", "env:_x1", "file:/etc/torca/token", "file:~/token", "file:a b"],
+    [
+        "",
+        "env:TORCA_TOKEN",
+        "env:_x1",
+        "file:/etc/torca/token",
+        "file:~/token",
+        "file:a b",
+        "keyring:torca/github",
+    ],
 )
 def test_secret_ref_syntax(value):
     assert TypeAdapter(SecretRef).validate_python(value) == value
@@ -28,7 +36,10 @@ def test_secret_ref_syntax(value):
 @pytest.mark.parametrize(
     "value",
     [
-        "keyring:torca/github",
+        "keyring:",
+        "keyring:torca",
+        "keyring:/gh",
+        "keyring:torca/",
         "cmd:pass show token",
         "prefect:secret/token",
         "host:forge_github",
@@ -87,7 +98,7 @@ def test_enforce_budget_values(value):
         ({"runners": {"x": {"type": "fake", "credentials": ""}}}, "host_login"),
         ({"runners": {"x": {}}}, "type"),
         ({"trackers": {"jira": {"type": "jira"}}}, "tickets"),
-        ({"publishers": {"r": {"type": "gitlab"}}}, "github"),
+        ({"publishers": {"r": {"type": "no-such-forge"}}}, "github"),
         ({"notify": {"channels": {"c": {"type": "command"}}}}, "needs argv"),
         ({"notify": {"channels": {"c": {"type": "stdout", "argv": ["x"]}}}}, "only for"),
         ({"intake": {"lookahead": 0}}, "greater than 0"),

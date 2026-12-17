@@ -19,6 +19,8 @@ def _print_up(view: control.UpView, foreground: bool) -> None:
     typer.echo(f"Prefect server: {view.server} ({view.api_url})")
     typer.echo(f"Bridge: {view.bridge}")
     typer.echo(f"worker: {view.worker}")
+    if view.gateway != "disabled":
+        typer.echo(f"gateway: {view.gateway}")
     typer.echo(f"logs and pid files: {view.logs}")
     for note in view.notes:
         typer.echo(f"note: {note}", err=True)
@@ -60,6 +62,10 @@ def up(
         elif not chosen.quiet:
             _print_up(view, foreground)
 
+    def progress(message: str) -> None:
+        if not chosen.quiet:
+            typer.echo(redact(message), err=True)
+
     try:
         control.up(
             chosen.config,
@@ -69,6 +75,7 @@ def up(
             worker=not no_worker,
             foreground=foreground,
             on_ready=ready,
+            progress=progress,
         )
     except control.StartError as error:
         typer.echo(redact(f"error: {error}"), err=True)
@@ -86,4 +93,7 @@ def down(ctx: typer.Context) -> None:
     for note in view.notes:
         typer.echo(f"note: {note}", err=True)
     if not chosen.quiet:
-        typer.echo(f"worker: {view.worker}\nBridge: {view.bridge}\nPrefect server: {view.server}")
+        gateway = f"gateway: {view.gateway}\n" if view.gateway == "stopped" else ""
+        typer.echo(
+            f"worker: {view.worker}\n{gateway}Bridge: {view.bridge}\nPrefect server: {view.server}"
+        )

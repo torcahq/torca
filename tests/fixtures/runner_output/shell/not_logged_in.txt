@@ -1,0 +1,2 @@
+agent: starting session
+Error: Not logged in. Please run the login command first.

@@ -199,3 +199,9 @@ def test_from_stdin(store: Store) -> None:
 )
 def test_from_refuses_other_options(arguments: list[str]) -> None:
     assert run("add", *arguments).exit_code == 2
+
+
+def test_touches_storyfile_import(store: Store, story: Any) -> None:
+    ok("add", "--from", story(ticket("a", touches=["./src/app/"]), ticket("b")))
+
+    assert sorted(t.touches for t in store.list_tickets()) == [(), ("src/app/",)]

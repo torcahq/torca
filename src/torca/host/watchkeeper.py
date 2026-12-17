@@ -10,15 +10,24 @@ What it does, in order:
   belonged to the previous instance; V5 is confirmed, so the tag is there). Then clean-up stage 2.
 - **Routes** are computed once at start: ``routes = "auto"`` takes every route queue whose
   ``requires`` is a subset of the host's capabilities (:func:`select_routes`), else the explicit
-  list. Queue names come from :func:`torca.prefect_io.queue_for`.
+  list. The child polls ``<route>@<runner>`` (:func:`torca.prefect_io.queue_for`) for every
+  runner configured here whose probe says available, and the bare ``<route>`` queue of Release 1
+  while ``bridge apply`` keeps it (read again at each child start; docs/queues.md). When the set of
+  available runners changes, the child is restarted between jobs.
 - **One child** ``prefect worker start --pool torca --type process --name <host> --limit <limit>
   --work-queue …`` runs in its own process group, with an environment that has no inherited
   ``PREFECT_*`` variable except torca's own (:func:`torca.prefect_io.isolated_env`). When it exits
   on its own it is restarted with exponential backoff (:data:`BACKOFF_START_S` doubling up to
-  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`).
+  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`), and the host checks run
+  again first, so a cause they see keeps it stopped.
 - **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure stops the child when no
   job is running (so the host pulls nothing); the child is started again once the checks pass.
   Then the host report ``torca_host_<name>`` is published.
+- **A refused token** (the gateway answers 401, ``torca hosts token revoke``): the child exits on
+  its first refused poll (Prefect's worker gives up on a 4xx), and the ``prefect`` check fails with
+  :data:`REFUSED_DETAIL`, so the child is not started again; the Watchkeeper logs it and keeps
+  calling only every :data:`CHECK_INTERVAL_S`, always refused. The host report cannot be
+  published, so ``torca status`` shows the host going stale.
 - **Clean-up stage 2** (SPEC §11.7, R24) at start and hourly: a kept ``repo/`` of a finished job is
   deleted once it is older than the job's ``keep_failed_h``; never one of an active job.
 - **Sticky auth flag** per runner, ``<state_dir>/auth_failed/<runner>`` (SPEC §9.1): while it is
@@ -27,6 +36,15 @@ What it does, in order:
   runner with a host login, when ``~/.claude/.credentials.json`` changed since the flag was first
   seen **and** holds a non-empty access token that has not expired (M0 spike, F17: the file also
   changes on routine refreshes, so a change alone is not enough).
+- **Version check** at the start of every tick (the variable is read at most every
+  :data:`INSTALL_CHECK_TTL_S`): when ``torca_install`` asks for a newer torca than this one
+  (:func:`torca.control.worker.check_compatibility`), the child is stopped at once and not started
+  again while the check fails; running jobs carry on. The host check ``version`` reports the
+  refusal. An unreadable variable (Prefect down) changes nothing.
+- **Drain** (``torca worker drain``): while ``<state_dir>/drain`` exists the host reports
+  ``draining`` with no free slot, and no child is started. A running child is stopped only once no
+  job, no flow run of this host and no run of its queues that it may be starting is left (checked
+  every :data:`CHECK_INTERVAL_S`), because stopping it kills them (``docs/drain.md``).
 - A warning is logged when the wall clock moves backwards or jumps by more than
   ``lease_timeout_s`` against the monotonic clock (WSL2 after sleep).
 
@@ -44,7 +62,6 @@ import logging
 import os
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import threading
@@ -69,6 +86,7 @@ from torca.contracts.hostreport import (
 )
 from torca.contracts.pauses import PausesEnvelope
 from torca.host import guards as _guards
+from torca.host import janitor
 from torca.host.capabilities import capabilities_of, satisfies
 from torca.host.checks import HostCheck, accepting, blocked_runners, host_checks
 from torca.host.process import kill_group as _kill_group
@@ -83,7 +101,10 @@ __all__ = [
     "BACKOFF_START_S",
     "CHECK_INTERVAL_S",
     "CLEANUP_INTERVAL_S",
+    "DRAIN_FILE",
+    "INSTALL_CHECK_TTL_S",
     "INSTANCE_LOCK",
+    "REFUSED_DETAIL",
     "STABLE_AFTER_S",
     "AlreadyRunning",
     "Child",
@@ -114,6 +135,9 @@ CHECK_INTERVAL_S = 30.0
 CLEANUP_INTERVAL_S = 3600.0
 """How often clean-up stage 2 runs."""
 
+INSTALL_CHECK_TTL_S = 60.0
+"""How long the Watchkeeper reuses its last read of ``torca_install``."""
+
 TICK_S = 1.0
 """How often the loop looks at the child."""
 
@@ -129,11 +153,20 @@ STABLE_AFTER_S = 60.0
 STOP_GRACE_S = 10.0
 """Time a stopped child gets between SIGTERM and SIGKILL."""
 
+REFUSED_DETAIL = (
+    "the gateway refuses this host's token (401); is it revoked? Put a new one "
+    "(`torca hosts token add`) in host.toml [bridge] token and restart `torca worker run`"
+)
+"""Detail of the ``prefect`` check while the gateway answers 401: the child stays stopped."""
+
 AUTH_FLAG_DIR = "auth_failed"
 """``<state_dir>/auth_failed/<runner>``: the sticky per-machine auth flag (SPEC §9.1)."""
 
 CHILD_STATE_FILE = "worker-child.json"
 """Records the running child's process group, so a restarted Watchkeeper can kill a survivor."""
+
+DRAIN_FILE = "drain"
+"""``<state_dir>/drain``: while it exists the host takes no new jobs (who and when inside)."""
 
 TERMINAL_PHASES = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
 
@@ -149,7 +182,12 @@ class PrefectPort(Protocol):
     :class:`~torca.testing.fake_prefect_io.FakePrefectIO`)."""
 
     def find_runs(
-        self, tags: Iterable[str], states: Iterable[StateType] | None = None, *, limit: int = ...
+        self,
+        tags: Iterable[str],
+        states: Iterable[StateType] | None = None,
+        *,
+        limit: int = ...,
+        queues: Iterable[str] | None = ...,
     ) -> list[RunInfo]: ...
 
     def set_run_state(
@@ -259,17 +297,33 @@ def select_routes(
     return [name for name, info in routes.items() if satisfies(info.requires, caps)]
 
 
-def worker_queues(routes: Iterable[str], runners: Iterable[str]) -> list[str]:
-    """The work queues of ``routes`` for ``runners`` (one per route in Release 1), in order and
-    without duplicates."""
-    names = list(runners) or [""]
+def worker_queues(
+    routes: Iterable[str], runners: Iterable[str], bare: Iterable[str] = ()
+) -> list[str]:
+    """The work queues of ``routes`` for ``runners`` (``<route>@<runner>``), in order and without
+    duplicates; a route in ``bare`` also gets its bare ``<route>`` queue (Release 1, kept by
+    ``bridge apply`` while it has runs)."""
+    names = list(runners)
+    kept = set(bare)
     queues: list[str] = []
     for route in routes:
-        for runner in names:
-            queue = _prefect_io.queue_for(route, runner)
+        candidates = [_prefect_io.queue_for(route, runner) for runner in names]
+        if route in kept:
+            candidates.append(route)
+        for queue in candidates:
             if queue not in queues:
                 queues.append(queue)
     return queues
+
+
+def bare_queues(routes: Mapping[str, RouteInfo]) -> set[str]:
+    """The bare ``<route>`` queues (Release 1) among the queues of ``routes``."""
+    return {
+        name
+        for info in routes.values()
+        for name in info.queues
+        if _prefect_io.parse_queue(name)[1] is None
+    }
 
 
 def prefect_command() -> list[str]:
@@ -306,11 +360,21 @@ def worker_command(
 
 
 def child_env(
-    api_url: str, prefect_home: Path | str, parent: Mapping[str, str] | None = None
+    api_url: str,
+    prefect_home: Path | str,
+    parent: Mapping[str, str] | None = None,
+    *,
+    api_key: str | None = None,
 ) -> dict[str, str]:
     """The child's environment: ``parent`` without any ``PREFECT_*`` variable, plus torca's own
-    Prefect settings (SPEC §8.5, R23, R30)."""
-    return _prefect_io.isolated_env(api_url, prefect_home, parent)
+    Prefect settings (SPEC §8.5, R23, R30).
+
+    ``api_key`` is the host's gateway token (``host.toml [bridge] token``), set as
+    ``PREFECT_API_KEY`` so the Prefect worker and its flow runs reach the Bridge through the
+    gateway (SPEC §10.1). The job's agent and verify commands never get it: their environment is
+    built by :func:`torca.host.process.scrub_env`, which drops every ``PREFECT_*`` variable.
+    """
+    return _prefect_io.isolated_env(api_url, prefect_home, parent, api_key=api_key)
 
 
 # ------------------------------------------------------------------------------------ job metas
@@ -402,23 +466,6 @@ def _write_meta(job: JobMeta, **fields: object) -> None:
     tmp = job.root / f".meta-{os.getpid()}.json"
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, job.meta_path)
-
-
-def _rmtree(path: Path) -> None:
-    def onexc(func: Callable[..., Any], p: str, exc: BaseException) -> None:
-        if isinstance(exc, FileNotFoundError):
-            return
-        if isinstance(exc, PermissionError):
-            with contextlib.suppress(OSError):
-                os.chmod(os.path.dirname(p), stat.S_IRWXU)
-            func(p)
-            return
-        raise exc
-
-    if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.exists():
-        shutil.rmtree(path, onexc=onexc)
 
 
 def _boot_time() -> float | None:
@@ -581,8 +628,10 @@ class Watchkeeper:
         check_interval_s: float = CHECK_INTERVAL_S,
         cleanup_interval_s: float = CLEANUP_INTERVAL_S,
         boot_time: Callable[[], float | None] = _boot_time,
+        api_key: str | None = None,
     ) -> None:
         self.host = host
+        self._api_key = api_key or None
         self.io = io
         self._read_routes = read_routes
         self.api_url = api_url
@@ -618,6 +667,10 @@ class Watchkeeper:
 
         self.routes: list[str] = []
         self.queues: list[str] = []
+        self.runner_set: list[str] = []
+        """The runners whose queues the child polls: configured here and available."""
+        self._bare: set[str] = set()
+        self._runners_pending: list[str] | None = None
         self.child: Child | None = None
         self.healthy = False
         self.results: list[CheckResult] = []
@@ -631,6 +684,13 @@ class Watchkeeper:
         self._clock_offset: float | None = None
         self._routes_known = False
         self._lock_fd: int | None = None
+        self.disk_pressure = False
+        """What the janitor last said about free space (``HostReport.disk_pressure``)."""
+        self.version_refusal: str | None = None
+        """Why ``torca_install`` refuses this torca, or ``None`` while it is compatible."""
+        self._next_install_check: float | None = None
+        self._was_draining = False
+        self._drain_read_failed = False
 
     # --------------------------------------------------------------------------------- start
 
@@ -682,12 +742,18 @@ class Watchkeeper:
         else:
             available = {}
         self.routes = select_routes(self.host, self.capabilities, available)
-        self.queues = worker_queues(self.routes, self.runners)
-        if not self.queues:
+        self._bare = bare_queues(available)
+        self.runner_set = self.available_runners()
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+        if not self.routes:
             log.warning(
                 "host %s matches no route (capabilities: %s); the worker will not start",
                 self.host.name,
                 ", ".join(self.capabilities) or "none",
+            )
+        elif not self.queues:
+            log.warning(
+                "no runner is available on host %s; the worker will not start", self.host.name
             )
         else:
             log.info("host %s polls queue(s) %s", self.host.name, ", ".join(self.queues))
@@ -767,7 +833,7 @@ class Watchkeeper:
             if now - job.updated_at < job.keep_failed_h * 3600:
                 continue
             try:
-                _rmtree(repo)
+                janitor.rmtree(repo)
             except OSError as exc:
                 log.warning("cannot delete %s: %s", repo, exc)
                 continue
@@ -784,8 +850,15 @@ class Watchkeeper:
         """Jobs of this host that are not finished (from ``meta.json``)."""
         return [job for job in read_jobs(self.scratch) if job.active]
 
-    def _prefect_ping(self) -> bool:
-        self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+    def draining(self) -> bool:
+        """Whether the stop file of ``torca worker drain`` exists."""
+        return (self.state_dir / DRAIN_FILE).exists()
+
+    def _prefect_ping(self) -> bool | CheckResult:
+        try:
+            self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+        except _prefect_io.PrefectAuthRefused:
+            return CheckResult(ok=False, detail=REFUSED_DETAIL)
         return True
 
     def _pauses(self) -> list[Pause]:
@@ -857,6 +930,8 @@ class Watchkeeper:
             log.exception("host checks raised")
             results = [HostCheck(name="checks", ok=False, detail=f"checks raised: {exc}")]
         self.results = self._with_auth_flags(results)
+        if self.version_refusal is not None:
+            self.results.append(HostCheck(name="version", ok=False, detail=self.version_refusal))
         blocked = blocked_runners(self.results)
         all_blocked = bool(self.runners) and set(self.runners) <= blocked
         healthy = accepting(self.results) and not all_blocked
@@ -896,10 +971,51 @@ class Watchkeeper:
         pgid = data.get("pgid") if isinstance(data, dict) else None
         return pgid if isinstance(pgid, int) and pgid > 1 else None
 
-    def start_child(self) -> Child:
-        """Start the worker child now."""
+    def available_runners(self) -> list[str]:
+        """The runners configured here whose (cached) probe says available. A runner whose auth
+        flag is set stays: the auth guard declines its jobs."""
+        return [name for name in self.runners if self._probe(name).available]
+
+    def _refresh_bare_queues(self) -> None:
+        """Read the pool's queues again: the bare ``<route>`` queues ``bridge apply`` keeps."""
+        try:
+            self._bare = bare_queues(self._read_routes())
+        except _prefect_io.PrefectError as exc:
+            log.warning("cannot read the queues, keeping the last list: %s", exc)
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+
+    def _check_runner_set(self) -> None:
+        """Note a change of :meth:`available_runners`; apply it (restart the child on the new
+        queues) only while no job runs, else at a later tick."""
+        runners = self.available_runners()
+        if runners != self.runner_set:
+            if self._runners_pending != runners:
+                log.info(
+                    "available runners changed: %s -> %s",
+                    ", ".join(self.runner_set) or "none",
+                    ", ".join(runners) or "none",
+                )
+            self._runners_pending = runners
+        else:
+            self._runners_pending = None
+
+    def _apply_runner_set(self) -> None:
+        if self._runners_pending is None or self.running_jobs():
+            return
+        self.runner_set, self._runners_pending = self._runners_pending, None
+        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+        if self.child is not None:
+            log.info("restarting the worker child for the new runner queues")
+            self.stop_child()
+
+    def start_child(self) -> Child | None:
+        """Start the worker child now (``None`` if no queue is left to poll)."""
+        self._refresh_bare_queues()
+        if not self.queues:
+            log.warning("no work queue to poll (no runner available); the worker does not start")
+            return None
         argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
-        env = child_env(self.api_url, self.prefect_home, self._environ)
+        env = child_env(self.api_url, self.prefect_home, self._environ, api_key=self._api_key)
         child = self._spawn(argv, env)
         self.child = child
         self._child_started = self.clock.monotonic()
@@ -936,6 +1052,7 @@ class Watchkeeper:
         else:
             self._backoff = min(self._backoff * 2, BACKOFF_MAX_S)
         self._next_start = now + self._backoff
+        self._next_check = now  # check before the restart: a refused token stops it here
         log.warning(
             "the worker child exited with code %s after %.0f s; restart in %.0f s",
             code,
@@ -944,13 +1061,95 @@ class Watchkeeper:
         )
 
     def _want_child(self) -> bool:
-        return self.healthy and self.swept and bool(self.queues)
+        return (
+            self.healthy
+            and self.swept
+            and bool(self.queues)
+            and self.version_refusal is None
+            and not self.draining()
+        )
+
+    def _drained(self) -> bool:
+        """Whether the child can be stopped without killing anything: no unfinished job, no
+        flow run of this host (a job's run still works after its outcome is in ``meta.json``)
+        and no run of its queues that the child may be starting. False while Prefect cannot say."""
+        if self.running_jobs():
+            return False
+        states = [StateType.PENDING, StateType.RUNNING, StateType.CANCELLING]
+        own = _prefect_io.host_tag(self.host.name)
+        try:
+            busy = bool(self.io.find_runs([own], states)) or (
+                bool(self.queues)
+                and any(
+                    self._may_be_starting_here(run)
+                    for run in self.io.find_runs([], states, queues=self.queues)
+                )
+            )
+        except _prefect_io.PrefectError as exc:
+            if not self._drain_read_failed:
+                log.warning("draining: cannot read the flow runs, the child stays: %s", exc)
+                self._drain_read_failed = True
+            return False
+        self._drain_read_failed = False
+        return not busy
+
+    def _may_be_starting_here(self, run: RunInfo) -> bool:
+        """Whether a run of this host's queues can be one the child has just claimed. The job
+        flow adds the host tag only once it runs, and a run that starts again still carries the
+        tag of its earlier host."""
+        prefix = _prefect_io.host_tag("")
+        if not any(tag.startswith(prefix) for tag in run.tags):
+            return True
+        if run.state is not None and run.state.type is StateType.PENDING:
+            return True
+        return run.run_count > 1
+
+    def _check_install(self, now: float) -> None:
+        """Read ``torca_install`` (at most every :data:`INSTALL_CHECK_TTL_S`) and refuse to run
+        a worker child while it asks for a newer torca than this one."""
+        if self._next_install_check is not None and now < self._next_install_check:
+            return
+        self._next_install_check = now + INSTALL_CHECK_TTL_S
+        # Imported here: torca.control.worker imports this module.
+        from torca.control import PolicyRefused
+        from torca.control.worker import check_compatibility
+
+        try:
+            install = self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+        except (_prefect_io.PrefectError, ValueError) as exc:
+            log.warning(
+                "cannot read %s, keeping the last verdict: %s", _prefect_io.INSTALL_VARIABLE, exc
+            )
+            return
+        if not isinstance(install, dict):
+            return  # not published (yet): nothing to check against
+        try:
+            check_compatibility(install, own_version=torca.__version__)
+        except PolicyRefused as exc:
+            refusal: str | None = str(exc)
+        else:
+            refusal = None
+        previous, self.version_refusal = self.version_refusal, refusal
+        if refusal is not None:
+            if previous is None:
+                log.error("this torca is too old for the Bridge, the worker stops: %s", refusal)
+            if self.child is not None:
+                # Only the child's own process group: running jobs finish (PopenChild.stop).
+                self.stop_child()
+            if previous != refusal:
+                self._next_check = now  # report the refusal in this tick
+        elif previous is not None:
+            log.info("the Bridge accepts this torca again; the worker starts")
+            self._next_check = now
 
     # ---------------------------------------------------------------------------------- report
 
     def build_report(self) -> HostReport:
         """The host report (SPEC §4.4) from the last check."""
         running = self.running_jobs()
+        draining = self.draining()
+        # No free slot while draining: every slot counts as used.
+        used = max(self.host.limit, len(running)) if draining else len(running)
         jobs: list[RunningJob] = []
         for job in running:
             with contextlib.suppress(ValueError):
@@ -977,15 +1176,16 @@ class Watchkeeper:
             host=self.host.name,
             version=torca.__version__,
             ts=datetime.fromtimestamp(self.clock.time(), tz=UTC),
-            accepting=self.healthy and self.child_running,
-            draining=False,
+            accepting=self.healthy and self.child_running and not draining,
+            draining=draining,
             routes=list(self.routes),
             capabilities=list(self.capabilities),
             running=jobs,
-            slots=SlotInfo(limit=self.host.limit, used=len(running)),
+            slots=SlotInfo(limit=self.host.limit, used=used),
             guards=guards,
             runners=runners,
             scratch=self._disk(),
+            disk_pressure=self.disk_pressure,
         )
 
     def _probe(self, name: str) -> RunnerProbe:
@@ -1042,8 +1242,14 @@ class Watchkeeper:
         """One step of the loop: watch the child, check and report when due, clean up hourly,
         start or stop the child."""
         now = self.clock.monotonic()
+        self._check_install(now)
         self._check_clock()
         self._watch_child(now)
+        draining = self.draining()
+        if draining != self._was_draining:
+            self._was_draining = draining
+            log.info("drain started" if draining else "drain ended")
+            self._next_check = now  # tell the Bridge in this tick
         if now >= self._next_cleanup:
             self.cleanup_stage2()
             self._next_cleanup = now + self.cleanup_interval_s
@@ -1052,15 +1258,46 @@ class Watchkeeper:
                 self.sweep_orphans()
             if not self._routes_known:
                 self.compute_routes()
+            else:
+                self._check_runner_set()
             self.check()
+            self.relieve_disk()
             self._next_check = now + self.check_interval_s
             due_report = True
         else:
             due_report = False
+        self._apply_runner_set()
+        if draining and due_report and self.child is not None and self._drained():
+            log.info("drained: stopping the worker child")
+            self.stop_child()
         if self.child is None and self._want_child() and now >= self._next_start:
             self.start_child()
         if due_report:
             self.publish()
+        janitor.maybe_run(
+            self.scratch.expanduser(),
+            self.state_dir,
+            self.clock.time(),
+            keep_days=self.host.janitor.job_keep_days,
+            interval_s=self.host.janitor.interval_s,
+            active_keys=lambda: [job.job_key for job in self.running_jobs()],
+            archive=janitor.archive_settings(self.host, self.state_dir),
+        )
+
+    def relieve_disk(self) -> bool:
+        """Clean-up stage 5: evict finished job folders if scratch is low on space, and set
+        :attr:`disk_pressure` for the host report."""
+        guard_ok = all(r.ok for r in self.results if getattr(r, "name", "") == "disk_free")
+        self.disk_pressure = janitor.relieve(
+            self.scratch.expanduser(),
+            self.host.guards.min_free_disk_gb,
+            guard_ok=guard_ok,
+            active_keys=lambda: [job.job_key for job in self.running_jobs()],
+            archive=janitor.archive_settings(self.host, self.state_dir),
+            mirrors=[Path(p) for p in self.host.janitor.evict_mirrors],
+            now=self.clock.time(),
+        )
+        return self.disk_pressure
 
     def run_once(self) -> HostReport | None:
         """Start-up, one check and one report; no child is started (``worker run --once``)."""

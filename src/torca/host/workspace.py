@@ -22,6 +22,11 @@ helper; it is never written to disk, never put in a URL and never on a command l
 
 Uncommitted agent changes are not lost: :meth:`Workspace.commit_leftovers` commits them as one
 commit ``torca: uncommitted agent changes`` before the result is checked and pushed.
+
+Commit identity: the clone's local git config sets ``user.name``/``user.email`` to the job's
+``spec.git`` identity, torca's own git commands get it as ``GIT_AUTHOR_*``/``GIT_COMMITTER_*``
+(:func:`identity_env`, also given to the agent), and :meth:`Workspace.push` refuses a result with a
+commit by any e-mail outside ``spec.git.allowed_emails`` (:class:`IdentityRefused`).
 """
 
 from __future__ import annotations
@@ -43,7 +48,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from torca.config.secrets import SecretValue
-from torca.contracts.jobspec import CleanupPolicy, ContextRepo, JobSpec
+from torca.contracts.jobspec import (
+    DEFAULT_GIT_EMAIL,
+    DEFAULT_GIT_NAME,
+    CleanupPolicy,
+    ContextRepo,
+    GitSpec,
+    JobSpec,
+)
 from torca.host.process import ProcessHost, ProcessResult, scrub_env
 from torca.model import JobPhase, Outcome
 from torca.redact import get_redactor
@@ -58,11 +70,14 @@ __all__ = [
     "DeniedFile",
     "Fenced",
     "GitError",
+    "IdentityRefused",
     "PushRefused",
     "TransientGitError",
     "Workspace",
     "WorkspaceError",
     "claude_project_slug",
+    "email_allowed",
+    "identity_env",
     "job_dir_name",
 ]
 
@@ -89,8 +104,11 @@ DEFAULT_DENY_GLOBS = (".env*", "*.pem", "id_*", "*.key", "credentials*.json")
 LEFTOVERS_MESSAGE = "torca: uncommitted agent changes"
 """Message of the commit that :meth:`Workspace.commit_leftovers` makes."""
 
-GIT_IDENTITY = ("torca", "torca@localhost")
-"""Author and committer of the commits torca itself makes (leftover changes)."""
+GIT_IDENTITY = (DEFAULT_GIT_NAME, DEFAULT_GIT_EMAIL)
+"""The default commit identity, used when the project configures no ``[git]`` identity."""
+
+IDENTITY_REFUSED = "identity_refused"
+"""Start of the detail of a push refused for a foreign commit identity."""
 
 _ASKPASS_NAME = "git-askpass.sh"
 _TOKEN_VAR = "TORCA_GIT_TOKEN"  # noqa: S105 - the variable name, not a token
@@ -210,6 +228,9 @@ _CLAUDE_SLUG_UNSAFE = re.compile(r"[^A-Za-z0-9]")
 class WorkspaceError(Exception):
     """Base of every error raised by :class:`Workspace`."""
 
+    remote_status: str = ""
+    """The failed refs of a ``git push --porcelain``, with the remote's reason for each."""
+
 
 class GitError(WorkspaceError):
     """A git command failed for a reason that retrying will not fix."""
@@ -237,6 +258,16 @@ class DeniedFile(PushRefused):
         super().__init__(f"the result adds files matching the deny-globs: {', '.join(self.paths)}")
 
 
+class IdentityRefused(PushRefused):
+    """A commit to be published has an author or committer e-mail outside the job's
+    ``allowed_emails``; nothing was pushed. The message gives only the number of such commits,
+    never the addresses (they may be private)."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        super().__init__(f"{IDENTITY_REFUSED}: {count} commit(s)")
+
+
 class Fenced(WorkspaceError):
     """The fencing check right before the push failed (SPEC §9.2); nothing was pushed."""
 
@@ -256,6 +287,26 @@ def claude_project_slug(cwd: Path) -> str:
     """Claude Code's folder name under ``~/.claude/projects/`` for a working directory: the absolute
     path with every character other than ``[A-Za-z0-9]`` replaced by ``-``."""
     return _CLAUDE_SLUG_UNSAFE.sub("-", str(cwd))
+
+
+def identity_env(git: GitSpec) -> dict[str, str]:
+    """``GIT_AUTHOR_*`` and ``GIT_COMMITTER_*`` for the identity ``git``."""
+    return {
+        "GIT_AUTHOR_NAME": git.name,
+        "GIT_AUTHOR_EMAIL": git.email,
+        "GIT_COMMITTER_NAME": git.name,
+        "GIT_COMMITTER_EMAIL": git.email,
+    }
+
+
+def email_allowed(email: str, git: GitSpec) -> bool:
+    """True if ``email`` is the identity's own e-mail or matches one of ``git.allowed_emails``
+    (``fnmatch`` globs, case-insensitive). An empty e-mail never matches."""
+    address = email.strip().lower()
+    if not address:
+        return False
+    patterns = [git.email, *git.allowed_emails]
+    return any(fnmatch.fnmatchcase(address, p.strip().lower()) for p in patterns)
 
 
 def _now() -> str:
@@ -480,10 +531,7 @@ class Workspace:
         runner_env: dict[str, str | SecretValue] = {
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": GIT_IDENTITY[0],
-            "GIT_AUTHOR_EMAIL": GIT_IDENTITY[1],
-            "GIT_COMMITTER_NAME": GIT_IDENTITY[0],
-            "GIT_COMMITTER_EMAIL": GIT_IDENTITY[1],
+            **identity_env(self.spec.git),
         }
         value = _secret(token)
         if value is not None:
@@ -493,7 +541,13 @@ class Workspace:
         return scrub_env(
             self._base_env,
             runner_env=runner_env,
-            pass_env=("GIT_SSH_COMMAND",),
+            # The repos publisher's gateway header comes as GIT_CONFIG_* (never on a command line).
+            pass_env=(
+                "GIT_SSH_COMMAND",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+            ),
             job_dir=self.root,
             keep_home=False,
         )
@@ -533,11 +587,17 @@ class Workspace:
         detail = result.stderr_tail.strip()[-2000:]
         if result.timed_out:
             raise TransientGitError(f"{what} timed out after {timeout_s:g} s")
+        error: GitError | PushRefused
         if network and _REJECTED_PATTERNS.search(detail):
-            raise PushRefused(f"{what} was rejected by the remote: {detail}")
-        if network and _TRANSIENT_PATTERNS.search(detail):
-            raise TransientGitError(f"{what} failed (network): {detail}")
-        raise GitError(f"{what} failed (exit {result.exit_code}): {detail}")
+            error = PushRefused(f"{what} was rejected by the remote: {detail}")
+        elif network and _TRANSIENT_PATTERNS.search(detail):
+            error = TransientGitError(f"{what} failed (network): {detail}")
+        else:
+            error = GitError(f"{what} failed (exit {result.exit_code}): {detail}")
+        # `push --porcelain` gives the remote's reason per ref on stdout, not on stderr.
+        refs = [line for line in result.stdout_tail.splitlines() if line.startswith("!")]
+        error.remote_status = "\n".join(refs)[-2000:]
+        raise error
 
     def _rev(self, rev: str, *, cwd: Path | None = None) -> str | None:
         result = self._git(
@@ -598,6 +658,8 @@ class Workspace:
         self._git(*clone_args, cwd=self.root, token=token, timeout_s=CLONE_TIMEOUT_S, network=True)
         self.check_no_credentials(token)
 
+        self._git("config", "--local", "user.name", self.spec.git.name)
+        self._git("config", "--local", "user.email", self.spec.git.email)
         start = self._start_commit(base_branch, start_ref)
         self._git("checkout", "--quiet", "-B", self.spec.branch, start)
         self.base_commit = start
@@ -727,7 +789,8 @@ class Workspace:
         ``.gitignore`` and the context-repo excludes) as one commit
         ``torca: uncommitted agent changes``. Returns True if a commit was made.
 
-        Repository hooks do not run. The commit's author and committer are :data:`GIT_IDENTITY`.
+        Repository hooks do not run. The commit's author and committer are the job's identity
+        (``spec.git``).
         """
         status = self._git("status", "--porcelain", "--untracked-files=all")
         if not status.stdout_tail.strip():
@@ -757,6 +820,35 @@ class Workspace:
         denied = [p for p in added if _matches(p, globs)]
         if denied:
             raise DeniedFile(denied)
+
+    def check_identity(self, base: str | None = None) -> None:
+        """Raise :class:`IdentityRefused` if a commit to be published has an author or committer
+        e-mail that :func:`email_allowed` refuses.
+
+        The commits checked are those of ``HEAD`` that are neither reachable from ``base`` (default
+        :attr:`base_commit`) nor from any remote-tracking ref, so commits already on the remote
+        (a merged base branch, an existing ``push_to``) are not counted. ``.mailmap`` is ignored.
+        """
+        fd, name = tempfile.mkstemp(prefix=".idents-", dir=self.root)
+        os.close(fd)
+        try:
+            self._git(
+                "log", "--no-mailmap", "-z", "--format=%ae%x00%ce", f"--output={name}", "HEAD",
+                "--not", base or self._require_base(), "--remotes",
+            )  # fmt: skip
+            raw = Path(name).read_bytes()
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(name)
+        fields = raw.decode("utf-8", "replace").split("\0")
+        git = self.spec.git
+        refused = sum(
+            1
+            for author, committer in zip(fields[0::2], fields[1::2], strict=False)
+            if not (email_allowed(author, git) and email_allowed(committer, git))
+        )
+        if refused:
+            raise IdentityRefused(refused)
 
     def check_context_untouched(self, base: str | None = None) -> None:
         """Raise :class:`PushRefused` if the commit range touches a context repository's
@@ -829,13 +921,14 @@ class Workspace:
 
         In order: the ref rules of :meth:`check_push_ref`; no credential in ``.git/config``; no
         context-repository path in the commit range; no added file matching ``deny_globs`` (pass
-        ``()`` for a project that allows them); for ``push_to``, the remote branch must exist and be
+        ``()`` for a project that allows them); every commit to be published carries an allowed
+        e-mail (:meth:`check_identity`); for ``push_to``, the remote branch must exist and be
         an ancestor of ``HEAD`` (fast-forward only). Then ``fence()`` is called right before the
         push; False raises :class:`Fenced` and nothing is pushed. The push is never a force push.
 
         Raises :class:`PushRefused` (rules, or the remote rejected it), :class:`DeniedFile`,
-        :class:`Fenced`, :class:`CredentialLeak`, :class:`TransientGitError` (network) or
-        :class:`GitError`.
+        :class:`IdentityRefused`, :class:`Fenced`, :class:`CredentialLeak`,
+        :class:`TransientGitError` (network) or :class:`GitError`.
         """
         is_push_to = self.check_push_ref(
             ref, branch_prefix=branch_prefix, push_to=push_to, base_branch=base_branch
@@ -845,6 +938,7 @@ class Workspace:
         base = self._require_base()
         self.check_context_untouched(base)
         self.check_deny_globs(base, deny_globs)
+        self.check_identity(base)
         head = self.head()
         if is_push_to:
             self._check_fast_forward(name, head, token)

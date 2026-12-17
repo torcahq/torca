@@ -89,12 +89,12 @@ def test_contract_fixtures(name: str) -> None:
 
 def test_contract_fixtures_nested_extra_ignored() -> None:
     data = _fixture("jobspec")
-    data["runner"] = {**data["runner"], "account": "main", "provider": "anthropic"}
+    data["runner"] = {**data["runner"], "region": "eu", "tier": "pro"}
     data["repo"] = {**data["repo"], "local_path": "/srv/repo"}
     data["tier"], data["queue"] = "high", "default@claude"
     spec = JobSpec.model_validate(data)
     dumped = json.loads(spec.to_json())
-    assert "account" not in dumped["runner"]
+    assert "region" not in dumped["runner"]
     assert "tier" not in dumped
     assert "queue" not in dumped
 
@@ -165,6 +165,16 @@ def test_jobresult_base_commit_optional() -> None:
     assert result.base_commit == "a" * 40
 
 
+def test_old_result_without_field_still_parses() -> None:
+    data = _fixture("jobresult")
+    assert "changed_files" not in data
+    assert JobResult.model_validate(data).changed_files == []
+
+    data["changed_files"] = ["README.md"]
+    result = JobResult.model_validate_json(JobResult.model_validate(data).to_json())
+    assert result.changed_files == ["README.md"]
+
+
 def test_contract_defaults_fill_schema() -> None:
     envelope = PausesEnvelope(installation="a1b2")
     assert json.loads(envelope.to_json()) == {
@@ -221,6 +231,18 @@ def test_jobspec_new_fields_optional() -> None:
     assert JobSpec.model_validate_json(parsed.to_json()) == parsed
     with pytest.raises(ValidationError, match="absolute"):
         JobSpec.model_validate({**data, "repo": {**repo, "local_path": "repos/web.git"}})
+
+
+def test_jobspec_repo_http_path() -> None:
+    data = _fixture("jobspec")
+    assert "http_path" not in data["repo"]
+    assert JobSpec.model_validate(data).repo.http_path is None
+    spec = JobSpec.model_validate({**data, "repo": {**data["repo"], "http_path": "/git/web.git"}})
+    assert spec.repo.http_path == "/git/web.git"
+    assert JobSpec.model_validate_json(spec.to_json()) == spec
+    for bad in ("git/web.git", "/git/web", "/git/../web.git", "/api/web.git", "/git/a/b.git"):
+        with pytest.raises(ValidationError, match="http_path"):
+            JobSpec.model_validate({**data, "repo": {**data["repo"], "http_path": bad}})
 
 
 def test_size_limits() -> None:

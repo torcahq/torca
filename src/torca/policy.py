@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
@@ -49,9 +49,16 @@ PUBLISHER_AUTH_DETAIL = "publisher auth:"
 """Prefix of ``JobResult.detail`` when ``auth_expired`` came from the publisher (forge 401/403 at
 clone, push or PR), not from the agent's login. The job flow writes it (M1-E7-S5)."""
 
+WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
+"""Prefix of ``JobResult.detail`` of a ``task_failed`` run whose result changes CI workflow files
+that the worker may not push. The item is blocked at once: a retry would be refused again."""
+
 HOST_LOST_DETAIL = "host lost:"
 """Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
 whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
+
+MERGE_RUNNER_TYPE = "merge"
+"""``RunnerSpec.type`` of the ``merge`` runner, whose runs the landing step queues."""
 
 DECLINE_JITTER = 0.3
 """``declined`` is retried after ``decline_delay_s`` ± 30 % (SPEC §9.1)."""
@@ -152,8 +159,16 @@ def decline_backoff(job_key: str, delay_s: int) -> int:
     return max(0, round(delay_s * (1 - DECLINE_JITTER + 2 * DECLINE_JITTER * unit)))
 
 
+def _quota_scope(spec: JobSpec) -> PauseScope:
+    key = spec.runner.account_key
+    return PauseScope("runner", spec.runner.name) if key is None else PauseScope("account", key)
+
+
 def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: datetime) -> Pause:
-    """The ``runner:<name>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+    """The ``account:<provider>/<label>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+
+    Every runner on the account waits, and runners of other providers do not. A spec written
+    before the account key existed (no ``provider``) gets a ``runner:<name>`` pause instead.
 
     It lasts until ``quota.resets_at`` when the runner reported one in the future, else
     ``now + quota.default_pause``, and resumes on its own. A ``billing`` limit is the exception
@@ -161,7 +176,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
     """
     if result.quota is not None and result.quota.kind is QuotaKind.BILLING:
         return Pause(
-            scope=PauseScope("runner", spec.runner.name),
+            scope=_quota_scope(spec),
             reason=PauseReason.BILLING,
             since=now,
             until=None,
@@ -176,7 +191,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
         until = now + timedelta(seconds=quota_cfg.default_pause)
     kind = result.quota.kind.value if result.quota is not None else "unknown"
     return Pause(
-        scope=PauseScope("runner", spec.runner.name),
+        scope=_quota_scope(spec),
         reason=PauseReason.QUOTA,
         since=now,
         until=until,
@@ -235,6 +250,20 @@ def decide(
             pause = publisher_auth_pause(spec, now)
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
 
+    # A `merge` run (docs/landing.md) is not the agent's work: it never counts as an attempt and
+    # is never retried here. The result waits in review again, whatever the run ended with, and
+    # the landing step decides what follows (another merge run, a rebuild or `blocked`).
+    if spec.runner.type == MERGE_RUNNER_TYPE and outcome is not Outcome.CANCELLED:
+        edge = _edge(src, ItemState.IN_REVIEW, "T4", "merge run ended: the result waits again")
+        comment_kind: CommentKind | None = "summary" if outcome is Outcome.SUCCESS else None
+        return Decision(outcome, edge, None, Counted.NONE, comment_kind=comment_kind)
+
+    # A pause is an operator decision: nothing counts, and no next run is submitted here. The
+    # ticket is `ready` again, and intake leaves it there while the pause holds.
+    if outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+        edge = _edge(src, ItemState.READY, _release_id(src), "deferred: declined, paused")
+        return Decision(outcome, edge, "ready", Counted.NONE)
+
     # `declined` up to `max_declines`, then it is an `infra_failure`.
     if outcome is Outcome.DECLINED:
         if declines + 1 < retry_cfg.max_declines:
@@ -270,6 +299,8 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
+            if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+                return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if is_budget_stop(result) else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:
                 return _requeue(outcome, src, Counted.ATTEMPT, 0, comment)

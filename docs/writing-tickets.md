@@ -88,6 +88,7 @@ tickets:
 | `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |
+| `touches` | files, folders or globs the ticket will change ([rules](landing.md)) |
 
 Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
 Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.

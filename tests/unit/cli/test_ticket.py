@@ -10,7 +10,7 @@ from typer.testing import CliRunner, Result
 from torca.cli.main import app
 from torca.config.schema import PrefectConfig
 from torca.control import tickets as control
-from torca.model import ItemState
+from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import ItemRef
 from torca.prefect_io import StateType
 from torca.store import Store
@@ -40,7 +40,7 @@ def bridge(config_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 @pytest.fixture(autouse=True)
 def prefect(monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
-    fake = FakePrefectIO()
+    fake = FakePrefectIO(installation="inst")
     monkeypatch.setattr(control, "connect", lambda *_: fake)
     return fake
 
@@ -120,6 +120,7 @@ def test_ticket_roundtrip(store: Store, prefect: FakePrefectIO) -> None:
     assert view["flags"] == ["DECIDE: which separator?"]
     assert view["run_url"] == f"http://127.0.0.1:4210/runs/flow-run/{run_id}"
     assert view["run_state"] == "Running"
+    assert view["changed_files"] == []
     assert view["created_by"].startswith("cli:")
 
     text = ok("show", "1")
@@ -134,6 +135,7 @@ def test_show_without_prefect_still_shows_the_ticket(store: Store, prefect: Fake
     view = json.loads(ok("show", "1", "--json"))
     assert view["run_url"] is None
     assert "unavailable" in view["run_error"]
+    assert view["changed_files"] == []
 
 
 @pytest.mark.parametrize(
@@ -545,3 +547,69 @@ def test_json_line_tier_size(store: Store) -> None:
     assert "valid sizes: L, M" in out[2]["error"]
     [ticket] = store.list_tickets()
     assert (ticket.overrides.tier, ticket.overrides.size) == ("high", "M")
+
+
+@pytest.mark.parametrize(
+    ("scope", "waiting"),
+    [("project:api", "project paused"), ("all", "all work paused"), ("project:web", None)],
+)
+def test_show_says_that_a_pause_holds_the_ticket(
+    scope: str, waiting: str | None, prefect: FakePrefectIO
+) -> None:
+    add()
+    pause = Pause(
+        scope=PauseScope.parse(scope),
+        reason=PauseReason.MANUAL,
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        set_by="cli:tester",
+    )
+    prefect.update_pauses(lambda env: env.model_copy(update={"pauses": [pause]}))
+
+    assert json.loads(ok("show", "1", "--json"))["waiting"] == waiting
+    assert (f"waiting: {waiting}" in ok("show", "1")) is (waiting is not None)
+
+
+def test_touches_roundtrip_add_show(store: Store) -> None:
+    add("Add export", "--touches", "./src/torca/plan.py", "--touches", "docs/*.md")
+    add("No touches")
+    wanted = ["src/torca/plan.py", "docs/*.md"]
+
+    assert json.loads(ok("show", "1", "--json"))["touches"] == wanted
+    assert "touches: src/torca/plan.py, docs/*.md\n" in ok("show", "1")
+    assert json.loads(ok("show", "2", "--json"))["touches"] == []
+    assert "touches:" not in ok("show", "2")
+    item = TicketsTracker(store=store).get(ref_of(1))
+    assert item is not None
+    assert item.touches == wanted
+    with store.read() as db:
+        rows = db.execute("SELECT touches_json FROM tickets ORDER BY id").fetchall()
+    assert rows[1]["touches_json"] is None
+
+
+@pytest.mark.parametrize("entry", ["../x", "src/../../x", "/etc/passwd", ".//x", "", "./"])
+def test_touches_rejects_parent_and_absolute(entry: str, store: Store) -> None:
+    result = run("add", "t", "--repo", "api", "--touches", entry)
+
+    assert result.exit_code == 1
+    assert f"touches entry {entry!r}" in result.stderr
+    with pytest.raises(ValueError, match="touches entry"):
+        store.add_ticket(project="api", title="t", created_by="test", touches=[entry])
+    assert store.list_tickets() == []
+
+
+def test_touches_json_input(store: Store) -> None:
+    code, results = batch(
+        line(touches=["./src/torca/gateway/", "src/**/*.py"]),
+        line(touches=["../x"]),
+        line(touches=["a"] * 51),
+        line(touches=["a"] * 50),
+    )
+
+    assert code != 0
+    assert "touches entry '../x'" in results[1]["error"]
+    assert "at most 50" in results[2]["error"]
+    first, last = (store.get_ticket(results[i]["id"]) for i in (0, 3))
+    assert first is not None
+    assert last is not None
+    assert first.touches == ("src/torca/gateway/", "src/**/*.py")
+    assert len(last.touches) == 50

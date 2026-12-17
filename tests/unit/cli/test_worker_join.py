@@ -9,7 +9,9 @@ from typer.testing import CliRunner, Result
 
 from torca import prefect_io
 from torca.cli.main import app
+from torca.config.load import load_host_config
 from torca.contracts.base import CONTRACT_MAJOR
+from torca.control import PolicyRefused
 from torca.control import worker as control
 from torca.host import capabilities
 from torca.host.checks import HostCheck
@@ -148,7 +150,11 @@ def test_version_skew_refused(
     checks: list[HostCheck],
     install: dict[str, Any],
     message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # This test's own build may come from a checkout without tags (CI's shallow clone), which only
+    # warns; the refusal is what is under test here.
+    monkeypatch.setattr("torca.control.worker._untagged", lambda _version: False)
     prefect.variables[prefect_io.INSTALL_VARIABLE] = install
     result = _join("--limit", "1")
     assert result.exit_code == 5
@@ -194,3 +200,77 @@ def test_published_minimum_accepts_untagged_builds(own: str) -> None:
         "min_worker_version": prefect_io.MIN_WORKER_VERSION,
     }
     control.check_compatibility(install, own_version=own)
+
+
+@pytest.mark.parametrize(
+    ("own", "accepted"),
+    [
+        ("0.1.dev92+gb04fd2311", True),  # a checkout without tags: version unknown, warn only
+        ("0.0.1.dev1+g5dfddab5d", True),  # a shallow clone without tags (CI's checkout)
+        ("0.0.0", True),  # no git metadata at all
+        ("0.1.1.dev44+gb04fd2311", False),  # a real build after v0.1.0: older than 0.2.0
+        ("0.1.0", False),
+        ("0.2.0", True),
+        ("0.2.1.dev3+gabc1234", True),
+    ],
+)
+def test_minimum_with_untagged_and_real_builds(own: str, accepted: bool) -> None:
+    install = {"contract_major": CONTRACT_MAJOR, "min_worker_version": "0.2.0"}
+    if accepted:
+        control.check_compatibility(install, own_version=own)
+    else:
+        with pytest.raises(PolicyRefused, match="version skew"):
+            control.check_compatibility(install, own_version=own)
+
+
+TOKEN = "torca_h_" + "t" * 43
+
+
+@pytest.mark.parametrize("from_stdin", [False, True])
+def test_join_with_token_writes_secret(
+    config_folder: Path,
+    prefect: FakePrefectIO,
+    checks: list[HostCheck],
+    monkeypatch: pytest.MonkeyPatch,
+    from_stdin: bool,
+) -> None:
+    keys: list[str | None] = []
+    gateway: list[tuple[str, str]] = []
+
+    def connect(api_url: str, api_key: str | None = None) -> FakePrefectIO:
+        keys.append(api_key)
+        return prefect
+
+    def gateway_check(api_url: str, token: str) -> HostCheck:
+        gateway.append((api_url, token))
+        return HostCheck(name="gateway", ok=True, detail="ok", hard=False)
+
+    monkeypatch.setattr(control, "connect", connect)
+    monkeypatch.setattr(control, "gateway_check", gateway_check)
+    gateway_url = "https://bridge.example.org/api"
+    args = ["worker", "join", gateway_url, "--no-service", "--limit", "1"]
+    if from_stdin:
+        result = CliRunner().invoke(app, [*args, "--token", "-"], input=TOKEN + "\n")
+    else:
+        result = CliRunner().invoke(app, [*args, "--token", TOKEN])
+    assert result.exit_code == 0, result.output
+
+    data = _host_toml(config_folder)
+    token_file = config_folder / control.TOKEN_FILE
+    assert data["bridge"] == {"api_url": gateway_url, "token": f"file:{token_file}"}
+    assert token_file.read_text() == TOKEN + "\n"
+    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert keys == [TOKEN]
+    assert gateway == [(gateway_url, TOKEN)]
+    assert "gateway" in result.output
+    assert TOKEN not in result.output
+    # The stored reference resolves to the token, as the worker will read it.
+    host = load_host_config(config_folder / "host.toml")
+    assert control.host_token(host) == TOKEN
+
+
+def test_join_rejects_blank_token(prefect: FakePrefectIO, checks: list[HostCheck]) -> None:
+    result = CliRunner().invoke(
+        app, ["worker", "join", URL, "--no-service", "--limit", "1", "--token", "-"], input="\n"
+    )
+    assert result.exit_code == 2

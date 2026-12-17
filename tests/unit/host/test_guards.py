@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -6,7 +8,9 @@ from typing import Any
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.jobresult import DECLINE_PAUSED
 from torca.contracts.jobspec import JobSpec
+from torca.host import guards as guards_module
 from torca.host.guards import (
     DiskFreeGuard,
     GuardContext,
@@ -135,6 +139,41 @@ def test_pause_guard_scopes(tmp_path: Path, scope: str, j: JobSpec | None, hit: 
     assert result.ok is (not hit)
 
 
+@pytest.mark.parametrize(
+    ("scope", "j", "code"),
+    [
+        ("all", None, DECLINE_PAUSED),
+        ("project:web", job(project="web"), DECLINE_PAUSED),
+        ("runner:claude", job(runner="claude"), DECLINE_PAUSED),
+        # Intake does not skip host pauses: such a decline must count, or the run loops unbounded.
+        ("host:h1", None, None),
+    ],
+)
+def test_pause_guard_decline_code_only_for_scopes_intake_honours(
+    tmp_path: Path, scope: str, j: JobSpec | None, code: str | None
+) -> None:
+    result = PauseGuard(["claude"], now=lambda: NOW).check(
+        ctx(host(), tmp_path, job=j, pauses=[pause(scope)])
+    )
+    assert not result.ok
+    assert result.code == code
+
+
+def test_pause_guard_account_scope(tmp_path: Path) -> None:
+    guard = PauseGuard(["claude"], now=lambda: NOW)
+    data = job(runner="claude-opus").model_dump(by_alias=True)
+    data["runner"] |= {"provider": "anthropic", "account": "team"}
+    spec = JobSpec.model_validate(data)
+    hit = guard.check(ctx(host(), tmp_path, job=spec, pauses=[pause("account:anthropic/team")]))
+    assert not hit.ok
+    assert hit.code == DECLINE_PAUSED
+    for other in ("account:anthropic/main", "account:openai/team"):
+        assert guard.check(ctx(host(), tmp_path, job=spec, pauses=[pause(other)])).ok
+    # A spec without a provider (written before account keys) is not covered by one.
+    plain = ctx(host(), tmp_path, job=job(), pauses=[pause("account:fake/main")])
+    assert guard.check(plain).ok
+
+
 def test_pause_guard_ignores_expired(tmp_path: Path) -> None:
     guard = PauseGuard(now=lambda: NOW)
     expired = pause("all", until=NOW - timedelta(minutes=1))
@@ -208,3 +247,38 @@ def test_guard_timeout_is_hard_failure(tmp_path: Path) -> None:
     assert "RuntimeError" in by["boom"].detail
     assert by["fine"].ok
     assert [r.name for r in results] == ["slow", "boom", "fine"]
+
+
+VM_STAT = Path(__file__).parents[2] / "fixtures/host/macos/vm_stat.txt"
+
+
+def test_memory_free_macos(tmp_path: Path) -> None:
+    text = VM_STAT.read_text()
+    # (65536 free + 327680 inactive) pages of 16384 bytes = 6 GiB.
+    ok = MemoryFreeGuard(vm_stat=lambda: text).check(ctx(host(min_free_ram_gb=6), tmp_path))
+    assert ok.ok
+    assert "6.0 GB available" in ok.detail
+    low = MemoryFreeGuard(vm_stat=lambda: text).check(ctx(host(min_free_ram_gb=7), tmp_path))
+    assert not low.ok
+    assert low.hard
+
+    garbled = MemoryFreeGuard(vm_stat=lambda: "Pages free: 1.\n").check(ctx(host(), tmp_path))
+    assert not garbled.ok
+    assert "vm_stat" in garbled.detail
+
+    def broken() -> str:
+        raise subprocess.TimeoutExpired("vm_stat", 1)
+
+    failed = MemoryFreeGuard(vm_stat=broken).check(ctx(host(), tmp_path))
+    assert not failed.ok
+    assert "cannot read vm_stat" in failed.detail
+
+
+def test_memory_free_reader_follows_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = VM_STAT.read_text()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(guards_module, "_run_vm_stat", lambda: text)
+    result = MemoryFreeGuard().check(ctx(host(min_free_ram_gb=4), tmp_path))
+    assert result.detail.startswith("6.0 GB available")

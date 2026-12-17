@@ -47,6 +47,7 @@ from prefect.exceptions import TerminationSignal
 from torca import paths, prefect_io
 from torca.config.load import load_host_config
 from torca.config.schema import HostConfig, RetryConfig
+from torca.config.secrets import SecretError, SecretResolver
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.core.job import (
@@ -116,8 +117,9 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
     """Build the job's publisher from ``publish.type``, ``publish.publisher`` and ``host.toml``.
 
     ``publish.type`` chooses the kind: ``"repos"`` pushes into the Bridge's torca repos with
-    :class:`~torca.publishers.repos.ReposPublisher` (SSH settings from ``host.toml`` ``[repos]``,
-    no token); ``"github"`` publishes with the host-side ``github`` publisher (R31 Q-A), whose
+    :class:`~torca.publishers.repos.ReposPublisher` (SSH settings from ``host.toml`` ``[repos]``;
+    with ``[bridge] token`` it reaches the entry through the gateway with that token instead);
+    ``"github"`` publishes with the host-side ``github`` publisher (R31 Q-A), whose
     token is the ``host.toml`` secret named like the publisher, else ``github_token``. Without
     ``publish.type`` (a JobSpec from an older Bridge) the name decides: ``fake`` selects the test
     publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``, anything else
@@ -133,6 +135,7 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
                 ssh_key=host_cfg.repos.ssh_key,
                 ssh_command=host_cfg.repos.ssh_command,
                 installation=spec.installation,
+                **_gateway(host_cfg),
             )
         if kind is None and name == "fake":
             root = os.environ.get(FAKE_PUBLISHER_ROOT_VAR) or str(state_dir / "fake_publisher")
@@ -142,9 +145,23 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
             raise PublisherError(f"unknown publish.type {kind!r} for publisher {name!r}")
         token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
         cls = load("publisher", "github")
-        return cls(token=token)  # type: ignore[return-value]
+        return cls(token=token, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
 
     return build
+
+
+def _gateway(host_cfg: HostConfig) -> dict[str, str]:
+    """``gateway_url`` and ``gateway_token`` for the repos publisher when ``[bridge] token`` is
+    set: the gateway is ``[bridge] api_url`` without its ``/api``."""
+    ref = host_cfg.bridge.token
+    if not ref:
+        return {}
+    try:
+        token = SecretResolver().resolve(ref).get_secret_value()
+    except SecretError as error:
+        raise PublisherError(f"host.toml [bridge] token: {error}") from None
+    base = host_cfg.bridge.api_url.rstrip("/").removesuffix("/api")
+    return {"gateway_url": base, "gateway_token": token}
 
 
 # ----------------------------------------------------------------------------------------- ports

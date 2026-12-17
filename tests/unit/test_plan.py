@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 
+from torca.config.schema import LandingConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
+from torca.landing import InflightItem
 from torca.model import Pause, PauseReason, WorkItem
 from torca.plan import Candidate, Plan, PlanInputs, plan
 from torca.store import QuotaWindowRow
@@ -40,6 +42,8 @@ def cand(
     route: str = "default",
     runner: str = "claude",
     project: str = "web",
+    touches: tuple[str, ...] = (),
+    repo: str = "example-org/app",
 ) -> Candidate:
     spec = JobSpec.model_validate(
         {
@@ -49,14 +53,19 @@ def cand(
             "run": 1,
             "project": project,
             "route": route,
-            "repo": {"url": "https://example.invalid/r.git", "base_branch": "main"},
+            "repo": {
+                "url": "https://example.invalid/r.git",
+                "base_branch": "main",
+                "slug": repo,
+            },
             "branch": f"torca/{id_}",
             "prompt": "p",
             "runner": {"name": runner, "type": "fake", "limits": {"timeout_s": 60}},
             "publish": {"publisher": "github"},
         }
     )
-    return Candidate(item(id_, priority, age_min, project), spec)
+    it = item(id_, priority, age_min, project).model_copy(update={"touches": list(touches)})
+    return Candidate(it, spec)
 
 
 def host(
@@ -102,6 +111,8 @@ def run(
     unstarted: dict[str, int] | None = None,
     lookahead: int = 0,
     cap: int = 100,
+    inflight: list[InflightItem] | None = None,
+    landing: dict[str, LandingConfig] | None = None,
 ) -> Plan:
     return plan(
         PlanInputs(
@@ -114,6 +125,8 @@ def run(
             lookahead=lookahead,
             max_claims_per_pass=cap,
             report_interval_s=INTERVAL,
+            inflight=inflight or [],
+            landing=landing or {},
         )
     )
 
@@ -404,3 +417,63 @@ def test_pause_reason_wins_over_reserve() -> None:
         )
     )
     assert result.waiting[ref("a")].startswith("paused: all")
+
+
+# ------------------------------------------------------------------------------- overlap holds
+
+
+def test_overlap_with_running_ticket_waits() -> None:
+    running = InflightItem("7", "example-org/app", ("docs/x.md", "src/app/"))
+    p = run(
+        [cand("a", touches=("src/app/x.py",)), cand("b", touches=("src/other.py",))],
+        inflight=[running],
+    )
+    assert [c.item.ref.id for c in p.selected] == ["b"]
+    assert p.waiting[ItemRef(tracker="tickets", id="a")] == "overlaps ticket 7: src/app/x.py"
+
+
+def test_overlap_within_pass_takes_first() -> None:
+    p = run(
+        [
+            cand("late", age_min=5, touches=("src/app/x.py",)),
+            cand("first", age_min=0, touches=("src/app/",)),
+        ]
+    )
+    assert [c.item.ref.id for c in p.selected] == ["first"]
+    assert p.waiting[ItemRef(tracker="tickets", id="late")] == (
+        "overlaps ticket first: src/app/x.py"
+    )
+
+
+def test_no_touches_never_held() -> None:
+    running = InflightItem("7", "example-org/app", ("src/",))
+    p = run([cand("a"), cand("b")], inflight=[running])
+    assert [c.item.ref.id for c in p.selected] == ["a", "b"]
+    assert p.waiting == {}
+
+
+def test_other_repo_never_overlaps() -> None:
+    running = InflightItem("7", "example-org/lib", ("src/app/x.py",))
+    p = run(
+        [
+            cand("a", touches=("src/app/x.py",)),
+            cand("b", age_min=1, touches=("src/app/x.py",), repo="example-org/other"),
+        ],
+        inflight=[running],
+    )
+    assert [c.item.ref.id for c in p.selected] == ["a", "b"]
+
+
+def test_hold_disabled_by_config() -> None:
+    running = InflightItem("7", "example-org/app", ("src/app/x.py",))
+    cands = [cand("a", touches=("src/app/x.py",)), cand("b", age_min=1, touches=("src/app/",))]
+    off = run(cands, inflight=[running], landing={"web": LandingConfig(hold_on_overlap=False)})
+    assert [c.item.ref.id for c in off.selected] == ["a", "b"]
+    shared = run(cands, inflight=[running], landing={"web": LandingConfig(shared=["src/app/"])})
+    assert [c.item.ref.id for c in shared.selected] == ["a", "b"]
+
+
+def test_pause_reason_wins_over_overlap() -> None:
+    running = InflightItem("7", "example-org/app", ("src/app/x.py",))
+    p = run([cand("a", touches=("src/app/x.py",))], inflight=[running], pauses=[pause("all")])
+    assert p.waiting[ItemRef(tracker="tickets", id="a")].startswith("paused: all")

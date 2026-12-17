@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -250,6 +251,26 @@ class TicketOverrides(BaseModel):
     size: str | None = None
 
 
+def _touched_path(entry: str) -> str:
+    """One ``touches`` entry without leading ``./``; it must stay inside the repository."""
+    path = entry
+    while path.startswith("./"):
+        path = path.removeprefix("./")
+    if not path.strip():
+        problem = "must not be empty"
+    elif path.startswith("/"):
+        problem = "must be relative to the repository, not absolute"
+    elif ".." in path.split("/"):
+        problem = "must not contain '..'"
+    else:
+        return path
+    raise ValueError(f"touches entry {entry!r} {problem}")
+
+
+Touches = Annotated[list[Annotated[str, AfterValidator(_touched_path)]], Field(max_length=50)]
+"""The repo-relative files, folders (ending in ``/``) and globs a ticket says it will change."""
+
+
 class WorkItem(BaseModel):
     """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
 
@@ -271,6 +292,8 @@ class WorkItem(BaseModel):
     start_ref: str | None = None
     push_to: str | None = None
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
+    #: A hint of what the ticket changes, not a limit on what the agent may edit.
+    touches: Touches = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -302,16 +325,18 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner")
+PauseKind = Literal["all", "project", "host", "runner", "account"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account")
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
+_ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
 
 @dataclass(frozen=True, slots=True)
 class PauseScope:
     """What a pause covers.
 
-    Release 1 forms: ``all``, ``project:<p>``, ``host:<h>`` and ``runner:<r>``.
+    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>`` and
+    ``account:<provider>/<label>`` (a quota account shared by the runners that name it).
     """
 
     kind: PauseKind
@@ -330,6 +355,10 @@ class PauseScope:
             if kind == known:
                 if not _SCOPE_VALUE.fullmatch(value):
                     raise ValueError(f"invalid pause scope {text!r}: bad {kind} name")
+                if known == "account" and not _ACCOUNT_VALUE.fullmatch(value):
+                    raise ValueError(
+                        f"invalid pause scope {text!r}: expected account:<provider>/<label>"
+                    )
                 return cls(known, value)
         raise ValueError(f"unknown pause scope {text!r}: expected {_scope_forms()}")
 
@@ -338,7 +367,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h> or runner:<r>"
+    return "all, project:<p>, host:<h>, runner:<r> or account:<provider>/<label>"
 
 
 def _parse_scope(value: object) -> PauseScope:

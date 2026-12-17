@@ -1,0 +1,28 @@
+# An example of a package a third party would write. It is not part of the torca distribution.
+[project]
+name = "torca-example-plugin"
+version = "0.1.0"
+description = "Example feeder and notifier for torca"
+requires-python = ">=3.12"
+dependencies = ["torca"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+# Two scripts and their tests: nothing to build.
+package = false
+
+[tool.uv.sources]
+# torca from this repository. Your own package drops this and depends on a released torca.
+torca = { path = "../.." }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-config", "--strict-markers"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "ANN"]

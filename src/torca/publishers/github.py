@@ -6,6 +6,8 @@ the ``file:`` (or ``env:``) secret named in ``[publishers.<name>] token`` and is
 git through the workspace's askpass helper and to GitHub as an ``Authorization`` header. The Bridge
 uses the same class with ``read_token`` for :meth:`find_pr` and :meth:`pr_state`.
 
+It is a full :class:`~torca.forges.Forge`: :meth:`check_status` and :meth:`merge` too.
+
 Credential failures (HTTP 401/403, or git refusing the token) raise
 :class:`~torca.plugins.PublisherAuthError` whose message starts with
 :data:`torca.policy.PUBLISHER_AUTH_DETAIL`, so the job flow can copy it into ``JobResult.detail``.
@@ -15,29 +17,35 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+from pydantic import BaseModel, ConfigDict
 
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
-from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused
+from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, MergeResult
+from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused, WorkspaceError
 from torca.plugins import (
     CheckResult,
+    MergeCheck,
     PublisherAuthError,
     PublisherError,
     PublishRequest,
     PublishResult,
     PullRequest,
     PullRequestState,
+    WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.publishers.github_app import GithubApp, shared_app
 
 if TYPE_CHECKING:
+    from torca.config.schema import PublisherConfig
     from torca.host.workspace import Workspace
 
-__all__ = ["GithubPublisher"]
+__all__ = ["GithubPublisher", "origin_auth"]
 
 DEFAULT_API_URL = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -46,7 +54,38 @@ _AUTH_GIT = re.compile(
     r"|\b(401|403)\b|invalid credentials|requested url returned error: 40[13]",
     re.IGNORECASE,
 )
+# GitHub's wording: "refusing to allow a Personal Access Token to create or update workflow
+# `.github/workflows/ci.yml` without `workflow` scope" (GitHub Apps: "`workflows` permission").
+_WORKFLOW_REFUSED = re.compile(
+    r"refusing to allow [^\n]*?\bworkflow\b[^\n]*?\b(scope|permission)\b", re.IGNORECASE
+)
+_WORKFLOW_PATH = re.compile(r"\.github/workflows/[^\s`'\")]+")
+WORKFLOW_DIR = ".github/workflows/"
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+_PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
+# Check run conclusions that do not fail a required check on GitHub; all others do.
+_PASSING = frozenset({"success", "neutral", "skipped"})
+_SEVERITY: dict[CheckState, int] = {"green": 0, "pending": 1, "red": 2}
+
+
+def origin_auth(
+    publisher: PublisherConfig | None, repo: RepoRef, resolver: SecretResolver | None = None
+) -> SecretValue | None:
+    """The token with which the Bridge fetches ``repo`` from origin, for its ``promote_via``
+    ``publisher``: with ``auth = "app"`` an installation token scoped to the repository, else
+    the ``read_token`` (or ``token``). None when there is no publisher or no token, which leaves
+    git to the Bridge user's own set-up."""
+    if publisher is None:
+        return None
+    if publisher.auth == "app":
+        app = shared_app(
+            publisher.app_id or 0,  # the schema requires it with auth = "app"
+            publisher.private_key,
+            (publisher.api_url or DEFAULT_API_URL).rstrip("/"),
+        )
+        return app.token(*GithubPublisher._owner_repo(repo))
+    ref = publisher.read_token or publisher.token
+    return (resolver or SecretResolver()).resolve(ref) if ref else None
 
 
 def _auth_error(what: str) -> PublisherAuthError:
@@ -58,7 +97,23 @@ class GithubPublisher:
 
     ``token`` and ``read_token`` are secret references (``file:`` or ``env:``), resolved at the
     moment of use. ``read_token`` falls back to ``token``. ``api_url`` is for GitHub Enterprise.
+    ``workflow_push`` says that ``token`` may change CI workflow files; without it a result that
+    does so is not pushed.
+
+    With ``app_id`` and ``private_key`` (a secret reference to the app's PEM key), or ``app``,
+    every call uses an installation token of the GitHub App scoped to the one repository
+    (:mod:`torca.publishers.github_app`) and ``token`` and ``read_token`` are not used.
     """
+
+    PLUGIN_NAME = "github"
+
+    class Config(BaseModel):
+        """The plug-in's own keys of ``[publishers.<name>]`` (``docs/forges.md``)."""
+
+        model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+        required_checks: list[str] | Literal["branch_protection"] = "branch_protection"
+        """The checks :meth:`GithubPublisher.check_status` judges by."""
 
     def __init__(
         self,
@@ -69,6 +124,11 @@ class GithubPublisher:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        workflow_push: bool = False,
+        app_id: int | None = None,
+        private_key: str = "",
+        app: GithubApp | None = None,
+        config: Config | None = None,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -76,6 +136,11 @@ class GithubPublisher:
         self._api_url = api_url.rstrip("/")
         self._resolver = resolver or SecretResolver()
         self._client = client or httpx.Client(timeout=timeout_s)
+        self._workflow_push = workflow_push
+        if app is None and app_id is not None:
+            app = shared_app(app_id, private_key, self._api_url)
+        self._app = app
+        self._required_checks = (config or GithubPublisher.Config()).required_checks
 
     # ------------------------------------------------------------------------------------ secrets
 
@@ -87,9 +152,19 @@ class GithubPublisher:
         except SecretError as e:
             raise _auth_error(f"cannot resolve {what}: {e}") from e
 
+    def _write_secret(self, repo: RepoRef) -> SecretValue:
+        if self._app is not None:
+            return self._app.token(*self._owner_repo(repo))
+        return self._secret(self._token_ref, "token")
+
+    def _read_secret(self, repo: RepoRef) -> SecretValue:
+        if self._app is not None:
+            return self._app.token(*self._owner_repo(repo))
+        return self._secret(self._read_ref, "read_token")
+
     def git_auth(self, repo: RepoRef) -> SecretValue | None:
         """The write token for git over HTTPS (handed to git through the askpass helper)."""
-        return self._secret(self._token_ref, "token")
+        return self._write_secret(repo)
 
     # --------------------------------------------------------------------------------------- HTTP
 
@@ -145,7 +220,8 @@ class GithubPublisher:
 
         With ``req.push_to`` the result is fast-forwarded onto that branch and no pull request is
         opened; the existing one, if any, is reported. The push rules (F19) are checked before
-        any HTTP call.
+        any HTTP call. A result that changes workflow files raises :class:`WorkflowPushRefused`:
+        before the push without ``workflow_push``, else when GitHub refuses it.
         """
         if workspace is None:
             raise PublisherError("publish() needs the job's workspace")
@@ -153,7 +229,10 @@ class GithubPublisher:
         workspace.check_push_ref(
             ref, branch_prefix=branch_prefix, push_to=req.push_to, base_branch=req.base
         )
-        secret = self._secret(self._token_ref, "token")
+        workflows = _workflow_changes(workspace)
+        if workflows and not self._workflow_push:
+            raise WorkflowPushRefused(workflows)
+        secret = self._write_secret(req.repo)
         try:
             commit = workspace.push(
                 ref,
@@ -165,10 +244,12 @@ class GithubPublisher:
                 deny_globs=deny_globs,
             )
         except PushRefused as e:
+            _check_workflow_refusal(e, workflows)
             if _AUTH_GIT.search(str(e)):
                 raise _auth_error("git push was refused for the token") from e
             raise
         except GitError as e:
+            _check_workflow_refusal(e, workflows)
             if _AUTH_GIT.search(str(e)):
                 raise _auth_error("git did not accept the token") from e
             raise
@@ -185,7 +266,7 @@ class GithubPublisher:
 
         For a branch that is already on GitHub (the Bridge's promote pushes it first).
         """
-        secret = self._secret(self._token_ref, "token")
+        secret = self._write_secret(req.repo)
         return self._ensure_pr(req, secret)
 
     def _ensure_pr(self, req: PublishRequest, secret: SecretValue) -> str:
@@ -259,7 +340,7 @@ class GithubPublisher:
         self, repo: RepoRef, head: str, *, _secret: SecretValue | None = None
     ) -> PullRequest | None:
         """The pull request of ``head``: the open one, else a merged one, else the latest closed."""
-        secret = _secret or self._secret(self._read_ref, "read_token")
+        secret = _secret or self._read_secret(repo)
         found = self._list(repo, head, "all", secret)
         if not found:
             return None
@@ -271,10 +352,199 @@ class GithubPublisher:
         pr = self.find_pr(repo, head)
         return pr.state if pr else "none"
 
+    # ----------------------------------------------------------------------------------- checks
+
+    def check_status(self, repo: RepoRef, head: str) -> CheckStatus:
+        """Check runs and commit statuses of ``head`` (read token), judged by the required checks.
+
+        With required names only those count, and one that has not reported is ``pending``.
+        Without any, every check counts and a commit without checks is ``none``.
+        """
+        secret = self._read_secret(repo)
+        owner, name = self._owner_repo(repo)
+        root = f"/repos/{owner}/{name}"
+        # The combined status names the commit, so both reads are of the same one.
+        sha, statuses = self._paged(
+            f"{root}/commits/{quote(head, safe='/')}/status", "statuses", secret
+        )
+        _, runs = self._paged(f"{root}/commits/{sha or head}/check-runs", "check_runs", secret)
+        seen: dict[str, CheckState] = {}
+        reported = [(str(s["context"]), _status_state(s)) for s in statuses]
+        reported += [(str(r["name"]), _run_state(r)) for r in runs]
+        for check, state in reported:
+            # One name may be reported more than once: the worst one counts.
+            if _SEVERITY[state] >= _SEVERITY[seen.get(check, "green")]:
+                seen[check] = state
+        required, detail = self._required(repo, root, secret)
+        if required:
+            seen = {check: seen.get(check, "pending") for check in required}
+        failing = sorted(check for check, state in seen.items() if state == "red")
+        overall: CheckState = "none"
+        if seen:
+            overall = max(seen.values(), key=_SEVERITY.__getitem__)
+        url = f"{self._web_url()}/{owner}/{name}/commit/{sha}/checks" if sha else None
+        return CheckStatus(state=overall, failing=failing, url=url, detail=detail)
+
+    def _required(self, repo: RepoRef, root: str, secret: SecretValue) -> tuple[list[str], str]:
+        """The required check names (empty: all checks count) and how they were found."""
+        if self._required_checks != "branch_protection":
+            if not self._required_checks:
+                return [], "required_checks is empty: all checks count"
+            return list(self._required_checks), "required checks from required_checks"
+        base = repo.base_branch
+        path = f"{root}/branches/{quote(base, safe='')}/protection/required_status_checks"
+        resp = self._request("GET", path, secret, ok_statuses=(403, 404))
+        if resp.status_code in (403, 404):
+            if _rate_limited(resp):
+                raise PublisherError(f"GitHub rate limit while reading the protection of {base}")
+            return [], (
+                f"cannot read the branch protection of {base} (HTTP {resp.status_code}): "
+                "all checks count"
+            )
+        data = resp.json()
+        names = [str(c) for c in data.get("contexts") or []]
+        names += [str(c["context"]) for c in data.get("checks") or []]
+        if not names:
+            return [], f"the branch protection of {base} requires no checks: all checks count"
+        return list(dict.fromkeys(names)), f"required checks from the branch protection of {base}"
+
+    def _paged(
+        self, path: str, key: str, secret: SecretValue
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """Every item of the list ``key``, over all pages, and the ``sha`` of the first page."""
+        items: list[dict[str, Any]] = []
+        sha: str | None = None
+        page = 1
+        while True:
+            params = {"per_page": "100", "page": str(page)}
+            data = self._request("GET", path, secret, params=params).json()
+            sha = sha or data.get("sha")
+            chunk = data.get(key) or []
+            items += chunk
+            if not chunk or len(items) >= int(data.get("total_count") or 0):
+                return sha, items
+            page += 1
+
+    def _web_url(self) -> str:
+        if self._api_url == DEFAULT_API_URL:
+            return "https://github.com"
+        return self._api_url.removesuffix("/api/v3")
+
+    # ------------------------------------------------------------------------------------ merge
+
+    def merge(self, repo: RepoRef, pr_url: str, method: MergeMethod) -> MergeResult:
+        """Merge the pull request ``pr_url`` of ``repo`` with the write token.
+
+        A refusal is a result, not an error: ``denied`` (403), ``conflict`` (409, or 405 for a
+        pull request that conflicts), ``checks`` (405 naming a status check) and
+        ``not_mergeable`` (any other 405: closed, merged, draft, method not allowed, ...).
+        """
+        owner, name = self._owner_repo(repo)
+        found = _PULL_NUMBER.search(pr_url)
+        wanted = f"/{owner}/{name}/pull/".casefold()
+        if found is None or wanted not in pr_url.casefold():
+            raise PublisherError(f"{pr_url!r} is not a pull request of {owner}/{name}")
+        secret = self._write_secret(repo)
+        path = f"/repos/{owner}/{name}/pulls/{found.group(1)}"
+        resp = self._request(
+            "PUT",
+            f"{path}/merge",
+            secret,
+            json={"merge_method": method},
+            ok_statuses=(403, 405, 409),
+        )
+        status = resp.status_code
+        if status < 300:
+            return MergeResult(merged=True, sha=str(resp.json()["sha"]), reason="ok")
+        reason: MergeReason
+        if status == 403:
+            if _rate_limited(resp):
+                raise PublisherError(f"GitHub rate limit while merging {pr_url}")
+            reason = "denied"
+        elif status == 409:
+            reason = "conflict"
+        else:
+            # GitHub answers 405 for a conflicting pull request too: ask which it is.
+            data = self._request("GET", path, secret).json()
+            if data.get("state") == "open" and (
+                data.get("mergeable") is False or data.get("mergeable_state") == "dirty"
+            ):
+                reason = "conflict"
+            elif "status check" in _message(resp).lower():
+                reason = "checks"
+            else:
+                reason = "not_mergeable"
+        return MergeResult(merged=False, reason=reason)
+
+    # ---------------------------------------------------------------------------------- landing
+
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        """The commit ``base`` points at on GitHub (``GET /git/ref/heads/<base>``, read token)."""
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        data = self._request(
+            "GET", f"/repos/{owner}/{name}/git/ref/heads/{quote(base, safe='/')}", secret
+        ).json()
+        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise PublisherError(f"GitHub gave no commit for {owner}/{name} {base}")
+        return sha
+
+    def merge_check(
+        self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+    ) -> MergeCheck:
+        """Does the pull request of ``head`` still merge? One ``GET /pulls/<n>`` (read token).
+
+        The number comes from ``pr_url``; without it the open pull request of ``head`` is looked
+        up first. ``mergeable`` false or ``mergeable_state`` ``dirty`` is a conflict (GitHub
+        names no paths); ``mergeable`` null is ``unknown``, as GitHub computes it lazily.
+        """
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        found = _PULL_NUMBER.search(pr_url or "")
+        if found is not None:
+            number = int(found.group(1))
+        else:
+            pr = self._open_pr(repo, head, secret)
+            if pr is None or pr.number is None:
+                return MergeCheck.unknown(f"no open pull request for {head}")
+            number = pr.number
+        data = self._request("GET", f"/repos/{owner}/{name}/pulls/{number}", secret).json()
+        if data.get("state") != "open":
+            return MergeCheck.unknown(f"pull request {number} is not open")
+        if data.get("mergeable") is False or data.get("mergeable_state") == "dirty":
+            return MergeCheck.conflict()
+        if data.get("mergeable") is None:
+            return MergeCheck.unknown("GitHub has not computed mergeability yet")
+        return MergeCheck.clean()
+
+    def close_superseded(self, repo: RepoRef, pr_url: str, new_pr_url: str) -> None:
+        """Close the pull request ``pr_url`` that a rebuild replaced, with the comment
+        "Superseded by <new_pr_url>." (write token). A pull request that is not open is left
+        alone, so a second call does nothing; the branch is not deleted."""
+        found = _PULL_NUMBER.search(pr_url)
+        if found is None:
+            raise PublisherError(f"not a pull request URL: {pr_url}")
+        number = int(found.group(1))
+        secret = self._write_secret(repo)
+        owner, name = self._owner_repo(repo)
+        path = f"/repos/{owner}/{name}/pulls/{number}"
+        if self._request("GET", path, secret).json().get("state") != "open":
+            return
+        self._request(
+            "POST",
+            f"/repos/{owner}/{name}/issues/{number}/comments",
+            secret,
+            json={"body": f"Superseded by {new_pr_url}."},
+        )
+        self._request("PATCH", path, secret, json={"state": "closed"})
+
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
         """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        if self._app is not None:
+            return self._app_healthcheck(repo)
         try:
             secret = self._secret(self._token_ref, "token")
             self._request("GET", "/user", secret)
@@ -296,6 +566,65 @@ class GithubPublisher:
                 "use a token limited to contents and pull requests",
             )
         return CheckResult(ok=True, detail=f"token can push to {owner}/{name}")
+
+    def _app_healthcheck(self, repo: RepoRef | None) -> CheckResult:
+        """The app's JWT is accepted; with ``repo``, it can mint a token that may push there."""
+        app = self._app
+        if app is None:
+            return CheckResult(ok=False, detail="no GitHub App is configured")
+        try:
+            if repo is None:
+                return CheckResult(ok=True, detail=f"GitHub App {app.check()} is valid")
+            owner, name = self._owner_repo(repo)
+            perms = app.permissions(owner, name)
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
+        missing = [
+            key for key in ("contents", "pull_requests") if perms and perms.get(key) != "write"
+        ]
+        if missing:
+            return CheckResult(
+                ok=False,
+                detail=f"the GitHub App may not write {' and '.join(missing)} on {owner}/{name}",
+            )
+        if perms.get("workflows") == "write":
+            return CheckResult(
+                ok=True,
+                detail=f"warning: the GitHub App may change workflows on {owner}/{name}; "
+                "remove the workflows permission",
+            )
+        return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
+
+
+def _status_state(status: dict[str, Any]) -> CheckState:
+    state = status.get("state")
+    if state == "success":
+        return "green"
+    return "pending" if state == "pending" else "red"
+
+
+def _run_state(run: dict[str, Any]) -> CheckState:
+    if run.get("status") != "completed":
+        return "pending"
+    return "green" if run.get("conclusion") in _PASSING else "red"
+
+
+def _workflow_changes(workspace: Workspace) -> list[str]:
+    """The workflow files ``HEAD`` changed (or removed) since it left the job's base commit."""
+    found = workspace._paths("--name-only", f"{workspace.base_commit}...HEAD")
+    return sorted(
+        p.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        for p in found
+        if p.startswith(WORKFLOW_DIR)
+    )
+
+
+def _check_workflow_refusal(error: WorkspaceError, changed: list[str]) -> None:
+    """Raise :class:`WorkflowPushRefused` if GitHub refused the push for workflow files."""
+    text = f"{error}\n{error.remote_status}"
+    if _WORKFLOW_REFUSED.search(text):
+        paths = changed or sorted(set(_WORKFLOW_PATH.findall(text)))
+        raise WorkflowPushRefused(paths) from error
 
 
 def _rate_limited(resp: httpx.Response) -> bool:

@@ -48,7 +48,8 @@ followed; a branch deleted on the forge stays in the entry.
 Each intake pass refreshes the base branch of every project whose publisher has `type = "repos"` and that has a
 ticket about to start, at most once per project and pass. It creates the entry if it is missing, then fetches the
 base branch as described above. The fetch uses the `read_token` (else `token`) of the project's `promote_via`
-publisher, or the Bridge user's own git set-up when there is none.
+publisher, or with `auth = "app"` a GitHub App installation token for the repository
+([github-app.md](github-app.md)), or the Bridge user's own git set-up when there is none.
 
 If the fetch fails but the entry already has the base branch, intake logs a warning and the jobs start from that
 older base. If the entry has no base branch, the project's tickets stay `ready` with the reason `code store: …` and
@@ -67,6 +68,23 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## Building a batch branch
+
+Several finished tickets can reach the forge as one pull request. `torca.codestore_batch.build_batch` builds the branch
+for such a batch in the entry: it starts from the base branch and merges each result branch in the given order with
+`git merge --no-ff -m "torca: ticket <id>"`.
+
+- The merges run in a temporary worktree under `<entry>/torca-tmp/`, which is always removed. The base branch and
+  the result branches are only read.
+- The result is `refs/heads/<prefix>/batch/<name>` (`torca/batch/<name>` with the default prefix). It is written with
+  a compare-and-swap `git update-ref`, and only when the merged tree differs from the one it already points at, so
+  rebuilding an unchanged batch leaves it alone.
+- On the first conflict the merge is aborted, the ticket and the conflicting files are reported, and no ref is
+  written.
+- A batch name is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Every branch must be a
+  result branch under the entry's prefix (not a batch branch).
+- Merge commits are made as `torca <torca@localhost>`; the Bridge user's global git configuration is not read.
 
 ## How a worker runs a `repos` job
 
@@ -90,7 +108,8 @@ torca repos url PROJECT        # the clone URL workers get; --local prints the p
 
 - **Waiting** results in `list` are result branches whose ticket is `in_review` without a pull request.
 - Run `fetch` once to create a new project's entry. It reads origin with the `read_token` (else `token`) of the
-  project's `promote_via` publisher; without one, git uses the Bridge user's own set-up.
+  project's `promote_via` publisher, or its app installation token with `auth = "app"`; without one, git uses the
+  Bridge user's own set-up.
 - Put the URL that `url` prints in a worker's `allowed_repos`. It needs `[repos] ssh_host` (exit 2 without it,
   unless `--local` is given).
 - All three take `--json`. An unknown project, or one without a `repos` publisher, is exit 6. `list` and `fetch`
@@ -113,7 +132,7 @@ and how many commits the base has that the branch does not. That count uses the 
 listing and showing do not fetch. The summary is written by the agent: treat it as untrusted.
 
 With `--commit`, the base branch is first fetched into the entry (with the `read_token` or `token` of the
-`promote_via` publisher, else your own git set-up). The commit must be on the base branch and contain the result
+`promote_via` publisher, its app installation token with `auth = "app"`, else your own git set-up). The commit must be on the base branch and contain the result
 branch: its tip, or an equivalent change for each of its commits (`git cherry`). A squash merge of a branch with
 several commits matches neither, so mark it with `--merged` alone.
 
@@ -122,3 +141,24 @@ several commits matches neither, so mark it with `--merged` alone.
 open pull request stays open.
 
 An unknown ticket exits with 6; a ticket that is not `in_review`, or not on a `repos` project, exits with 5.
+
+## Pruning old result branches
+
+A result branch stays in its entry while its ticket is open. Once the ticket is `done` or `cancelled` and has not
+changed for `[repos] keep_days` days (default `30`; `0` never prunes), the Bridge deletes every run of it
+(`torca/<id>-<slug>/r1`, `r2`, …). The ticket id in the branch name says whose branch it is.
+
+```sh
+torca repos prune [--project P] [--dry-run] [--json]
+```
+
+The reconcile pass does the same, at most once a day per entry; each run is recorded as the event `repos.prune`.
+
+Never pruned: a branch of a ticket in any other state, of another project or of no known ticket; the base branch;
+anything under `torca/batch/`. Each delete is `git update-ref -d <ref> <old>`, a compare-and-swap against the commit
+the plan saw, so a branch that a worker moved in the meantime is kept (`prune` reports it as `kept`). The entry's
+`receive.denyDeletes` and hook guard pushes, not local ref updates; pruning leaves them on, so workers still cannot
+delete a branch. The branch's reflog goes with it; its commits stay until git collects garbage.
+
+A backup made before the prune keeps the pruned branches: `torca backup` bundles every result branch of every entry
+(`repos/<name>.bundle`), so a branch can be fetched back from that bundle. Pruning on the forge is not done.

@@ -60,6 +60,7 @@ def host_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path.write_text(
         f'name = "dev-host"\nlimit = 1\nscratch = "{tmp_path / "scratch"}"\n'
         "[guards]\nmin_free_disk_gb = 0\nmin_free_ram_gb = 0\n"
+        'max_load_per_cpu = "off"\n'
     )
     return path
 
@@ -99,6 +100,15 @@ def test_dev_run_job_cli(tmp_path: Path, bare_repo: Path, host_toml: Path) -> No
     assert job.job_key == "torca:a1b2:tickets:7:r1"
     assert job.host == "dev-host"
     assert json.loads(result.stdout)["schema"] == "torca.jobresult/1"
+
+
+def test_dev_run_job_ignores_the_load_of_this_machine(
+    tmp_path: Path, bare_repo: Path, host_toml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "getloadavg", lambda: (1e6, 1e6, 1e6))
+    spec = write_spec(tmp_path, bare_repo)
+    result = invoke("dev", "run-job", str(spec), "--host-config", str(host_toml))
+    assert result.exit_code == 0, result.stderr
 
 
 def test_global_host_config_option_works(tmp_path: Path, bare_repo: Path, host_toml: Path) -> None:

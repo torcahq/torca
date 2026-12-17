@@ -99,6 +99,18 @@ def resolve_request(
     return service, _resolve_entry(args[0], root, allow, request)
 
 
+def resolve_entry(root: Path, name: str, allow: Iterable[str] | None = None) -> Path:
+    """The existing entry ``<root>/<name>.git`` (resolved), with ``name`` in ``allow`` if given.
+
+    Raises :class:`Refused` for an invalid name, a name outside ``allow``, an entry that resolves
+    outside ``root`` (a symlink, for example) or a missing entry.
+    """
+    if not NAME.fullmatch(name):
+        raise Refused(f"invalid repo name: {_shown(name)}")
+    raw = f"{name}.git"
+    return _resolve_entry(raw, root, allow, raw)
+
+
 def _resolve_entry(raw: str, root: Path, allow: Iterable[str] | None, request: str) -> Path:
     if "\0" in raw:
         raise Refused(f"invalid path: {_shown(request)}")

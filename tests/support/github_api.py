@@ -35,6 +35,29 @@ Each endpoint and its documentation:
   https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
 - ``GET /repos/{o}/{r}/pulls/{n}``
   https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
+- ``PUT /repos/{o}/{r}/pulls/{n}/merge``
+  https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+- ``GET /repos/{o}/{r}/commits/{ref}/check-runs``
+  https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference
+- ``GET /repos/{o}/{r}/commits/{ref}/status``
+  https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
+- ``GET /repos/{o}/{r}/branches/{branch}/protection/required_status_checks`` (admin only)
+  https://docs.github.com/en/rest/branches/branch-protection#get-status-checks-protection
+
+GitHub App endpoints (seed with ``add_app``, ``install_app`` and ``add_manifest_code``):
+
+- ``GET /app`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#get-the-authenticated-app
+- ``GET /users/{o}/installation`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#get-a-user-installation-for-the-authenticated-app
+- ``POST /app/installations/{id}/access_tokens`` (app JWT)
+  https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
+- ``POST /app-manifests/{code}/conversions`` (no authentication)
+  https://docs.github.com/en/rest/apps/apps#create-a-github-app-from-a-manifest
+
+An installation token acts as the user ``<slug>[bot]`` with ``write`` on the repositories it was
+minted for and sees no other repository. JWTs are checked for their RS256 signature, ``iss`` and
+a lifetime of at most ten minutes, not against the clock; token expiry is not enforced.
 
 Pagination: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
 Rate limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
@@ -47,6 +70,8 @@ permission lookup. Timestamps come from a counter, so runs are repeatable.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -59,6 +84,9 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 import httpx
 import pytest
 import respx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 __all__ = ["GithubEmulator", "RecordedRequest", "github_api"]
 
@@ -86,6 +114,7 @@ class _Pull:
     merged_at: str | None = None
     merge_method: str | None = None
     merge_commit_sha: str | None = None
+    conflict: bool = False
 
 
 @dataclass
@@ -115,6 +144,18 @@ class _Repo:
     default_role: str
     grants: dict[str, str] = field(default_factory=dict)
     issues: dict[int, _Issue] = field(default_factory=dict)
+    check_runs: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # sha, name
+    statuses: dict[str, dict[str, str]] = field(default_factory=dict)  # sha, context -> state
+    required_checks: dict[str, list[str]] = field(default_factory=dict)  # protected branch
+
+
+@dataclass
+class _App:
+    app_id: int
+    slug: str
+    public_key: rsa.RSAPublicKey
+    installations: dict[str, int] = field(default_factory=dict)  # owner (casefolded) -> id
+    selected: dict[int, set[str] | None] = field(default_factory=dict)  # id -> repos or all
 
 
 @dataclass
@@ -167,6 +208,11 @@ class GithubEmulator:
         self._logins: dict[str, str] = {}
         self._repos: dict[str, _Repo] = {}
         self._faults: list[_Fault] = []
+        self._apps: dict[int, _App] = {}
+        self._manifest_codes: dict[str, dict[str, Any]] = {}
+        self._token_scope: dict[str, set[str]] = {}
+        #: Installation tokens minted so far, in order.
+        self.minted: list[str] = []
         self._ticks = 0
         self._last_id = 0
         router.route(url__regex=rf"^{re.escape(self.base_url)}(?=[/?]|$)").mock(
@@ -231,6 +277,66 @@ class GithubEmulator:
         """Close an open pull request without merging it."""
         issue, _ = self._open_pull(slug, number)
         self._set_state(issue, "closed", self._seeded_repo(slug).owner)
+
+    def conflict_pr(self, slug: str, number: int) -> None:
+        """Make an open pull request conflict with its base."""
+        _, pull = self._open_pull(slug, number)
+        pull.conflict = True
+
+    def head_sha(self, slug: str, ref: str) -> str:
+        """The made-up commit id of ``ref`` (a branch, or already a commit id)."""
+        if re.fullmatch(r"[0-9a-f]{40}", ref):
+            return ref
+        return hashlib.sha1(f"{slug.casefold()}:{ref}".encode(), usedforsecurity=False).hexdigest()
+
+    def set_check_run(
+        self, slug: str, ref: str, name: str, conclusion: str | None = None, status: str = ""
+    ) -> None:
+        """Add or replace a check run of ``ref``; without ``conclusion`` it is still running."""
+        runs = self._seeded_repo(slug).check_runs.setdefault(self.head_sha(slug, ref), {})
+        status = status or ("completed" if conclusion else "in_progress")
+        runs[name] = {"name": name, "status": status, "conclusion": conclusion}
+
+    def set_status(self, slug: str, ref: str, context: str, state: str) -> None:
+        """Add or replace a commit status: ``error|failure|pending|success``."""
+        statuses = self._seeded_repo(slug).statuses
+        statuses.setdefault(self.head_sha(slug, ref), {})[context] = state
+
+    def protect_branch(self, slug: str, branch: str, required: Sequence[str]) -> None:
+        """Protect ``branch``, requiring the checks ``required``."""
+        self._seeded_repo(slug).required_checks[branch] = list(required)
+
+    def add_app(self, app_id: int, private_key_pem: str, slug: str = "torca-test") -> None:
+        """Add a GitHub App whose JWTs are signed with ``private_key_pem``."""
+        key = serialization.load_pem_private_key(private_key_pem.encode(), password=None)
+        assert isinstance(key, rsa.RSAPrivateKey)
+        self._apps[app_id] = _App(app_id, slug, key.public_key())
+
+    def install_app(self, app_id: int, owner: str, repos: Sequence[str] | None = None) -> int:
+        """Install the app on ``owner`` for ``repos`` (names without owner), or all; the id."""
+        app = self._apps[app_id]
+        installation = app.installations.get(owner.casefold()) or self._next_id()
+        app.installations[owner.casefold()] = installation
+        app.selected[installation] = None if repos is None else {r.casefold() for r in repos}
+        self._know(owner)
+        return installation
+
+    def uninstall_app(self, app_id: int, owner: str) -> None:
+        app = self._apps[app_id]
+        installation = app.installations.pop(owner.casefold())
+        app.selected.pop(installation, None)
+
+    def add_manifest_code(self, code: str, app_id: int, pem: str, slug: str = "torca-test") -> None:
+        """A code of the manifest flow that converts to this app (and adds it)."""
+        self.add_app(app_id, pem, slug)
+        self._manifest_codes[code] = {
+            "id": app_id,
+            "slug": slug,
+            "html_url": f"{self._web_url}/apps/{slug}",
+            "pem": pem,
+            "client_secret": "client-secret-" + code,
+            "webhook_secret": None,
+        }
 
     def fail_next(self, path_glob: str, status: int, times: int = 1) -> None:
         """Answer the next ``times`` requests whose path matches ``path_glob`` with ``status``.
@@ -335,17 +441,109 @@ class GithubEmulator:
         if fault is not None:
             return fault
         try:
+            # Split before decoding, so that an encoded "/" stays inside its label name.
+            segments = [unquote(s) for s in raw_path.strip("/").split("/")]
+            if request.method == "POST" and segments[:1] == ["app-manifests"]:
+                return self._convert(segments)
             scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            if scheme == "Bearer" and token.count(".") == 2:
+                return self._app_route(request.method, segments, self._app_of(token), body)
             login = self._tokens.get(token) if scheme == "Bearer" else None
             if login is None:
                 raise _ApiError(401, "Bad credentials")
             if bad_json:
                 raise _ApiError(400, "Problems parsing JSON")
-            # Split before decoding, so that an encoded "/" stays inside its label name.
-            segments = [unquote(s) for s in raw_path.strip("/").split("/")]
+            scope = self._token_scope.get(token)
+            slug = "/".join(segments[1:3]).casefold()
+            if scope is not None and segments[:1] == ["repos"] and slug not in scope:
+                raise _not_found()
             return self._route(request.method, segments, query, body, login)
         except _ApiError as e:
             return httpx.Response(e.status, json=e.payload)
+
+    # ------------------------------------------------------------------------------- GitHub App
+
+    def _app_of(self, jwt: str) -> _App:
+        def unb64(part: str) -> bytes:
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        bad = _ApiError(401, "A JSON web token could not be decoded")
+        try:
+            head, claims_part, signature = jwt.split(".")
+            header = json.loads(unb64(head))
+            claims = json.loads(unb64(claims_part))
+            app = self._apps[int(claims["iss"])]
+        except (ValueError, KeyError, TypeError):
+            raise bad from None
+        if header.get("alg") != "RS256":
+            raise bad
+        try:
+            app.public_key.verify(
+                unb64(signature),
+                f"{head}.{claims_part}".encode(),
+                padding.PKCS1v15(),
+                hashes.SHA256(),
+            )
+        except InvalidSignature:
+            raise bad from None
+        if not isinstance(claims.get("iat"), int) or not isinstance(claims.get("exp"), int):
+            raise bad
+        if not 0 < claims["exp"] - claims["iat"] <= 660:
+            raise _ApiError(401, "'Expiration time' claim ('exp') is too far in the future")
+        return app
+
+    def _app_route(self, method: str, seg: list[str], app: _App, body: Any) -> httpx.Response:
+        match method, seg:
+            case "GET", ["app"]:
+                url = f"{self._web_url}/apps/{app.slug}"
+                return httpx.Response(
+                    200, json={"id": app.app_id, "slug": app.slug, "html_url": url}
+                )
+            case "GET", ["users", owner, "installation"]:
+                installation = app.installations.get(owner.casefold())
+                if installation is None:
+                    raise _not_found()
+                return httpx.Response(200, json={"id": installation, "app_id": app.app_id})
+            case "POST", ["app", "installations", number, "access_tokens"]:
+                return self._mint(app, number, body if isinstance(body, dict) else {})
+        raise _not_found()
+
+    def _mint(self, app: _App, number: str, body: dict[str, Any]) -> httpx.Response:
+        installation = int(number) if number.isdecimal() else -1
+        owner = next((o for o, i in app.installations.items() if i == installation), None)
+        if owner is None:
+            raise _not_found()
+        wanted = [str(r).casefold() for r in body.get("repositories") or []]
+        selected = app.selected[installation]
+        names = {
+            r.name.casefold()
+            for r in self._repos.values()
+            if r.owner.casefold() == owner and (selected is None or r.name.casefold() in selected)
+        }
+        if any(name not in names for name in wanted):
+            raise _invalid(
+                "There is at least one repository that does not exist or is not accessible to"
+                " the parent installation."
+            )
+        scope = {f"{owner}/{name}" for name in (wanted or names)}
+        token = f"ghs_{app.app_id}x{len(self.minted) + 1:04d}" + "A" * 24
+        bot = self._know(f"{app.slug}[bot]")
+        for slug in scope:
+            self._repos[slug].grants[bot.casefold()] = "write"
+        self._tokens[token] = bot
+        self._token_scope[token] = scope
+        self.minted.append(token)
+        expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        permissions = {"contents": "write", "pull_requests": "write", "issues": "write"}
+        permissions["metadata"] = "read"
+        return httpx.Response(
+            201, json={"token": token, "expires_at": expires, "permissions": permissions}
+        )
+
+    def _convert(self, seg: list[str]) -> httpx.Response:
+        if len(seg) != 3 or seg[2] != "conversions" or seg[1] not in self._manifest_codes:
+            raise _not_found()
+        return httpx.Response(201, json=self._manifest_codes.pop(seg[1]))
 
     def _take_fault(self, path: str) -> httpx.Response | None:
         for fault in self._faults:
@@ -390,7 +588,20 @@ class GithubEmulator:
                 if issue.pull is None:
                     raise _not_found()
                 merged = issue.pull.merged_at is not None
-                return httpx.Response(200, json=self._pull_json(repo, issue) | {"merged": merged})
+                extra: dict[str, Any] = {"merged": merged}
+                if issue.pull.conflict:
+                    extra |= {"mergeable": False, "mergeable_state": "dirty"}
+                return httpx.Response(200, json=self._pull_json(repo, issue) | extra)
+            case "PUT", ["pulls", number, "merge"]:
+                return self._merge(repo, self._find(repo, number), body, login)
+            case "GET", ["commits", *ref, "check-runs"] if ref:
+                sha = self.head_sha(f"{repo.owner}/{repo.name}", "/".join(ref))
+                runs = list(repo.check_runs.get(sha, {}).values())
+                return self._counted(runs, "check_runs", query, {})
+            case "GET", ["commits", *ref, "status"] if ref:
+                return self._combined_status(repo, "/".join(ref), query)
+            case "GET", ["branches", branch, "protection", "required_status_checks"]:
+                return self._required_status_checks(repo, branch, login)
         raise _not_found()
 
     def _find(self, repo: _Repo, number: str) -> _Issue:
@@ -594,6 +805,34 @@ class GithubEmulator:
             200, json={"permission": legacy, "role_name": role, "user": _user_json(known)}
         )
 
+    # ------------------------------------------------------------------------------------ checks
+
+    def _counted(
+        self, items: list[Any], key: str, query: dict[str, str], extra: dict[str, Any]
+    ) -> httpx.Response:
+        per_page = min(int(query.get("per_page", 30)), 100)
+        start = (int(query.get("page", 1)) - 1) * per_page
+        data = {"total_count": len(items), key: items[start : start + per_page]}
+        return httpx.Response(200, json=extra | data)
+
+    def _combined_status(self, repo: _Repo, ref: str, query: dict[str, str]) -> httpx.Response:
+        sha = self.head_sha(f"{repo.owner}/{repo.name}", ref)
+        items = [{"context": c, "state": s} for c, s in repo.statuses.get(sha, {}).items()]
+        states = {item["state"] for item in items}
+        if states & {"error", "failure"}:
+            state = "failure"
+        else:
+            state = "pending" if "pending" in states or not states else "success"
+        return self._counted(items, "statuses", query, {"sha": sha, "state": state})
+
+    def _required_status_checks(self, repo: _Repo, branch: str, login: str) -> httpx.Response:
+        self._require(repo, login, "admin")
+        required = repo.required_checks.get(branch)
+        if required is None:
+            raise _ApiError(404, "Branch not protected")
+        checks = [{"context": name, "app_id": None} for name in required]
+        return httpx.Response(200, json={"contexts": required, "checks": checks})
+
     # ------------------------------------------------------------------------------------- pulls
 
     def _list_pulls(self, repo: _Repo, query: dict[str, str]) -> httpx.Response:
@@ -611,6 +850,33 @@ class GithubEmulator:
                 continue
             found.append(issue)
         return self._page(repo, "pulls", found, query, lambda i: self._pull_json(repo, i))
+
+    def _merge(self, repo: _Repo, issue: _Issue, body: Any, login: str) -> httpx.Response:
+        pull = issue.pull
+        if pull is None:
+            raise _not_found()
+        self._require(repo, login, "write")
+        method = body.get("merge_method", "merge") if isinstance(body, dict) else "merge"
+        if method not in MERGE_METHODS:
+            raise _invalid("merge_method must be merge, squash or rebase")
+        if issue.state != "open" or pull.draft or pull.conflict:
+            raise _ApiError(405, "Pull Request is not mergeable")
+        slug = f"{repo.owner}/{repo.name}"
+        sha = self.head_sha(slug, pull.head)
+        for name in repo.required_checks.get(pull.base, []):
+            run = repo.check_runs.get(sha, {}).get(name, {})
+            passed = run.get("conclusion") in ("success", "neutral", "skipped")
+            if not passed and repo.statuses.get(sha, {}).get(name) != "success":
+                raise _ApiError(405, f'Required status check "{name}" is expected.')
+        self.merge_pr(slug, issue.number, method)
+        return httpx.Response(
+            200,
+            json={
+                "sha": pull.merge_commit_sha,
+                "merged": True,
+                "message": "Pull Request successfully merged",
+            },
+        )
 
     def _create_pull(self, repo: _Repo, body: Any, login: str) -> httpx.Response:
         data = body if isinstance(body, dict) else {}

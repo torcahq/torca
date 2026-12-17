@@ -4,12 +4,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from torca.contracts.jobspec import JobSpec, RepoRef
+from torca.host.process import ProcessHost, ProcessResult
 from torca.host.workspace import PushRefused, Workspace
 from torca.plugins import (
     PUBLISHERS,
@@ -89,6 +91,8 @@ def make_workspace(tmp_path: Path, bare: Path, base_env: dict[str, str]) -> Work
                 "limits": {"timeout_s": 60, "max_turns": 5},
             },
             "publish": {"publisher": "repos"},
+            # The identity the test-side git commits with, as torca's would for an agent.
+            "git": {"name": "test", "email": "test@example.org"},
         }
     )
     w = Workspace.create(tmp_path / "scratch", spec, base_env=base_env)
@@ -225,6 +229,81 @@ def test_git_env_forms(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     command = ReposPublisher(ssh_key="~/k", ssh_command="ssh -F /etc/torca/ssh_config").git_env()
     assert command == {"GIT_SSH_COMMAND": "ssh -F /etc/torca/ssh_config"}
     assert ReposPublisher().git_env() == {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+
+
+GATEWAY = "https://bridge.example.org"
+TOKEN = "torca_h_" + "x" * 43
+
+
+def test_gateway_url_when_token():
+    http = RepoRef(
+        url=SSH_URL, base_branch="main", local_path="/srv/r/app.git", http_path="/git/app.git"
+    )
+    pub = ReposPublisher(gateway_url=GATEWAY + "/", gateway_token=TOKEN)
+    assert pub.remote_url(http) == f"{GATEWAY}/git/app.git"
+    assert pub.clone_source(http, None) == f"{GATEWAY}/git/app.git"
+    env = pub.git_env()
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert env["GIT_CONFIG_KEY_0"] == f"http.{GATEWAY}/.extraHeader"
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Bearer {TOKEN}"
+    # A JobSpec without http_path (an older Bridge) keeps today's URL.
+    plain = RepoRef(url=SSH_URL, base_branch="main")
+    assert pub.clone_source(plain, None) == SSH_URL
+    # Without a token: today's rules, no header.
+    for other in (ReposPublisher(), ReposPublisher(gateway_url=GATEWAY)):
+        assert other.clone_source(http, None) == SSH_URL
+        assert "GIT_CONFIG_COUNT" not in other.git_env()
+
+
+class RecordingHost(ProcessHost):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def run(self, cmd: Sequence[str], **kwargs: Any) -> ProcessResult:
+        self.calls.append((list(cmd), dict(kwargs.get("env") or {})))
+        return super().run(cmd, **kwargs)
+
+
+def test_token_not_on_command_line(tmp_path: Path, store: tuple[Path, Path]):
+    bare, _ = store
+    pub = ReposPublisher(gateway_url=GATEWAY, gateway_token=TOKEN)
+    host = RecordingHost()
+    spec = make_workspace(tmp_path / "a", bare, GIT_ENV).spec
+    w = Workspace.create(
+        tmp_path / "b", spec, process_host=host, base_env={**GIT_ENV, **pub.git_env()}
+    )
+    w.clone(str(bare), None, "main")
+    (w.repo / "fix.txt").write_text("fixed\n")
+    env = {**GIT_ENV, "HOME": str(w.home)}
+    for args in (("add", "-A"), ("commit", "-q", "-m", "fix")):
+        subprocess.run([GIT, *args], cwd=w.repo, env=env, check=True)  # noqa: S603
+    pub.publish(request(bare), workspace=w)
+
+    assert refs(bare, store[1]).get(f"refs/heads/{BRANCH}")
+    assert host.calls
+    for argv, git_env in host.calls:
+        assert not any(TOKEN in arg for arg in argv), argv
+        if argv[0] == "git":
+            assert git_env["GIT_CONFIG_VALUE_0"] == f"Authorization: Bearer {TOKEN}"
+    # git reads the header from those variables.
+    seen = subprocess.run(  # noqa: S603
+        [GIT, "config", "--get-urlmatch", "http.extraHeader", f"{GATEWAY}/git/app.git"],
+        env={**GIT_ENV, "HOME": str(tmp_path), **pub.git_env()},
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    assert seen.stdout.strip() == f"Authorization: Bearer {TOKEN}"
+    # Only for the gateway: any other URL (a context repo on a forge) gets no header.
+    for other_url in ("https://github.com/example-org/lib.git", "https://bridge.example.net/x"):
+        other = subprocess.run(  # noqa: S603
+            [GIT, "config", "--get-urlmatch", "http.extraHeader", other_url],
+            env={**GIT_ENV, "HOME": str(tmp_path), **pub.git_env()},
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert other.returncode == 1, other.stdout
+        assert TOKEN not in other.stdout
+    # Nor in the clone's .git/config.
+    assert TOKEN not in (w.repo / ".git" / "config").read_text()
 
 
 def test_ssh_failure_message_has_hint(tmp_path: Path, store: tuple[Path, Path]):

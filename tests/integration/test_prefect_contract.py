@@ -260,6 +260,8 @@ def test_v6_variable_size_limit(contract: tuple[PrefectServer, Any]) -> None:
     assert prefect_io.read_variable("torca_v6_4kb") == four_kb
     prefect_io.write_variable("torca_v6_4kb", {"pad": "y"})  # overwrite
     assert prefect_io.read_variable("torca_v6_4kb") == {"pad": "y"}
+    assert prefect_io.delete_variable("torca_v6_4kb")
+    assert not prefect_io.delete_variable("torca_v6_4kb")  # already gone
     with pytest.raises(prefect_io.VariableTooLarge):
         prefect_io.write_variable("torca_v6_16kb", {"pad": "x" * 16 * 1024})
     with pytest.raises(ValueError, match="may only hold"):
@@ -353,12 +355,15 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert second.id == first.id
     assert second.parameters["spec"]["prompt"] == "complete"
     assert first.idempotency_key == spec.job_key
-    assert first.work_queue_name == "default"
+    assert first.work_queue_name == "default@claude"
     assert first.name == f"{spec.project}:idem:r1"
     assert set(prefect_io.job_tags(spec)) <= set(first.tags)
     assert [r.id for r in prefect_io.find_runs([f"torca-key:{spec.job_key}"])] == [first.id]
     scheduled = prefect_io.find_runs(["torca-ticket:tickets/idem"], [StateType.SCHEDULED])
     assert [r.id for r in scheduled] == [first.id]
+    queued = prefect_io.find_runs([], [StateType.SCHEDULED], queues=["default@claude"])
+    assert first.id in [r.id for r in queued]
+    assert prefect_io.find_runs([], [StateType.SCHEDULED], queues=["no-such-queue"]) == []
 
     # A run that has not started is cancelled at once.
     assert prefect_io.cancel_run(first.id)
@@ -367,6 +372,40 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert state.type is StateType.CANCELLED
     assert not prefect_io.cancel_run(first.id)
     assert prefect_io.find_runs(["torca-ticket:tickets/idem"], [StateType.SCHEDULED]) == []
+
+
+def test_read_run_logs_and_newest_first(contract: tuple[PrefectServer, Any]) -> None:
+    """What ``torca jobs`` reads: every log record in time order, and the newest runs first."""
+    from prefect import get_client
+    from prefect.client.schemas.actions import LogCreate
+
+    later = datetime.now(UTC) + timedelta(hours=1)
+    first = prefect_io.submit_job(_spec("complete", "logs-a"), scheduled_time=later)
+    second = prefect_io.submit_job(
+        _spec("complete", "logs-b"), scheduled_time=later + timedelta(hours=1)
+    )
+    # More than one page of the server's log endpoint, written newest first.
+    records = [
+        LogCreate(
+            name="t",
+            level=20,
+            message=f"line {n}",
+            timestamp=later + timedelta(seconds=n),
+            flow_run_id=first.id,
+        )
+        for n in reversed(range(250))
+    ]
+    with get_client(sync_client=True) as client:
+        client._client.post("/logs/", json=[r.model_dump(mode="json") for r in records])
+
+    lines = prefect_io.read_run_logs(first.id)
+    assert [line.message for line in lines] == [f"line {n}" for n in range(250)]
+    assert prefect_io.read_run_logs(second.id) == []
+    both = {first.id, second.id}
+    newest = prefect_io.find_runs(["torca"], [StateType.SCHEDULED], newest_first=True)
+    assert [r.id for r in newest if r.id in both] == [second.id, first.id]
+    for run in (first, second):
+        prefect_io.cancel_run(run.id)
 
 
 def test_set_run_state_of_another_run(contract: tuple[PrefectServer, Any]) -> None:
@@ -563,3 +602,14 @@ def test_isolation_ignores_user_profile(
     assert seen["settings_api_url"] == server.api_url
     assert seen["settings_home"] == str(torca_home)
     assert not (user_home / ".prefect" / "storage").exists()
+
+
+def test_delete_worker_and_server_date(contract: tuple[PrefectServer, Any]) -> None:
+    """``hosts forget`` deletes a worker record; the clock guard needs a ``Date`` header."""
+    server, _ = contract
+    url = f"{server.api_url}/work_pools/{POOL}/workers/heartbeat"
+    httpx.post(url, json={"name": "gone"}, timeout=10).raise_for_status()
+    assert prefect_io.delete_worker(POOL, "gone")
+    assert not prefect_io.delete_worker(POOL, "gone")
+    assert "gone" not in {w.name for w in prefect_io.list_workers(POOL)}
+    assert httpx.head(server.api_url, timeout=5).headers.get("date")

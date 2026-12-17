@@ -97,13 +97,14 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
     )
 
 
-def read(config_path: str | None, source: str) -> ImportPlan:
+def read(config_path: str | None, source: str, *, text: str | None = None) -> ImportPlan:
     """Read and check the story file ``source`` (``-`` is stdin). Writes no ticket.
 
-    Raises :class:`~torca.storyfile.StoryFileError` with every problem of the file.
+    With ``text``, that is the file and ``source`` only names it. Raises
+    :class:`~torca.storyfile.StoryFileError` with every problem of the file.
     """
     config, store = _open(config_path)
-    document = storyfile.load(source)
+    document = storyfile.load(source) if text is None else storyfile.loads(text)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
     if problems := storyfile.validate(document, config, existing):
@@ -113,7 +114,8 @@ def read(config_path: str | None, source: str) -> ImportPlan:
         project = project_for(_item(story, story.project or ""), config)
         assert project is not None  # noqa: S101 - validate checked it
         tickets.append(PlannedTicket(story.ref, story.title, project, story))
-    return ImportPlan(config, store, "stdin" if source == "-" else Path(source).name, tickets)
+    name = source if text is not None else "stdin" if source == "-" else Path(source).name
+    return ImportPlan(config, store, name, tickets)
 
 
 def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
@@ -152,11 +154,15 @@ def _prerequisites_first(tickets: list[PlannedTicket]) -> Iterator[PlannedTicket
         yield ticket
 
 
-def create(plan: ImportPlan, *, approve: bool) -> ImportView:
-    """Add every ticket of ``plan`` in one transaction, ``held``, or ``ready`` with ``approve``."""
+def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) -> ImportView:
+    """Add every ticket of ``plan`` in one transaction, ``held``, or ``ready`` with ``approve``.
+
+    ``created_by`` unset means the CLI user and the file's name.
+    """
     now = plan.store.clock().astimezone(UTC)
     batch = f"b-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}"
-    created_by = f"{_creator().removeprefix('cli:')} (story file {plan.name})"
+    if created_by is None:
+        created_by = f"{_creator().removeprefix('cli:')} (story file {plan.name})"
     ids: dict[str, int] = {}
     with _errors(), plan.store.transaction() as db:
         for ticket in _prerequisites_first(plan.tickets):
@@ -167,6 +173,7 @@ def create(plan: ImportPlan, *, approve: bool) -> ImportView:
                 title=ticket.title,
                 body=story.body,
                 labels=story.labels,
+                touches=story.touches,
                 priority=50 if story.priority is None else story.priority,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
                 overrides=TicketOverrides(tier=story.tier, size=story.size),

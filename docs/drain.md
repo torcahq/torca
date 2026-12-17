@@ -1,0 +1,41 @@
+# Drain a host
+
+Before maintenance or an upgrade, take the host out of service:
+
+```sh
+torca worker drain            # no new jobs; running jobs finish
+torca worker drain --wait     # the same, and return when they have finished (--timeout 2h)
+torca worker drain --undrain  # take jobs again
+```
+
+Run it on the host, as the worker's user. It writes `drain` (who and when) into the state folder; `torca worker run`
+reads that file, so it works without the Bridge and stays in effect across restarts until `--undrain`.
+
+While the host drains:
+
+- Its report says `draining` and has no free slot, so intake counts nothing for it and `torca status` shows
+  `draining`.
+- The Prefect worker is stopped once no job is unfinished and the Bridge has no pending, running or cancelling flow
+  run of this host, nor one on its queues that this worker may be starting (no host tag yet, still pending, or
+  started again). This is checked every 30 s, so the worker stops within that time. If the Bridge cannot be reached,
+  the worker stays until it can.
+- A stopped worker is not started again. After `--undrain` it starts within seconds, if the host checks pass.
+
+`--wait` watches the job folders only, so the worker may stop a moment after it returns. When the timeout is over it
+exits with code 7 and the host keeps draining.
+
+**Limit.** Until the last job has finished, the Prefect worker keeps polling. A run that is already queued on one of
+its routes (a retry, or a job submitted for another host of that route) can still start on the draining host; the
+drain then waits for it too.
+
+## Why the worker is not stopped at once
+
+Measured with Prefect's process worker on Linux, with the deployment settings torca uses (`stream_output` on):
+
+| Way of stopping the worker | Running flow runs |
+|---|---|
+| `SIGTERM` to its process group (what the Watchkeeper does) | killed at once; the run stays `RUNNING` |
+| `SIGKILL` to its process group | die on their next output (broken pipe to the worker) |
+| `SIGKILL`, deployment with `stream_output = false` | finish and report `COMPLETED` |
+
+A restart with `--limit 0` needs one of these stops first, so it does not help.

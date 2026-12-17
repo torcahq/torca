@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import WorkItem
+from torca.model import Touches, WorkItem
 from torca.plugins import ItemRef
 
 SCHEMA_NAME = "torca.tickets/1"
@@ -66,6 +66,10 @@ class StoryTicket(_Model):
         default=None, description="Higher runs first."
     )
     labels: list[Text] = []
+    touches: Touches = Field(
+        default=[],
+        description="Files, folders (ending in '/') or globs this ticket will change.",
+    )
 
 
 class StoryFile(_Model):
@@ -167,7 +171,12 @@ def load(path: str | Path) -> StoryFile:
         raise _file_error(f"cannot read: {error.strerror}") from None
     except UnicodeDecodeError:
         raise _file_error("not a UTF-8 file") from None
-    data = _parse(text, json_only=str(path).lower().endswith(".json"))
+    return loads(text, json_only=str(path).lower().endswith(".json"))
+
+
+def loads(text: str, *, json_only: bool = False) -> StoryFile:
+    """Read a story file from ``text``, as :func:`load` does from a file."""
+    data = _parse(text, json_only=json_only)
     try:
         return StoryFile.model_validate(data)
     except ValidationError as error:

@@ -66,6 +66,36 @@ not imported yet, plus at most 1 permission request per new labeller and reposit
 comments request each pass (and its one comment once); an imported issue adds 1 comment and 1 label request, once.
 An imported issue costs nothing on later passes beyond its place in the list.
 
+## Dependencies between issues
+
+A line in an issue's body names an issue that has to be finished first. Case does not matter, the line may be a list
+item, and an issue can name at most 20:
+
+```text
+Depends on #12
+Depends on example-org/lib#7
+Depends on: #12, #13
+```
+
+The line has to start with `Depends on`; a mention in the middle of a sentence or in a quote does not count. For each
+dependency, when torca is about to import the issue:
+
+- if it is a torca ticket already, the new ticket comes after it (`after`, as with `torca ticket add --after`);
+- else, if it is open, the issue is not imported yet. torca logs that on every pass and does not comment. An issue
+  torca cannot read (no access, deleted, GitHub unavailable) counts as open;
+- else (closed, and never a ticket) it is ignored.
+
+An issue that waits is imported by a later pass, once nothing it depends on is open and without a ticket. The rule on
+changes still applies: if the waiting issue was edited or commented on after the ready label was applied, apply the
+label again.
+
+If trusted issues with the ready label depend on each other in a cycle, none of them is imported, and torca comments
+once on each with the cycle. Remove a dependency, then remove the ready label and apply it again on each of them.
+An issue in the cycle without the label, or an untrusted one, gets no cycle comment; the others just wait for it.
+
+Each dependency that is not a ticket costs 1 request per pass (once per tracker, however many issues name it), and an
+issue in a cycle 1 comments request. This is always on; there is no option to turn it off.
+
 ## Progress on the issue
 
 After the import, the same pass mirrors each ticket that changed since the last pass back to its issue. The issue

@@ -159,7 +159,9 @@ def make(
         killed.append(pgid)
         return True
 
-    runner_cfgs = runners if runners is not None else {}
+    runner_cfgs = (
+        runners if runners is not None else {"fake": RunnerConfig.model_validate({"type": "fake"})}
+    )
     return Watchkeeper(
         host,
         io=fake,
@@ -250,7 +252,7 @@ def test_routes_auto(
     assert keeper.routes == ["default"]
     keeper.tick()
     argv = spawner.calls[0][0]
-    assert queues_of(argv) == ["default"]
+    assert queues_of(argv) == ["default@fake"]
     assert argv[:12] == [
         "prefect",
         "worker",
@@ -281,7 +283,7 @@ def test_routes_explicit_list(
 ) -> None:
     keeper = make(tmp_path, fake, clock, spawner, checks, killed, routes=["special"])
     keeper.start()
-    assert keeper.queues == ["special"]
+    assert keeper.queues == ["special@fake"]
 
 
 def test_no_matching_route_starts_no_child(
