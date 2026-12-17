@@ -641,3 +641,15 @@ def test_report_without_windows_stores_none(tmp_path: Path) -> None:
     env = _env(tmp_path)
     env.report(_result(Outcome.SUCCESS))
     assert env.store.list_quota_windows() == []
+
+
+def test_workflow_push_refused_comment_gives_the_next_step(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    _start_run(env, 1)
+    detail = "workflow_push_refused: .github/workflows/ci.yml"
+    env.report(_result(Outcome.TASK_FAILED, detail=detail))
+
+    assert env.item().state is ItemState.BLOCKED
+    (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+    assert "a maintainer must publish it with a token that has the Workflows permission" in comment
+    assert detail in comment

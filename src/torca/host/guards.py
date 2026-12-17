@@ -349,7 +349,9 @@ def default_guards(
     state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
 ) -> list[Guard]:
     """The guards of a job pre-flight, in report order."""
-    from torca.host.guards_extra import ClockGuard, LoadGuard  # it imports this module
+    # here: those modules import this one
+    from torca.host.guards_extra import ClockGuard, LoadGuard
+    from torca.host.guards_sandbox import SandboxGuard
 
     probes = probes or {}
     return [
@@ -360,6 +362,7 @@ def default_guards(
         RunnerAuthGuard(state_dir, probes),
         PauseGuard(probes),
         SchemaGuard(),
+        SandboxGuard(),
     ]
 
 

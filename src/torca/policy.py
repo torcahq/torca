@@ -49,6 +49,10 @@ PUBLISHER_AUTH_DETAIL = "publisher auth:"
 """Prefix of ``JobResult.detail`` when ``auth_expired`` came from the publisher (forge 401/403 at
 clone, push or PR), not from the agent's login. The job flow writes it (M1-E7-S5)."""
 
+WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
+"""Prefix of ``JobResult.detail`` of a ``task_failed`` run whose result changes CI workflow files
+that the worker may not push. The item is blocked at once: a retry would be refused again."""
+
 HOST_LOST_DETAIL = "host lost:"
 """Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
 whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
@@ -276,6 +280,8 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
+            if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+                return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if is_budget_stop(result) else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:
                 return _requeue(outcome, src, Counted.ATTEMPT, 0, comment)
