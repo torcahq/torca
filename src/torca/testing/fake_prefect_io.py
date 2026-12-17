@@ -389,3 +389,7 @@ class FakePrefectIO:
         if pool not in self.workers:
             raise _io.PrefectError(f"work pool {pool!r} does not exist")
         return [replace(w) for w in self.workers[pool].values()]
+
+    def delete_worker(self, pool: str, name: str) -> bool:
+        self._check()
+        return self.workers.get(pool, {}).pop(name, None) is not None
