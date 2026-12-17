@@ -60,6 +60,8 @@ class GithubPublisher:
     moment of use. ``read_token`` falls back to ``token``. ``api_url`` is for GitHub Enterprise.
     """
 
+    PLUGIN_NAME = "github"
+
     def __init__(
         self,
         *,
