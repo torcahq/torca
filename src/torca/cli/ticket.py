@@ -344,6 +344,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     overrides = view.overrides.model_dump(exclude_none=True)
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
+        ("waiting", view.waiting),
         ("project", view.project),
         ("priority", view.priority),
         ("labels", ", ".join(view.labels) or None),
