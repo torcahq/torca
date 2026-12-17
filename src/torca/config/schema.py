@@ -285,6 +285,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[Name] = ["agent"]
+    #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
+    workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
     after_job: list[Name] = []
     mirror_path: Name | None = None
