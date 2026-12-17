@@ -123,7 +123,11 @@ class Stack:
                     "allowed_repos": [self.repo_url],
                     "bridge": {"api_url": self.server.api_url},
                     # A small CI machine must not make the host decline.
-                    "guards": {"min_free_disk_gb": 0, "min_free_ram_gb": 0},
+                    "guards": {
+                        "min_free_disk_gb": 0,
+                        "min_free_ram_gb": 0,
+                        "max_load_per_cpu": "off",
+                    },
                 }
             ),
             encoding="utf-8",

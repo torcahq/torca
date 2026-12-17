@@ -58,6 +58,7 @@ def _setup(tmp_path: Path, server: PrefectServer, *, routes: str = '"auto"') -> 
         "[guards]\n"
         "min_free_disk_gb = 0\n"
         "min_free_ram_gb = 0\n"
+        'max_load_per_cpu = "off"\n'
     )
     (config / "torca.toml").write_text('[runners.fake]\ntype = "fake"\n')
     # Not this process's Prefect settings, nor the state folder `prefect_io.configure` exported.

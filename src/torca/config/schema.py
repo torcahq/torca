@@ -597,6 +597,8 @@ class ReconcileConfig(_Table):
     pending_timeout_s: PositiveDuration = 600
     route_starved_after_s: PositiveDuration = 900
     api_grace_s: Duration = 600
+    #: A host silent this long is forgotten (:mod:`torca.core.host_forget`).
+    host_forget_after_s: PositiveDuration = 7 * 24 * 3600
 
 
 class ReposConfig(_Table):
@@ -803,6 +805,10 @@ class HostBridge(_Table):
     api_url: Name = "http://127.0.0.1:4210/api"
 
 
+def _off(value: object) -> object:
+    return None if value == "off" else value  # TOML has no null
+
+
 class GuardsConfig(_Table):
     """``[guards]``: when this host declines work."""
 
@@ -810,6 +816,12 @@ class GuardsConfig(_Table):
     extra_disk_paths: list[Name] = []
     min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
     probe_ttl_s: Duration = 600
+    #: Highest 5-minute load average per CPU; ``"off"`` in TOML (``None``) turns the check off.
+    max_load_per_cpu: Annotated[
+        Annotated[float, Field(gt=0, allow_inf_nan=False)] | None, BeforeValidator(_off)
+    ] = 2.0
+    #: Largest difference between this host's clock and the Prefect server's.
+    max_clock_skew_s: PositiveDuration = 120
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 

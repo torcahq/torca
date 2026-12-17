@@ -110,6 +110,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `claim_grace_s` | `120` | wait before a claim without a run is repaired |
 | torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
 | torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
+| torca `[reconcile]` | `host_forget_after_s` | `7d` | a host silent this long is [forgotten](hosts.md) |
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
@@ -130,6 +131,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[guards]` | `min_free_disk_gb` | `20` | free space needed to take a job |
 | host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
 | host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
+| host `[guards]` | `max_load_per_cpu` | `2.0` | highest 5-minute load average per CPU to take a job; `"off"` turns the check off |
+| host `[guards]` | `max_clock_skew_s` | `120` | largest clock difference to the Prefect server to take a job |
 | host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
 | host `[guards]` | `max_workspace_gb` | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure` (`workspace over <n> GB`), without publishing; measured every 30 s |
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |

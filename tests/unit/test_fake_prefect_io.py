@@ -420,6 +420,9 @@ def test_list_workers(fake: FakePrefectIO) -> None:
     workers = {w.name: w for w in fake.list_workers("torca")}
     assert workers["host-a"].last_heartbeat_time == NOW
     assert workers["host-b"].status == "OFFLINE"
+    assert fake.delete_worker("torca", "host-b")
+    assert not fake.delete_worker("torca", "host-b")
+    assert [w.name for w in fake.list_workers("torca")] == ["host-a"]
 
 
 # ------------------------------------------------------------------------------ isolation
