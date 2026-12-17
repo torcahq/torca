@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 import respx
 
+from torca import plugins
+from torca.config.schema import TorcaConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
+from torca.control.promote import NotPromotable, promote_target
 from torca.core.report import FINISHED_EVENT
+from torca.forges import Forge
 from torca.model import ItemState
 from torca.promote import (
     PROMOTED_EVENT,
@@ -26,6 +30,7 @@ from torca.promote import (
 )
 from torca.publishers.github import GithubPublisher
 from torca.store import DB_NAME, Store, Ticket
+from torca.testing.fake_forge import FakeForge
 from torca.trackers.tickets import TicketsTracker
 
 TOKEN = "ghp_" + "FAKE" + "0123456789abcdefghijklmnopqrstuv"
@@ -102,7 +107,8 @@ def env(tmp_path: Path) -> Env:
     token = tmp_path / "token"
     token.write_text(TOKEN + "\n")
     token.chmod(0o600)
-    forge = GithubPublisher(token=f"file:{token}")
+    # GithubPublisher is a full Forge once M2-E4-S1b adds check_status and merge.
+    forge = cast(Forge, GithubPublisher(token=f"file:{token}"))
     pusher = FakePusher()
     target = PromoteTarget(
         project="app",
@@ -296,3 +302,53 @@ def test_dry_run_writes_nothing(env: Env) -> None:
     assert len(respx.calls) == 0
     assert env.store.list_events() == before
     assert env.ticket().pr_url is None
+
+
+def test_promote_with_fake_forge(env: Env) -> None:
+    _ticket(env.store)
+    _finished(env.store, 1, passed=False)
+    forge = FakeForge(token="fake-token")  # noqa: S106 - a fake
+    forge.seed_branch(REPO, BRANCH)
+    env.target = replace(env.target, forge=forge)
+
+    out = _run(env)
+
+    assert forge.names() == ["git_auth", "open_pull_request"]
+    assert env.pusher.calls == [("app", REPO.url, BRANCH, "fake-token", "torca")]
+    (pr,) = forge.prs
+    assert out.pr_url == pr.url == "https://forge.example.com/example-org/app/pull/1"
+    assert (pr.head, pr.base, pr.draft, pr.labels) == (BRANCH, "main", True, ["torca"])
+    assert "Verify failed" in pr.body_md
+    assert env.ticket().pr_url == pr.url
+    assert len(env.promoted()) == 1
+    assert forge.pr_state(REPO, BRANCH) == "open"
+
+
+def _config(tmp_path: Path) -> TorcaConfig:
+    return TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": "inst", "data_dir": str(tmp_path)},
+            "publishers": {
+                "repos": {"type": "repos"},
+                "via": {"type": "github", "token": f"file:{tmp_path / 'token'}"},
+            },
+            "projects": {
+                "app": {"repo": REPO.url, "publisher": "repos", "promote_via": "via"},
+            },
+        }
+    )
+
+
+def test_promote_target_builds_the_forge_from_the_plugin_table(tmp_path: Path) -> None:
+    target = promote_target(_config(tmp_path), "app")
+    assert isinstance(target.forge, GithubPublisher)
+    assert target.forge_repo == REPO
+
+
+def test_promote_target_refuses_a_publisher_that_is_no_forge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The config only lets promote_via name a github publisher; stand in a plug-in that is no forge.
+    monkeypatch.setitem(plugins.PUBLISHERS, "github", "torca.publishers.repos.ReposPublisher")
+    with pytest.raises(NotPromotable, match='type "github", which is not a forge'):
+        promote_target(_config(tmp_path), "app")

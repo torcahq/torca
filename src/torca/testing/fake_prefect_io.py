@@ -30,6 +30,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.prefect_io import (
     JsonValue,
+    LogLine,
     RunInfo,
     StateInfo,
     StateType,
@@ -108,6 +109,7 @@ class FakePrefectIO:
         self.runs: dict[str, FakeRun] = {}
         self.deployments: set[str] = {_io.JOB_DEPLOYMENT, _io.REPORT_DEPLOYMENT}
         self.variables: dict[str, JsonValue] = {}
+        self.logs: dict[str, list[LogLine]] = {}
         self.workers: dict[str, dict[str, WorkerInfo]] = {}
         self.unavailable = False
         self._keys: dict[tuple[str, str], str] = {}
@@ -251,6 +253,7 @@ class FakePrefectIO:
         states: Iterable[StateType] | None = None,
         *,
         limit: int = 200,
+        newest_first: bool = False,
     ) -> list[RunInfo]:
         self._check()
         wanted = set(tags)
@@ -260,7 +263,7 @@ class FakePrefectIO:
             for r in self.runs.values()
             if wanted <= set(r.tags) and (kinds is None or r.state.type in kinds)
         ]
-        found.sort(key=lambda r: r.expected_start_time)
+        found.sort(key=lambda r: r.expected_start_time, reverse=newest_first)
         return [r.info() for r in found[:limit]]
 
     def get_run(self, run_id: str) -> RunInfo:
@@ -276,6 +279,11 @@ class FakePrefectIO:
     def get_run_history(self, run_id: str) -> list[StateInfo]:
         self._check()
         return list(self._run(run_id).history)
+
+    def read_run_logs(self, run_id: str) -> list[LogLine]:
+        self._check()
+        self._run(run_id)
+        return sorted(self.logs.get(str(run_id), []), key=lambda line: line.timestamp)
 
     def set_run_state(
         self,

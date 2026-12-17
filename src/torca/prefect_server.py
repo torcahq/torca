@@ -1,12 +1,12 @@
 """Start, check and stop torca's own embedded Prefect server (SPEC §8, R6, R23).
 
 The server is ``prefect server start`` from the current interpreter's environment, run as a child
-process in its own session with SQLite and analytics off. Its environment comes from
-:func:`torca.prefect_io.isolated_env`, so no ``PREFECT_*`` variable of the caller (a planted API
-URL, the user's profile) reaches it. Its files live in the spec's ``home`` (by default
-``<data dir>/prefect``, see :func:`default_home`):
+process in its own session with analytics off and SQLite, or the PostgreSQL the spec names. Its
+environment comes from :func:`torca.prefect_io.isolated_env`, so no ``PREFECT_*`` variable of the
+caller (a planted API URL, the user's profile) reaches it. Its files live in the spec's ``home``
+(by default ``<data dir>/prefect``, see :func:`default_home`):
 
-- ``prefect.db``: the SQLite database;
+- ``prefect.db``: the SQLite database (unless the spec names a PostgreSQL one);
 - ``server.log``: the server's standard output and error;
 - ``server.pid``: the pid of the server process, which leads its own process group.
 
@@ -28,28 +28,35 @@ import subprocess
 import sys
 import sysconfig
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
 from torca import paths
 from torca.prefect_io import isolated_env
+from torca.redact import redact
 
 __all__ = [
+    "DATABASE_STARTUP_TIMEOUT_S",
     "DEFAULT_BIND",
     "STARTUP_TIMEOUT_S",
+    "DatabaseUrl",
     "ServerError",
     "ServerHandle",
     "ServerSpec",
     "ServerStatus",
+    "database_secrets",
     "default_home",
+    "parse_database_url",
     "port_free",
     "prefect_command",
     "start",
     "status",
     "stop",
+    "wait_for_database",
 ]
 
 log = logging.getLogger(__name__)
@@ -59,6 +66,10 @@ DEFAULT_BIND = "127.0.0.1:4210"
 
 STARTUP_TIMEOUT_S = 60.0
 """How long :func:`start` waits for ``/api/health`` before it stops the server and raises."""
+
+DATABASE_STARTUP_TIMEOUT_S = 300.0
+"""As :data:`STARTUP_TIMEOUT_S` with PostgreSQL: the first start creates the schema over the
+network."""
 
 LOG_NAME = "server.log"
 PID_NAME = "server.pid"
@@ -100,18 +111,100 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+# ------------------------------------------------------------------------------- the database
+
+
+@dataclass(frozen=True)
+class DatabaseUrl:
+    """A PostgreSQL URL as the server takes it. Only ``shown`` may be printed."""
+
+    url: str = field(repr=False)
+    """``postgresql+asyncpg://…`` without query parameters; holds the password."""
+    host: str
+    port: int
+    shown: str
+    """``postgresql+asyncpg://user:***@host:port/db``."""
+    tls: bool | None
+    """What ``sslmode`` asked for; ``None`` without one."""
+
+
+def parse_database_url(url: str) -> DatabaseUrl:
+    """Check ``url`` and rewrite it for asyncpg.
+
+    ``postgres://`` and ``postgresql://`` become ``postgresql+asyncpg://``. Every query parameter
+    is removed (asyncpg does not accept ``sslmode``); ``sslmode`` sets ``tls``. Raises
+    :class:`ValueError` for anything else; the message never repeats any part of the URL.
+    """
+    bad = (
+        "not a PostgreSQL URL; expected postgresql://USER:PASSWORD@HOST:PORT/DATABASE "
+        "(percent-encode special characters in the user name and password)"
+    )
+    try:
+        parts = urlsplit(url.strip())
+        host, port = parts.hostname, parts.port or 5432
+    except ValueError:
+        raise ValueError(bad) from None
+    if parts.scheme not in ("postgres", "postgresql", "postgresql+asyncpg") or not host:
+        raise ValueError(bad)
+    # An unencoded "/", "?" or "#" in the password would move part of it out of the netloc.
+    if parts.fragment or "@" in parts.path or "@" in parts.query:
+        raise ValueError(bad)
+    query = parse_qs(parts.query)
+    modes = query.get("sslmode") or query.get("ssl")
+    userinfo, at, _ = parts.netloc.rpartition("@")
+    user, colon, _ = userinfo.partition(":")
+    login = f"{user}{':***' if colon else ''}@" if at else ""
+    scheme = "postgresql+asyncpg"
+    return DatabaseUrl(
+        url=f"{scheme}://{parts.netloc}{parts.path}",
+        host=host,
+        port=port,
+        shown=f"{scheme}://{login}{_url_host(host)}:{port}{parts.path}",
+        tls=None if modes is None else modes[-1].lower() not in ("disable", "false"),
+    )
+
+
+def database_secrets(url: str) -> list[str]:
+    """What of a parsed URL the redactor must know: the URL and the password, both spellings."""
+    password = urlsplit(url).password
+    return [url, password, unquote(password)] if password else [url]
+
+
+def wait_for_database(host: str, port: int, timeout_s: float) -> None:
+    """Wait until a TCP connection to ``host:port`` opens; raise :class:`ServerError` if none
+    does within ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            with socket.create_connection((host, port), timeout=min(max(left, 1.0), 5.0)):
+                return
+        except OSError as error:
+            if time.monotonic() >= deadline:
+                raise ServerError(
+                    f"the database at {_url_host(host)}:{port} did not accept a connection "
+                    f"within {timeout_s:g} s ({error.strerror or error}); check [prefect] "
+                    "database_url, or raise [prefect] database_wait_s"
+                ) from None
+        time.sleep(1.0)
+
+
 @dataclass(frozen=True)
 class ServerSpec:
     """Where and how torca's Prefect server runs.
 
     ``home`` is the server's ``PREFECT_HOME`` (see :func:`default_home`); ``bind`` is
     ``HOST:PORT``; ``ui_url`` is the address the Prefect UI is opened at (``[prefect].ui_url``),
-    when the browser reaches it at another address than ``bind``.
+    when the browser reaches it at another address than ``bind``. ``database_url`` is a
+    :attr:`DatabaseUrl.url` (unset means SQLite in ``home``); ``database_tls`` unset means TLS
+    unless its host is loopback.
     """
 
     home: Path
     bind: str = DEFAULT_BIND
     ui_url: str | None = None
+    database_url: str | None = field(default=None, repr=False)
+    database_tls: bool | None = None
 
     def __post_init__(self) -> None:
         _split_bind(self.bind)
@@ -162,13 +255,18 @@ class ServerSpec:
                 "PREFECT_SERVER_API_HOST": self.host,
                 "PREFECT_SERVER_API_PORT": str(self.port),
                 "PREFECT_API_DATABASE_CONNECTION_URL": (
-                    f"sqlite+aiosqlite:///{self.home / 'prefect.db'}"
+                    self.database_url or f"sqlite+aiosqlite:///{self.home / 'prefect.db'}"
                 ),
                 "PREFECT_SERVER_ANALYTICS_ENABLED": "false",
                 "PREFECT_UI_API_URL": self.ui_api_url,
                 "PYTHONUNBUFFERED": "1",
             }
         )
+        if self.database_url:
+            tls = self.database_tls
+            if tls is None:
+                tls = not _is_loopback(urlsplit(self.database_url).hostname or "")
+            env["PREFECT_SERVER_DATABASE_SQLALCHEMY_CONNECT_ARGS_TLS_ENABLED"] = str(tls).lower()
         return env
 
 
@@ -315,7 +413,8 @@ def _set_pdeathsig() -> None:
 
 def _log_tail(spec: ServerSpec, limit: int = 3000) -> str:
     try:
-        return spec.log_path.read_text(errors="replace")[-limit:]
+        # Redacted before the cut, so that a cut cannot leave part of a secret.
+        return redact(spec.log_path.read_text(errors="replace"))[-limit:]
     except OSError:
         return ""
 

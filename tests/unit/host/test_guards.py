@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.jobresult import DECLINE_PAUSED
 from torca.contracts.jobspec import JobSpec
 from torca.host.guards import (
     DiskFreeGuard,
@@ -133,6 +134,26 @@ def test_pause_guard_scopes(tmp_path: Path, scope: str, j: JobSpec | None, hit: 
     guard = PauseGuard(["claude"], now=lambda: NOW)
     result = guard.check(ctx(host(), tmp_path, job=j, pauses=[pause(scope)]))
     assert result.ok is (not hit)
+
+
+@pytest.mark.parametrize(
+    ("scope", "j", "code"),
+    [
+        ("all", None, DECLINE_PAUSED),
+        ("project:web", job(project="web"), DECLINE_PAUSED),
+        ("runner:claude", job(runner="claude"), DECLINE_PAUSED),
+        # Intake does not skip host pauses: such a decline must count, or the run loops unbounded.
+        ("host:h1", None, None),
+    ],
+)
+def test_pause_guard_decline_code_only_for_scopes_intake_honours(
+    tmp_path: Path, scope: str, j: JobSpec | None, code: str | None
+) -> None:
+    result = PauseGuard(["claude"], now=lambda: NOW).check(
+        ctx(host(), tmp_path, job=j, pauses=[pause(scope)])
+    )
+    assert not result.ok
+    assert result.code == code
 
 
 def test_pause_guard_ignores_expired(tmp_path: Path) -> None:

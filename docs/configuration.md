@@ -20,12 +20,16 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 
 | File and table | Key | Default | Meaning |
 |---|---|---|---|
+| torca and host, top level | `version` | `1` | format of the file; see [config-migrate.md](config-migrate.md) |
 | torca `[bridge]` | `installation` | generated | id that is part of every job key; do not change it later |
 | torca `[bridge]` | `data_dir` | `~/.local/share/torca` | holds `torca.db` |
 | torca `[bridge]` | `state_dir` | `~/.local/state/torca` | lock and state files |
 | torca `[prefect]` | `api_url` | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
 | torca `[prefect]` | `ui_url` | `api_url` without `/api` | the Prefect UI as you open it, used for run links, e.g. `"https://prefect.example.com"` |
 | torca `[prefect]` | `pool` | `torca` | work pool name; workers need the same value |
+| torca `[prefect]` | `database_url` | SQLite | secret ref to the PostgreSQL URL of the server `torca up` starts, see [up.md](up.md) |
+| torca `[prefect]` | `database_tls` | on unless loopback | `true` or `false`: TLS to that database |
+| torca `[prefect]` | `database_wait_s` | `120` | how long `torca up` waits for that database to accept a connection |
 | torca `[defaults]` | `model` | `sonnet` | model, unless the project or ticket says otherwise |
 | torca `[defaults]` | `timeout_s` | `2h` | time limit of a job |
 | torca `[defaults]` | `max_turns` | `200` | turn limit of the agent |
@@ -100,6 +104,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
+| torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
@@ -112,9 +117,12 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
 | host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
 | host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
+| host `[guards]` | `max_workspace_gb` | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure` (`workspace over <n> GB`), without publishing; measured every 30 s |
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
 | host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
+| host `[janitor]` | `job_keep_days` | `14` | days a finished job's folder is kept; see [The host janitor](janitor.md) |
+| host `[janitor]` | `interval_s` | `3600` | how often the worker looks for folders to delete |
 
 ## Tiers and sizes
 
@@ -174,6 +182,8 @@ required_sections = ["Why", "What to build", "Tests"]
 |---|---|---|
 | `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
 | `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
+| `[tickets]` | `kinds` | `<name> = { tier, describe }`: the default tier of a ticket labelled `kind:<name>`, see [Ticket kinds](kinds.md) |
+| `[tickets]` | `label_prefix` | `{ kind }`: how a kind label begins; default `"kind:"` |
 
 ## torca repos and promote
 

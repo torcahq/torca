@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
@@ -235,6 +235,12 @@ def decide(
             pause = publisher_auth_pause(spec, now)
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
 
+    # A pause is an operator decision: nothing counts, and no next run is submitted here. The
+    # ticket is `ready` again, and intake leaves it there while the pause holds.
+    if outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+        edge = _edge(src, ItemState.READY, _release_id(src), "deferred: declined, paused")
+        return Decision(outcome, edge, "ready", Counted.NONE)
+
     # `declined` up to `max_declines`, then it is an `infra_failure`.
     if outcome is Outcome.DECLINED:
         if declines + 1 < retry_cfg.max_declines:
@@ -256,6 +262,9 @@ def decide(
             comment: CommentKind = "verify_failed" if draft else "summary"
             if result.pr_url:
                 edge = _edge(src, ItemState.IN_REVIEW, "T4", "success with a pull request")
+            elif spec.publish.type == "repos" and result.branch and spec.publish.push_to is None:
+                # A torca repos result waits in the store until it is promoted or merged.
+                edge = _edge(src, ItemState.IN_REVIEW, "T4", "success with a result in torca repos")
             else:
                 edge = _edge(src, ItemState.DONE, "T5", "success without a pull request")
             return Decision(outcome, edge, None, Counted.ATTEMPT, comment_kind=comment)

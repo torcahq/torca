@@ -49,7 +49,6 @@ import logging
 import os
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import threading
@@ -74,6 +73,7 @@ from torca.contracts.hostreport import (
 )
 from torca.contracts.pauses import PausesEnvelope
 from torca.host import guards as _guards
+from torca.host import janitor
 from torca.host.capabilities import capabilities_of, satisfies
 from torca.host.checks import HostCheck, accepting, blocked_runners, host_checks
 from torca.host.process import kill_group as _kill_group
@@ -411,23 +411,6 @@ def _write_meta(job: JobMeta, **fields: object) -> None:
     tmp = job.root / f".meta-{os.getpid()}.json"
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, job.meta_path)
-
-
-def _rmtree(path: Path) -> None:
-    def onexc(func: Callable[..., Any], p: str, exc: BaseException) -> None:
-        if isinstance(exc, FileNotFoundError):
-            return
-        if isinstance(exc, PermissionError):
-            with contextlib.suppress(OSError):
-                os.chmod(os.path.dirname(p), stat.S_IRWXU)
-            func(p)
-            return
-        raise exc
-
-    if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.exists():
-        shutil.rmtree(path, onexc=onexc)
 
 
 def _boot_time() -> float | None:
@@ -779,7 +762,7 @@ class Watchkeeper:
             if now - job.updated_at < job.keep_failed_h * 3600:
                 continue
             try:
-                _rmtree(repo)
+                janitor.rmtree(repo)
             except OSError as exc:
                 log.warning("cannot delete %s: %s", repo, exc)
                 continue
@@ -1114,6 +1097,14 @@ class Watchkeeper:
             self.start_child()
         if due_report:
             self.publish()
+        janitor.maybe_run(
+            self.scratch.expanduser(),
+            self.state_dir,
+            self.clock.time(),
+            keep_days=self.host.janitor.job_keep_days,
+            interval_s=self.host.janitor.interval_s,
+            active_keys=lambda: [job.job_key for job in self.running_jobs()],
+        )
 
     def run_once(self) -> HostReport | None:
         """Start-up, one check and one report; no child is started (``worker run --once``)."""
