@@ -384,3 +384,32 @@ def test_dry_run_shows_quota_reserve_reason(env: Env) -> None:
     assert done.waiting[ref] == (
         f"quota reserve: claude five_hour 85% >= 80% until {resets.isoformat()}"
     )
+
+
+def test_ticket_overlapping_an_inflight_one_waits(env: Env) -> None:
+    env.host(limit=3)
+    running = env.add("running", touches=["src/app/"])
+    assert env.tracker.claim(env.item(running), "c1", 1).ok
+    reviewed = env.add("in review")
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ? WHERE id = ?", (ItemState.IN_REVIEW.value, reviewed.id)
+        )
+    env.store.append_event(
+        "job.finished",
+        job_key=f"torca:{INSTALLATION}:tickets:{reviewed.id}:r1",
+        ticket_id=int(reviewed.id),
+        data={"changed_files": ["docs/guide.md"]},
+    )
+    by_touches = env.add("by touches", touches=["src/app/x.py"])
+    by_changed = env.add("by changed files", touches=["docs/*.md"])
+    free = env.add("free", touches=["src/lib/y.py"])
+    untouched = env.add("no touches")
+
+    done = intake_pass(env.deps(), dry_run=True)
+
+    assert [c.item.ref for c in done.selected] == [free, untouched]
+    assert done.waiting == {
+        by_touches: f"overlaps ticket {running.id}: src/app/x.py",
+        by_changed: f"overlaps ticket {reviewed.id}: docs/*.md",
+    }

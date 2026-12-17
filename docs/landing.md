@@ -30,8 +30,36 @@ A leading `./` is removed. An empty entry, an absolute path and a path with `..`
 ticket has at most 50 entries.
 
 `touches` is a hint used to avoid conflicts, not a limit on what the agent may edit. It is optional,
-and torca does not check it against what a run really changes. Nothing is held back because of it
-yet. `torca ticket show` prints it.
+and torca does not check it against what a run really changes. A ticket with `touches` can be
+[held back](#holding-tickets-that-change-the-same-files). `torca ticket show` prints it.
+
+## Holding tickets that change the same files
+
+An intake pass does not start a ticket whose `touches` overlap the files of another ticket of the
+same repository that is still in flight (`claimed`, `running`, `in_review` or `retry`). For an
+in-flight ticket, its files are its `touches` together with the files its latest run really
+changed. Within one pass, the first ticket in priority order starts and a later one that overlaps
+it waits. The ticket waits with the reason `overlaps ticket <id>: <path>`, which `torca status`
+and `torca ticket show` print, and starts in a later pass once the other ticket is merged (`done`)
+or closed.
+
+A ticket without `touches` is never held. Tickets of different repositories never overlap.
+
+Two entries overlap when they are equal, when one is a folder (`src/app/`) the other lies in, or
+when a glob matches the other entry. Two globs overlap when either matches the other's literal part
+before its first wildcard: `src/**` overlaps `src/app/*.py`, but `src/*.py` does not overlap
+`src/*.md`. `*` and `?` stay within one folder; `**` crosses folders.
+
+```toml
+[projects.web.landing]
+hold_on_overlap = true                        # false: never hold (the old behaviour)
+shared = ["CHANGELOG.md", "changes/*.md"]     # files many tickets append to; never a reason to hold
+max_rebuilds = 2                              # used by later landing steps
+keep_both = []                                # used by later landing steps
+```
+
+Entries inside a `shared` entry (equal to it, in a shared folder, or matched by a shared glob) are
+left out on both sides before overlap is checked.
 
 ## Detecting conflicts with the base branch
 
