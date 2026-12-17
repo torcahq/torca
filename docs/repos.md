@@ -55,3 +55,13 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## How a worker runs a `repos` job
+
+When a JobSpec's `publish.type` is `"repos"`, the worker builds the `repos` publisher from `host.toml` `[repos]`
+(`ssh_key`, `ssh_command`) and resolves no token, so a worker needs no `[secrets]` for it. The job clones from
+`file://<repo.local_path>` when that folder holds a `torca-entry.json` naming this installation (the worker runs on the
+Bridge machine), and from `repo.url` over SSH otherwise; the chosen source is logged. `allowed_repos` is always
+checked against `repo.url`. The result branch is pushed back to the same place. `GIT_SSH_COMMAND` is given to git only,
+never to the agent. A JobSpec without `publish.type` (from an older Bridge) keeps the earlier rule: the publisher named
+`fake` is the test publisher, any other is `github`.

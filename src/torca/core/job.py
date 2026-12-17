@@ -770,12 +770,16 @@ class _Job:
 
     def _work(self, spec: JobSpec) -> tuple[Outcome, str, RunnerResult | None]:
         self._phase(JobPhase.PREPARING)
-        self.ws = ws = Workspace.create(self.scratch, spec, base_env=self.environ)
-        self._check_cancel()
         publisher = self.publisher_factory(spec) if self.publisher_factory is not None else None
+        # Only git sees the publisher's environment (GIT_SSH_COMMAND for repos); the runner's
+        # environment is built from self.environ below.
+        git_env = getattr(publisher, "git_env", None)
+        base_env = {**self.environ, **git_env()} if callable(git_env) else self.environ
+        self.ws = ws = Workspace.create(self.scratch, spec, base_env=base_env)
+        self._check_cancel()
         if self.git_token is None and publisher is not None:
             self.git_token = publisher.git_auth(spec.repo)
-        self._clone(ws, spec)
+        self._clone(ws, spec, publisher)
         if spec.context_repos:
             ws.clone_context_repos(spec.context_repos, self.git_token)
         self._check_cancel()
@@ -835,12 +839,19 @@ class _Job:
             outcome, detail = done.outcome, done.detail
         return outcome, detail, res
 
-    def _clone(self, ws: Workspace, spec: JobSpec) -> None:
+    def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
+        clone_source = getattr(publisher, "clone_source", None)
+        url = (
+            clone_source(spec.repo, spec.repo.local_path)
+            if callable(clone_source)
+            else spec.repo.url
+        )
+        log.info("job %s: cloning from %s", spec.job_key, get_redactor().redact(url))
         delay = CLONE_BACKOFF_S
         for attempt in range(1, CLONE_TRIES + 1):
             try:
                 ws.clone(
-                    spec.repo.url,
+                    url,
                     self.git_token,
                     spec.repo.base_branch,
                     start_ref=spec.repo.start_ref,
