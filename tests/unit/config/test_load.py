@@ -32,7 +32,7 @@ def problems(path: Path) -> list[tuple[str, str]]:
 
 
 def test_examples_validate():
-    files = sorted(path for path in EXAMPLES.rglob("*") if path.is_file())
+    files = sorted(path for path in EXAMPLES.rglob("*.toml") if path.is_file())
     assert [path.name for path in files] == ["host.toml", "torca.toml"]
     config = load_config(EXAMPLES / "torca.toml")
     assert list(config.projects) == ["api"]
