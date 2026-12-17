@@ -3,6 +3,9 @@
 `torca connect github` gives the Bridge a GitHub token in one step: it checks the token with GitHub, stores it in a
 secret file and adds the connection to `torca.toml`. Run it on the Bridge.
 
+With `--app` it creates a GitHub App instead, whose tokens renew themselves: see [github-app.md](github-app.md). That is
+the recommended way for a Bridge that promotes from torca repos.
+
 ```sh
 torca connect github --repo example-org/app
 ```

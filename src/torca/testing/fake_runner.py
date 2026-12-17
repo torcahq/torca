@@ -4,7 +4,8 @@ The script is chosen by a line ``torca-fake: <script>`` in the prompt, or by an 
 ``fake:<script>`` in ``options["labels"]``; the default is ``success``. Scripts:
 
 ``success``                 writes a file and commits it (``success(decide=<text>)`` adds a
-                            ``DECIDE:`` line to the summary)
+                            ``DECIDE:`` line to the summary; ``success(author=<Name <email>>)``
+                            commits with that author instead of the clone's identity)
 ``no_changes``              does nothing
 ``task_failed``             the agent ran out of turns (``error_kind="error_max_turns"``)
 ``quota(resets_in=<s>)``    a usage window is used up (``QuotaSignal(kind="usage_window")``)
@@ -71,12 +72,15 @@ def parse_script(text: str) -> Script:
     """Parse ``name``, ``name(value)`` or ``name(key=value, ...)``.
 
     For ``success`` the whole argument text after ``decide=`` is the decision text (it may hold
-    commas). Raises ValueError for text that is not a script call.
+    commas), or the whole text after ``author=`` the commit author. Raises ValueError for text
+    that is not a script call.
     """
     m = _CALL.match(text.strip())
     if m is None:
         raise ValueError(f"not a fake script: {text!r}")
     name, raw = m["name"], (m["args"] or "").strip()
+    if name == "success" and raw.startswith("author="):
+        return Script(name, {"author": raw.removeprefix("author=").strip()})
     if name == "success" and raw:
         return Script(name, {"decide": raw.removeprefix("decide=").strip()})
     args: dict[str, str] = {}
@@ -137,7 +141,7 @@ class FakeRunner:
     def _run_in_process(self, script: Script, req: RunnerRequest) -> RunnerResult:
         match script.name:
             case "success":
-                name = commit_file(req.workspace, req.job_key)
+                name = commit_file(req.workspace, req.job_key, author=script.args.get("author"))
                 summary = f"Wrote and committed `{name}`."
                 if decide := script.args.get("decide"):
                     summary += f"\n\nDECIDE: {decide}"

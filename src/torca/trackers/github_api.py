@@ -14,14 +14,17 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 from torca.config.secrets import SecretError, SecretResolver
-from torca.plugins import TrackerError, TrackerUnavailable
+from torca.plugins import PublisherAuthError, PublisherError, TrackerError, TrackerUnavailable
+
+if TYPE_CHECKING:
+    from torca.publishers.github_app import GithubApp
 
 __all__ = ["Comment", "GithubIssuesApi", "Issue", "LabelEvent"]
 
@@ -76,7 +79,8 @@ class GithubIssuesApi:
     """The GitHub REST calls for issues. Repositories are given as ``owner/name``.
 
     ``token`` is a secret reference. ``api_url`` is for GitHub Enterprise. ``request_count`` is the
-    number of HTTP requests sent so far, every page and failed attempt included.
+    number of HTTP requests sent so far, every page and failed attempt included. With ``app``, each
+    request uses the GitHub App's installation token for the repository in its path instead.
     """
 
     def __init__(
@@ -87,7 +91,9 @@ class GithubIssuesApi:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        app: GithubApp | None = None,
     ) -> None:
+        self._app = app
         self._token_ref = token
         self._api_url = api_url.rstrip("/")
         self._resolver = resolver or SecretResolver()
@@ -225,10 +231,7 @@ class GithubIssuesApi:
         ok_statuses: Sequence[int] = (),
     ) -> httpx.Response:
         """One request. ``url`` replaces the address of ``path``, which then only names it."""
-        try:
-            token = self._resolver.resolve(self._token_ref).get_secret_value()
-        except SecretError as e:
-            raise TrackerError(f"cannot resolve the GitHub token: {e}") from e
+        token = self._token(path)
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -255,6 +258,22 @@ class GithubIssuesApi:
         if status >= 500 or status == 429 or (status == 403 and _rate_limited(resp)):
             raise TrackerUnavailable(f"{what}: {detail}")
         raise TrackerError(f"{what}: {detail}")
+
+    def _token(self, path: str) -> str:
+        if self._app is None:
+            try:
+                return self._resolver.resolve(self._token_ref).get_secret_value()
+            except SecretError as e:
+                raise TrackerError(f"cannot resolve the GitHub token: {e}") from e
+        parts = path.split("/")
+        if len(parts) < 4 or parts[1] != "repos":
+            raise TrackerError(f"no repository in {path}, so no GitHub App token for it")
+        try:
+            return self._app.token(parts[2], parts[3]).get_secret_value()
+        except PublisherAuthError as e:
+            raise TrackerError(str(e)) from None
+        except PublisherError as e:
+            raise TrackerUnavailable(str(e)) from None
 
     @staticmethod
     def _json(resp: httpx.Response) -> Any:  # noqa: ANN401 - JSON body

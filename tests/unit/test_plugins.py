@@ -26,11 +26,11 @@ def test_builtin_table_lists_types() -> None:
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
     assert available("publisher") == ["fake", "github", "repos"]
-    assert available("notifier") == ["command", "fake", "ntfy", "stdout"]
+    assert available("notifier") == ["command", "fake", "ntfy", "stdout", "webhook"]
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
     assert set(PUBLISHERS) == {"github", "repos", "fake"}
-    assert set(NOTIFIERS) == {"stdout", "command", "fake", "ntfy"}
+    assert set(NOTIFIERS) == {"stdout", "command", "fake", "ntfy", "webhook"}
 
 
 def test_tables_filled_at_import() -> None:
@@ -111,6 +111,7 @@ def test_plugins_discovered() -> None:
         "command": "torca.notifiers.command.CommandNotifier",
         "ntfy": "torca.notifiers.ntfy.NtfyNotifier",
         "stdout": "torca.notifiers.stdout.StdoutNotifier",
+        "webhook": "torca.notifiers.webhook.WebhookNotifier",
     }
     assert plugins._discover("torca.publishers") == {
         "github": "torca.publishers.github.GithubPublisher",
