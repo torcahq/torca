@@ -20,6 +20,48 @@ Install the same `<ref>` on the Bridge and on every worker.
 The Bridge runs two services: a Prefect server of its own, and `torca bridge run`. You need
 [uv](https://docs.astral.sh/uv/) and git.
 
+### One-command start
+
+On a single machine, `torca up` replaces the steps below: it starts a Prefect server of torca's own, the Bridge and
+a worker, each as a background process, and it is safe to run again.
+
+```sh
+uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+torca up                          # the server listens on 127.0.0.1:4210
+torca down                        # stops what `torca up` started
+```
+
+What `torca up` does, in order:
+
+1. If `~/.config/torca/torca.toml` is missing, it writes a minimal one: a new installation id and `[prefect] api_url`
+   for the address the server listens on. It never edits an existing file: if that file's `api_url` disagrees with
+   `--bind`, it says so and exits with code 2. Without `--bind`, the address comes from the existing `api_url`.
+2. It starts the Prefect server (SQLite and logs in `~/.local/share/torca/prefect/`), unless one of torca's is
+   already running and healthy, or `--external URL` names a server you run yourself.
+3. It runs `torca bridge apply`.
+4. It starts `torca bridge run`, unless a Bridge is already running, and then `torca worker run`, unless
+   `--no-worker` is given or a worker is already running. Their logs and pid files are `bridge.log`, `bridge.pid`,
+   `worker.log` and `worker.pid` in `~/.local/state/torca/`. The worker reads `host.toml`; without one it uses the
+   default address `http://127.0.0.1:4210/api`, so with another `--bind` run `torca worker join <url> --no-service`
+   first.
+5. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
+   for other machines.
+
+Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Prefect profile of yours reaches it.
+
+| Option | Meaning |
+|---|---|
+| `--bind HOST:PORT` | where the server listens (default `127.0.0.1:4210`). Another host than loopback lets workers on other machines in; read [Security limits](#security-limits) first |
+| `--external URL` | use this Prefect server and start none; `torca down` leaves it alone |
+| `--no-worker` | start no worker on this machine |
+| `--foreground` | keep the server, the Bridge and the worker attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
+
+`torca down` stops the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
+SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge or worker you started
+another way (a systemd unit, for example) keeps running. It is safe to run again.
+
+`torca up` does not install services; for a Bridge that survives a reboot use the units below.
+
 ### The Prefect server unit
 
 torca uses an external Prefect server with its own virtual environment, `PREFECT_HOME` and port (4210), so it never
@@ -407,6 +449,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
 including an invalid configuration. To check a worker host, run `torca worker check` on it.
@@ -450,6 +493,11 @@ torca worker check --probe
 ```
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
+
+**Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
+tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project:
+the base is the problem, not the tickets. The tickets themselves are handled as usual. Fix the base branch, then
+`torca resume project:<name>`. Only each ticket's newest run counts, so requeue the affected tickets after the fix.
 
 **Rejected GitHub token** (`auth_expired` notice and a `project:<name>` pause that never lifts itself). Replace the
 token file on the worker, then `torca resume project:<name>` on the Bridge.

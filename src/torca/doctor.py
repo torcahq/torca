@@ -10,11 +10,13 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from torca import prefect_io
+from torca import paths, prefect_io
+from torca.backup import last_backup_at
 from torca.config.load import ConfigError, load_config
 from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
@@ -31,6 +33,9 @@ __all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
 
 TIMEOUT_S = 10.0
 """Budget of one HTTP request (the Prefect health check and each GitHub request)."""
+
+BACKUP_MAX_AGE = timedelta(days=2)
+"""An older last backup is warned about."""
 
 
 class DoctorRow(ViewModel):
@@ -183,6 +188,30 @@ def check_projects(config: TorcaConfig) -> CheckResult:
     return CheckResult(ok=True, detail=f"{len(config.projects)} project(s)")
 
 
+def _age(age: timedelta) -> str:
+    seconds = int(age.total_seconds())
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    if age <= BACKUP_MAX_AGE:
+        return f"{seconds // 3600} h"
+    return f"{age.days} d"
+
+
+def check_backup(data_dir: Path, now: datetime) -> CheckResult:
+    """A backup was made within :data:`BACKUP_MAX_AGE`."""
+    try:
+        last = last_backup_at(data_dir)
+    except OSError as exc:
+        return CheckResult(ok=False, detail=f"cannot read the last backup time: {exc}")
+    if last is None:
+        return CheckResult(ok=False, detail="no backup recorded; run `torca backup`")
+    age = max(now - last, timedelta())  # a time in the future counts as just made
+    detail = f"last backup {_age(age)} ago"
+    if age > BACKUP_MAX_AGE:
+        return CheckResult(ok=False, detail=f"{detail}; run `torca backup`")
+    return CheckResult(ok=True, detail=detail)
+
+
 # ------------------------------------------------------------------------------------ running
 
 
@@ -245,6 +274,8 @@ def diagnose(
     else:
         rows += [_skipped(f"hosts:{route}", hard=False) for route in _used_routes(config)]
     rows.append(_row("projects", check_projects(config)))
+    backup = check_backup(paths.data_dir(config.bridge.data_dir), clock())
+    rows.append(_row("backup", backup, hard=False))
 
     ready = not any(r.hard and not r.ok and not r.skipped for r in rows)
     return DoctorView(ready=ready, prefect_reachable=health.ok, checks=rows)
