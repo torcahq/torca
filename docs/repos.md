@@ -68,6 +68,23 @@ refused.
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
 
+## Building a batch branch
+
+Several finished tickets can reach the forge as one pull request. `torca.codestore_batch.build_batch` builds the branch
+for such a batch in the entry: it starts from the base branch and merges each result branch in the given order with
+`git merge --no-ff -m "torca: ticket <id>"`.
+
+- The merges run in a temporary worktree under `<entry>/torca-tmp/`, which is always removed. The base branch and
+  the result branches are only read.
+- The result is `refs/heads/<prefix>/batch/<name>` (`torca/batch/<name>` with the default prefix). It is written with
+  a compare-and-swap `git update-ref`, and only when the merged tree differs from the one it already points at, so
+  rebuilding an unchanged batch leaves it alone.
+- On the first conflict the merge is aborted, the ticket and the conflicting files are reported, and no ref is
+  written.
+- A batch name is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Every branch must be a
+  result branch under the entry's prefix (not a batch branch).
+- Merge commits are made as `torca <torca@localhost>`; the Bridge user's global git configuration is not read.
+
 ## How a worker runs a `repos` job
 
 When a JobSpec's `publish.type` is `"repos"`, the worker builds the `repos` publisher from `host.toml` `[repos]`
