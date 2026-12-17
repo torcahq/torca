@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from torca.config.schema import HostConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
 from torca.core.job import (
@@ -26,10 +26,17 @@ from torca.core.job import (
     acquire_slot,
     run_job,
 )
-from torca.host.guards import GuardResult, auth_failed_at
+from torca.host.guards import (
+    DiskFreeGuard,
+    GuardContext,
+    GuardResult,
+    PauseGuard,
+    auth_failed_at,
+    run_guards,
+)
 from torca.host.process import scrub_env
 from torca.host.workspace import CredentialLeak, TransientGitError, Workspace, job_dir_name
-from torca.model import JobPhase, Outcome
+from torca.model import JobPhase, Outcome, Pause, PauseReason, PauseScope
 from torca.plugins import (
     CredentialPlan,
     RunContext,
@@ -323,6 +330,35 @@ def test_declines(case: Any, remote: str, state: Path, scratch: Path, env: dict)
     assert result.job_key == "torca:a1b2:tickets:42:r1"
     assert not (scratch / "jobs").exists()  # declined before any work
     assert JobPhase.ACCEPTED not in ports.phases
+
+
+@pytest.mark.parametrize(
+    ("guards", "reason"),
+    [
+        ([PauseGuard()], DECLINE_PAUSED),
+        ([PauseGuard(), DiskFreeGuard(lambda _path: 0)], DECLINE_PAUSED),
+        ([DiskFreeGuard(lambda _path: 0)], None),
+    ],
+    ids=["pause", "pause_and_disk", "disk"],
+)
+def test_decline_reason_of_a_pause(
+    guards: list[Any], reason: str | None, remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    spec = make_spec(remote)
+    pause = Pause(
+        scope=PauseScope(kind="project", value=spec.project),
+        reason=PauseReason.MANUAL,
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        set_by="cli:tester",
+    )
+    ctx = GuardContext(host=host(), scratch_path=scratch, running_jobs=0, job=spec, pauses=[pause])
+    ports = Ports(guards=run_guards(ctx, guards))
+
+    result = run(spec, ports, state=state, scratch=scratch, env=env)
+
+    assert result.outcome is Outcome.DECLINED
+    assert result.decline_reason == reason
+    assert [r.decline_reason for r in ports.reports] == [reason]
 
 
 def test_soft_guard_failure_does_not_decline(

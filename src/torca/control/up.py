@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from urllib.parse import urlsplit
@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 from torca import bridge, paths, prefect_server
 from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
 from torca.config.schema import HostBridge, TorcaConfig
+from torca.config.secrets import SecretError, SecretResolver
 from torca.control import PrefectUnavailable, ViewModel
 from torca.control import bridge as bridge_control
 from torca.prefect_io import isolated_env
@@ -39,6 +40,7 @@ from torca.prefect_server import (
     _read_pid,
     _set_pdeathsig,
 )
+from torca.redact import get_redactor
 
 __all__ = ["DownView", "StartError", "UpView", "down", "up"]
 
@@ -199,8 +201,14 @@ def torca_command() -> list[str]:
 def child_env(
     cfg: TorcaConfig, config_path: Path | None, host_config_path: Path | None
 ) -> dict[str, str]:
-    """torca's isolated Prefect environment (SPEC R23) plus the chosen config files."""
+    """torca's isolated Prefect environment (SPEC R23) plus the chosen config files.
+
+    Without the variable ``[prefect] database_url`` names: only the server needs that password.
+    """
     env = isolated_env(cfg.prefect.api_url, bridge.prefect_home(cfg))
+    ref = cfg.prefect.database_url or ""
+    if ref.startswith("env:"):
+        env.pop(ref.removeprefix("env:"), None)
     if config_path is not None:
         env[CONFIG_VAR] = str(config_path.expanduser().resolve())
     if host_config_path is not None:
@@ -274,15 +282,42 @@ def _host_config_file(host_config_path: Path | None) -> Path:
 # ------------------------------------------------------------------------------------- up
 
 
+def _database(cfg: TorcaConfig, source: Path) -> prefect_server.DatabaseUrl | None:
+    """Resolve ``[prefect] database_url`` and register its password with the redactor."""
+    ref = cfg.prefect.database_url
+    if ref is None:
+        return None
+    try:
+        database = prefect_server.parse_database_url(
+            SecretResolver().resolve(ref).get_secret_value()
+        )
+    except (SecretError, ValueError) as error:
+        raise ConfigError(source, [("prefect.database_url", str(error))]) from None
+    for secret in prefect_server.database_secrets(database.url):
+        get_redactor().register(secret)
+    return database
+
+
 def _server(
-    cfg: TorcaConfig, bind: str, data: Path, *, foreground: bool
+    cfg: TorcaConfig,
+    bind: str,
+    data: Path,
+    source: Path,
+    *,
+    foreground: bool,
+    progress: Callable[[str], None] | None,
 ) -> tuple[str, prefect_server.ServerSpec]:
     spec = prefect_server.ServerSpec(
         home=prefect_server.default_home(data), bind=bind, ui_url=cfg.prefect.ui_url
     )
     current = prefect_server.status(spec)
+    timeout_s = (
+        prefect_server.DATABASE_STARTUP_TIMEOUT_S
+        if cfg.prefect.database_url
+        else prefect_server.STARTUP_TIMEOUT_S
+    )
     if current.running:
-        deadline = time.monotonic() + prefect_server.STARTUP_TIMEOUT_S
+        deadline = time.monotonic() + timeout_s
         while not current.healthy:
             if time.monotonic() >= deadline or not current.running:
                 raise PrefectUnavailable(
@@ -292,8 +327,19 @@ def _server(
             time.sleep(0.5)
             current = prefect_server.status(spec)
         return "running", spec
+    database = _database(cfg, source)
     try:
-        prefect_server.start(spec, foreground=foreground)
+        if database is not None:
+            tls = cfg.prefect.database_tls
+            spec = replace(
+                spec, database_url=database.url, database_tls=database.tls if tls is None else tls
+            )
+            if progress is not None:
+                progress(f"waiting for the database at {database.shown}")
+            prefect_server.wait_for_database(
+                database.host, database.port, cfg.prefect.database_wait_s
+            )
+        prefect_server.start(spec, foreground=foreground, timeout_s=timeout_s)
     except prefect_server.ServerError as error:
         raise PrefectUnavailable(str(error)) from None
     return "started", spec
@@ -308,6 +354,7 @@ def up(
     worker: bool = True,
     foreground: bool = False,
     on_ready: Callable[[UpView], None] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> UpView:
     """Start the server, apply, start the Bridge and the worker; see the module docstring.
 
@@ -361,7 +408,7 @@ def up(
 
     spec: prefect_server.ServerSpec | None = None
     if bind is not None:  # unset only with --external
-        server, spec = _server(cfg, bind, data, foreground=foreground)
+        server, spec = _server(cfg, bind, data, path, foreground=foreground, progress=progress)
     else:
         server = "external"
 

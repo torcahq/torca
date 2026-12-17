@@ -482,6 +482,10 @@ torca intake --dry-run
 `torca intake --dry-run`. A route with no matching host online simply waits. On a worker, `torca worker check` shows
 which check fails; its log is `journalctl --user -u torca-worker`.
 
+**Paused while a run was waiting.** A worker declines that run because of the pause. This counts as no attempt,
+decline or infrastructure failure: the ticket goes back to `ready`, `torca ticket show` says why it is waiting
+(for example `waiting: project paused`), and it starts when the pause is lifted.
+
 **Quota pause.** A `runner:claude` pause appears and lifts itself at the reset. No action needed.
 
 **Expired Claude login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue
