@@ -79,6 +79,29 @@ def _hosts(view: control.StatusView) -> str:
     return _table(rows)
 
 
+def _usd(value: float | None) -> str:
+    return "-" if value is None else f"{value:.2f}"
+
+
+def render_budgets(view: control.BudgetsView) -> str:
+    """The text form of ``status --budgets``."""
+    views = view.budgets
+    if not views:
+        return "Budgets:\n  none configured"
+    rows = [("SCOPE", "WINDOW", "JOBS", "USD", "RESUMES AT")]
+    rows += [
+        (
+            b.scope,
+            b.window,
+            f"{b.jobs}/{b.max_jobs if b.max_jobs is not None else '-'}",
+            f"{b.usd:.2f}/{_usd(b.max_usd)}",
+            b.resumes_at.isoformat(timespec="minutes") if b.resumes_at else "-",
+        )
+        for b in views
+    ]
+    return "Budgets:\n" + _table(rows)
+
+
 def render(view: control.StatusView) -> str:
     """The text form of ``status``."""
     parts = ["Pauses:"]
@@ -96,9 +119,20 @@ def render(view: control.StatusView) -> str:
 def status(
     ctx: typer.Context,
     json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    show_budgets: Annotated[
+        bool, typer.Option("--budgets", help="Show what each budget used in its window instead.")
+    ] = False,
 ) -> None:
     """Show pauses, queues, every unfinished job and the hosts."""
     chosen = options(ctx)
+    if show_budgets:
+        with reporting_errors():
+            budgets = control.budgets(chosen.config)
+        if json_output or chosen.json_output:
+            emit_json(budgets)
+        else:
+            typer.echo(render_budgets(budgets))
+        return
     with reporting_errors():
         view = control.status(chosen.config)
     if json_output or chosen.json_output:

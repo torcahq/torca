@@ -9,6 +9,7 @@ import re
 import socket
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
@@ -299,6 +300,37 @@ class LandingConfig(_Table):
     keep_both: list[Name] = []
 
 
+def _time_zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"unknown time zone {value!r}") from exc
+    return value
+
+
+class BudgetLimitConfig(_Table):
+    """``day = {...}`` or ``month = {...}`` of a ``[budget]`` table; unset keys mean no cap."""
+
+    max_jobs: PositiveInt | None = None
+    max_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+
+class ProjectBudgetConfig(_Table):
+    """``[projects.<p>.budget]``: the caps of one project (``docs/budgets.md``)."""
+
+    day: BudgetLimitConfig | None = None
+    month: BudgetLimitConfig | None = None
+
+
+class BudgetConfig(ProjectBudgetConfig):
+    """``[budget]``: the caps of all projects together, and how windows and costs are counted."""
+
+    #: The time zone whose midnight starts a day or month window.
+    window_tz: Annotated[str, AfterValidator(_time_zone)] = "UTC"
+    #: What a run that reported no cost (a subscription login) counts as.
+    assumed_cost_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -329,6 +361,7 @@ class ProjectConfig(_Table):
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
     #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
@@ -701,6 +734,7 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
