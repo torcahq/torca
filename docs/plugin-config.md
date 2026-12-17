@@ -51,7 +51,7 @@ class PagerNotifier:
 
 `torca.plugins.config_model("notifier", "pager")` returns the model, or `None` when the class has none. A notifier with
 a `Config` is built as `cls(config=<validated Config>)`; one without is built as `cls()` and its table may hold no key
-but `type`. Publishers declare `Config` the same way; none of the built-in ones does yet. Runners keep their own
+but `type`. Publishers declare `Config` the same way; of the built-in ones, `github` does ([forges.md](forges.md)). Runners keep their own
 `ConfigModel` and `[runners.<r>]` keys (see `configuration.md`).
 
 ## Example channel table
