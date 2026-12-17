@@ -108,3 +108,18 @@ def test_serve_command_reads_ssh_original_command(
     result = CliRunner().invoke(app, ["repos", "serve", "--root", str(tmp_path / "repos")])
     assert result.exit_code == 1
     assert result.stderr.startswith("torca repos serve: refused: ")
+
+
+def test_serve_uses_configured_repos_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "torca.codestore_serve.os.execvpe", lambda file, argv, env: calls.append(list(argv))
+    )
+    store = tmp_path / "store"
+    (store / "app.git").mkdir(parents=True)
+    config = tmp_path / "torca.toml"
+    config.write_text(f"[repos]\npath = '{store}'\n", encoding="utf-8")
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "git-upload-pack 'app.git'")
+    result = CliRunner().invoke(app, ["--config", str(config), "repos", "serve"])
+    assert result.exit_code == 0, result.output
+    assert calls == [["git", "upload-pack", str(store / "app.git")]]
