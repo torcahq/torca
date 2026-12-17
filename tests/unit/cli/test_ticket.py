@@ -120,6 +120,7 @@ def test_ticket_roundtrip(store: Store, prefect: FakePrefectIO) -> None:
     assert view["flags"] == ["DECIDE: which separator?"]
     assert view["run_url"] == f"http://127.0.0.1:4210/runs/flow-run/{run_id}"
     assert view["run_state"] == "Running"
+    assert view["changed_files"] == []
     assert view["created_by"].startswith("cli:")
 
     text = ok("show", "1")
@@ -134,6 +135,7 @@ def test_show_without_prefect_still_shows_the_ticket(store: Store, prefect: Fake
     view = json.loads(ok("show", "1", "--json"))
     assert view["run_url"] is None
     assert "unavailable" in view["run_error"]
+    assert view["changed_files"] == []
 
 
 @pytest.mark.parametrize(

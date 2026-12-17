@@ -104,6 +104,7 @@ class ClaudeAgentRunner(StreamRunner):
     RESULT_FILE: ClassVar[str] = RESULT_FILE
     PROGRESS_FILE: ClassVar[str] = PROGRESS_FILE
     EVENTS_FILE: ClassVar[str] = EVENTS_FILE
+    PLUGIN_NAME = "claude_agent"
 
     ConfigModel: ClassVar[type[BaseModel]] = ClaudeAgentConfig
     OptionsModel: ClassVar[type[BaseModel]] = ClaudeAgentJobOptions

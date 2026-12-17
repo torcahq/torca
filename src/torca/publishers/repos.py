@@ -72,6 +72,8 @@ class ReposPublisher:
     command. ``installation`` is this torca installation's id, used to recognise a local entry.
     """
 
+    PLUGIN_NAME = "repos"
+
     def __init__(
         self,
         *,
