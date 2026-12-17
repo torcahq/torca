@@ -27,6 +27,11 @@ What it does, in order:
   runner with a host login, when ``~/.claude/.credentials.json`` changed since the flag was first
   seen **and** holds a non-empty access token that has not expired (M0 spike, F17: the file also
   changes on routine refreshes, so a change alone is not enough).
+- **Version check** at the start of every tick (the variable is read at most every
+  :data:`INSTALL_CHECK_TTL_S`): when ``torca_install`` asks for a newer torca than this one
+  (:func:`torca.control.worker.check_compatibility`), the child is stopped at once and not started
+  again while the check fails; running jobs carry on. The host check ``version`` reports the
+  refusal. An unreadable variable (Prefect down) changes nothing.
 - A warning is logged when the wall clock moves backwards or jumps by more than
   ``lease_timeout_s`` against the monotonic clock (WSL2 after sleep).
 
@@ -83,6 +88,7 @@ __all__ = [
     "BACKOFF_START_S",
     "CHECK_INTERVAL_S",
     "CLEANUP_INTERVAL_S",
+    "INSTALL_CHECK_TTL_S",
     "INSTANCE_LOCK",
     "STABLE_AFTER_S",
     "AlreadyRunning",
@@ -113,6 +119,9 @@ CHECK_INTERVAL_S = 30.0
 
 CLEANUP_INTERVAL_S = 3600.0
 """How often clean-up stage 2 runs."""
+
+INSTALL_CHECK_TTL_S = 60.0
+"""How long the Watchkeeper reuses its last read of ``torca_install``."""
 
 TICK_S = 1.0
 """How often the loop looks at the child."""
@@ -631,6 +640,9 @@ class Watchkeeper:
         self._clock_offset: float | None = None
         self._routes_known = False
         self._lock_fd: int | None = None
+        self.version_refusal: str | None = None
+        """Why ``torca_install`` refuses this torca, or ``None`` while it is compatible."""
+        self._next_install_check: float | None = None
 
     # --------------------------------------------------------------------------------- start
 
@@ -857,6 +869,8 @@ class Watchkeeper:
             log.exception("host checks raised")
             results = [HostCheck(name="checks", ok=False, detail=f"checks raised: {exc}")]
         self.results = self._with_auth_flags(results)
+        if self.version_refusal is not None:
+            self.results.append(HostCheck(name="version", ok=False, detail=self.version_refusal))
         blocked = blocked_runners(self.results)
         all_blocked = bool(self.runners) and set(self.runners) <= blocked
         healthy = accepting(self.results) and not all_blocked
@@ -944,7 +958,45 @@ class Watchkeeper:
         )
 
     def _want_child(self) -> bool:
-        return self.healthy and self.swept and bool(self.queues)
+        return self.healthy and self.swept and bool(self.queues) and self.version_refusal is None
+
+    def _check_install(self, now: float) -> None:
+        """Read ``torca_install`` (at most every :data:`INSTALL_CHECK_TTL_S`) and refuse to run
+        a worker child while it asks for a newer torca than this one."""
+        if self._next_install_check is not None and now < self._next_install_check:
+            return
+        self._next_install_check = now + INSTALL_CHECK_TTL_S
+        # Imported here: torca.control.worker imports this module.
+        from torca.control import PolicyRefused
+        from torca.control.worker import check_compatibility
+
+        try:
+            install = self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+        except (_prefect_io.PrefectError, ValueError) as exc:
+            log.warning(
+                "cannot read %s, keeping the last verdict: %s", _prefect_io.INSTALL_VARIABLE, exc
+            )
+            return
+        if not isinstance(install, dict):
+            return  # not published (yet): nothing to check against
+        try:
+            check_compatibility(install, own_version=torca.__version__)
+        except PolicyRefused as exc:
+            refusal: str | None = str(exc)
+        else:
+            refusal = None
+        previous, self.version_refusal = self.version_refusal, refusal
+        if refusal is not None:
+            if previous is None:
+                log.error("this torca is too old for the Bridge, the worker stops: %s", refusal)
+            if self.child is not None:
+                # Only the child's own process group: running jobs finish (PopenChild.stop).
+                self.stop_child()
+            if previous != refusal:
+                self._next_check = now  # report the refusal in this tick
+        elif previous is not None:
+            log.info("the Bridge accepts this torca again; the worker starts")
+            self._next_check = now
 
     # ---------------------------------------------------------------------------------- report
 
@@ -1042,6 +1094,7 @@ class Watchkeeper:
         """One step of the loop: watch the child, check and report when due, clean up hourly,
         start or stop the child."""
         now = self.clock.monotonic()
+        self._check_install(now)
         self._check_clock()
         self._watch_child(now)
         if now >= self._next_cleanup:
