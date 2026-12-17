@@ -17,8 +17,8 @@ from torca.model import (
 S = ItemState
 P = JobPhase
 
-# Written out from SPEC §4.6 (Release 1: no `held`, so no T0 and T12), plus the internal `retry`
-# hold between the two halves of T7.
+# Written out from SPEC §4.6 (no T0 and T12), plus `held` (§5.1b) and the internal `retry` hold
+# between the two halves of T7.
 ITEM_EDGES = {
     (S.READY, S.CLAIMED): {"T1"},
     (S.RETRY, S.CLAIMED): {"T1"},
@@ -38,6 +38,8 @@ ITEM_EDGES = {
     (S.RUNNING, S.CANCELLED): {"T13"},
     (S.RETRY, S.CANCELLED): {"T13"},
     (S.CANCELLED, S.READY): {"T14"},
+    (S.HELD, S.CANCELLED): {"T13"},
+    (S.HELD, S.READY): {"T15"},
 }
 
 JOB_EDGES = {
@@ -73,14 +75,21 @@ def test_item_transitions(src: ItemState, dst: ItemState) -> None:
         assert (err.value.src, err.value.dst) == (src, dst)
 
 
-def test_item_table_matches_spec_and_has_no_held() -> None:
+def test_item_table_matches_spec() -> None:
     assert {(r.src, r.dst) for r in ITEM_TRANSITIONS} == set(ITEM_EDGES)
     ids = {r.id for r in ITEM_TRANSITIONS}
-    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14)}
-    assert "held" not in {s.value for s in ItemState}
+    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15)}
     assert set(ItemState) == {
-        S.READY, S.CLAIMED, S.RUNNING, S.IN_REVIEW, S.DONE, S.BLOCKED, S.CANCELLED, S.RETRY,
+        S.HELD, S.READY, S.CLAIMED, S.RUNNING, S.IN_REVIEW, S.DONE, S.BLOCKED, S.CANCELLED, S.RETRY,
     }  # fmt: skip
+
+
+def test_held_transitions() -> None:
+    assert {(r.id, r.dst) for r in ITEM_TRANSITIONS if r.src is S.HELD} == {
+        ("T15", S.READY),
+        ("T13", S.CANCELLED),
+    }
+    assert not [r for r in ITEM_TRANSITIONS if r.dst is S.HELD]
 
 
 def test_item_terminal_states() -> None:
@@ -108,5 +117,5 @@ def test_check_accepts_plain_strings() -> None:
     check_item_transition("ready", "claimed")  # type: ignore[arg-type]
     with pytest.raises(InvalidTransition, match="no transition from 'done' to 'ready'"):
         check_item_transition("done", "ready")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="held"):
-        check_item_transition("held", "ready")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="paused"):
+        check_item_transition("paused", "ready")  # type: ignore[arg-type]

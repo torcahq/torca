@@ -93,9 +93,11 @@ OUTCOME_COUNTED: Mapping[Outcome, Counted] = MappingProxyType(
 class ItemState(StrEnum):
     """torca's view of a work item (SPEC §4.6).
 
-    ``retry`` is the internal hold left by ``release(to="retry")``.
+    ``retry`` is the internal hold left by ``release(to="retry")``. A ``held`` item waits for a
+    person to approve it (SPEC §5.1b).
     """
 
+    HELD = "held"
     READY = "ready"
     CLAIMED = "claimed"
     RUNNING = "running"
@@ -169,12 +171,14 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T13", _I.CLAIMED, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.RUNNING, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.RETRY, _I.CANCELLED, "torca ticket cancel"),
+    _IT("T13", _I.HELD, _I.CANCELLED, "torca ticket cancel"),
     _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
+    _IT("T15", _I.HELD, _I.READY, "torca ticket approve"),
 )
-"""Allowed work item transitions (SPEC §4.6, Release 1: T1-T11, T13, T14), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T15), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
-``claim``); ``held`` (T0, T12) is Release 1.1.
+``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
 """
 
 _J = JobPhase

@@ -447,6 +447,24 @@ token file on the worker, then `torca resume project:<name>` on the Bridge.
 
 **A worker is gone.** Nothing to do: after `lease_timeout_s` (5 minutes by default) its jobs are retried elsewhere.
 
+## Held tickets
+
+A `held` ticket is in the queue but does not run until a person approves it. Use it for tickets written in bulk, by
+you or by a program, that someone should read first.
+
+```sh
+torca ticket add "Add CSV export" --repo api --held
+echo '{"title": "Document the export", "repo": "api", "held": true}' | torca ticket add --json -
+torca ticket list --state held
+torca ticket show 1             # read it before you approve it
+torca ticket approve 1 2        # lists the tickets and asks once
+torca ticket approve 1 2 --yes  # required when not on a terminal
+```
+
+`approve` makes `held` tickets `ready`. Any other ID is reported and skipped, and the exit code is then 7. To reject a
+held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
+Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
+
 ## Upgrade
 
 What a restart does to a running job:
