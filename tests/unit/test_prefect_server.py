@@ -12,10 +12,19 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from torca import prefect_server as ps
+
+
+def mac_quarantine[T](test: T) -> T:
+    """Quarantine ``test`` on macOS only. On GitHub's macOS runners a TCP connect to the fake
+    server on 127.0.0.1 times out (``ConnectTimeout``) although the server runs; on a local Mac and
+    on Linux these tests pass. Follow-up: find out what blocks loopback on the runner."""
+    return cast("T", pytest.mark.quarantine(test)) if sys.platform == "darwin" else test
+
 
 FAKE = """\
 import http.server, json, os, sys, time
@@ -103,6 +112,7 @@ def test_prefect_command_from_interpreter() -> None:
     }
 
 
+@mac_quarantine
 def test_start_health_stop(spec: ps.ServerSpec) -> None:
     handle = ps.start(spec, timeout_s=20)
     assert spec.pid_path.read_text().strip() == str(handle.pid)
@@ -128,6 +138,7 @@ def test_port_in_use_refused(spec: ps.ServerSpec) -> None:
     assert not spec.pid_path.exists()
 
 
+@mac_quarantine
 def test_env_isolated(spec: ps.ServerSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dump = tmp_path / "env.json"
     monkeypatch.setenv("PREFECT_API_URL", "http://127.0.0.1:4200/api")
@@ -216,6 +227,7 @@ def test_child_exit_reported(spec: ps.ServerSpec, fake_prefect: Path) -> None:
     assert not spec.pid_path.exists()
 
 
+@mac_quarantine
 def test_non_loopback_warns(
     spec: ps.ServerSpec, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -230,6 +242,7 @@ def test_non_loopback_warns(
         handle.popen.wait(timeout=5)
 
 
+@mac_quarantine
 def test_stop_kills_group_after_grace(spec: ps.ServerSpec, fake_prefect: Path) -> None:
     """A server that ignores SIGTERM is SIGKILLed after the timeout."""
     fake_prefect.write_text(
@@ -243,6 +256,7 @@ def test_stop_kills_group_after_grace(spec: ps.ServerSpec, fake_prefect: Path) -
     assert not _alive(handle.pid)
 
 
+@mac_quarantine
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("own_child", [True, False], ids=["popen", "ps"])
 def test_stop_without_proc_returns_quickly(
