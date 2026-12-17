@@ -243,6 +243,51 @@ def test_rebuilds_capped_then_blocked(env: Env) -> None:
     assert [n.kind for n in env.notices] == ["merge_rebuilt", "merge_rebuilt", "blocked"]
 
 
+def test_block_not_reapplied_after_operator_requeue(tmp_path: Path) -> None:
+    env = Env(tmp_path, max_rebuilds=0)
+    env.run(pr_url=PR1)
+    env.conflict(BASE1, ["src/app/export.py"])
+    env.step()  # merge run
+    env.run("task_failed", "merge_conflict: src/app/export.py", pr_url=PR1)
+    env.step()
+    assert env.item().state is ItemState.BLOCKED
+
+    env.tracker.requeue(env.ref, note="resolved by hand")
+    env.run(pr_url=PR2)
+    assert env.item().state is ItemState.IN_REVIEW
+    env.step()
+    env.step()
+
+    assert env.item().state is ItemState.IN_REVIEW
+    assert len(env.events(landing_act.BLOCKED)) == 1
+
+
+def test_rebuilds_counted_again_after_operator_requeue(tmp_path: Path) -> None:
+    env = Env(tmp_path, max_rebuilds=1)
+    env.run(pr_url=PR1)
+    env.conflict(BASE1, ["src/app/export.py"])
+    env.step()  # merge run
+    env.run("task_failed", "merge_conflict: src/app/export.py", pr_url=PR1)
+    env.step()  # rebuild
+    env.run(pr_url=PR2)
+    env.conflict(BASE2, ["src/app/export.py"])
+    env.step()  # merge run
+    env.run("task_failed", "merge_conflict: src/app/export.py", pr_url=PR2)
+    env.step()
+    assert env.item().state is ItemState.BLOCKED
+
+    env.tracker.requeue(env.ref, note="resolved by hand")
+    env.run(pr_url=PR3)
+    env.conflict("c" * 40, ["src/app/export.py"])
+    env.step()  # merge run
+    env.run("task_failed", "merge_conflict: src/app/export.py", pr_url=PR3)
+    env.step()
+
+    assert len(env.events(landing_act.REBUILD)) == 2
+    assert env.item().state is ItemState.READY
+    assert env.next_spec().runner.name == "claude"
+
+
 def test_merge_run_not_an_attempt(env: Env) -> None:
     env.conflict(BASE1, ["src/app/export.py"])
     env.step()

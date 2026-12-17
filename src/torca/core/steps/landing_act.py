@@ -14,8 +14,10 @@ For each ``in_review`` ticket of the torca tickets tracker whose project has
    number, so a new branch and pull request) whose task text names the old branch, the paths and
    the base (events ``landing.rebuild`` and ``landing.superseded``, notice ``merge_rebuilt``).
    Otherwise the ticket is ``blocked`` with the note ``merge_conflict: <paths>``
-   (event ``landing.blocked``). A ``merge`` run that did not get to merge (declined, infra
-   failure) is queued again, at most :data:`MERGE_TRIES` times per branch and base.
+   (event ``landing.blocked``). Only rebuilds since the last ``landing.blocked`` count, so a
+   ticket the operator requeued after a block gets ``max_rebuilds`` new rebuilds. A ``merge``
+   run that did not get to merge (declined, infra failure) is queued again, at most
+   :data:`MERGE_TRIES` times per branch and base.
 
 Once the rebuild's new pull request is linked, the superseded one is closed with a comment by the
 publisher's optional ``close_superseded`` method (``github``); the old branch is kept. The
@@ -146,7 +148,9 @@ class _Act:
             self._after_merge(item, proj, last, conflict, events)
         elif last.type == REBUILD and item.runs < int(last.data["run"]):
             self._requeue(item, NextRun(run=int(last.data["run"]), **_prev(last.data)))
-        elif last.type == BLOCKED:  # recorded, but the ticket was not blocked
+        elif last.type == BLOCKED and item.runs == int(last.data.get("run", -1)):
+            # Recorded, but the ticket was not blocked. Once the operator requeued it, a new run
+            # was claimed (``runs`` grew), and the block must not be applied again.
             ref = ItemRef(tracker=item.ref.tracker, id=tid)
             paths = [str(p) for p in last.data.get("paths") or []]
             self.tracker.set_state(ref, ItemState.BLOCKED, f"{CONFLICT_PREFIX}{_named(paths)}")
@@ -233,7 +237,9 @@ class _Act:
         events: list[Event],
     ) -> None:
         tid = item.ref.id
-        rebuilds = sum(1 for e in events if e.type == REBUILD)
+        blocked = _last(events, BLOCKED)
+        since = blocked.id if blocked is not None else 0
+        rebuilds = sum(1 for e in events if e.type == REBUILD and e.id > since)
         pr_url = item.extra.get("pr_url")
         if rebuilds >= proj.landing.max_rebuilds:
             self._block(item, branch, base, paths, rebuilds)
@@ -281,7 +287,13 @@ class _Act:
             BLOCKED,
             dedup_key=f"{BLOCKED}:{tid}:{branch}:{base}",
             ticket_id=int(tid),
-            data={"branch": branch, "base": base, "paths": paths, "rebuilds": rebuilds},
+            data={
+                "run": item.runs,
+                "branch": branch,
+                "base": base,
+                "paths": paths,
+                "rebuilds": rebuilds,
+            },
         )
         ref = ItemRef(tracker=item.ref.tracker, id=tid)
         self.tracker.comment(
