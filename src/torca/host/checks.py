@@ -31,6 +31,7 @@ from torca.host.guards import (
     SchemaGuard,
     run_guards,
 )
+from torca.host.guards_sandbox import SandboxGuard
 from torca.model import Pause
 from torca.plugins import CheckResult, RunnerProbe
 from torca.publishers.repos import LsRemoteFailure, ReposPublisher
@@ -288,7 +289,7 @@ def host_checks(
     host_guards: list[Guard] = (
         list(guards)
         if guards is not None
-        else [DiskFreeGuard(), MemoryFreeGuard(), PauseGuard(probe), SchemaGuard()]
+        else [DiskFreeGuard(), MemoryFreeGuard(), PauseGuard(probe), SchemaGuard(), SandboxGuard()]
     )
     results += [_from_guard(r) for r in run_guards(ctx, host_guards, timeout_s)]
 

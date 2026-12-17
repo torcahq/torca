@@ -349,6 +349,8 @@ def default_guards(
     state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
 ) -> list[Guard]:
     """The Release 1 guards, in report order."""
+    from torca.host.guards_sandbox import SandboxGuard  # here: that module imports this one
+
     probes = probes or {}
     return [
         DiskFreeGuard(),
@@ -356,6 +358,7 @@ def default_guards(
         RunnerAuthGuard(state_dir, probes),
         PauseGuard(probes),
         SchemaGuard(),
+        SandboxGuard(),
     ]
 
 
