@@ -32,6 +32,9 @@ What it does, in order:
   (:func:`torca.control.worker.check_compatibility`), the child is stopped at once and not started
   again while the check fails; running jobs carry on. The host check ``version`` reports the
   refusal. An unreadable variable (Prefect down) changes nothing.
+- **Drain** (``torca worker drain``): while ``<state_dir>/drain`` exists the host reports
+  ``draining`` with no free slot, and no child is started. A running child is stopped only once no
+  job and no flow run of this host is left, because stopping it kills them (``docs/drain.md``).
 - A warning is logged when the wall clock moves backwards or jumps by more than
   ``lease_timeout_s`` against the monotonic clock (WSL2 after sleep).
 
@@ -88,6 +91,7 @@ __all__ = [
     "BACKOFF_START_S",
     "CHECK_INTERVAL_S",
     "CLEANUP_INTERVAL_S",
+    "DRAIN_FILE",
     "INSTALL_CHECK_TTL_S",
     "INSTANCE_LOCK",
     "STABLE_AFTER_S",
@@ -143,6 +147,9 @@ AUTH_FLAG_DIR = "auth_failed"
 
 CHILD_STATE_FILE = "worker-child.json"
 """Records the running child's process group, so a restarted Watchkeeper can kill a survivor."""
+
+DRAIN_FILE = "drain"
+"""``<state_dir>/drain``: while it exists the host takes no new jobs (who and when inside)."""
 
 TERMINAL_PHASES = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
 
@@ -626,6 +633,7 @@ class Watchkeeper:
         self.version_refusal: str | None = None
         """Why ``torca_install`` refuses this torca, or ``None`` while it is compatible."""
         self._next_install_check: float | None = None
+        self._was_draining = False
 
     # --------------------------------------------------------------------------------- start
 
@@ -778,6 +786,10 @@ class Watchkeeper:
     def running_jobs(self) -> list[JobMeta]:
         """Jobs of this host that are not finished (from ``meta.json``)."""
         return [job for job in read_jobs(self.scratch) if job.active]
+
+    def draining(self) -> bool:
+        """Whether the stop file of ``torca worker drain`` exists."""
+        return (self.state_dir / DRAIN_FILE).exists()
 
     def _prefect_ping(self) -> bool:
         self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
@@ -941,7 +953,28 @@ class Watchkeeper:
         )
 
     def _want_child(self) -> bool:
-        return self.healthy and self.swept and bool(self.queues) and self.version_refusal is None
+        return (
+            self.healthy
+            and self.swept
+            and bool(self.queues)
+            and self.version_refusal is None
+            and not self.draining()
+        )
+
+    def _drained(self) -> bool:
+        """Whether the child can be stopped without killing anything: no unfinished job, and no
+        flow run of this host (a job's run still works after its outcome is in ``meta.json``).
+        False while Prefect cannot say."""
+        if self.running_jobs():
+            return False
+        try:
+            return not self.io.find_runs(
+                [_prefect_io.host_tag(self.host.name)],
+                [StateType.PENDING, StateType.RUNNING, StateType.CANCELLING],
+            )
+        except _prefect_io.PrefectError as exc:
+            log.warning("draining: cannot read the flow runs, the child stays: %s", exc)
+            return False
 
     def _check_install(self, now: float) -> None:
         """Read ``torca_install`` (at most every :data:`INSTALL_CHECK_TTL_S`) and refuse to run
@@ -986,6 +1019,9 @@ class Watchkeeper:
     def build_report(self) -> HostReport:
         """The host report (SPEC §4.4) from the last check."""
         running = self.running_jobs()
+        draining = self.draining()
+        # No free slot while draining: every slot counts as used.
+        used = max(self.host.limit, len(running)) if draining else len(running)
         jobs: list[RunningJob] = []
         for job in running:
             with contextlib.suppress(ValueError):
@@ -1012,12 +1048,12 @@ class Watchkeeper:
             host=self.host.name,
             version=torca.__version__,
             ts=datetime.fromtimestamp(self.clock.time(), tz=UTC),
-            accepting=self.healthy and self.child_running,
-            draining=False,
+            accepting=self.healthy and self.child_running and not draining,
+            draining=draining,
             routes=list(self.routes),
             capabilities=list(self.capabilities),
             running=jobs,
-            slots=SlotInfo(limit=self.host.limit, used=len(running)),
+            slots=SlotInfo(limit=self.host.limit, used=used),
             guards=guards,
             runners=runners,
             scratch=self._disk(),
@@ -1080,6 +1116,11 @@ class Watchkeeper:
         self._check_install(now)
         self._check_clock()
         self._watch_child(now)
+        draining = self.draining()
+        if draining != self._was_draining:
+            self._was_draining = draining
+            log.info("drain started" if draining else "drain ended")
+            self._next_check = now  # tell the Bridge in this tick
         if now >= self._next_cleanup:
             self.cleanup_stage2()
             self._next_cleanup = now + self.cleanup_interval_s
@@ -1093,6 +1134,9 @@ class Watchkeeper:
             due_report = True
         else:
             due_report = False
+        if draining and self.child is not None and self._drained():
+            log.info("drained: stopping the worker child")
+            self.stop_child()
         if self.child is None and self._want_child() and now >= self._next_start:
             self.start_child()
         if due_report:
