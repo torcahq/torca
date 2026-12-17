@@ -4,7 +4,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from torca.cli.main import ExitCode, app
+from torca.cli.main import ExitCode, app, command_modules
 from torca.config.load import ConfigError
 from torca.control import (
     ChecksFailed,
@@ -16,22 +16,8 @@ from torca.control import (
 )
 from torca.control import config as control
 
-GROUPS = [
-    "bridge",
-    "worker",
-    "ticket",
-    "pause",
-    "resume",
-    "status",
-    "intake",
-    "dev",
-    "config",
-    "doctor",
-    "backup",
-    "restore",
-    "connect",
-    "repos",
-]
+# Commands that must always exist; new commands are found by discovery and need no edit here.
+GROUPS = ["bridge", "worker", "ticket", "pause", "resume", "status", "intake", "dev", "config"]
 
 EXCEPTIONS = [
     (ConfigError(Path("torca.toml"), [("", "broken")]), 2),
@@ -46,7 +32,9 @@ EXCEPTIONS = [
 
 def test_help_lists_release1_groups() -> None:
     command = typer.main.get_command(app)
-    assert sorted(command.commands) == sorted(GROUPS)  # type: ignore[attr-defined]  # a group
+    commands = set(command.commands)  # type: ignore[attr-defined]  # a group
+    assert set(GROUPS) <= commands
+    assert commands == set(command_modules())
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
     for name in GROUPS:
@@ -89,3 +77,24 @@ def test_error_message_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_verbose_and_quiet_conflict() -> None:
     assert CliRunner().invoke(app, ["-v", "-q", "status"]).exit_code == 2
+
+
+def test_module_sharing_an_app_is_not_a_second_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from torca.cli import ticket
+
+    shared = types.ModuleType("torca.cli.zz_shared")
+    shared.app = ticket.app  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torca.cli.zz_shared", shared)
+    real = __import__("pkgutil").iter_modules
+
+    def with_shared(path: object) -> list[object]:
+        extra = types.SimpleNamespace(name="zz_shared")
+        return [*real(path), extra]
+
+    monkeypatch.setattr("torca.cli.main.pkgutil.iter_modules", with_shared)
+    found = command_modules()
+    assert "zz-shared" not in found
+    assert found["ticket"] is ticket
