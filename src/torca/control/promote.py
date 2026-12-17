@@ -26,6 +26,7 @@ from torca.paths import data_dir, installation_id, repos_dir
 from torca.plugins import PublisherAuthError, PublisherError, TrackerError, TrackerUnavailable
 from torca.promote import PromoteError, PromoteTarget, candidates, promote
 from torca.publishers.github import _AUTH_GIT
+from torca.publishers.github_app import app_kwargs
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -144,7 +145,7 @@ def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
             f'project "{project}": promote_via "{proj.promote_via}" has type "{via.type}",'
             " which is not a forge (it cannot open pull requests)"
         )
-    kwargs = {"token": via.token, "read_token": via.read_token}
+    kwargs = app_kwargs(via)
     if via.api_url:
         kwargs["api_url"] = via.api_url
     forge = cast(Forge, cls(**kwargs))
