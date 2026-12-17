@@ -1,8 +1,10 @@
-"""``torca repos``: git over SSH for torca repos on the Bridge."""
+"""``torca repos``: the entries of torca repos, and git over SSH to them."""
 
+import contextlib
 import os
 import shutil
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated
 
@@ -10,8 +12,9 @@ import typer
 
 from torca import codestore_serve as logic
 from torca import paths
-from torca.cli.common import options
+from torca.cli.common import emit_json, options
 from torca.config.load import load_config
+from torca.control import repos as control
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -21,6 +24,7 @@ _ALLOW = typer.Option(
     help="Only these repos (comma-separated; may be repeated). Default: every repo.",
 )
 _ROOT = typer.Option("--root", metavar="DIR", help="The repos folder; default <data dir>/repos.")
+_JSON = typer.Option("--json", help="Print JSON.")
 
 
 def _refuse(message: str) -> typer.Exit:
@@ -73,3 +77,111 @@ def _executable() -> str:
     """The absolute path of the ``torca`` command."""
     found = shutil.which("torca")
     return os.path.abspath(found) if found else str(Path(sys.argv[0]).resolve())
+
+
+@contextlib.contextmanager
+def _reporting_errors() -> Iterator[None]:
+    """Exit 1 with a message when the store or the repos folder cannot be read."""
+    try:
+        yield
+    except control.ReposError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1) from None
+
+
+def _short(commit: str | None) -> str:
+    return commit[:12] if commit else "-"
+
+
+def _table(rows: list[tuple[str, ...]]) -> str:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return "\n".join(
+        "  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    )
+
+
+@app.command("list")
+def list_(ctx: typer.Context, json_output: Annotated[bool, _JSON] = False) -> None:
+    """List the projects of torca repos, their entries and waiting result branches."""
+    chosen = options(ctx)
+    with _reporting_errors():
+        view = control.list_entries(chosen.config)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif not view.entries:
+        typer.echo('no project has a "repos" publisher')
+    else:
+        rows: list[tuple[str, ...]] = [
+            ("PROJECT", "EXISTS", "BASE", "COMMIT", "RESULTS", "WAITING", "ORIGIN", "PATH")
+        ]
+        rows += [
+            (
+                e.project,
+                "yes" if e.exists else "no",
+                e.base_branch,
+                _short(e.base_commit),
+                str(e.result_branches),
+                str(e.waiting),
+                e.origin or "-",
+                e.path,
+            )
+            for e in view.entries
+        ]
+        typer.echo(_table(rows))
+    failed = [e for e in view.entries if e.error]
+    for entry in failed:
+        typer.echo(f"error: {entry.project}: {entry.error}", err=True)
+    if failed:
+        raise typer.Exit(7)
+
+
+@app.command()
+def fetch(
+    ctx: typer.Context,
+    projects: Annotated[
+        list[str] | None,
+        typer.Argument(metavar="[PROJECT]...", help="Default: every project of torca repos."),
+    ] = None,
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Create each project's entry if needed and refresh its base branch from origin."""
+    chosen = options(ctx)
+    with _reporting_errors():
+        view = control.fetch(chosen.config, projects or ())
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif not view.projects:
+        typer.echo('no project has a "repos" publisher')
+    elif not chosen.quiet:
+        for row in view.projects:
+            if row.ok:
+                new = " (new entry)" if row.created else ""
+                typer.echo(f"{row.project}: {row.base_branch} at {_short(row.commit)}{new}")
+    failed = [row for row in view.projects if not row.ok]
+    for row in failed:
+        typer.echo(f"error: {row.project}: {row.error}", err=True)
+    if failed:
+        raise typer.Exit(7)
+
+
+@app.command()
+def url(
+    ctx: typer.Context,
+    project: Annotated[str, typer.Argument(metavar="PROJECT")],
+    local: Annotated[
+        bool, typer.Option("--local", help="Print the path on this machine instead.")
+    ] = False,
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Print the URL workers clone the project's entry from."""
+    chosen = options(ctx)
+    try:
+        view = control.url(chosen.config, project, local=local)
+    except control.NoSshHost as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(2) from None
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        typer.echo(view.url)

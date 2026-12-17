@@ -55,3 +55,21 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## Commands on the Bridge
+
+A project is in torca repos when its publisher has `type = "repos"`; its entry has the project's name.
+
+```sh
+torca repos list               # one row per project: entry, origin, base commit, result branches
+torca repos fetch [PROJECT…]   # create the entry if needed and refresh its base (default: all)
+torca repos url PROJECT        # the clone URL workers get; --local prints the path instead
+```
+
+- **Waiting** results in `list` are result branches whose ticket is `in_review` without a pull request.
+- Run `fetch` once to create a new project's entry. It reads origin with the `read_token` (else `token`) of the
+  project's `promote_via` publisher; without one, git uses the Bridge user's own set-up.
+- Put the URL that `url` prints in a worker's `allowed_repos`. It needs `[repos] ssh_host` (exit 2 without it,
+  unless `--local` is given).
+- All three take `--json`. An unknown project, or one without a `repos` publisher, is exit 6. `list` and `fetch`
+  exit 7 when a project failed.
