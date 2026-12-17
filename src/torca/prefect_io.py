@@ -835,8 +835,10 @@ def find_runs(
     *,
     limit: int = _FIND_LIMIT,
     newest_first: bool = False,
+    queues: Iterable[str] | None = None,
 ) -> list[RunInfo]:
-    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states``.
+    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states`` and
+    in one of the work queues ``queues``.
 
     Sorted by expected start time, oldest first unless ``newest_first``; ``limit`` cuts the end.
     """
@@ -845,6 +847,7 @@ def find_runs(
         FlowRunFilterState,
         FlowRunFilterStateType,
         FlowRunFilterTags,
+        FlowRunFilterWorkQueueName,
     )
     from prefect.client.schemas.objects import StateType as PrefectStateType
     from prefect.client.schemas.sorting import FlowRunSort
@@ -855,6 +858,9 @@ def find_runs(
         flt.state = FlowRunFilterState(
             type=FlowRunFilterStateType(any_=[PrefectStateType(s.value) for s in states])
         )
+
+    if queues is not None:
+        flt.work_queue_name = FlowRunFilterWorkQueueName(any_=sorted(set(queues)))
 
     order = (
         FlowRunSort.EXPECTED_START_TIME_DESC

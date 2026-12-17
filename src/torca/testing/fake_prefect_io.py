@@ -254,14 +254,18 @@ class FakePrefectIO:
         *,
         limit: int = 200,
         newest_first: bool = False,
+        queues: Iterable[str] | None = None,
     ) -> list[RunInfo]:
         self._check()
+        names = None if queues is None else set(queues)
         wanted = set(tags)
         kinds = None if states is None else set(states)
         found = [
             r
             for r in self.runs.values()
-            if wanted <= set(r.tags) and (kinds is None or r.state.type in kinds)
+            if wanted <= set(r.tags)
+            and (kinds is None or r.state.type in kinds)
+            and (names is None or r.work_queue_name in names)
         ]
         found.sort(key=lambda r: r.expected_start_time, reverse=newest_first)
         return [r.info() for r in found[:limit]]
