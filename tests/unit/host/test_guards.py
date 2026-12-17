@@ -156,6 +156,21 @@ def test_pause_guard_decline_code_only_for_scopes_intake_honours(
     assert result.code == code
 
 
+def test_pause_guard_account_scope(tmp_path: Path) -> None:
+    guard = PauseGuard(["claude"], now=lambda: NOW)
+    data = job(runner="claude-opus").model_dump(by_alias=True)
+    data["runner"] |= {"provider": "anthropic", "account": "team"}
+    spec = JobSpec.model_validate(data)
+    hit = guard.check(ctx(host(), tmp_path, job=spec, pauses=[pause("account:anthropic/team")]))
+    assert not hit.ok
+    assert hit.code == DECLINE_PAUSED
+    for other in ("account:anthropic/main", "account:openai/team"):
+        assert guard.check(ctx(host(), tmp_path, job=spec, pauses=[pause(other)])).ok
+    # A spec without a provider (written before account keys) is not covered by one.
+    plain = ctx(host(), tmp_path, job=job(), pauses=[pause("account:fake/main")])
+    assert guard.check(plain).ok
+
+
 def test_pause_guard_ignores_expired(tmp_path: Path) -> None:
     guard = PauseGuard(now=lambda: NOW)
     expired = pause("all", until=NOW - timedelta(minutes=1))

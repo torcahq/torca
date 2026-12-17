@@ -371,7 +371,7 @@ def test_dry_run_shows_quota_reserve_reason(env: Env) -> None:
     env.host()
     ref = env.add("near the limit")
     resets = NOW + timedelta(hours=2)
-    env.store.upsert_quota_windows("claude", [("five_hour", 0.85, resets)], seen_at=NOW)
+    env.store.upsert_quota_windows("anthropic/main", [("five_hour", 0.85, resets)], seen_at=NOW)
 
     # Off by default: the stored window changes nothing.
     assert [c.item.ref for c in intake_pass(env.deps(), dry_run=True).selected] == [ref]
@@ -382,7 +382,7 @@ def test_dry_run_shows_quota_reserve_reason(env: Env) -> None:
     done = intake_pass(env.deps(), dry_run=True)
     assert done.selected == []
     assert done.waiting[ref] == (
-        f"quota reserve: claude five_hour 85% >= 80% until {resets.isoformat()}"
+        f"quota reserve: anthropic/main five_hour 85% >= 80% until {resets.isoformat()}"
     )
 
 

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from torca import paths
+from torca import paths, plugins
 from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
@@ -144,6 +144,23 @@ def render_prompt(
 def effective_priority(item: WorkItem) -> int:
     """The priority intake sorts by: the item's own, 0 to 100, higher first (SPEC §4.1)."""
     return min(100, max(0, item.priority))
+
+
+def runner_provider(runner_type: str) -> str:
+    """The ``provider`` of the runner class for ``runner_type``; the type itself when the class
+    declares none (``fake``) or cannot be imported here."""
+    try:
+        cls = plugins.load("runner", runner_type)
+    except (plugins.UnknownPluginError, plugins.PluginLoadError):
+        return runner_type
+    provider = getattr(cls, "provider", None)
+    return provider if isinstance(provider, str) and provider else runner_type
+
+
+def account_key(cfg: TorcaConfig, runner_name: str) -> str:
+    """``<provider>/<account>`` of ``[runners.<runner_name>]`` (see ``docs/accounts.md``)."""
+    runner_cfg = cfg.runners[runner_name]
+    return f"{runner_provider(runner_cfg.type)}/{runner_cfg.account}"
 
 
 def _budget_allowed(runner: RunnerConfig) -> bool:
@@ -318,6 +335,8 @@ def resolve_job(
             "repo_settings": proj.repo_settings or runner_cfg.repo_settings,
             **runner_cfg.options,
         },
+        provider=runner_provider(runner_cfg.type),
+        account=runner_cfg.account,
     )
 
     max_body = cfg.intake.max_body_bytes

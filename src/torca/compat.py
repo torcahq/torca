@@ -24,6 +24,9 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # A ``type = "repos"`` publisher (Release 1.1): older workers ignore the type and build a
     # ``github`` publisher.
     "repos_publisher": "0.2.0",
+    # Quota pauses of ``account:<provider>/<label>`` (M2-E7-S3): older workers cannot parse the
+    # scope. Any configured runner can be paused that way.
+    "account_scope": "0.3.0",
 }
 """Feature → the first torca version that understands it."""
 
@@ -35,6 +38,8 @@ def features_in_use(cfg: TorcaConfig) -> set[str]:
         publisher = cfg.publishers.get(project.publisher)
         if publisher is not None and publisher.type == "repos":
             used.add("repos_publisher")
+    if cfg.runners:
+        used.add("account_scope")
     return used
 
 
