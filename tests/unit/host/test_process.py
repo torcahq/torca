@@ -376,3 +376,20 @@ def _children_of(pid: int) -> list[int]:
             if int(fields[1]) == pid:
                 found.append(int(entry))
     return found
+
+
+def test_wrap_applied(env: dict[str, str], tmp_path: Path) -> None:
+    seen: list[list[str]] = []
+
+    def wrap(argv: list[str]) -> list[str]:
+        seen.append(argv)
+        return ["/usr/bin/env", "WRAPPED=yes", *argv]
+
+    host = ProcessHost(wrap=wrap)
+    log = tmp_path / "run.log"
+    code = "import os; print(os.environ.get('WRAPPED'))"
+    result = host.run(py(code), timeout_s=30, log_path=log, env=env, cwd=tmp_path)
+    assert result.exit_code == 0
+    assert result.stdout_tail.strip() == "yes"
+    assert seen == [py(code)]
+    assert "$ /usr/bin/env WRAPPED=yes" in log.read_text()

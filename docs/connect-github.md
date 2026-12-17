@@ -74,6 +74,21 @@ user. `torca backup` does not include keyring entries: after a restore on anothe
 
 A `keyring:<service>/<name>` reference works wherever a secret ref does, for entries you stored yourself too.
 
+## Workflow files
+
+Do not give the token of a worker the **Workflows** permission. A workflow runs with the repository's secrets and
+its `GITHUB_TOKEN`, and a push to a branch of the repository can start it before anyone has read it. An agent that
+can push workflow files can therefore change CI, and reach those secrets, without a review.
+
+A job whose result changes `.github/workflows/` is blocked after its first run, without a retry, with the detail
+`workflow_push_refused: <files>`. By default torca does not even try the push. `torca ticket show` gives the reason.
+The commits stay in the job's workspace on the worker (`repo/`, on the run's branch), and a maintainer publishes
+them with a token that has the Workflows permission. Do this soon: the clone of a failed job is kept for
+`keep_failed_h` hours (48 by default).
+
+`workflow_push = true` in `[projects.<name>]` makes torca attempt the push. Set it only if the token really has the
+permission and you accept the risk above.
+
 ## Next steps
 
 For a project that uses torca repos and promote, set these in its `[projects.<name>]` table. They need a torca

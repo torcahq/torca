@@ -358,6 +358,7 @@ def resolve_job(
             draft=proj.draft,
             pr_labels=list(proj.pr_labels),
             push_to=item.push_to,
+            workflow_push=proj.workflow_push,
         ),
         cleanup=CleanupPolicy(
             rebuildable=list(proj.cleanup.rebuildable),
