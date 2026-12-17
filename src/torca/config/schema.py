@@ -199,6 +199,18 @@ class SizeConfig(_Table):
         return self
 
 
+class GitConfig(_Table):
+    """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
+
+    Each key unset in the project comes from ``[defaults.git]``; unset there too, ``name`` and
+    ``email`` are torca's own identity and ``allowed_emails`` is exactly ``email``.
+    """
+
+    name: Name | None = None
+    email: Name | None = None
+    allowed_emails: list[Name] | None = None
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -209,6 +221,7 @@ class DefaultsConfig(_Table):
     route: Name = "default"
     tier: Name | None = None
     size: Name | None = None
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class VerifyConfig(_Table):
@@ -279,6 +292,7 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
@@ -434,6 +448,43 @@ class NotifyConfig(_Table):
     channels: dict[Name, ChannelConfig] = {}
 
 
+def _webhook_url(value: str) -> str:
+    # The message must not repeat the value: webhook addresses often hold a secret.
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("expected an http or https URL without a user name or password")
+    return value
+
+
+class SinkConfig(_Table):
+    """One ``[[events.sinks]]``: where lifecycle events are forwarded (:mod:`torca.sinks`)."""
+
+    #: Names the cursor file, so it is limited to characters that are safe in a file name.
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    type: Literal["webhook"]
+    url: Annotated[str, AfterValidator(_webhook_url)]
+    #: Sent as ``Authorization: Bearer <token>``; ``""`` sends no such header.
+    token: SecretRef = ""
+    #: Globs over event types, for example ``"job.*"``.
+    kinds: Annotated[list[Name], Field(min_length=1)] = ["*"]
+    batch_max: PositiveInt = 100
+    #: A new sink starts with the oldest stored event instead of the current end.
+    from_start: bool = False
+
+
+def _unique_names(sinks: list[SinkConfig]) -> list[SinkConfig]:
+    # Case-folded: two names that differ only in case share a cursor file on some file systems.
+    if len({sink.name.casefold() for sink in sinks}) != len(sinks):
+        raise ValueError("sink names must be unique")
+    return sinks
+
+
+class EventsConfig(_Table):
+    """``[events]``."""
+
+    sinks: Annotated[list[SinkConfig], AfterValidator(_unique_names)] = []
+
+
 class QuotaConfig(_Table):
     """``[quota]``."""
 
@@ -543,6 +594,7 @@ class TorcaConfig(_Table):
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
 
     @model_validator(mode="before")
     @classmethod
