@@ -26,6 +26,7 @@ from pydantic import (
 from torca import prefect_io
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
+from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.control import ControlError, NotFound, ViewModel
 from torca.model import ItemState, TicketOverrides
@@ -42,6 +43,10 @@ _SHOW_TIMEOUT_S = 5.0
 
 class TicketError(Exception):
     """A ticket command that failed (exit 1)."""
+
+
+class UnknownChoice(TicketError):
+    """A tier or size the configuration does not have (exit 2)."""
 
 
 # --------------------------------------------------------------------------------------- input
@@ -76,6 +81,8 @@ class LineInput(BaseModel):
     model: Filled | None = None
     timeout_s: Annotated[int, Field(gt=0)] | None = None
     max_turns: Annotated[int, Field(gt=0)] | None = None
+    tier: Filled | None = None
+    size: Filled | None = None
     labels: list[Filled] | None = None
     external_ref: Filled | None = None
     #: Ticket ids (integers) and external refs (strings).
@@ -135,6 +142,9 @@ class TicketView(ViewModel):
     title: str
     project: str
     priority: int
+    #: The ticket's own tier and size, not what it resolves to.
+    tier: str | None
+    size: str | None
     runs: int
     attempts: int
     external_ref: str | None
@@ -176,6 +186,8 @@ class TicketDetailView(TicketView):
     run_state: str | None
     #: Why the run could not be looked up.
     run_error: str | None
+    #: ``resolved_choice`` of the ticket, or ``{"error": ...}`` when it cannot resolve.
+    resolved: dict[str, Any]
     #: Every promote of the ticket's result branches, oldest first.
     promotions: list[PromotionView]
 
@@ -285,6 +297,12 @@ def _creator() -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
+def _check_choice(kind: str, name: str | None, known: Collection[str]) -> None:
+    if name is not None and name not in known:
+        valid = ", ".join(sorted(known)) or f"none ([{kind}s] is empty)"
+        raise UnknownChoice(f'unknown {kind} "{name}"; valid {kind}s: {valid}')
+
+
 def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
     if ticket.repo not in ctx.config.projects:
@@ -292,6 +310,8 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
     route = ticket.route if isinstance(ticket, NewTicket) else None
     if route is not None and route not in ctx.config.routes:
         raise NotFound(f'no route "{route}" in the configuration')
+    _check_choice("tier", ticket.tier, ctx.config.tiers)
+    _check_choice("size", ticket.size, ctx.config.sizes)
     row, created = ctx.store.add_ticket(
         project=ticket.repo,
         title=ticket.title,
@@ -309,6 +329,8 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
             timeout_s=ticket.timeout_s,
             max_turns=ticket.max_turns,
             route=route,
+            tier=ticket.tier,
+            size=ticket.size,
         ),
     )
     return AddView(id=row.id, created=created)
@@ -388,6 +410,8 @@ def _fields(ticket: Ticket, flags: list[str]) -> dict[str, Any]:
         "title": ticket.title,
         "project": ticket.project,
         "priority": ticket.priority,
+        "tier": ticket.overrides.tier,
+        "size": ticket.overrides.size,
         "runs": ticket.runs,
         "attempts": ticket.attempts,
         "external_ref": ticket.external_ref,
@@ -454,11 +478,22 @@ def _run_url(prefect: PrefectConfig, run_id: str) -> str:
     return urlunsplit((parts.scheme, host, f"{path}/runs/flow-run/{run_id}", "", ""))
 
 
+def _resolved(ctx: _Context, ticket_id: int) -> dict[str, Any]:
+    item = ctx.tracker.get(_ref(ctx, ticket_id))
+    if item is None:  # the ticket was there a moment ago
+        raise NotFound(f"no ticket {ticket_id}")
+    try:
+        return resolved_choice(item, project_for(item, ctx.config) or item.project, ctx.config)
+    except ResolveError as error:
+        return {"error": str(error)}
+
+
 def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     """One ticket with its history. An unreachable Prefect only leaves out the run URL."""
     ctx = _open(config_path)
     with _errors():
         ticket = _require(ctx, ticket_id)
+        resolved = _resolved(ctx, ticket.id)
         events = ctx.store.ticket_events(ticket.id)
         promotions = [
             PromotionView(
@@ -497,6 +532,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_url=run_url,
             run_state=run_state,
             run_error=run_error,
+            resolved=resolved,
             promotions=promotions,
         )
     )
