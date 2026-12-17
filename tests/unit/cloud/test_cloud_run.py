@@ -15,6 +15,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from torca import store as store_module
 from torca.cli import cloud as cli_cloud
 from torca.cli.main import app
 from torca.cloud import loop, registry
@@ -488,6 +489,7 @@ def connected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCloud) 
     monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(cli_cloud, "run_transport", fake.transport())
     monkeypatch.setattr(registry, "collectors", lambda *_: {})
+    Store(tmp_path / "data" / "torca.db")  # the Bridge made its store; the connector only reads it
     return tmp_path
 
 
@@ -549,7 +551,18 @@ def test_run_command_uses_the_event_allowlist(
     monkeypatch.setattr(loop, "Connector", Stub)
     result = CliRunner().invoke(app, ["cloud", "run"])
     assert result.exit_code == 0, result.output
+    assert store_module.is_read_only()
+    assert seen["store"].read_only  # type: ignore[attr-defined]
     chosen = seen["event_filter"]
     assert isinstance(chosen, functools.partial)
     assert chosen.func is allowlist.reduce_event_row
     assert "state" in chosen.keywords["shared"]
+
+
+def test_run_command_without_a_store_says_so(connected: Path) -> None:
+    """The connector never creates the store: a missing one is a clear error, not a new file."""
+    (connected / "data" / "torca.db").unlink()
+    result = CliRunner().invoke(app, ["cloud", "run"])
+    assert result.exit_code == 1
+    assert "does not exist" in result.output
+    assert not (connected / "data" / "torca.db").exists()

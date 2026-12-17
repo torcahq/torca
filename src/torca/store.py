@@ -87,6 +87,27 @@ class StoreError(Exception):
     """The store file cannot be used (for example it was written by a newer torca)."""
 
 
+_read_only = False
+
+
+def set_read_only(on: bool = True) -> None:
+    """Open every :class:`Store` of this process read-only from now on.
+
+    For a process that only reads another process's store, such as ``torca cloud run`` reading the
+    Bridge's: the file is opened with SQLite's ``mode=ro`` and ``query_only``, never created, never
+    migrated and never written (:meth:`Store.transaction` raises). A store whose schema version is
+    not this torca's is refused, because reading it with other queries could give wrong answers
+    and migrating it is the Bridge's job.
+    """
+    global _read_only
+    _read_only = on
+
+
+def is_read_only() -> bool:
+    """Whether :func:`set_read_only` is on."""
+    return _read_only
+
+
 class UnknownPrerequisite(ValueError):
     """A ticket names a prerequisite (an id or an ``external_ref``) that no ticket has."""
 
@@ -284,8 +305,24 @@ class Store:
     def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
         self.path = Path(path)
         self.clock = clock
+        self.read_only = _read_only
+        if self.read_only:
+            self._check_readable()
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._migrate()
+
+    def _check_readable(self) -> None:
+        """Read-only: the file must exist and have exactly this torca's schema version."""
+        if not self.path.is_file():
+            raise StoreError(f"{self.path} does not exist; start torca on the Bridge first")
+        with self.read() as db:
+            version = self._version(db)
+        if version != len(MIGRATIONS):
+            raise StoreError(
+                f"{self.path} has schema version {version}; this torca reads version "
+                f"{len(MIGRATIONS)} only. Run the same torca version as the Bridge."
+            )
 
     @classmethod
     def in_data_dir(
@@ -297,7 +334,13 @@ class Store:
     # ------------------------------------------------------------------------------- connections
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, isolation_level=None)
+        if getattr(self, "read_only", False):
+            db = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None
+            )
+            db.execute("PRAGMA query_only = ON")
+        else:
+            db = sqlite3.connect(self.path, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         db.execute("PRAGMA foreign_keys = ON")
@@ -312,6 +355,8 @@ class Store:
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """A write transaction: committed on success, rolled back on any error."""
+        if self.read_only:
+            raise StoreError(f"{self.path} is open read-only in this process; it cannot be written")
         with self.read() as db:
             db.execute("BEGIN IMMEDIATE")
             try:

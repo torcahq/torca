@@ -18,7 +18,7 @@ from torca.config.schema import CLOUD_SCOPES, CLOUD_SHARES
 from torca.config.secrets import SecretError
 from torca.control import cloud as control
 from torca.redact import redact
-from torca.store import Store
+from torca.store import Store, StoreError, set_read_only
 
 app = typer.Typer(help="Connect this Bridge to torca Cloud.", no_args_is_help=True)
 
@@ -276,14 +276,21 @@ def run(ctx: typer.Context) -> None:
     except SecretError as error:
         typer.echo(redact(f"error: cannot read the connection token: {error}"), err=True)
         raise typer.Exit(1) from None
+    # The connector only reads the Bridge's store: never create, migrate or write it from here.
+    set_read_only()
     try:
         with loop.connector_lock(prepared.state_dir):
             client = CloudClient(prepared.settings.url, prepared.token, transport=run_transport)
             with client:
+                try:
+                    store = Store.in_data_dir(prepared.data_dir)
+                except StoreError as error:
+                    typer.echo(f"error: {error}", err=True)
+                    raise typer.Exit(1) from None
                 connector = loop.Connector(
                     prepared.settings,
                     client=client,
-                    store=Store.in_data_dir(prepared.data_dir),
+                    store=store,
                     state_path=loop.state_path(prepared.state_dir),
                     event_filter=functools.partial(
                         allowlist.reduce_event_row,
