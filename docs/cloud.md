@@ -117,6 +117,54 @@ table; the rest of `torca.toml` stays as it is. If the service cannot be reached
 disconnected anyway and a warning says `bye` was not sent; revoke the token in the UI. A token held
 in another file or in `env:` is not touched.
 
+## Run the connector
+
+```sh
+torca cloud run
+```
+
+pushes this Bridge's state to the service until it is stopped (Ctrl-C or `SIGTERM`; it then says
+`bye`). Only one runs per state folder; a second one exits at once. Under systemd, run it as a
+service of its own with `Restart=on-failure`.
+
+What it does:
+
+1. `hello`: ties the token to this installation and gets the Bridge id, the limits and the sync
+   interval from the service.
+2. `sync` at the interval the service sets (30 s when idle): the records whose content (`rev`)
+   changed since the service last stored them, the keys of records that are gone, and the events
+   of `torca.db` after the last position the service holds, oldest first. A backlog is sent in
+   pages of at most 500 events and 500 records, with no wait between pages.
+3. `bye` when stopped.
+
+It is **push-only**: it sends data and never runs anything the service sends back. Requests,
+topics and token-rotation hints in an answer are logged once and dropped. Events go out as type,
+time and ids only.
+
+The service address must be `https://`. On the Bridge host the local app is reached as
+`http://127.0.0.1:<port>`; plain `http://` is refused for any other address. Redirects are never
+followed.
+
+### State
+
+`cloud-state.json` in the state folder (mode 0600) keeps the epoch, the last event position the
+service stored and the `rev` of each record it has. It holds no token. If the file is lost, or
+`torca.db` no longer holds the last event sent (a store restored from a backup), the connector
+starts a new **epoch**: the service drops its copy and gets a full one. Connecting with another
+token sends every record again.
+
+### When the service says no
+
+| Answer | The connector |
+|---|---|
+| network error, `5xx`, a redirect | retries after 2, 4, 8 … up to 300 s, with random spread |
+| `429` | waits the `retry_after_s` the service gives, then goes on |
+| `401` (token revoked or expired) | stops; it stays stopped, without calling the service, until `torca cloud connect` stores a token again |
+| `409` | stops: another installation, or another running connector, uses this token |
+| `426` | stops: upgrade torca |
+
+It exits with status 1 and one line saying what to do; a requested stop exits with 0.
+
 ## Tokens in logs
 
 Connection tokens (`torca_c_…`) and host tokens (`torca_h_…`) are replaced by `[REDACTED]` in every

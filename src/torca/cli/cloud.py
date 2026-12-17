@@ -1,16 +1,23 @@
 """``torca cloud``: connect this Bridge to torca Cloud and decide what the service may do."""
 
 import os
+import signal
 import sys
+from types import FrameType
 from typing import Annotated
 
+import httpx
 import typer
 
 from torca.cli.common import CliOptions, emit_json, options
+from torca.cloud import loop
+from torca.cloud.client import CloudClient
 from torca.config.load import load_config
 from torca.config.schema import CLOUD_SCOPES, CLOUD_SHARES
+from torca.config.secrets import SecretError
 from torca.control import cloud as control
 from torca.redact import redact
+from torca.store import Store
 
 app = typer.Typer(help="Connect this Bridge to torca Cloud.", no_args_is_help=True)
 
@@ -19,6 +26,9 @@ URL_VAR = "TORCA_CLOUD_URL"
 
 service_factory: control.ServiceFactory = control.HttpCloudService
 """How the commands reach the service; tests replace it with a stub."""
+
+run_transport: httpx.BaseTransport | None = None
+"""The transport of ``run``; tests put the in-memory fake service here."""
 
 
 def is_terminal() -> bool:
@@ -250,3 +260,51 @@ def disconnect(ctx: typer.Context, json_output: JsonOption = False) -> None:
         typer.echo(f"warning: {warning}", err=True)
     if not chosen.quiet:
         typer.echo(f"disconnected from {view.url}")
+
+
+@app.command()
+def run(ctx: typer.Context) -> None:
+    """Push this Bridge's state to torca Cloud until stopped (push only: runs nothing it gets).
+
+    Says hello, sends what changed at the interval the service sets, and says bye on SIGTERM or
+    Ctrl-C. Stops on a refused token (401) until 'torca cloud connect' is run again.
+    """
+    chosen = options(ctx)
+    try:
+        prepared = loop.prepare(chosen.config)
+    except SecretError as error:
+        typer.echo(redact(f"error: cannot read the connection token: {error}"), err=True)
+        raise typer.Exit(1) from None
+    try:
+        with loop.connector_lock(prepared.state_dir):
+            client = CloudClient(prepared.settings.url, prepared.token, transport=run_transport)
+            with client:
+                connector = loop.Connector(
+                    prepared.settings,
+                    client=client,
+                    store=Store.in_data_dir(prepared.data_dir),
+                    state_path=loop.state_path(prepared.state_dir),
+                )
+
+                def on_signal(_signum: int, _frame: FrameType | None) -> None:
+                    connector.stop()
+
+                previous = {sig: signal.signal(sig, on_signal) for sig in _STOP_SIGNALS}
+                try:
+                    if not chosen.quiet:
+                        typer.echo(f"pushing to {prepared.settings.url}; Ctrl-C stops", err=True)
+                    outcome = connector.run()
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+    except loop.AlreadyRunning as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(1) from None
+    if outcome.code:
+        typer.echo(redact(f"error: {outcome.message}"), err=True)
+        raise typer.Exit(outcome.code)
+    if not chosen.quiet:
+        typer.echo("stopped", err=True)
+
+
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
