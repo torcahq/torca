@@ -17,6 +17,9 @@ from torca.store import Ticket
 DIGEST_KEY_FILE = "cloud-digest.key"
 """A random key, created on first use in the data folder (0600). The service never holds it."""
 
+DIGEST_KEY_PREFIX = "torca_dk_"
+"""Marks the key as a torca secret, so redaction and secret scanners recognise it."""
+
 
 def digest_key(config: TorcaConfig) -> bytes:
     """This installation's digest key, generated and stored on first use.
@@ -30,13 +33,15 @@ def digest_key(config: TorcaConfig) -> bytes:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=folder, encoding="utf-8") as tmp:
             os.fchmod(tmp.fileno(), 0o600)
-            tmp.write(secrets.token_hex(32) + "\n")
+            tmp.write(DIGEST_KEY_PREFIX + secrets.token_hex(32) + "\n")
             tmp.flush()
             with contextlib.suppress(FileExistsError):
                 os.link(tmp.name, path)
     value = Path(path).read_text(encoding="utf-8").strip()
     try:
-        key = bytes.fromhex(value)
+        if not value.startswith(DIGEST_KEY_PREFIX):
+            raise ValueError("no prefix")
+        key = bytes.fromhex(value.removeprefix(DIGEST_KEY_PREFIX))
     except ValueError:
         key = b""
     if len(key) != 32:

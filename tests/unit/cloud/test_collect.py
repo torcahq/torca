@@ -407,6 +407,10 @@ def test_digest_is_keyed_and_covers_redacted_parts(home: Path, store: Store) -> 
     assert digest_key(config) == key  # stable across calls
     key_file = home / "data" / DIGEST_KEY_FILE
     assert stat_mod.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert key_file.read_text(encoding="utf-8").startswith("torca_dk_")
+    from torca.redact import redact
+
+    assert "torca_dk_" not in redact(key_file.read_text(encoding="utf-8"))
 
     ticket, _ = store.add_ticket(
         project="api",
