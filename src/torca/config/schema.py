@@ -850,12 +850,20 @@ class HostReposConfig(_Table):
 
 
 class HostJanitorConfig(_Table):
-    """``[janitor]`` in ``host.toml``: when finished job folders are deleted."""
+    """``[janitor]`` in ``host.toml``: when finished job folders are archived and deleted."""
 
     #: Days a finished job's folder is kept, counted from its last update.
     job_keep_days: NonNegativeInt = 14
     #: How often the Watchkeeper looks for folders to delete.
     interval_s: PositiveDuration = 3600
+    #: Archive ``meta.json``, ``logs/`` and ``out/`` of a job folder before it is deleted.
+    archive: bool = True
+    #: Where the archives go; unset means ``<state dir>/archive``.
+    archive_dir: Name | None = None
+    #: Days an archive is kept, counted from when it was written.
+    archive_keep_days: NonNegativeInt = 30
+    #: Git mirror folders under scratch that may be deleted when scratch is low on space.
+    evict_mirrors: list[Name] = []
 
 
 class HostSandboxConfig(_Table):

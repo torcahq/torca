@@ -1,4 +1,4 @@
-"""``torca janitor``: delete old finished job folders on this host, once."""
+"""``torca janitor``: archive and delete old finished job folders on this host, once."""
 
 from typing import Annotated
 
@@ -9,7 +9,7 @@ from torca import paths, prefect_io
 from torca.cli.common import emit_json, options
 from torca.config.load import load_host_config
 from torca.control import PolicyRefused
-from torca.host.janitor import plan_cleanup, run_cleanup
+from torca.host.janitor import archive_settings, plan_cleanup, run_cleanup
 from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
 
 app = typer.Typer()
@@ -53,7 +53,12 @@ def janitor(
                 keeper.host.janitor.job_keep_days,
                 [job.job_key for job in keeper.running_jobs()],
             )
-            done = run_cleanup(planned, dry_run)
+            done = run_cleanup(
+                planned,
+                dry_run,
+                archive=archive_settings(keeper.host, keeper.state_dir),
+                now=keeper.clock.time(),
+            )
         finally:
             keeper.release_instance_lock()
     except AlreadyRunning as exc:

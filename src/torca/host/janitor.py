@@ -1,7 +1,12 @@
-"""The host janitor: delete finished job folders after a retention period (SPEC §11.7).
+"""The host janitor: archive and delete finished job folders (SPEC §11.6, §11.7 stages 3 and 5).
 
-The Watchkeeper calls :func:`maybe_run` on every tick; ``torca janitor`` runs one pass by hand.
-See ``docs/janitor.md``.
+Stage 3: a finished job folder is deleted after a retention period, first archived as
+``<archive_dir>/<host>/<yyyy-mm>/<job>.tar.gz`` (``meta.json``, ``logs/``, ``out/``) unless the
+archive is off. Stage 5: when scratch runs low on space, finished job folders go oldest first, then
+the configured git mirrors under scratch (:func:`relieve`).
+
+The Watchkeeper calls :func:`maybe_run` on every tick and :func:`relieve` on every check;
+``torca janitor`` runs one stage 3 pass by hand. See ``docs/janitor.md``.
 """
 
 from __future__ import annotations
@@ -11,16 +16,67 @@ import logging
 import os
 import shutil
 import stat
+import tarfile
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-__all__ = ["STAMP_FILE", "maybe_run", "plan_cleanup", "rmtree", "run_cleanup"]
+if TYPE_CHECKING:
+    from torca.config.schema import HostConfig
+
+__all__ = [
+    "ARCHIVED_PARTS",
+    "EVICT_MARGIN",
+    "PRESSURE_FACTOR",
+    "STAMP_FILE",
+    "Archive",
+    "archive_job",
+    "archive_settings",
+    "disk_pressure",
+    "evict",
+    "maybe_run",
+    "plan_cleanup",
+    "prune_archives",
+    "relieve",
+    "rmtree",
+    "run_cleanup",
+]
 
 log = logging.getLogger(__name__)
 
 STAMP_FILE = "janitor.last"
 """``<state_dir>/janitor.last``: the wall time of the last scheduled pass."""
+
+ARCHIVED_PARTS = ("meta.json", "logs", "out")
+"""What of a job folder goes into its archive (SPEC §11.6)."""
+
+EVICT_MARGIN = 1.1
+"""Eviction goes on until free space is above ``min_free_disk_gb`` times this."""
+
+PRESSURE_FACTOR = 2.0
+"""The host report says ``disk_pressure`` below ``min_free_disk_gb`` times this."""
+
+_GB = 1024**3
+
+
+@dataclass(frozen=True)
+class Archive:
+    """Where and for how long archives of deleted job folders are kept."""
+
+    dir: Path
+    host: str
+    keep_days: int
+
+
+def archive_settings(host: HostConfig, state_dir: Path) -> Archive | None:
+    """The archive of ``host.toml`` ``[janitor]``, or ``None`` when ``archive = false``."""
+    cfg = host.janitor
+    if not cfg.archive:
+        return None
+    folder = Path(cfg.archive_dir).expanduser() if cfg.archive_dir else state_dir / "archive"
+    return Archive(dir=folder, host=host.name, keep_days=cfg.archive_keep_days)
 
 
 def rmtree(path: Path) -> None:
@@ -66,11 +122,94 @@ def plan_cleanup(
     return planned
 
 
-def run_cleanup(paths: Sequence[Path], dry_run: bool) -> list[Path]:
-    """Delete the job folders ``paths`` (from :func:`plan_cleanup`).
+def _archive_name(host: str) -> str:
+    return host.replace("/", "_").replace("\\", "_") or "host"
+
+
+def archive_job(root: Path, archive: Archive, now: float) -> Path:
+    """Write ``<dir>/<host>/<yyyy-mm>/<job>.tar.gz`` of ``meta.json``, ``logs/`` and ``out/``
+        of the job folder ``root``, read it back to check it, and return its path.
+
+        The month is the month of ``now`` (UTC). An existing archive is never replaced: a second one
+    gets the name ``<job>.<n>.tar.gz``. Links are stored as links, never followed. Raises
+        ``OSError`` or ``tarfile.TarError`` if the archive cannot be written or does not read back.
+    """
+    month = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m")
+    folder = archive.dir / _archive_name(archive.host) / month
+    folder.mkdir(parents=True, exist_ok=True)
+    # Never replace an archive: a pass that failed half way would archive what is left.
+    dest = folder / f"{root.name}.tar.gz"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = folder / f"{root.name}.{n}.tar.gz"
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    try:
+        written: list[str] = []
+        with tarfile.open(tmp, "w:gz") as tar:
+            for part in ARCHIVED_PARTS:
+                path = root / part
+                if path.exists() or path.is_symlink():
+                    tar.add(path, arcname=f"{root.name}/{part}", recursive=True)
+                    written.append(f"{root.name}/{part}")
+        # Read every byte back: a bad gzip stream or a short file fails here, before the delete.
+        with tarfile.open(tmp, "r:gz") as tar:
+            names = set()
+            for member in tar:
+                names.add(member.name)
+                if member.isfile():
+                    data = tar.extractfile(member)
+                    if data is None or len(data.read()) != member.size:
+                        raise tarfile.TarError(f"{member.name} does not read back")
+        missing = [name for name in written if name not in names]
+        if missing:
+            raise tarfile.TarError(f"{', '.join(missing)} missing from the archive")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def prune_archives(archive: Archive, now: float) -> list[Path]:
+    """Delete archives last written more than ``keep_days`` ago, and month folders left empty.
+
+    Returns the archives deleted.
+    """
+    base = archive.dir / _archive_name(archive.host)
+    deleted: list[Path] = []
+    try:
+        months = sorted(p for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return deleted
+    for month in months:
+        for path in sorted(month.glob("*.tar.gz")):
+            try:
+                if not path.is_file() or now - path.stat().st_mtime <= archive.keep_days * 86400:
+                    continue
+                path.unlink()
+            except OSError as exc:
+                log.warning("cannot delete the archive %s: %s", path, exc)
+                continue
+            deleted.append(path)
+        with contextlib.suppress(OSError):
+            month.rmdir()  # only when empty
+    if deleted:
+        log.info("the janitor deleted %d old archive(s)", len(deleted))
+    return deleted
+
+
+def run_cleanup(
+    paths: Sequence[Path],
+    dry_run: bool,
+    *,
+    archive: Archive | None = None,
+    now: float | None = None,
+) -> list[Path]:
+    """Delete the job folders ``paths`` (from :func:`plan_cleanup`), each archived first when
+    ``archive`` is given (stage 3).
 
     Returns the folders deleted, or with ``dry_run`` the ones that would be. A folder that cannot
-    be deleted is logged and left out.
+    be archived or deleted is logged and left out (and, if its archive failed, left in place).
     """
     if dry_run:
         return list(paths)
@@ -80,6 +219,10 @@ def run_cleanup(paths: Sequence[Path], dry_run: bool) -> list[Path]:
             if path.is_symlink():
                 log.warning("not deleting %s: it is a link", path)
                 continue
+            if archive is not None:
+                archive_job(
+                    path, archive, now if now is not None else datetime.now(UTC).timestamp()
+                )
             # meta.json goes last, so that a pass that fails half way is tried again.
             for entry in path.iterdir():
                 if entry.name != "meta.json":
@@ -102,8 +245,11 @@ def maybe_run(
     keep_days: int,
     interval_s: float,
     active_keys: Callable[[], Iterable[str]],
+    archive: Archive | None = None,
 ) -> list[Path]:
     """One pass, unless the last one was less than ``interval_s`` ago. Returns the folders deleted.
+
+    With ``archive``, each folder is archived before it is deleted, and old archives are pruned.
 
     The time of the last pass is kept in ``state_dir``, so a restart does not reset it.
     """
@@ -121,4 +267,134 @@ def maybe_run(
     except OSError as exc:
         log.warning("the janitor is not running: cannot write %s: %s", stamp, exc)
         return []
-    return run_cleanup(plan_cleanup(scratch, now, keep_days, active_keys()), dry_run=False)
+    planned = plan_cleanup(scratch, now, keep_days, active_keys())
+    deleted = run_cleanup(planned, dry_run=False, archive=archive, now=now)
+    if archive is not None:
+        prune_archives(archive, now)
+    return deleted
+
+
+# ------------------------------------------------------------------------- stage 5: eviction
+
+
+def _free_gb(scratch: Path, free_bytes: Callable[[Path], int]) -> float:
+    path = scratch
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return free_bytes(path) / _GB
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether ``path`` (links resolved) is strictly inside ``folder``."""
+    resolved = path.resolve()
+    return resolved != folder and resolved.is_relative_to(folder)
+
+
+def evict(
+    scratch: Path,
+    min_free_gb: float,
+    *,
+    active_keys: Iterable[str],
+    free_bytes: Callable[[Path], int] | None = None,
+    archive: Archive | None = None,
+    mirrors: Sequence[Path] = (),
+    now: float | None = None,
+) -> list[Path]:
+    """Stage 5: when scratch has less than ``min_free_gb`` free, delete finished job folders
+    oldest first (archived first with ``archive``), then the git ``mirrors`` that are under
+    scratch, until more than ``min_free_gb`` times :data:`EVICT_MARGIN` is free.
+
+    Never an unfinished job, one in ``active_keys``, or anything not really inside scratch.
+    Returns what was deleted.
+    """
+    from torca.host.watchkeeper import read_jobs
+
+    free_of = free_bytes or (lambda path: shutil.disk_usage(path).free)
+    if _free_gb(scratch, free_of) >= min_free_gb:
+        return []
+    target = min_free_gb * EVICT_MARGIN
+    root = scratch.resolve()
+    jobs_dir = root / "jobs"
+    active = set(active_keys)
+    stamp = now if now is not None else datetime.now(UTC).timestamp()
+    finished = sorted(
+        (job for job in read_jobs(scratch) if not job.active and job.job_key not in active),
+        key=lambda job: (job.updated_at, job.root.name),
+    )
+    deleted: list[Path] = []
+    for job in finished:
+        if job.root.resolve().parent != jobs_dir:
+            log.warning("not evicting %s: it is outside %s", job.root, jobs_dir)
+            continue
+        deleted += run_cleanup([job.root], dry_run=False, archive=archive, now=stamp)
+        if _free_gb(scratch, free_of) > target:
+            break
+    else:
+        for mirror in mirrors:
+            if _free_gb(scratch, free_of) > target:
+                break
+            mirror = mirror.expanduser()
+            if mirror.is_symlink() or not mirror.exists():
+                continue
+            if (
+                not _inside(mirror, root)
+                or _inside(mirror, jobs_dir)
+                or mirror.resolve() == jobs_dir
+            ):
+                log.warning("not evicting the mirror %s: it is not a mirror under %s", mirror, root)
+                continue
+            try:
+                rmtree(mirror)
+            except OSError as exc:
+                log.warning("cannot delete the mirror %s: %s", mirror, exc)
+                continue
+            deleted.append(mirror)
+    if deleted:
+        log.warning(
+            "scratch was low on space: the janitor evicted %d folder(s); %.1f GB free now",
+            len(deleted),
+            _free_gb(scratch, free_of),
+        )
+    return deleted
+
+
+def disk_pressure(free_gb: float | None, min_free_gb: float, guard_ok: bool) -> bool:
+    """Whether the host report says ``disk_pressure``: the disk guard failed, or scratch has
+    less than ``min_free_gb`` times :data:`PRESSURE_FACTOR` free."""
+    if not guard_ok:
+        return True
+    return free_gb is not None and free_gb < min_free_gb * PRESSURE_FACTOR
+
+
+def relieve(
+    scratch: Path,
+    min_free_gb: float,
+    *,
+    guard_ok: bool,
+    active_keys: Callable[[], Iterable[str]],
+    free_bytes: Callable[[Path], int] | None = None,
+    archive: Archive | None = None,
+    mirrors: Sequence[Path] = (),
+    now: float | None = None,
+) -> bool:
+    """Run :func:`evict` if scratch is low, then return :func:`disk_pressure` for the report.
+
+    Never raises: a failure is logged and the host reported under pressure.
+    """
+    free_of = free_bytes or (lambda path: shutil.disk_usage(path).free)
+    try:
+        if _free_gb(scratch, free_of) < min_free_gb:
+            evict(
+                scratch,
+                min_free_gb,
+                active_keys=active_keys(),
+                free_bytes=free_of,
+                archive=archive,
+                mirrors=mirrors,
+                now=now,
+            )
+        free: float | None = _free_gb(scratch, free_of)
+    except Exception as exc:  # the janitor must never stop the Watchkeeper
+        log.warning("the janitor cannot check free space on %s: %s", scratch, exc)
+        return True
+    return disk_pressure(free, min_free_gb, guard_ok)
