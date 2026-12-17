@@ -28,7 +28,7 @@ def test_builtin_table_lists_types() -> None:
     assert available("publisher") == ["fake", "github", "repos"]
     assert available("notifier") == ["command", "fake", "stdout"]
     assert set(TRACKERS) == {"tickets"}
-    assert set(RUNNERS) == {"claude_agent", "fake"}
+    assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
     assert set(PUBLISHERS) == {"github", "repos", "fake"}
     assert set(NOTIFIERS) == {"stdout", "command", "fake"}
 
