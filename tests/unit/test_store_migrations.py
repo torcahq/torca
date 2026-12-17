@@ -95,6 +95,7 @@ def test_discovered_migrations_build_the_schema_the_code_reads(tmp_path: Path) -
     # A migration that another branch appended to the old tuple is lost in a merge unless it also
     # gets its own file; a fresh store then lacks its column (``tickets.batch`` from release 2.0).
     stored_as = {"labels": "labels_json", "after": "after_json", "overrides": "overrides_json"}
+    stored_as["touches"] = "touches_json"
     path = tmp_path / DB_NAME
     Store(path)
     db = sqlite3.connect(path)
