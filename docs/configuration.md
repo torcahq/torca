@@ -101,6 +101,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
+| torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
