@@ -130,6 +130,7 @@ def _text(view: GuideView) -> str:
         "Each ticket names one project (or its repo). tier, size, after, priority and labels are "
         "optional.",
         "after lists refs of tickets in the file, or ids of existing tickets.",
+        "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",
         "",

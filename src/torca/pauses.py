@@ -1,9 +1,9 @@
 """Pause operations (SPEC §4.8, R31): add with merge, expire, and what a pause covers.
 
 Pure functions over :class:`torca.model.Pause` lists; the Bridge reads and writes the
-``torca.pauses/1`` envelope under a file lock elsewhere. Release 1 scopes are ``all``,
-``project:<p>``, ``host:<h>`` and ``runner:<r>``; there is no doubling of repeated quota pauses
-(R31) and no ``budget:`` or ``account:`` scope.
+``torca.pauses/1`` envelope under a file lock elsewhere. Scopes are ``all``, ``project:<p>``,
+``host:<h>``, ``runner:<r>`` and ``account:<provider>/<label>``; there is no doubling of repeated
+quota pauses (R31) and no ``budget:`` scope.
 """
 
 from __future__ import annotations
@@ -92,8 +92,10 @@ def covers(pause: Pause, spec: JobSpec, host: str) -> bool:
     """True if ``pause``'s scope applies to running ``spec`` on ``host``.
 
     ``all`` covers everything; ``project:<p>`` the job's project; ``host:<h>`` the machine named
-    ``host``; ``runner:<r>`` jobs whose runner name (``[runners.<r>]``) is ``r``. Time is not
-    checked here: see :meth:`torca.model.Pause.active_at`.
+    ``host``; ``runner:<r>`` jobs whose runner name (``[runners.<r>]``) is ``r``;
+    ``account:<provider>/<label>`` jobs whose runner's account key
+    (:attr:`~torca.contracts.jobspec.RunnerSpec.account_key`) matches. Time is not checked here:
+    see :meth:`torca.model.Pause.active_at`.
     """
     scope = pause.scope
     match scope.kind:
@@ -105,5 +107,7 @@ def covers(pause: Pause, spec: JobSpec, host: str) -> bool:
             return host == scope.value
         case "runner":
             return spec.runner.name == scope.value
-        case _:  # pragma: no cover - PauseScope.parse admits only the four kinds
+        case "account":
+            return spec.runner.account_key == scope.value
+        case _:  # pragma: no cover - PauseScope.parse admits only the five kinds
             assert_never(scope.kind)

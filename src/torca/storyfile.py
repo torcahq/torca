@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import WorkItem
+from torca.model import Touches, WorkItem
 from torca.plugins import ItemRef
 
 SCHEMA_NAME = "torca.tickets/1"
@@ -66,6 +66,10 @@ class StoryTicket(_Model):
         default=None, description="Higher runs first."
     )
     labels: list[Text] = []
+    touches: Touches = Field(
+        default=[],
+        description="Files, folders (ending in '/') or globs this ticket will change.",
+    )
 
 
 class StoryFile(_Model):

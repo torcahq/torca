@@ -283,7 +283,7 @@ class ReposStack(Stack):
             "routes": "auto",
             "allowed_repos": [self.store_url],
             "bridge": {"api_url": self.server.api_url},
-            "guards": {"min_free_disk_gb": 0, "min_free_ram_gb": 0},
+            "guards": {"min_free_disk_gb": 0, "min_free_ram_gb": 0, "max_load_per_cpu": "off"},
         }
         if name == REMOTE:
             doc["repos"] = {"ssh_key": str(self.remote_key())}

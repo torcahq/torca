@@ -93,6 +93,7 @@ class FakePrefectIO:
     VariableTooLarge = _io.VariableTooLarge
 
     queue_for = staticmethod(_io.queue_for)
+    parse_queue = staticmethod(_io.parse_queue)
     outcome_for_run = staticmethod(_io.outcome_for_run)
     torca_cancel_message = staticmethod(_io.torca_cancel_message)
     torca_cancel_requested = staticmethod(_io.torca_cancel_requested)
@@ -254,14 +255,18 @@ class FakePrefectIO:
         *,
         limit: int = 200,
         newest_first: bool = False,
+        queues: Iterable[str] | None = None,
     ) -> list[RunInfo]:
         self._check()
+        names = None if queues is None else set(queues)
         wanted = set(tags)
         kinds = None if states is None else set(states)
         found = [
             r
             for r in self.runs.values()
-            if wanted <= set(r.tags) and (kinds is None or r.state.type in kinds)
+            if wanted <= set(r.tags)
+            and (kinds is None or r.state.type in kinds)
+            and (names is None or r.work_queue_name in names)
         ]
         found.sort(key=lambda r: r.expected_start_time, reverse=newest_first)
         return [r.info() for r in found[:limit]]
@@ -389,3 +394,7 @@ class FakePrefectIO:
         if pool not in self.workers:
             raise _io.PrefectError(f"work pool {pool!r} does not exist")
         return [replace(w) for w in self.workers[pool].values()]
+
+    def delete_worker(self, pool: str, name: str) -> bool:
+        self._check()
+        return self.workers.get(pool, {}).pop(name, None) is not None

@@ -117,6 +117,7 @@ torca_host_free_slots{host="host-a"} 2
 torca_host_free_slots{host="host-b"} 0
 # HELP torca_pauses_active Pauses in force.
 # TYPE torca_pauses_active gauge
+torca_pauses_active{scope_kind="account"} 0
 torca_pauses_active{scope_kind="all"} 0
 torca_pauses_active{scope_kind="host"} 0
 torca_pauses_active{scope_kind="project"} 1
@@ -129,6 +130,16 @@ def test_render_golden(
 ) -> None:
     monkeypatch.setattr(metrics, "__version__", "1.2.3")
     assert _text(store, prefect) == GOLDEN
+
+
+def test_account_pause_counted(store: Store, prefect: FakePrefectIO) -> None:
+    # Quota outcomes pause ``account:<provider>/<label>`` (M2-E7-S3).
+    held = [_pause("account:anthropic/main"), _pause("runner:codex")]
+    prefect.update_pauses(lambda env: env.model_copy(update={"pauses": held}))
+    text = _text(store, prefect)
+    assert 'torca_pauses_active{scope_kind="account"} 1' in text
+    assert 'torca_pauses_active{scope_kind="runner"} 1' in text
+    assert 'torca_pauses_active{scope_kind="project"} 0' in text
 
 
 def test_prefect_down_still_renders(store: Store, prefect: FakePrefectIO) -> None:

@@ -24,6 +24,7 @@ from torca.contracts.base import CONTRACT_MAJOR, ContractVersionError, check_sch
 from torca.contracts.jobresult import DECLINE_PAUSED
 from torca.contracts.jobspec import JobSpec
 from torca.model import Pause
+from torca.pauses import covers
 from torca.plugins import RunnerProbe
 
 __all__ = [
@@ -282,8 +283,9 @@ class RunnerAuthGuard:
 class PauseGuard:
     """No active pause may cover this host, one of its runners, or the job's project.
 
-    Scopes: ``all``; ``host:<this host's name>``; ``runner:<r>`` for a runner of the job (or, in
-    the periodic check, any of ``runners``); ``project:<p>`` for the job's project.
+    With a job, :func:`torca.pauses.covers` decides (``all``, ``host:<this host's name>``,
+    ``runner:<r>``, ``project:<p>``, ``account:<provider>/<label>``). In the periodic check
+    without a job: ``all``, this host, or ``runner:<r>`` for any of ``runners``.
     """
 
     name = "pause"
@@ -302,12 +304,14 @@ class PauseGuard:
             if not pause.active_at(now):
                 continue
             scope = pause.scope
-            hit = (
-                scope.kind == "all"
-                or (scope.kind == "host" and scope.value == ctx.host.name)
-                or (scope.kind == "runner" and scope.value in runners)
-                or (scope.kind == "project" and job is not None and scope.value == job.project)
-            )
+            if job is not None:
+                hit = covers(pause, job, ctx.host.name)
+            else:
+                hit = (
+                    scope.kind == "all"
+                    or (scope.kind == "host" and scope.value == ctx.host.name)
+                    or (scope.kind == "runner" and scope.value in runners)
+                )
             if hit:
                 return GuardResult(
                     name=self.name,
@@ -348,14 +352,21 @@ class SchemaGuard:
 def default_guards(
     state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
 ) -> list[Guard]:
-    """The Release 1 guards, in report order."""
+    """The guards of a job pre-flight, in report order."""
+    # here: those modules import this one
+    from torca.host.guards_extra import ClockGuard, LoadGuard
+    from torca.host.guards_sandbox import SandboxGuard
+
     probes = probes or {}
     return [
         DiskFreeGuard(),
         MemoryFreeGuard(),
+        LoadGuard(),
+        ClockGuard(state_dir),
         RunnerAuthGuard(state_dir, probes),
         PauseGuard(probes),
         SchemaGuard(),
+        SandboxGuard(),
     ]
 
 

@@ -49,6 +49,10 @@ PUBLISHER_AUTH_DETAIL = "publisher auth:"
 """Prefix of ``JobResult.detail`` when ``auth_expired`` came from the publisher (forge 401/403 at
 clone, push or PR), not from the agent's login. The job flow writes it (M1-E7-S5)."""
 
+WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
+"""Prefix of ``JobResult.detail`` of a ``task_failed`` run whose result changes CI workflow files
+that the worker may not push. The item is blocked at once: a retry would be refused again."""
+
 HOST_LOST_DETAIL = "host lost:"
 """Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
 whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
@@ -152,8 +156,16 @@ def decline_backoff(job_key: str, delay_s: int) -> int:
     return max(0, round(delay_s * (1 - DECLINE_JITTER + 2 * DECLINE_JITTER * unit)))
 
 
+def _quota_scope(spec: JobSpec) -> PauseScope:
+    key = spec.runner.account_key
+    return PauseScope("runner", spec.runner.name) if key is None else PauseScope("account", key)
+
+
 def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: datetime) -> Pause:
-    """The ``runner:<name>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+    """The ``account:<provider>/<label>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+
+    Every runner on the account waits, and runners of other providers do not. A spec written
+    before the account key existed (no ``provider``) gets a ``runner:<name>`` pause instead.
 
     It lasts until ``quota.resets_at`` when the runner reported one in the future, else
     ``now + quota.default_pause``, and resumes on its own. A ``billing`` limit is the exception
@@ -161,7 +173,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
     """
     if result.quota is not None and result.quota.kind is QuotaKind.BILLING:
         return Pause(
-            scope=PauseScope("runner", spec.runner.name),
+            scope=_quota_scope(spec),
             reason=PauseReason.BILLING,
             since=now,
             until=None,
@@ -176,7 +188,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
         until = now + timedelta(seconds=quota_cfg.default_pause)
     kind = result.quota.kind.value if result.quota is not None else "unknown"
     return Pause(
-        scope=PauseScope("runner", spec.runner.name),
+        scope=_quota_scope(spec),
         reason=PauseReason.QUOTA,
         since=now,
         until=until,
@@ -276,6 +288,8 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
+            if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+                return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if is_budget_stop(result) else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:
                 return _requeue(outcome, src, Counted.ATTEMPT, 0, comment)
