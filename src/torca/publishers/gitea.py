@@ -1,0 +1,430 @@
+"""The ``gitea`` publisher: a forge for Gitea and Forgejo, run on the Bridge only (SPEC §12.2).
+
+It is a promote target (a project's ``promote_via``): the Bridge pushes the result branch from
+torca repos and this class opens the pull request, reads its commit statuses and merges it through
+the REST API (``api_url``, for example ``http://127.0.0.1:3000/api/v1``). Workers hold no forge
+token, so :meth:`GiteaPublisher.publish` refuses.
+
+The ``token`` and ``read_token`` secrets are only ever handed to git through an askpass helper and
+to the forge as an ``Authorization: token`` header. Gitea and Forgejo take the token as the git
+password with any user name, so git uses the askpass default, ``x-access-token``.
+
+Credential failures (HTTP 401/403) raise :class:`~torca.plugins.PublisherAuthError` whose message
+starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Sequence
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from torca.config.secrets import SecretError
+from torca.contracts.jobspec import RepoRef
+from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, MergeResult
+from torca.plugins import (
+    CheckResult,
+    PublisherAuthError,
+    PublisherError,
+    PublishRequest,
+    PublishResult,
+    PullRequest,
+    PullRequestState,
+    SecretResolver,
+    SecretValue,
+)
+from torca.policy import PUBLISHER_AUTH_DETAIL
+
+__all__ = ["GiteaPublisher"]
+
+#: Gitea has no draft flag: a title with this prefix is a draft and cannot be merged.
+DRAFT_PREFIX = "WIP: "
+_DRAFT_TITLE = re.compile(r"^\s*(wip:|\[wip\])", re.IGNORECASE)
+_LABEL_COLOR = "#ededed"
+_PAGE_SIZE = 50
+_MAX_PAGES = 200
+_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# The commit status states of Gitea and Forgejo. Anything else counts as pending.
+_RED = frozenset({"failure", "error", "warning"})
+_GREEN = frozenset({"success", "skipped"})
+
+
+def _auth_error(what: str) -> PublisherAuthError:
+    return PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} {what}")
+
+
+class GiteaPublisher:
+    """A :class:`~torca.forges.Forge` for one Gitea or Forgejo server.
+
+    ``token`` and ``read_token`` are secret references, resolved at the moment of use.
+    ``read_token`` falls back to ``token``. ``api_url`` ends in ``/api/v1``.
+    """
+
+    PLUGIN_NAME = "gitea"
+
+    class Config(BaseModel):
+        """The keys of ``[publishers.<name>]`` that this plug-in validates."""
+
+        model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+        api_url: str
+
+        @field_validator("api_url")
+        @classmethod
+        def _http_url(cls, value: str) -> str:
+            parts = urlsplit(value)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError("must be an http or https URL")
+            if "@" in parts.netloc or parts.query or parts.fragment:
+                raise ValueError("must hold no credentials, query or fragment")
+            return value
+
+    def __init__(
+        self,
+        *,
+        api_url: str,
+        token: str = "",
+        read_token: str = "",
+        resolver: SecretResolver | None = None,
+        client: httpx.Client | None = None,
+        timeout_s: float = 30.0,
+    ) -> None:
+        self.type = "gitea"
+        self._token_ref = token
+        self._read_ref = read_token or token
+        self._api_url = api_url.rstrip("/")
+        self._resolver = resolver or SecretResolver()
+        self._client = client or httpx.Client(timeout=timeout_s)
+
+    # ------------------------------------------------------------------------------------ secrets
+
+    def _secret(self, ref: str, what: str) -> SecretValue:
+        if not ref:
+            raise _auth_error(f"no {what} is configured for this publisher")
+        try:
+            return self._resolver.resolve(ref)
+        except SecretError as e:
+            raise _auth_error(f"cannot resolve {what}: {e}") from e
+
+    def _write(self) -> SecretValue:
+        return self._secret(self._token_ref, "token")
+
+    def _read(self) -> SecretValue:
+        return self._secret(self._read_ref, "read_token")
+
+    def git_auth(self, repo: RepoRef) -> SecretValue | None:
+        """The write token for git over HTTPS (handed to git through the askpass helper)."""
+        return self._write()
+
+    # --------------------------------------------------------------------------------------- HTTP
+
+    @staticmethod
+    def _repo_path(repo: RepoRef) -> str:
+        """``/repos/{o}/{r}``; the last two parts of the path, so a server sub-path works."""
+        parts = [p for p in urlsplit(repo.url).path.split("/") if p]
+        if len(parts) >= 2:
+            owner, name = parts[-2], parts[-1].removesuffix(".git")
+            if all(_NAME.fullmatch(p) and p.strip(".") for p in (owner, name)):
+                return f"/repos/{owner}/{name}"
+        raise PublisherError(f"cannot find owner and repository in {repo.url!r}")
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        secret: SecretValue,
+        *,
+        params: dict[str, str] | None = None,
+        json: Any = None,  # noqa: ANN401 - JSON body
+        ok_statuses: Sequence[int] = (),
+    ) -> httpx.Response:
+        headers = {
+            "Authorization": f"token {secret.get_secret_value()}",
+            "Accept": "application/json",
+            "User-Agent": "torca",
+        }
+        try:
+            resp = self._client.request(
+                method, self._api_url + path, headers=headers, params=params, json=json
+            )
+        except httpx.HTTPError as e:
+            raise PublisherError(f"Gitea is unreachable: {type(e).__name__}") from e
+        status = resp.status_code
+        if 200 <= status < 300 or status in ok_statuses:
+            return resp
+        if status in (401, 403):
+            raise _auth_error(f"Gitea answered {status} for {method} {path}")
+        raise PublisherError(f"Gitea answered {status} for {method} {path}: {_message(resp)}")
+
+    def _pages(
+        self, path: str, secret: SecretValue, params: dict[str, str] | None = None
+    ) -> Iterator[Any]:
+        """The JSON of each page. The server may cap the page size, so the caller ends on an
+        empty page."""
+        for page in range(1, _MAX_PAGES + 1):
+            query = {**(params or {}), "page": str(page), "limit": str(_PAGE_SIZE)}
+            yield _json(self._request("GET", path, secret, params=query))
+        raise PublisherError(f"Gitea lists more than {_MAX_PAGES} pages for {path}")
+
+    # ------------------------------------------------------------------------------------ publish
+
+    def publish(self, req: PublishRequest, **_: object) -> PublishResult:
+        """Refused: this publisher runs on the Bridge only, and workers hold no forge token."""
+        raise PublisherError(
+            'the "gitea" publisher does not publish from a worker: give the project a publisher '
+            'with type = "repos" and name this one in its promote_via'
+        )
+
+    def open_pull_request(self, req: PublishRequest) -> str:
+        """Find the open pull request of ``req.branch`` or open it (draft, labels); no push."""
+        secret = self._write()
+        existing = self._open_pr(req.repo, req.branch, secret)
+        if existing is not None:
+            return existing.url
+        base = self._repo_path(req.repo)
+        title = req.title
+        if req.draft and not _DRAFT_TITLE.match(title):
+            title = DRAFT_PREFIX + title
+        body = {"title": title, "head": req.branch, "base": req.base, "body": req.body_md}
+        resp = self._request("POST", f"{base}/pulls", secret, json=body, ok_statuses=(409, 422))
+        if resp.status_code in (409, 422):
+            # Someone else opened it between our lookup and now: use that one.
+            existing = self._open_pr(req.repo, req.branch, secret)
+            if existing is None:
+                raise PublisherError(f"Gitea refused the pull request: {_message(resp)}")
+            return existing.url
+        data = _json(resp)
+        if req.labels:
+            ids = self._label_ids(base, req.labels, secret)
+            self._request(
+                "POST", f"{base}/issues/{data['number']}/labels", secret, json={"labels": ids}
+            )
+        return str(data["html_url"])
+
+    def _label_ids(self, base: str, names: Sequence[str], secret: SecretValue) -> list[int]:
+        """Gitea takes label ids; create the labels the repository does not have."""
+        have: dict[str, int] = {}
+        for page in self._pages(f"{base}/labels", secret):
+            if not page:
+                break
+            have.update({str(item["name"]): int(item["id"]) for item in page})
+        for name in names:
+            if name not in have:
+                body = {"name": name, "color": _LABEL_COLOR}
+                resp = self._request("POST", f"{base}/labels", secret, json=body)
+                have[name] = int(_json(resp)["id"])
+        return [have[name] for name in names]
+
+    # ----------------------------------------------------------------------------------- lookups
+
+    def _list(
+        self, repo: RepoRef, head: str, state: str, secret: SecretValue
+    ) -> list[tuple[PullRequest, str]]:
+        """The pull requests of branch ``head`` with their head commits, newest first.
+
+        Gitea cannot filter the list by head, so every page is read.
+        """
+        found = []
+        for page in self._pages(f"{self._repo_path(repo)}/pulls", secret, {"state": state}):
+            if not page:
+                break
+            for item in page:
+                if not _has_head(item, head):
+                    continue
+                if item.get("merged"):
+                    st: PullRequestState = "merged"
+                elif item.get("state") == "open":
+                    st = "open"
+                else:
+                    st = "closed"
+                pr = PullRequest(
+                    url=str(item["html_url"]),
+                    number=item.get("number"),
+                    head=head,
+                    state=st,
+                    updated_at=item.get("updated_at"),
+                )
+                found.append((pr, str((item.get("head") or {}).get("sha") or "")))
+        return sorted(found, key=lambda f: -(f[0].number or 0))
+
+    def _open_pr(self, repo: RepoRef, head: str, secret: SecretValue) -> PullRequest | None:
+        found = self._list(repo, head, "open", secret)
+        return found[0][0] if found else None
+
+    def _best_pr(
+        self, repo: RepoRef, head: str, secret: SecretValue
+    ) -> tuple[PullRequest, str] | None:
+        rank = {"open": 0, "merged": 1, "closed": 2}
+        found = self._list(repo, head, "all", secret)
+        return min(found, key=lambda f: rank[f[0].state]) if found else None
+
+    def find_pr(self, repo: RepoRef, head: str) -> PullRequest | None:
+        """The pull request of ``head``: the open one, else a merged one, else the latest closed."""
+        best = self._best_pr(repo, head, self._read())
+        return best[0] if best else None
+
+    def pr_state(self, repo: RepoRef, head: str) -> PullRequestState:
+        """``open``, ``merged``, ``closed`` (unmerged) or ``none``."""
+        pr = self.find_pr(repo, head)
+        return pr.state if pr else "none"
+
+    # ------------------------------------------------------------------------------------- checks
+
+    def _head_sha(self, repo: RepoRef, head: str, secret: SecretValue) -> str:
+        """The commit of branch ``head``; a deleted branch's is taken from its pull request."""
+        if _SHA.fullmatch(head):
+            return head
+        path = f"{self._repo_path(repo)}/branches/{quote(head)}"
+        resp = self._request("GET", path, secret, ok_statuses=(404,))
+        if resp.status_code != 404:
+            return str(_json(resp)["commit"]["id"])
+        best = self._best_pr(repo, head, secret)
+        if best is None or not best[1]:
+            raise PublisherError(f"branch {head!r} is not on the forge")
+        return best[1]
+
+    def check_status(self, repo: RepoRef, head: str) -> CheckStatus:
+        """The combined commit status of ``head`` (a branch or a commit id).
+
+        ``warning`` counts as red, as it is not a success.
+        """
+        secret = self._read()
+        sha = self._head_sha(repo, head, secret)
+        path = f"{self._repo_path(repo)}/commits/{sha}/status"
+        combined: set[str] = set()
+        statuses: list[dict[str, Any]] = []
+        # The server combines only the statuses of the page it returns, so read them all.
+        for page in self._pages(path, secret):
+            found = page.get("statuses") or []
+            if not found:
+                break
+            statuses += found
+            combined.add(str(page.get("state", "")))
+        if not statuses:
+            return CheckStatus(state="none")
+        state: CheckState = "pending"
+        if combined & _RED:
+            state = "red"
+        elif combined <= _GREEN:
+            state = "green"
+        failed = [s for s in statuses if _status_of(s) in _RED]
+        failing: list[str] = []
+        if state == "red":
+            failing = sorted({str(s.get("context") or "status") for s in failed}) or ["status"]
+        urls = [str(s.get("target_url") or "") for s in (failed or statuses)]
+        url = next((u for u in urls if u.startswith(("http://", "https://"))), None)
+        return CheckStatus(state=state, failing=failing, url=url)
+
+    # -------------------------------------------------------------------------------------- merge
+
+    def merge(self, repo: RepoRef, pr_url: str, method: MergeMethod) -> MergeResult:
+        """Merge ``pr_url`` with ``merge``, ``squash`` or ``rebase``."""
+        base = self._repo_path(repo)
+        match = re.search(rf"{re.escape(base.removeprefix('/repos'))}/pulls/(\d+)/?$", pr_url, re.I)
+        if not match:
+            raise PublisherError(f"{pr_url!r} is not a pull request of {repo.url!r}")
+        secret = self._write()
+        path = f"{base}/pulls/{match.group(1)}"
+        pr = _json(self._request("GET", path, secret))
+        if pr.get("merged") or pr.get("state") != "open":
+            return MergeResult(merged=False, reason="not_mergeable")
+        resp = self._request(
+            "POST",
+            f"{path}/merge",
+            secret,
+            json={"Do": method},
+            ok_statuses=(403, 405, 409, 422),
+        )
+        if resp.status_code < 300:
+            try:
+                sha = _json(self._request("GET", path, secret)).get("merge_commit_sha")
+            except PublisherError:
+                sha = None  # merged all the same
+            return MergeResult(merged=True, sha=sha, reason="ok")
+        return MergeResult(merged=False, reason=self._refusal(resp, path, secret))
+
+    def _refusal(self, resp: httpx.Response, path: str, secret: SecretValue) -> MergeReason:
+        if resp.status_code == 403:
+            return "denied"
+        if resp.status_code == 409:
+            return "conflict"
+        if resp.status_code == 422:
+            return "not_mergeable"
+        # 405 covers many refusals: tell them apart by the message and the pull request.
+        message = _message(resp).lower()
+        if "status check" in message:
+            return "checks"
+        if "not allowed to merge" in message:
+            return "denied"
+        pr = _json(self._request("GET", path, secret))
+        if pr.get("merged") or pr.get("state") != "open":
+            return "not_mergeable"
+        if _DRAFT_TITLE.match(str(pr.get("title", ""))):
+            return "not_mergeable"
+        return "conflict" if pr.get("mergeable") is False else "not_mergeable"
+
+    # ------------------------------------------------------------------------------- healthcheck
+
+    def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
+        """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        try:
+            secret = self._write()
+            login = _json(self._request("GET", "/user", secret)).get("login")
+            if repo is None:
+                return CheckResult(ok=True, detail=f"token is valid ({login})")
+            path = self._repo_path(repo)
+            perms = _json(self._request("GET", path, secret)).get("permissions") or {}
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
+        slug = path.removeprefix("/repos/")
+        if not (perms.get("push") or perms.get("admin")):
+            return CheckResult(ok=False, detail=f"the token cannot push to {slug}")
+        if perms.get("admin"):
+            return CheckResult(
+                ok=True,
+                detail=f"warning: the token's user has admin rights on {slug}; "
+                "use a user with write access only",
+            )
+        return CheckResult(ok=True, detail=f"token can push to {slug}")
+
+
+def _has_head(item: dict[str, Any], branch: str) -> bool:
+    """True when the pull request's head is ``branch`` of the repository itself (not of a fork).
+
+    After the branch is deleted, ``head.ref`` reads ``refs/pull/<n>/head`` and only ``head.label``
+    still names it.
+    """
+    head = item.get("head") or {}
+    if branch not in (head.get("ref"), head.get("label")):
+        return False
+    theirs, ours = head.get("repo_id"), (item.get("base") or {}).get("repo_id")
+    return not (theirs and ours and theirs > 0 and theirs != ours)
+
+
+def _status_of(status: dict[str, Any]) -> str:
+    # The state of one status is ``status``; the combined one is ``state``.
+    return str(status.get("status") or status.get("state") or "")
+
+
+def _json(resp: httpx.Response) -> Any:  # noqa: ANN401 - JSON body
+    try:
+        return resp.json()
+    except ValueError as e:
+        raise PublisherError(
+            f"Gitea answered {resp.status_code} without JSON; check that api_url ends in /api/v1"
+        ) from e
+
+
+def _message(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp.text[:200]
+    if isinstance(data, dict):
+        return str(data.get("message", ""))[:200]
+    return str(data)[:200]

@@ -28,7 +28,7 @@ import ast
 import importlib
 import importlib.util
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -56,6 +56,8 @@ __all__ = [
     "HomeBind",
     "ItemRef",
     "ItemState",
+    "MergeCheck",
+    "MergeChecker",
     "Notification",
     "Notifier",
     "Outcome",
@@ -83,9 +85,11 @@ __all__ = [
     "UnknownPluginError",
     "Usage",
     "WorkItem",
+    "WorkflowPushRefused",
     "available",
     "config_model",
     "load",
+    "merge_check",
     "validate_config",
 ]
 
@@ -106,6 +110,15 @@ class PublisherError(Exception):
 
 class PublisherAuthError(PublisherError):
     """The publisher's credentials are missing, expired or lack a needed right."""
+
+
+class WorkflowPushRefused(PublisherError):
+    """The result changes CI workflow files and the worker may not push those. ``paths`` lists
+    them. Permanent: the same token would be refused again."""
+
+    def __init__(self, paths: Sequence[str]) -> None:
+        self.paths = list(paths)
+        super().__init__(f"push of workflow files refused: {', '.join(self.paths)}")
 
 
 # ------------------------------------------------------------------------------------ shared types
@@ -381,6 +394,62 @@ class Publisher(Protocol):
     def healthcheck(self) -> CheckResult:
         """Remote reachable and token valid with the needed rights."""
         ...
+
+
+class MergeCheck(BaseModel):
+    """Would a result still merge into its base branch? (``docs/landing.md``)
+
+    ``conflict`` lists the conflicted ``paths`` when the publisher can name them (empty when it
+    cannot, as on GitHub). ``unknown`` means "no answer yet": look again next pass; ``detail``
+    says why.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    status: Literal["clean", "conflict", "unknown"]
+    paths: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+    @classmethod
+    def clean(cls) -> MergeCheck:
+        return cls(status="clean")
+
+    @classmethod
+    def conflict(cls, paths: list[str] | None = None) -> MergeCheck:
+        return cls(status="conflict", paths=list(paths or []))
+
+    @classmethod
+    def unknown(cls, detail: str) -> MergeCheck:
+        return cls(status="unknown", detail=detail)
+
+
+@runtime_checkable
+class MergeChecker(Protocol):
+    """The optional publisher method of the landing step (R2-LAND-DETECT); read access only.
+
+    Not part of :class:`Publisher`, so a publisher without it still is one: :func:`merge_check`
+    answers ``None`` for it and the step skips its projects.
+    """
+
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        """The commit ``base`` points at now (one cheap read)."""
+        ...
+
+    def merge_check(
+        self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+    ) -> MergeCheck | None:
+        """Would ``head`` merge cleanly into ``base``? ``pr_url`` is the result's pull request,
+        when the caller knows it. ``None`` means this publisher cannot tell."""
+        ...
+
+
+def merge_check(
+    publisher: object, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+) -> MergeCheck | None:
+    """``publisher.merge_check(...)``, or ``None`` when the publisher has no such method."""
+    if not isinstance(publisher, MergeChecker):
+        return None
+    return publisher.merge_check(repo, head, base, pr_url=pr_url)
 
 
 # --------------------------------------------------------------------------------------- notifier

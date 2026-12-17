@@ -57,7 +57,7 @@ def test_promote_via_must_be_github():
     with pytest.raises(ValidationError) as error:
         make({"app": {**project, "promote_via": "store"}})
     assert problems(error) == [
-        ("projects.app.promote_via", 'publisher "store" must have type = "github"')
+        ("projects.app.promote_via", 'publisher "store" must have type = "github" or "gitea"')
     ]
     with pytest.raises(ValidationError) as error:
         make({"app": {**project, "promote_via": "nope"}})

@@ -52,7 +52,13 @@ from torca.model import (
 from torca.notify import notify
 from torca.pauses import add_pause
 from torca.plugins import ItemRef, Notification, Notifier, TrackerAdapter
-from torca.policy import CommentKind, NoticeKind, ReleaseTo, decide
+from torca.policy import (
+    WORKFLOW_PUSH_DETAIL,
+    CommentKind,
+    NoticeKind,
+    ReleaseTo,
+    decide,
+)
 from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
 from torca.redact import redact
 from torca.store import Event, Store
@@ -625,6 +631,12 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished without changes."
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
+        case "blocked" if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+            head = (
+                f"Run {run}: this change edits CI workflows; a maintainer must publish it with a "
+                "token that has the Workflows permission. The ticket is blocked; the branch is in "
+                "the run's kept workspace on the worker."
+            )
         case "blocked":
             head = (
                 f"Run {run} ended with {outcome} and torca gave up: the ticket is blocked. "
