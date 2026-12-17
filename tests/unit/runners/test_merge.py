@@ -259,3 +259,31 @@ def test_resolve_additive_dedup_keeps_blank_lines() -> None:
     text = "<<<<<<< o\nimport os\n\nimport a\n||||||| b\n=======\nimport os\n\n>>>>>>> t\n"
     assert resolve_additive(text, dedup=True) == "import os\n\n\nimport a\n"
     assert resolve_additive(text, dedup=False) == "import os\n\nimport os\n\nimport a\n"
+
+
+def test_empty_commit_when_nothing_to_merge(tmp_path: Path) -> None:
+    """The batch train's test job: the candidate already holds the base, so the runner makes an
+    empty commit and the job still verifies and publishes."""
+    r = Repo(tmp_path, {"a.txt": "a\n"})
+    r.result({"a.txt": "a changed\n"})
+    repo = r.job()
+    head = git(repo, "rev-parse", "HEAD")
+
+    plain = r.run(repo)
+    assert plain.outcome is Outcome.SUCCESS
+    assert git(repo, "rev-parse", "HEAD") == head
+
+    res = r.run(repo, empty_commit=True)
+    assert res.outcome is Outcome.SUCCESS, res.detail
+    assert _parents(repo) == [head]
+    assert git(repo, "rev-parse", "HEAD^{tree}") == git(repo, "rev-parse", f"{head}^{{tree}}")
+
+
+def test_empty_commit_not_made_after_a_real_merge(tmp_path: Path) -> None:
+    r = Repo(tmp_path, {"a.txt": "a\n", "b.txt": "b\n"})
+    r.result({"a.txt": "a changed\n"})
+    repo = r.job()
+    r.move_base({"b.txt": "b changed\n"})
+    res = r.run(repo, empty_commit=True)
+    assert res.outcome is Outcome.SUCCESS
+    assert len(_parents(repo)) == 2

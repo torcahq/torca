@@ -95,6 +95,10 @@ class GateSettings:
     method: MergeMethod
     required_checks: tuple[str, ...] | None
     """``None``: every check the forge reports counts."""
+    mode: Literal["serial", "batch"] = "serial"
+    max_batch: int = 12
+    test: tuple[str, ...] | None = None
+    """The batch train's test commands; ``None``: the project's verify commands."""
 
 
 def gate_settings(config: TorcaConfig, project: str) -> GateSettings:
@@ -107,15 +111,19 @@ def gate_settings(config: TorcaConfig, project: str) -> GateSettings:
         ci_timeout_s=own.ci_timeout_s if own.ci_timeout_s is not None else base.ci_timeout_s,
         method=own.method if own.method is not None else base.method,
         required_checks=tuple(required) if required is not None else None,
+        mode=own.mode,
+        max_batch=own.max_batch,
+        test=tuple(own.test) if own.test is not None else None,
     )
 
 
 def gated_projects(config: TorcaConfig) -> list[str]:
-    """The projects with the gate on and a ``promote_via`` publisher, sorted by name."""
+    """The projects with the serial gate on and a ``promote_via`` publisher, sorted by name.
+    Projects in ``mode = "batch"`` go to the batch train (:mod:`torca.core.train_jobs`)."""
     return sorted(
         name
         for name, proj in config.projects.items()
-        if proj.gate.enabled and proj.promote_via is not None
+        if proj.gate.enabled and proj.gate.mode == "serial" and proj.promote_via is not None
     )
 
 

@@ -82,3 +82,54 @@ A pull request merged by a person, outside the gate, is handled the same way: th
 
 A forge, tracker or store call that fails skips that project for the pass; the pass lists it in its skipped checks
 (`step torca.core.steps.gate: <project>: <reason>`) and the other projects still run.
+
+## Batch train
+
+Merging results one at a time makes every other open result out of date: CI runs again for each, and most of its time
+is spent on runs that are thrown away. With `mode = "batch"` the gate lands **every approved result with one test run
+per batch** instead. It works on torca repos projects (`publisher` of type `repos`, with `promote_via`).
+
+```toml
+[runners.merger]
+type = "merge"            # the test job's runner: no agent
+
+[projects.web.gate]
+enabled = true
+mode = "batch"            # default "serial"
+max_batch = 12            # default 12
+test = ["make test"]      # default: [projects.web.verify] commands
+```
+
+Each reconcile pass, for each batch project (`torca.core.train`, `torca.core.train_jobs`):
+
+1. **The queue** is the project's `in_review` results with a branch in the torca repos entry that are **approved**:
+   the ticket has the label `approved`, or the `promote_via` forge reports its pull request approved (a forge plug-in
+   may offer the optional method `review_approved(repo, head)`). A result whose head already failed is skipped; a new
+   push gives a new head, which is tried again. The order is priority (highest first), then age; at most `max_batch`.
+2. **The identity guard** leaves out a result with a commit whose author or committer e-mail is not allowed by the
+   project's `allowed_emails` (`[projects.<p>.git]`); it counts as failed at that head.
+3. **The candidate** is the base plus every result as a `--no-ff` merge commit, in that order, built in the entry as
+   `<prefix>/batch/train-<key>`. A result that conflicts is left out; the rest go on. If it also conflicts when built
+   alone on the base, it is handed to the [landing actions](landing.md#acting-on-a-conflict) as a `landing.conflict`;
+   if it conflicts only with another result of the batch, it waits for the next pass (once the others have landed, the
+   train or the landing checks see the real conflict, if any).
+4. **The test** is one job on a worker: the first `[runners.*]` of type `merge` with the option `empty_commit`, the
+   `test` commands as its verify (`on_fail = "fail"`), and a push of its own branch `<candidate branch>-r<run>` in the
+   entry (the train lands the candidate commit it built, never the job's). It uses the worker's clone and push rights;
+   the Bridge never runs project code. The job's result is recorded for the candidate (`gate.batch_tested`): `success`
+   is green, a `timeout` or a failed verify is red. A job that ends without a verdict (declined, lost, an
+   infrastructure failure, or a `task_failed` that is not a test failure, such as an identity refusal or a merge-runner
+   error) is started again, at most 3 times, then counts as red.
+5. **Green**: the base on the forge is fast-forwarded to the candidate (never forced). Each result then becomes `done`
+   through the normal reconcile path: check (f2) sees its branch merged into the base, or (f) its pull request merged.
+   **Red**: the set is split in halves, both halves are tested at once, and the search goes on in the red halves until
+   the failing results are found (one bad result among 8 takes at most 7 runs). They stay `in_review` with a comment
+   and a `gate_failed` notice. The largest passing set lands after one confirming run of it; if that run is red too
+   (the results only fail together), the largest set already tested green lands.
+6. **A moved base**: if the base moved while the candidate was tested, or the push is refused as not a fast-forward,
+   the candidate is rebuilt on the new tip and tested again, at most 3 times per pass.
+
+Test results are kept by candidate key (the base commit and every result's head), so a pass that finds a test still
+running returns, and a later pass carries on from there; the same candidate is never tested twice. The events are
+`gate.batch_started`, `gate.batch_landed` and `gate.batch_failed` (with the ticket ids), `gate.batch_red` per failed
+result and head, and `gate.batch_submitted`, `gate.batch_tested` and `gate.batch_test_lost` per candidate.

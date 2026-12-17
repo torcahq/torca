@@ -61,6 +61,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
 | torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
 | torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
+| torca `[projects.<name>.gate]` | `mode` | `serial` | `serial` merges pull requests one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
+| torca `[projects.<name>.gate]` | `max_batch` | `12` | at most this many results in one batch candidate |
+| torca `[projects.<name>.gate]` | `test` | the project's `verify` commands | the commands the batch train runs on a candidate |
 | torca `[projects.<name>.landing]` | `hold_on_overlap` | `true` | hold a ticket whose `touches` overlap an in-flight ticket of the same repository ([landing](landing.md)) |
 | torca `[projects.<name>.landing]` | `shared` | `[]` | globs of files many tickets append to (changelogs, registries); they never cause a hold |
 | torca `[projects.<name>.landing]` | `max_rebuilds` | `2` | how often a conflicting result is rebuilt on the new base before the ticket is blocked ([landing](landing.md#acting-on-a-conflict)) |
