@@ -577,6 +577,15 @@ class HostReposConfig(_Table):
     ssh_command: str | None = None
 
 
+class HostJanitorConfig(_Table):
+    """``[janitor]`` in ``host.toml``: when finished job folders are deleted."""
+
+    #: Days a finished job's folder is kept, counted from its last update.
+    job_keep_days: NonNegativeInt = 14
+    #: How often the Watchkeeper looks for folders to delete.
+    interval_s: PositiveDuration = 3600
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
@@ -594,3 +603,4 @@ class HostConfig(_Table):
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
+    janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
