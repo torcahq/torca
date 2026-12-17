@@ -526,6 +526,8 @@ class PurgePlan(ViewModel):
     state_dir: str
     variable: str
     api_url: str
+    # The host's gateway token, for deleting the host report; never shown or serialised.
+    token: str | None = Field(default=None, repr=False, exclude=True)
 
 
 def _absolute(path: Path | str | None) -> Path | None:
@@ -601,6 +603,7 @@ def purge_plan(
         state_dir=str(state),
         variable=host_variable_name(host.name),
         api_url=host.bridge.api_url,
+        token=host_token(host),
     )
 
 
@@ -628,7 +631,7 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
         # After the stop: a stopping worker publishes a last report. Before the state folder goes,
         # because the Prefect client may write there.
         try:
-            if connect(purge.api_url).delete_variable(purge.variable):
+            if connect(purge.api_url, purge.token).delete_variable(purge.variable):
                 purged.append(f"variable {purge.variable}")
         except prefect_io.PrefectError as exc:
             problem = str(exc)
