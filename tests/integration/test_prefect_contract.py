@@ -355,7 +355,7 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert second.id == first.id
     assert second.parameters["spec"]["prompt"] == "complete"
     assert first.idempotency_key == spec.job_key
-    assert first.work_queue_name == "default"
+    assert first.work_queue_name == "default@claude"
     assert first.name == f"{spec.project}:idem:r1"
     assert set(prefect_io.job_tags(spec)) <= set(first.tags)
     assert [r.id for r in prefect_io.find_runs([f"torca-key:{spec.job_key}"])] == [first.id]
