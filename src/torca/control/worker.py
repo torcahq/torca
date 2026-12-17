@@ -28,7 +28,7 @@ from torca.config.schema import HostConfig, RunnerConfig
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.control import ChecksFailed, PolicyRefused, PrefectUnavailable, ViewModel
 from torca.host import capabilities
-from torca.host.checks import HostCheck, accepting, forge_tokens, host_checks
+from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
 from torca.host.watchkeeper import clear_auth_flag
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
@@ -220,12 +220,15 @@ def _checks(
         io.read_variable(prefect_io.INSTALL_VARIABLE)
         return True
 
-    return host_checks(
+    results = host_checks(
         host,
         prefect_ping=ping,
         probe={n: probe_of(n, c) for n, c in runners.items()},
         state_dir=state_dir,
     )
+    # Not in host_checks(): the Watchkeeper's guard loop must not open SSH on every pass.
+    results.append(code_store(host))
+    return results
 
 
 # ------------------------------------------------------------------------------------- join
