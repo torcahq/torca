@@ -34,6 +34,7 @@ GROUPS = [
     "up",
     "down",
     "review",
+    "promote",
 ]
 
 EXCEPTIONS = [
