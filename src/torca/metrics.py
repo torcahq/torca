@@ -16,7 +16,7 @@ from torca import __version__, paths
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
-from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_limits, budget_usages
 from torca.core.report import FINISHED_EVENT
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import PrefectError, RunInfo, StateType
@@ -139,6 +139,20 @@ def _store_metrics(store: Store, now: datetime) -> list[Metric]:
     ]
 
 
+def _budget_metric(cfg: TorcaConfig, store: Store, now: datetime) -> Metric:
+    """What each configured budget used in the window holding ``now`` (``docs/budgets.md``)."""
+    used: dict[tuple[str, ...], float] = {}
+    for u in budget_usages(cfg, store.list_events(), now):
+        used[(u.limit.scope, u.limit.window, "jobs")] = u.jobs
+        used[(u.limit.scope, u.limit.window, "usd")] = u.usd
+    return _metric(
+        "budget_used",
+        "Jobs or US dollars a budget used in its current window.",
+        ("scope", "window", "unit"),
+        used,
+    )
+
+
 def _prefect_metrics(prefect: MetricsPort, now: datetime) -> list[Metric]:
     runs: dict[str, RunInfo] = {}
     # One read per state, so that many scheduled runs cannot hide the running ones. A run that
@@ -212,6 +226,7 @@ def collect(
         ),
         _metric("up", "1 if the component answered.", ("component",), {("prefect",): up}),
         *_store_metrics(store, now),
+        *([_budget_metric(cfg, store, now)] if budget_limits(cfg) else []),
         *from_prefect,
     ]
 
