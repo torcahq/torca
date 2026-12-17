@@ -27,4 +27,33 @@ torca janitor --json
 The janitor never deletes the folder of an unfinished job, or a folder without a readable `meta.json`. It does not
 follow links: a linked job folder, or a linked `<scratch>/jobs`, is left alone.
 
-Deleted logs and results cannot be restored. Copy what you want to keep, or raise `job_keep_days`.
+## Archive and low disk space
+
+Before the janitor deletes a job folder, it writes `meta.json`, `logs/` and `out/` (not the `repo/` checkout) to
+`<archive_dir>/<host>/<yyyy-mm>/<job>.tar.gz`, reads the archive back to check it, and only then deletes the folder.
+If the archive cannot be written, the folder stays and is tried again on the next pass. The month is when the archive
+was written. Archives older than `archive_keep_days` are deleted.
+
+```toml
+# host.toml
+[janitor]
+archive = true             # false: delete without an archive
+archive_dir = "/srv/torca-archive"   # default: <state dir>/archive
+archive_keep_days = 30
+evict_mirrors = ["/srv/scratch/mirrors/app.git"]   # optional, see below
+```
+
+To look at an archived job: `tar -xzf <job>.tar.gz`.
+
+When free space on scratch drops below `[guards] min_free_disk_gb` (the disk guard's value), the worker does not
+wait for `job_keep_days`: on its next check (every 30 s) it deletes finished job folders, oldest first and archived
+as above, until free space is above `min_free_disk_gb` plus 10 %. If that is not enough, it then deletes the folders
+listed in `evict_mirrors`; a mirror only speeds up clones, and the next job clones without it. It never deletes the
+folder of a running job, and never anything outside scratch: a mirror path that is not inside scratch, or a link
+that leads out of it, is left alone.
+
+The host report says `disk_pressure: true` while the disk guard fails or scratch has less than twice
+`min_free_disk_gb` free. The Bridge then sends one `disk_pressure` notice per host and day.
+
+Deleted logs and results cannot be restored once their archive is gone. Copy what you want to keep, or raise
+`job_keep_days` or `archive_keep_days`.
