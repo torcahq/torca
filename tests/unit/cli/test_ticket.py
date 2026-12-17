@@ -464,3 +464,84 @@ def test_held_ticket_cannot_be_requeued(store: Store) -> None:
     add("one", "--held")
     assert run("requeue", "1").exit_code == 1
     assert state_of(store, 1) is ItemState.HELD
+
+
+TIERS = """
+[tiers.high]
+describe = "Hard work"
+chain = [{ runner = "claude", model = "opus" }]
+
+[sizes.L]
+timeout_s = 7200
+
+[sizes.M]
+max_turns = 150
+"""
+
+
+@pytest.fixture
+def tiers(config_folder: Path) -> Path:
+    path = config_folder / "torca.toml"
+    path.write_text(CONFIG + TIERS)
+    return path
+
+
+@pytest.mark.usefixtures("tiers")
+def test_add_with_tier_and_size(store: Store) -> None:
+    add("t", "--tier", "high", "--size", "L")
+    ticket = store.get_ticket(1)
+    assert ticket is not None
+    assert (ticket.overrides.tier, ticket.overrides.size) == ("high", "L")
+    listed = json.loads(ok("list", "--json"))["tickets"][0]
+    assert (listed["tier"], listed["size"]) == ("high", "L")
+    assert "high" not in ok("list")
+
+
+@pytest.mark.usefixtures("tiers")
+@pytest.mark.parametrize(("flag", "valid"), [("--tier", "high"), ("--size", "L, M")])
+def test_unknown_tier_refused_lists_valid(flag: str, valid: str, store: Store) -> None:
+    result = run("add", "t", "--repo", "api", flag, "nope")
+    assert result.exit_code == 2, result.output
+    assert f"valid {flag[2:]}s: {valid}" in result.stderr
+    assert store.list_tickets() == []
+
+
+@pytest.mark.usefixtures("tiers")
+def test_show_resolved_layers(store: Store) -> None:
+    add("t", "--tier", "high", "--size", "L", "--max-turns", "5")
+    resolved = json.loads(ok("show", "1", "--json"))["resolved"]
+    assert (resolved["tier"], resolved["size"], resolved["model"]) == ("high", "L", "opus")
+    assert resolved["limits"]["timeout_s"] == 7200
+    assert resolved["layers"]["tier"] == "ticket"
+    assert resolved["layers"]["model"] == "ticket.tier"
+    assert resolved["layers"]["timeout_s"] == "ticket.size"
+    assert resolved["layers"]["max_turns"] == "ticket"
+    text = ok("show", "1")
+    assert "Resolved:" in text
+    for expected in (
+        "tier: high (ticket)",
+        "size: L (ticket)",
+        "model: opus (ticket.tier)",
+        "timeout: 7200 (ticket.size)",
+        "max turns: 5 (ticket)",
+        "runner: claude (ticket.tier)",
+    ):
+        assert f"  {expected}" in text
+
+
+def test_show_resolve_error(tiers: Path, store: Store) -> None:
+    add("t", "--tier", "high")
+    tiers.write_text(CONFIG)  # the tier is gone from the configuration
+    assert json.loads(ok("show", "1", "--json"))["resolved"] == {"error": "unknown tier 'high'"}
+    assert "cannot resolve: unknown tier 'high'" in ok("show", "1")
+
+
+@pytest.mark.usefixtures("tiers")
+def test_json_line_tier_size(store: Store) -> None:
+    code, out = batch(line(tier="high", size="M"), line(tier="nope"), line(size="nope"))
+    assert code == 7
+    assert out[0] == {"line": 1, "id": 1, "created": True}
+    assert "valid tiers: high" in out[1]["error"]
+    assert "valid sizes: L, M" in out[2]["error"]
+    [ticket] = store.list_tickets()
+    assert (ticket.overrides.tier, ticket.overrides.size) == ("high", "M")
