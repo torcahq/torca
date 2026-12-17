@@ -2,7 +2,7 @@
 
 The gate runs as a reconcile step (the pass is already serial and retrying), so "one at a time"
 needs no Prefect object of its own. This module holds the decision logic; the step that calls
-:func:`gate_step` is registered separately. See ``docs/gate.md``.
+:func:`gate_step` is :mod:`torca.core.steps.gate`. See ``docs/gate.md``.
 
 For each project with ``[projects.<p>.gate] enabled = true``:
 

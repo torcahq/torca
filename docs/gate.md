@@ -8,9 +8,6 @@ The gate works on projects whose results are promoted from torca repos (see [pro
 GitHub with the token of the project's `promote_via` publisher. It runs on the Bridge, inside the reconcile pass, which
 is already serial; no extra Prefect deployment is needed.
 
-> The decision logic and the configuration are in place; the reconcile step that runs the gate is added by a later
-> change.
-
 ## Configuration
 
 ```toml
@@ -67,3 +64,15 @@ ticket (`torca ticket requeue <id>`).
 Every action is recorded as an event (`gate.waiting`, `gate.merged`, `gate.blocked`, `gate.denied`) whose dedup key is
 `gate:<ticket>:<head sha>:<action>`; the head sha is the commit the promote pushed. A notice is only sent when its
 event is new, so passes that find the same state do nothing new.
+
+## Where it runs
+
+The gate is the reconcile step `gate` (`torca/core/steps/gate.py`), run once per reconcile pass after the built-in
+checks, so a pull request the gate merged in one pass is marked `done` by the next pass's pull request check. A project
+without `gate.enabled` is not looked at: its pull requests are merged by people, and the reconcile pass marks the
+ticket `done` as before. The same holds for a gated project whose pull request someone merges by hand: the gate skips
+it and the ticket still becomes `done`.
+
+The forge is the project's `promote_via` publisher, built with its tokens as the reconcile pass builds publishers. If
+it cannot be built, or its type cannot merge, the project is skipped and the pass lists `step torca.core.steps.gate`
+with the reason under `skipped`; other projects are still gated.

@@ -1,0 +1,1 @@
+The merge gate is on: the reconcile step `gate` merges the pull requests of projects with `[projects.<p>.gate] enabled = true` one at a time, through the project's `promote_via` publisher (`docs/gate.md`).
