@@ -63,7 +63,7 @@ from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
 from torca.contracts.event import JobEvent
-from torca.contracts.jobresult import VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
+from torca.contracts.jobresult import DECLINE_PAUSED, VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
@@ -713,7 +713,10 @@ class _Job:
         bad = [r for r in results if not r.ok and r.hard]
         if bad:
             detail = "; ".join(f"{r.name}: {r.detail}" for r in bad)
-            return self._decline(spec.job_key, f"guard failed: {detail}")
+            paused = any(r.code == DECLINE_PAUSED for r in bad)
+            return self._decline(
+                spec.job_key, f"guard failed: {detail}", DECLINE_PAUSED if paused else None
+            )
 
         self.slot = acquire_slot(self.state_dir, self.host_cfg.limit, spec.job_key)
         if self.slot is None:
@@ -761,7 +764,7 @@ class _Job:
             raise ReportUndelivered(result)
         return result
 
-    def _decline(self, job_key: str, reason: str) -> JobResult:
+    def _decline(self, job_key: str, reason: str, code: str | None = None) -> JobResult:
         reason = get_redactor().redact(reason)
         log.warning("job %s declined: %s", job_key, reason)
         try:
@@ -769,6 +772,8 @@ class _Job:
         except Exception as exc:
             log.warning("ports.decline failed: %s", get_redactor().redact(str(exc)))
         result = self._result(job_key, Outcome.DECLINED, reason, None)
+        if code is not None:
+            result = result.model_copy(update={"decline_reason": code})
         if not self._report(result):
             raise ReportUndelivered(result)
         return result
