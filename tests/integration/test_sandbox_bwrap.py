@@ -2,6 +2,8 @@
 
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -23,11 +25,28 @@ def _run(plan: SandboxPlan, script: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603
 
 
-def test_write_outside_workspace_fails(tmp_path: Path) -> None:
+@pytest.fixture
+def host_dir() -> Iterator[Path]:
+    """A writable host directory outside ``/tmp``, so the sandbox sees it on its read-only root.
+
+    ``tmp_path`` will not do: under ``/tmp`` the sandbox's private tmpfs covers it, and a write
+    there succeeds without reaching the host.
+    """
+    tmpfs = Path("/tmp").resolve()  # noqa: S108
+    for base in (Path.cwd(), Path.home()):
+        if not base.resolve().is_relative_to(tmpfs):
+            with tempfile.TemporaryDirectory(prefix=".sandbox-test-", dir=base) as name:
+                yield Path(name)
+            return
+    pytest.skip("both the current and the home directory are under /tmp")
+
+
+def test_write_outside_workspace_fails(tmp_path: Path, host_dir: Path) -> None:
     plan = _plan(tmp_path)
-    outside = tmp_path / "outside.txt"
+    outside = host_dir / "outside.txt"
     done = _run(plan, f"echo no > '{outside}'")
     assert done.returncode != 0
+    assert "Read-only file system" in done.stderr
     assert not outside.exists()
 
 
