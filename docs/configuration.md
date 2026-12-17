@@ -78,6 +78,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
 | torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
 | torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
+| torca `[runners.<name>]` | `account` | `main` | the quota account label; runners of one provider with the same label share quota pauses and windows (`account:<provider>/<label>`, see [accounts](accounts.md)) |
+| torca `[runners.<name>]` | `max_concurrent` | none | at most this many unfinished runs of all runners on the account; the lowest value on an account counts |
 | torca `[trackers.<name>]` | `type` | **required** | `tickets` (the queue; `[trackers.tickets]` is built in) or `github_issues` (imports labelled issues as tickets, see [Importing issues](github-issues.md#importing-issues)). The keys below are only for `github_issues` |
 | torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
 | torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
