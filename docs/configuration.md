@@ -157,6 +157,10 @@ So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket'
 others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
 chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
 
+Set them with `torca ticket add --tier high --size M`, or `"tier"` and `"size"` in a `--json -` line; a name the
+configuration does not have is refused. `torca ticket show <id>` ends with a "Resolved" block (`resolved` with
+`--json`): tier, size, runner, model and limits, each with the layer that set it, such as `ticket` or `project.size`.
+
 ## Story tickets
 
 `[tickets]` sets what every ticket of a [story file](writing-tickets.md) must hold.

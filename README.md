@@ -36,6 +36,7 @@ uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/to
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
 - [Git over SSH for torca repos](docs/repos-ssh.md): worker keys that can only fetch and push torca repos
+- [Moving a project to torca repos](docs/repos-migration.md): step by step, from worker tokens to promote on the Bridge
 - [Release checklist](docs/release-checklist.md)
 
 ## How it works

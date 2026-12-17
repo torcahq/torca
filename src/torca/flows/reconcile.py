@@ -12,8 +12,10 @@ from typing import Any
 
 from prefect import flow
 
-from torca import prefect_io
+from torca import paths, prefect_io
+from torca.codestore import CodeStore
 from torca.config.load import load_config
+from torca.control.promote import promote_target
 from torca.core.reconcile import ReconcileDeps, reconcile_pass
 from torca.store import Store
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -22,14 +24,21 @@ __all__ = ["bridge_deps", "reconcile"]
 
 
 def bridge_deps() -> ReconcileDeps:
-    """The Bridge's real services: ``torca.toml``, ``torca.db``, torca tickets and Prefect."""
+    """The Bridge's real services: ``torca.toml``, ``torca.db``, torca tickets, Prefect, torca
+    repos and the promote targets of ``torca promote``."""
     config = load_config()
     store = Store.in_data_dir(config.bridge.data_dir)
+    bridge = config.bridge
+    installation = bridge.installation or paths.installation_id(paths.data_dir(bridge.data_dir))
     return ReconcileDeps(
         config=config,
         tracker=TicketsTracker(tracker_name(config), store=store),
         store=store,
         prefect=prefect_io,
+        promote_target=lambda project: promote_target(config, project),
+        code_store=CodeStore(
+            paths.repos_dir(bridge.data_dir, config.repos.path), installation=installation
+        ),
     )
 
 

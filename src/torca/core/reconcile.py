@@ -27,9 +27,21 @@ One pass makes these repairs, in this order:
     forced to ``Crashed`` and reported as ``infra_failure`` instead.
 (e) **Orphan claim** (§9.3): a ``claimed`` ticket with no job run for its key ``claim_grace_s``
     after the claim gets its job submitted with the same key.
+(f0) **Promote on pass** (R27, T9): for each project with ``promote = "on_pass"``, every
+    ``in_review`` ticket with a result branch and no pull request whose newest ``job.finished``
+    event passed verify (or whose project has no verify commands) is promoted with
+    :func:`torca.promote.promote`: its branch is pushed to GitHub and its pull request opened. At
+    most :data:`PROMOTE_LIMIT` per pass. A rejected forge token is logged at ERROR once per pass
+    and stops that project's promotions for the pass. The ticket stays ``in_review``.
 (f) **Pull requests** (F15, T9): an ``in_review`` ticket with a pull request becomes ``done`` when
-    the forge reports the pull request merged, and ``blocked`` (with a comment) when it was closed
-    without a merge. ``open`` and ``none`` change nothing.
+    the forge reports the pull request merged (by any merge method), and ``blocked`` (with a
+    comment) when it was closed without a merge. ``open`` and ``none`` change nothing. For a
+    project whose publisher is ``type = "repos"`` the forge is its ``promote_via`` publisher and
+    the repository its ``repo``.
+(f2) **Merged without a pull request**: an ``in_review`` ticket of a ``repos`` project with a
+    result branch and no pull request becomes ``done`` when its branch is merged into the base
+    branch (:meth:`~torca.codestore.CodeStore.is_merged`), after the base branch of its entry was
+    fetched once in this pass (:class:`~torca.core.code_refresh.BaseRefresher`).
 (g) **Expired logins** (§9.1): a host report with ``auth_failed_at`` for a runner gives one
     ``auth_expired`` notice per host and runner until a report shows the flag cleared.
 (h) **Starved routes**: a configured route that no fresh, accepting host has listed for
@@ -38,7 +50,8 @@ One pass makes these repairs, in this order:
 
 **One writer of ticket state.** The reconciler never decides what a job's end means for its
 ticket: (a), (c) and (d) create the report run (idempotency key ``report:<job_key>``) and the
-report flow does the rest. Only (f), whose owner is the reconciler (T9), moves tickets.
+report flow does the rest. Only (f) and (f2), whose owner is the reconciler (T9), move tickets;
+(f0) only links a pull request to a ticket that stays ``in_review``.
 
 **A failed call is not evidence.** When a Prefect, tracker or forge call fails, the check that
 needed it is skipped for this pass (and named in :attr:`ReconcileOutcome.skipped`); an empty
@@ -54,18 +67,22 @@ expired login.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast
 
 from torca import paths, plugins
+from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobresult import JobResult
-from torca.contracts.jobspec import JobSpec
+from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import PolicyRefused
+from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.report import parse_job_key
 from torca.model import ItemState, Outcome, Pause, WorkItem, job_key
@@ -77,6 +94,7 @@ from torca.plugins import (
     Notification,
     Notifier,
     Publisher,
+    PublisherAuthError,
     PublisherError,
     TrackerAdapter,
     TrackerError,
@@ -95,10 +113,19 @@ from torca.prefect_io import (
     key_tag,
     report_tag,
 )
+from torca.promote import (
+    PromoteError,
+    PromoteTarget,
+    candidates,
+    last_finished,
+    promote,
+    verify_ok,
+)
 from torca.redact import redact
-from torca.store import Event, Store
+from torca.store import Event, Store, StoreError
 
 __all__ = [
+    "PROMOTE_LIMIT",
     "V11_CONFIRMED",
     "PrefectPort",
     "ReconcileDeps",
@@ -118,6 +145,9 @@ REPORT_MISSING_DETAIL = "report missing:"
 
 PENDING_DETAIL = "declined:"
 """Detail prefix of the result synthesised for a run that stayed Pending too often (J3)."""
+
+PROMOTE_LIMIT = 10
+"""At most this many on_pass promotions are tried in one pass; the rest wait for the next."""
 
 _ACTIVE = (StateType.RUNNING, StateType.PENDING)
 _UNFINISHED = (StateType.SCHEDULED, StateType.PAUSED, *_ACTIVE)
@@ -141,6 +171,8 @@ class RepairKind:
     RUN_CANCELLED = "run_cancelled"
     AUTH_EXPIRED = "auth_expired"
     ROUTE_STARVED = "route_starved"
+    PROMOTED = "promoted"
+    RESULT_MERGED = "result_merged"
 
 
 # ------------------------------------------------------------------------------------ ports
@@ -213,6 +245,10 @@ class ReconcileDeps:
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
     pool: str | None = None
     """The work pool whose workers the lease reads; default ``[prefect].pool``."""
+    promote_target: Callable[[str], PromoteTarget] | None = None
+    """Where a project's result branches are promoted to (f0); ``None`` turns (f0) off."""
+    code_store: CodeStore | None = None
+    """torca repos, to find results merged without a pull request (f2); ``None`` turns (f2) off."""
 
     def pool_name(self) -> str:
         """The work pool of this installation's workers."""
@@ -323,7 +359,10 @@ class _Pass:
         tickets = self._claimed_tickets()
         if tickets is not None:
             self._claims(tickets)
+        self._promote_on_pass()
+        if tickets is not None:
             self._pull_requests(tickets)
+            self._merged_without_pr(tickets)
         self._host_notices()
         return self.out
 
@@ -736,13 +775,24 @@ class _Pass:
             proj = self.deps.config.projects.get(project) if project is not None else None
             if project is None or proj is None:
                 continue
-            publisher = self._publisher(proj.publisher)
+            if self._is_repos(proj.publisher):
+                # The job's repo is the torca repos entry; the pull request is on the forge.
+                if proj.promote_via is None:
+                    continue
+                publisher = self._publisher(proj.promote_via)
+                repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+            else:
+                publisher = self._publisher(proj.publisher)
+                try:  # The repository exactly as the job saw it.
+                    repo = resolve_job(
+                        item, project, self.deps.config, item.runs, installation
+                    ).repo
+                except ResolveError as exc:
+                    _log.warning(
+                        "reconcile: cannot check the pull request of %s: %s", item.ref, exc
+                    )
+                    continue
             if publisher is None:
-                continue
-            try:  # The repository exactly as the job saw it.
-                repo = resolve_job(item, project, self.deps.config, item.runs, installation).repo
-            except ResolveError as exc:
-                _log.warning("reconcile: cannot check the pull request of %s: %s", item.ref, exc)
                 continue
             try:
                 state = publisher.pr_state(repo, str(head))
@@ -782,6 +832,149 @@ class _Pass:
                 dedup_key=f"pr_closed:{item.ref}:{pr_url}",
                 ticket_id=tid,
                 data={"pr_url": pr_url, "to": ItemState.BLOCKED.value},
+            )
+
+    def _is_repos(self, publisher: str) -> bool:
+        cfg = self.deps.config.publishers.get(publisher)
+        return cfg is not None and cfg.type == "repos"
+
+    # --------------------------------------------------------------- (f0) promote on pass
+
+    def _promote_on_pass(self) -> None:
+        projects = sorted(
+            name for name, proj in self.deps.config.projects.items() if proj.promote == "on_pass"
+        )
+        build = self.deps.promote_target
+        if not projects or build is None:
+            return
+        try:
+            waiting = sorted(candidates(self.deps.store, projects), key=lambda t: t.id)
+        except (StoreError, sqlite3.Error) as exc:
+            self._skip("promote on pass", exc)
+            return
+        targets: dict[str, PromoteTarget | None] = {}
+        rejected: set[str] = set()  # projects whose forge token was rejected in this pass
+        tried = 0
+        for ticket in waiting:
+            if ticket.project in rejected:
+                continue
+            if ticket.project not in targets:
+                try:
+                    targets[ticket.project] = build(ticket.project)
+                except PolicyRefused as exc:
+                    _log.warning("reconcile: project %s cannot promote: %s", ticket.project, exc)
+                    targets[ticket.project] = None
+            target = targets[ticket.project]
+            if target is None:
+                continue
+            try:
+                passed = verify_ok(last_finished(self.deps.store, ticket), target.has_verify)
+            except (StoreError, sqlite3.Error) as exc:
+                self._skip(f"promote of ticket {ticket.id}", exc)
+                continue
+            if not passed:
+                continue
+            if tried >= PROMOTE_LIMIT:
+                _log.info("reconcile: %d promotions this pass; the rest wait", PROMOTE_LIMIT)
+                return
+            tried += 1
+            try:
+                result = promote(
+                    ticket,
+                    target,
+                    store=self.deps.store,
+                    tracker=self.deps.tracker,
+                    source="bridge",
+                    mode="on_pass",
+                )
+            except PublisherAuthError as exc:
+                self._token_rejected(ticket.project, exc, first=not rejected)
+                rejected.add(ticket.project)
+                continue
+            except PromoteError as exc:
+                _log.warning("reconcile: ticket %s not promoted: %s", ticket.id, exc)
+                continue
+            except (
+                PublisherError,
+                CodeStoreError,
+                TrackerError,
+                TrackerUnavailable,
+                StoreError,
+                sqlite3.Error,
+            ) as exc:
+                self._skip(f"promote of ticket {ticket.id}", exc)
+                continue
+            if result.skipped_reason is not None or result.pr_url is None:
+                continue
+            self._repair(
+                RepairKind.PROMOTED,
+                f"{self.deps.tracker.name}:{ticket.id}",
+                f"pull request opened: {result.pr_url}",
+                dedup_key=f"promoted:{ticket.id}:{result.branch}",
+                ticket_id=ticket.id,
+                data={
+                    "branch": result.branch,
+                    "pr_url": result.pr_url,
+                    "commit": result.pushed_commit,
+                },
+            )
+
+    def _token_rejected(self, project: str, exc: PublisherAuthError, *, first: bool) -> None:
+        """A rejected forge token: no notice kind of its own (yet), one ERROR line per pass."""
+        reason = redact(str(exc)) or type(exc).__name__
+        if first:
+            _log.error(
+                "reconcile: GitHub rejected the forge token while promoting (project %s): %s; "
+                "check it, or replace it with: torca connect github --force",
+                project,
+                reason,
+            )
+        self.out.skipped.append(f"promote of project {project}: {reason}")
+
+    # ----------------------------------------------------- (f2) merged without a pull request
+
+    def _merged_without_pr(self, tickets: list[WorkItem]) -> None:
+        code_store = self.deps.code_store
+        if code_store is None:
+            return
+        refresher = BaseRefresher(self.deps.config, code_store)  # fetches each entry once
+        failed: set[str] = set()
+        for item in tickets:
+            head = item.extra.get("branch")
+            if item.state is not ItemState.IN_REVIEW or not head or item.extra.get("pr_url"):
+                continue
+            project = project_for(item, self.deps.config)
+            proj = self.deps.config.projects.get(project) if project is not None else None
+            if project is None or proj is None or not self._is_repos(proj.publisher):
+                continue
+            refreshed = refresher.refresh(project)
+            if not refreshed.ok:
+                if project not in failed:
+                    failed.add(project)
+                    self._skip(f"merged results of {project}", CodeStoreError(refreshed.reason))
+                continue
+            base = proj.base_branch
+            try:
+                merged = code_store.is_merged(project, str(head), base)
+            except CodeStoreError as exc:
+                self._skip(f"merged result of ticket {item.ref}", exc)
+                continue
+            if not merged:
+                continue
+            ref = ItemRef(tracker=item.ref.tracker, id=item.ref.id)
+            note = f"result merged into {base}"
+            try:
+                self.deps.tracker.set_state(ref, ItemState.DONE, note)
+            except (TrackerUnavailable, TrackerError) as exc:
+                self._skip(f"merged result of ticket {item.ref}", exc)
+                continue
+            self._repair(
+                RepairKind.RESULT_MERGED,
+                str(item.ref),
+                f"{note}: {head}",
+                dedup_key=f"result_merged:{ref.id}:{head}",
+                ticket_id=int(ref.id) if ref.id.isascii() and ref.id.isdigit() else None,
+                data={"branch": str(head), "base": base, "to": ItemState.DONE.value},
             )
 
     # ----------------------------------------------------- (g) logins and (h) starved routes

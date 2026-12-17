@@ -25,39 +25,76 @@ Requests of one pass: one ``list`` request per repository page, then per issue n
 one events request and at most one permission request per new labeller and repository. An
 untrusted issue adds one comments request (and one comment the first time); an imported issue
 adds one comment and one label request, once.
+
+The way back is :func:`sync_pass`: each ticket with a ``gh:`` ``external_ref`` that changed since
+the last sync gets the one label of its state (none once ``done`` or ``cancelled``) and, once
+each, a comment for its pull request, a block and the end. It never closes, reopens or edits an
+issue. Comments are public, so they carry only torca's own words: never the agent's summary,
+flags or a ticket comment. The cursor is the ``(updated_at, id)`` of the last ticket synced, in
+the ``events`` table as :data:`SYNC_EVENT`. Per changed ticket: at most 4 label requests, plus
+one comments request and the new comments if it has something to say.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from torca.config.resolve import _repo_slug
 from torca.config.schema import TorcaConfig, TrackerConfig
 from torca.config.secrets import SecretResolver
 from torca.control.tickets import LineInput, _add, _Context
+from torca.model import ItemState
 from torca.plugins import TrackerError, TrackerUnavailable
-from torca.store import Store
+from torca.store import Store, Ticket
 from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue
 from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
+    "BLOCKED_LABEL",
+    "IN_REVIEW_LABEL",
     "QUEUED_LABEL",
+    "RUNNING_LABEL",
+    "SYNC_EVENT",
     "FeedResult",
     "Imported",
     "PassEvents",
+    "SyncResult",
     "TrackerFeed",
     "dedup_marker",
     "external_ref",
     "feeds_for",
     "import_pass",
     "repo_projects",
+    "sync_pass",
 ]
 
 QUEUED_LABEL = "torca:queued"
 """Put on an issue once it is a ticket and its comment is posted."""
+RUNNING_LABEL = "torca:running"
+IN_REVIEW_LABEL = "torca:in-review"
+BLOCKED_LABEL = "torca:blocked"
+SYNC_EVENT = "github.sync"
+"""The ``events`` type that holds the cursor of :func:`sync_pass`."""
+
+_STATE_LABELS = (QUEUED_LABEL, RUNNING_LABEL, IN_REVIEW_LABEL, BLOCKED_LABEL)
+# ``done`` and ``cancelled`` have no label. A claimed ticket counts as running: its job is
+# submitted, and the store only says ``running`` once the run is reported.
+_LABEL_OF = {
+    ItemState.HELD: QUEUED_LABEL,
+    ItemState.READY: QUEUED_LABEL,
+    ItemState.RETRY: QUEUED_LABEL,
+    ItemState.CLAIMED: RUNNING_LABEL,
+    ItemState.RUNNING: RUNNING_LABEL,
+    ItemState.IN_REVIEW: IN_REVIEW_LABEL,
+    ItemState.BLOCKED: BLOCKED_LABEL,
+}
+_GH_REF = re.compile(r"gh:([^#\s]+/[^#\s]+)#([0-9]+)")
 
 
 _log = logging.getLogger(__name__)
@@ -230,7 +267,8 @@ def _one(it: _Issue, result: FeedResult, *, dry_run: bool) -> None:
     try:
         existing = _ticket_id(it.ctx.store, it.ref)
         if existing is not None:
-            if not dry_run and QUEUED_LABEL.casefold() not in _labels(it.issue):
+            # Only while it waits and has no state label: else :func:`sync_pass` owns them.
+            if not dry_run and _unannounced(it, existing):
                 _announce(it, existing)
             return
         verdict = it.feed.trust.check(it.repo, it.issue.number, it.tracker.ready_label)
@@ -256,6 +294,13 @@ def _one(it: _Issue, result: FeedResult, *, dry_run: bool) -> None:
 
 def _labels(issue: Issue) -> set[str]:
     return {label.casefold() for label in issue.labels}
+
+
+def _unannounced(it: _Issue, ticket_id: int) -> bool:
+    if _labels(it.issue) & {label.casefold() for label in _STATE_LABELS}:
+        return False
+    ticket = it.ctx.store.get_ticket(ticket_id)
+    return ticket is not None and _LABEL_OF.get(ticket.state) == QUEUED_LABEL
 
 
 def _ticket_id(store: Store, ref: str) -> int | None:
@@ -325,3 +370,126 @@ def _comment_once(it: _Issue, body: str, key: str, *, posted: bool | None) -> No
         posted = any(marker in c.body for c in api.list_comments(it.repo, it.issue.number))
     if not posted:
         api.create_comment(it.repo, it.issue.number, f"{body}\n\n{marker}")
+
+
+@dataclass
+class SyncResult:
+    """What one :func:`sync_pass` did. Issues are named ``owner/name#number``.
+
+    ``gone`` holds the issues GitHub no longer has, ``failed`` those GitHub refused (retried next
+    pass) and why. ``unavailable`` says why the pass stopped early, else ``""``."""
+
+    synced: list[str] = field(default_factory=list)
+    gone: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
+    unavailable: str = ""
+
+    def counts(self) -> dict[str, int]:
+        return {"synced": len(self.synced), "gone": len(self.gone), "failed": len(self.failed)}
+
+
+def sync_pass(
+    config: TorcaConfig,
+    store: Store,
+    api: GithubIssuesApi | Mapping[str, GithubIssuesApi],
+) -> SyncResult:
+    """Mirror the tickets that changed since the last pass back to their issues.
+
+    ``api`` is one client for every repository, or the client of each ``github_issues`` tracker
+    by name. Tickets of repositories that no tracker lists are left alone.
+
+    If GitHub is unavailable the pass stops, and the cursor stays before the ticket it stopped
+    at. A ticket GitHub refuses does not stop the others, but the cursor does not pass it.
+    """
+    clients: dict[str, GithubIssuesApi] = {}
+    for name, tracker in sorted(config.trackers.items()):
+        if tracker.type == "github_issues":
+            client = api if isinstance(api, GithubIssuesApi) else api[name]
+            for repo in tracker.repos:
+                clients.setdefault(repo.casefold(), client)
+    result = SyncResult()
+    cursor = _cursor(store)
+    changed = store.list_tickets() if cursor is None else store.tickets_since(cursor[0])
+    reached = cursor
+    for ticket in sorted(changed, key=lambda t: (t.updated_at, t.id)):
+        position = (ticket.updated_at, ticket.id)
+        if cursor is not None and position <= cursor:
+            continue
+        found = _GH_REF.fullmatch(ticket.external_ref or "")
+        if found is not None and (target := clients.get(found[1].casefold())) is not None:
+            repo, number = found[1], int(found[2])
+            issue = f"{repo}#{number}"
+            try:
+                _mirror(store, target, repo, number, ticket)
+                result.synced.append(issue)
+            except TrackerUnavailable as e:
+                result.unavailable = str(e)
+                break
+            except TrackerError as e:
+                if not _is_gone(e):
+                    result.failed[issue] = str(e)
+                    continue
+                result.gone.append(issue)
+                if store.append_event(f"{SYNC_EVENT}.gone", dedup_key=f"{SYNC_EVENT}.gone:{issue}"):
+                    _log.warning("github issues: %s is gone, not synced: %s", issue, e)
+        if not result.failed:
+            reached = position
+    if reached is not None and reached != cursor:
+        data = {"updated_at": reached[0].isoformat(), "ticket_id": reached[1]}
+        store.append_event(SYNC_EVENT, data=data)
+    return result
+
+
+def _cursor(store: Store) -> tuple[datetime, int] | None:
+    with store.read() as db:
+        row = db.execute(
+            "SELECT data_json FROM events WHERE type = ? ORDER BY id DESC LIMIT 1", (SYNC_EVENT,)
+        ).fetchone()
+    if row is None:
+        return None
+    data = json.loads(row[0])
+    return datetime.fromisoformat(data["updated_at"]), int(data["ticket_id"])
+
+
+def _is_gone(error: TrackerError) -> bool:
+    # The client has no status attribute; this is how its messages start.
+    return str(error).startswith(("GitHub answered 404 ", "GitHub answered 410 "))
+
+
+def _mirror(store: Store, api: GithubIssuesApi, repo: str, number: int, ticket: Ticket) -> None:
+    """Set the issue's label to the ticket's state and post the comments it does not have yet."""
+    wanted = _LABEL_OF.get(ticket.state)
+    if wanted is not None:
+        api.add_labels(repo, number, [wanted])
+    for label in _STATE_LABELS:
+        if label != wanted:
+            api.remove_label(repo, number, label)
+    comments: list[tuple[str, str]] = []  # (dedup key, text)
+    if ticket.pr_url:
+        text = f"Pull request for this issue: {ticket.pr_url}"
+        comments.append((f"pr:{ticket.id}:{ticket.pr_url}", text))
+    key = f"state:{ticket.id}:{ticket.state.value}:{ticket.runs}"
+    if ticket.state is ItemState.BLOCKED:
+        reason = _block_reason(store, ticket.id)
+        text = f"torca ticket {ticket.id} is blocked"
+        comments.append((key, f"{text}: {reason}" if reason else f"{text}."))
+    elif ticket.state is ItemState.DONE:
+        comments.append((key, f"torca ticket {ticket.id} is done."))
+    if not comments:
+        return
+    posted = [c.body for c in api.list_comments(repo, number)]
+    for key, text in comments:
+        marker = dedup_marker(key)
+        if not any(marker in body for body in posted):
+            api.create_comment(repo, number, f"{text}\n\n{marker}")
+
+
+def _block_reason(store: Store, ticket_id: int) -> str:
+    """The note of the latest change to ``blocked``.
+
+    Only state changes are read: their notes are torca's own, unlike ticket comments and flags,
+    which can quote the agent."""
+    for event in reversed(store.ticket_events(ticket_id)):
+        if event.data.get("to") == ItemState.BLOCKED.value:
+            return event.body
+    return ""
