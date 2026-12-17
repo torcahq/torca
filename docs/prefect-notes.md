@@ -188,3 +188,19 @@ Each row starts its own temporary server on `127.0.0.1` and a free port, with it
 on the machine. `run.py` prints `V<n>: CONFIRMED` or `V<n>: FAILED: <evidence>` per row and
 rewrites `spike/results/V<n>.md`; it exits 0 whatever the verdicts. Compare the new results with
 this page before widening the Prefect range. See `spike/README.md` for details.
+
+## Widening the range
+
+CI runs the integration and chaos tests on the floor (the lower bound in `pyproject.toml`) and on the version in
+`uv.lock`. The weekly `prefect-drift` workflow runs the integration tests, with the contract tests, on the newest
+stable Prefect on PyPI, also outside the range; a failure opens an issue labelled `prefect-drift` or comments on the
+open one. To allow a newer Prefect:
+
+- [ ] **Drift green:** run `prefect-drift` (**Actions → prefect-drift → Run workflow**) and check that it passed on
+      the version you want to allow. It does not run the chaos tests.
+- [ ] Re-run the spike (below) on that version and compare the results with this page.
+- [ ] **Change the bound** in `pyproject.toml`, then run `uv lock --upgrade-package prefect`, so that the `latest`
+      jobs test the new version. Update the range where the docs name it (this page and `operations.md`).
+- [ ] **Floor and latest jobs green:** label the pull request `full-ci` and check `integration` and `chaos` for both.
+- [ ] **Changelog:** add a fragment in `changes/` that names the new range.
+- [ ] Close the open `prefect-drift` issue, if there is one.

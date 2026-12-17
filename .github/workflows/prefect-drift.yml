@@ -1,0 +1,82 @@
+# Runs the integration tests on the newest Prefect on PyPI, also outside the range in
+# pyproject.toml, so that a breaking release is seen within a week (SPEC §12.2).
+# See "Widening the range" in docs/prefect-notes.md.
+name: prefect-drift
+
+on:
+  schedule:
+    # Mondays, 05:23 UTC.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.15"
+
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      # The newest stable release; `uv pip` ignores the range in pyproject.toml.
+      - name: Install the newest Prefect
+        id: prefect
+        run: |
+          version=$(curl -fsSL --retry 3 https://pypi.org/pypi/prefect/json | jq -er .info.version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          uv pip install "prefect==$version"
+          uv run --no-sync python -c 'import prefect; print(prefect.__version__)'
+      # Step timeouts make a hang a failure, which is reported; a job timeout would only cancel.
+      - name: Contract tests
+        timeout-minutes: 8
+        run: >-
+          uv run --no-sync pytest -m "integration and not quarantine"
+          tests/integration/test_prefect_contract.py
+      - name: Integration tests
+        if: success() || failure()
+        timeout-minutes: 12
+        run: uv run --no-sync pytest -n 2 -m "integration and not quarantine"
+      - name: Upload server and worker logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: prefect-drift-logs
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Open or update the drift issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.prefect.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="The Prefect drift check failed (Prefect ${VERSION:-unknown}): $RUN_URL"
+          number=$(gh issue list --label prefect-drift --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            # `--force` updates the label if it exists, so the first failure needs no set-up.
+            gh label create prefect-drift --force --description "A Prefect release broke the tests"
+            gh issue create --label prefect-drift \
+              --title "Prefect drift: tests fail on Prefect ${VERSION:-unknown}" --body "$body"
+          fi
