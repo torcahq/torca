@@ -33,12 +33,14 @@ from urllib.parse import urlsplit
 
 from torca.config.secrets import SecretValue
 from torca.host.process import ProcessHost, ProcessResult
+from torca.plugins import MergeCheck
 from torca.redact import get_redactor
 
 __all__ = [
     "ASKPASS_NAME",
     "LOCAL_TIMEOUT_S",
     "MARKER_NAME",
+    "MERGE_TREE_GIT",
     "NETWORK_TIMEOUT_S",
     "CodeStore",
     "CodeStoreError",
@@ -56,6 +58,9 @@ NETWORK_TIMEOUT_S = 600.0
 
 MARKER_NAME = "torca-entry.json"
 """File in each entry that records the installation, the name and the branch prefix."""
+
+MERGE_TREE_GIT = (2, 38)
+"""The oldest git whose ``merge-tree --write-tree`` :meth:`CodeStore.merge_check` uses."""
 
 ASKPASS_NAME = ".torca-askpass.sh"
 """``GIT_ASKPASS`` helper in the store root. It holds no secret."""
@@ -188,6 +193,7 @@ class CodeStore:
         self.root = Path(os.path.abspath(root))
         self.installation = installation
         self.process_host = process_host or ProcessHost()
+        self._git_version: tuple[int, ...] | None = None
 
     # -------------------------------------------------------------------------------- read helpers
 
@@ -260,6 +266,57 @@ class CodeStore:
             raise self._failed("git merge-base", result)
         out = self._stdout(name, "cherry", base_ref, branch_ref)
         return not any(line.startswith("+") for line in out.splitlines())
+
+    def commit(self, name: str, ref: str) -> str | None:
+        """The commit of branch ``ref`` in the entry, or ``None`` when there is no such branch."""
+        self._require(name)
+        return self._commit(name, self._full_ref(ref))
+
+    def git_version(self, name: str) -> tuple[int, ...]:
+        """The version of the git that runs the entry's commands (asked once per instance)."""
+        if self._git_version is None:
+            out = self._stdout(name, "version")
+            found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out)
+            if found is None:
+                raise _error(f"unexpected git version output: {out.strip()[:200]!r}")
+            self._git_version = tuple(int(part) for part in found.groups() if part is not None)
+        return self._git_version
+
+    def merge_check(self, name: str, branch: str, base: str) -> MergeCheck:
+        """Would ``branch`` merge cleanly into ``base``? Writes no ref and no work tree.
+
+        ``git merge-tree --write-tree`` (exit 1 = conflict, the conflicted paths follow the tree
+        id). Git older than :data:`MERGE_TREE_GIT` gives ``unknown``. A conflict with more paths
+        than the captured output holds is reported without paths.
+        """
+        version = self.git_version(name)
+        if version < MERGE_TREE_GIT:
+            have = ".".join(map(str, version))
+            need = ".".join(map(str, MERGE_TREE_GIT))
+            return MergeCheck.unknown(f"git {have} is older than {need}: no merge check")
+        branch_ref, base_ref = self._full_ref(branch), self._full_ref(base)
+        for ref in (branch_ref, base_ref):
+            if self._commit(name, ref) is None:
+                raise _error(f"{ref} does not exist in entry {name!r}")
+        result = self._git(
+            name,
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            base_ref,
+            branch_ref,
+            check=False,
+        )
+        if result.exit_code == 0:
+            return MergeCheck.clean()
+        if result.exit_code != 1:
+            raise self._failed("git merge-tree", result)
+        if len(result.stdout_tail) >= self.process_host.tail_chars:
+            return MergeCheck.conflict()
+        _tree, *paths = result.stdout_tail.split("\0")
+        return MergeCheck.conflict(sorted({path for path in paths if path}))
 
     def diff_stat(self, name: str, branch: str, base: str) -> str:
         """``git diff --stat`` of what ``branch`` changed since it left ``base``

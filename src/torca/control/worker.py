@@ -9,6 +9,7 @@ login. Neither starts a Watchkeeper, takes its lock or touches a running job.
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import re
 import shlex
@@ -48,6 +49,8 @@ from torca.host.watchkeeper import clear_auth_flag
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
 from torca.redact import redact
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "CheckRow",
@@ -193,6 +196,13 @@ def _version(text: object) -> Version | None:
         return None
 
 
+def _untagged(version: Version) -> bool:
+    """Whether this torca was built from a checkout without release tags, so it cannot know its
+    version: the build backend then reports ``0.1.devN`` (or ``0.0.0`` without git at all). A
+    real development build after a release reads like ``0.2.1.devN``."""
+    return version == Version("0.0.0") or (version.release == (0, 1) and version.dev is not None)
+
+
 def check_compatibility(install: object, *, own_version: str = __version__) -> None:
     """Refuse a Bridge whose contract major differs or that needs a newer torca than this one."""
     if not isinstance(install, dict):
@@ -211,6 +221,16 @@ def check_compatibility(install: object, *, own_version: str = __version__) -> N
         wanted, have = _version(minimum), _version(own_version)
         if wanted is None:
             raise PolicyRefused("the Bridge published an unreadable minimum worker version")
+        if have is not None and _untagged(have) and have < wanted:
+            # A checkout without tags (CI, a branch install): refusing would stop every such
+            # worker, while its real version is unknown. Warn instead.
+            log.warning(
+                "this torca (%s) was built without release tags, so its version is unknown; "
+                "the Bridge needs %s or newer: install a tagged release to be sure",
+                own_version,
+                minimum,
+            )
+            return
         if have is None or have < wanted:
             raise PolicyRefused(
                 f"version skew: the Bridge needs torca {minimum} or newer, this is {own_version}; "

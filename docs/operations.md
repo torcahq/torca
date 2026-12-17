@@ -449,6 +449,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `identity` | no project with a public GitHub repository (as its publisher check read it) is left without a `[git]` identity | warning |
 | `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
@@ -529,6 +530,13 @@ torca ticket approve 1 2 --yes  # required when not on a terminal
 held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
 Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
 
+## Changed files
+
+`torca ticket show <id> --json` has `changed_files`: the files that the latest reported run's pushed commit changed
+since the commit its clone started from, sorted. A renamed file appears under both names. The list is empty when that
+run pushed no commit, or ran on a worker older than this field. It holds at most 500 entries; a longer list is cut and
+ends with `…`.
+
 ## Upgrade
 
 What a restart does to a running job:
@@ -563,6 +571,18 @@ To roll back, install the previous `<ref>` the same way and, if the newer versio
 backup with `torca restore` (see [Restore](#restore)) while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
 (`>=3.9.8,<3.10`).
 
+### Minimum worker version
+
+`torca bridge apply` publishes the oldest torca a worker may run (`min_worker_version` in the Prefect variable
+`torca_install`). It follows from the features the configuration uses: a project with a `type = "repos"` publisher
+needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
+
+A worker checks it at `worker join`, at `worker check` and, from the Release 2 Watchkeeper on, once a minute while it
+runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and reports the failed host
+check `version` with the reason in its host report. Jobs already running carry on. Upgrade the worker as above; it
+starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers
+older than this check never stop by themselves; drain and upgrade them by hand.
+
 ## Security limits
 
 Release 1 has **no sandbox** (it is planned for Release 2). Know what that means:
@@ -574,6 +594,10 @@ Release 1 has **no sandbox** (it is planned for Release 2). Know what that means
   environment, but not out of its reach.
 - Ticket text and repository content can contain instructions that steer the agent. Only let people you trust add
   tickets, and only build repositories you trust.
+- Without a configured identity git invents one from the user and host name, and an agent may copy an address it
+  finds in the repository's history; merge commits keep every agent commit in the public history. So torca sets the
+  [commit identity](configuration.md#commit-identity) in every clone and refuses to push commits by any other
+  e-mail. Set `[defaults.git]` to an address you are happy to publish.
 
 To restrict the agent, set the mode per runner in the **Bridge's** `torca.toml`:
 
