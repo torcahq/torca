@@ -263,6 +263,9 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
             typer.echo(f"{name}: {_clean(str(value))}")
     for flag in view.flags:
         typer.echo(f"flag: {_clean(flag)}")
+    for p in view.promotions:
+        line = f"Promoted {p.at.isoformat()} by {p.source} ({p.mode}): {p.pr_url or '-'}"
+        typer.echo(_clean(line))
     for name, text in (("body", view.body), ("summary", view.summary)):
         if text:
             typer.echo(f"{name}:\n{_block(text)}")

@@ -67,3 +67,58 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## How a worker runs a `repos` job
+
+When a JobSpec's `publish.type` is `"repos"`, the worker builds the `repos` publisher from `host.toml` `[repos]`
+(`ssh_key`, `ssh_command`) and resolves no token, so a worker needs no `[secrets]` for it. The job clones from
+`file://<repo.local_path>` when that folder holds a `torca-entry.json` naming this installation (the worker runs on the
+Bridge machine), and from `repo.url` over SSH otherwise; the chosen source is logged. `allowed_repos` is always
+checked against `repo.url`. The result branch is pushed back to the same place. `GIT_SSH_COMMAND` is given to git only,
+never to the agent. A JobSpec without `publish.type` (from an older Bridge) keeps the earlier rule: the publisher named
+`fake` is the test publisher, any other is `github`.
+
+## Commands on the Bridge
+
+A project is in torca repos when its publisher has `type = "repos"`; its entry has the project's name.
+
+```sh
+torca repos list               # one row per project: entry, origin, base commit, result branches
+torca repos fetch [PROJECT…]   # create the entry if needed and refresh its base (default: all)
+torca repos url PROJECT        # the clone URL workers get; --local prints the path instead
+```
+
+- **Waiting** results in `list` are result branches whose ticket is `in_review` without a pull request.
+- Run `fetch` once to create a new project's entry. It reads origin with the `read_token` (else `token`) of the
+  project's `promote_via` publisher; without one, git uses the Bridge user's own set-up.
+- Put the URL that `url` prints in a worker's `allowed_repos`. It needs `[repos] ssh_host` (exit 2 without it,
+  unless `--local` is given).
+- All three take `--json`. An unknown project, or one without a `repos` publisher, is exit 6. `list` and `fetch`
+  exit 7 when a project failed.
+
+## Reviewing waiting results
+
+A finished ticket of a project whose publisher has `type = "repos"` is `in_review`. `torca review`, run on the Bridge,
+shows what is waiting and closes it. It never merges or pushes: you merge in the pull request or by hand.
+
+```sh
+torca review [--project P] [--json]     # every waiting result
+torca review ID [--json]                # one, with its diffstat, the agent's summary and flag lines
+torca review ID --merged [--commit SHA] # you merged it: the ticket becomes done
+torca review ID --reject --note TEXT [--requeue]
+```
+
+The list shows the branch, the pull request (or `not promoted`), whether verify passed (`passed`, `failed` or `none`)
+and how many commits the base has that the branch does not. That count uses the base as the entry last fetched it;
+listing and showing do not fetch. The summary is written by the agent: treat it as untrusted.
+
+With `--commit`, the base branch is first fetched into the entry (with the `read_token` or `token` of the
+`promote_via` publisher, else your own git set-up). The commit must be on the base branch and contain the result
+branch: its tip, or an equivalent change for each of its commits (`git cherry`). A squash merge of a branch with
+several commits matches neither, so mark it with `--merged` alone.
+
+`--reject` adds the note as a comment and blocks the ticket. With `--requeue` the ticket is made `ready` again, as
+`torca ticket requeue` does; the note is not put into the next prompt. The rejected branch stays in the entry, and an
+open pull request stays open.
+
+An unknown ticket exits with 6; a ticket that is not `in_review`, or not on a `repos` project, exits with 5.

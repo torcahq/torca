@@ -31,6 +31,10 @@ GROUPS = [
     "restore",
     "connect",
     "repos",
+    "up",
+    "down",
+    "review",
+    "promote",
 ]
 
 EXCEPTIONS = [

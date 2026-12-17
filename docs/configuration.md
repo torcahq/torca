@@ -65,7 +65,12 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
 | torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
 | torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
-| torca `[trackers.<name>]` | `type` | **required** | only `tickets`, which is built in |
+| torca `[trackers.<name>]` | `type` | **required** | `tickets` (the queue; `[trackers.tickets]` is built in) or `github_issues` (imports labelled issues as tickets, see [Importing issues](github-issues.md#importing-issues)). The keys below are only for `github_issues` |
+| torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
+| torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
+| torca `[trackers.<name>]` | `allowed_actors` | `[]` | GitHub logins trusted to apply the label without write access |
+| torca `[trackers.<name>]` | `token` | **required** | secret ref of the GitHub token |
+| torca `[trackers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server |
 | torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
 | torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
@@ -110,6 +115,61 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
 | host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
+
+## Tiers and sizes
+
+A tier says how hard a ticket is and picks the runner and model. A size says how big it is and sets limits. So a
+ticket can say `high` and `L` instead of naming a model and limits. Both tables are optional; without them nothing
+changes.
+
+```toml
+[tiers.standard]
+describe = "Everyday changes"
+chain = [{ runner = "claude", model = "sonnet" }]
+
+[tiers.high]
+describe = "Protocols, security, concurrency, git plumbing"
+chain = [{ runner = "claude", model = "opus" }]
+
+[sizes.M]
+timeout_s = 5400
+max_turns = 200
+budget_usd = 6
+
+[defaults]
+tier = "standard"   # optional
+size = "M"          # optional
+```
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[tiers.<name>]` | `describe` | **required**: what belongs in this tier |
+| `[tiers.<name>]` | `chain` | **required**: exactly one `{ runner, model }` step (multi-step chains are Release 2); `runner` is a `[runners.<name>]` |
+| `[sizes.<name>]` | `timeout_s`, `max_turns`, `budget_usd` | limits of a job; each is optional, at least one is set |
+| `[defaults]`, `[projects.<name>]` | `tier`, `size` | optional; must name a `[tiers.<name>]` or `[sizes.<name>]` table |
+
+A ticket may name a `tier` and a `size` too. There are three layers, from lowest to highest precedence: `[defaults]`,
+the project, the ticket. In a project or a ticket, its own keys (`model`, `runner`, `timeout_s`, `max_turns`,
+`budget_usd`) beat the `tier` and `size` it names. In `[defaults]` it is the other way round: its `tier` and `size`
+beat its keys, which always have values.
+
+So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket's tier beats the project's `model`. A size changes only the limits it names; the
+others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
+chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
+
+## Story tickets
+
+`[tickets]` sets what every ticket of a [story file](writing-tickets.md) must hold.
+
+```toml
+[tickets]
+required_sections = ["Why", "What to build", "Tests"]
+```
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
+| `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
 
 ## torca repos and promote
 

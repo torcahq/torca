@@ -1,0 +1,77 @@
+# Writing tickets as a story file
+
+A story file holds many tickets at once, in YAML or JSON, in the format `torca.tickets/1`. A planning agent or a
+person writes it. torca can describe and check the format; adding the tickets of a file is not available yet.
+
+## Ask a planning agent
+
+The guide is made from your configuration: the required sections, tiers, sizes and projects. Run it where your
+`torca.toml` is:
+
+```sh
+torca ticket guide
+torca ticket guide --json
+```
+
+Then ask the agent to read it first, for example:
+
+> Run `torca ticket guide` and read all of it. Then plan the work below as small tickets and write them to
+> `stories.yaml` in the format it describes. Use only the tiers, sizes and projects it lists, give every ticket each
+> required section, and use `after` where a ticket needs another one first.
+
+If the agent cannot run commands on that machine, paste the guide's output into the request.
+
+## The format
+
+```yaml
+schema: torca.tickets/1
+tickets:
+  - ref: export
+    title: Add CSV export
+    project: app
+    body: |
+      ## Why
+
+      People want their data in a spreadsheet.
+
+      ## What to build
+
+      An export button on the report page.
+
+      ## Tests
+
+      A test for the file's columns.
+  - ref: export-docs
+    title: Document CSV export
+    repo: example-org/app
+    after: [export]
+    body: |
+      ## Why
+
+      Nobody finds what is not written down.
+
+      ## What to build
+
+      A section in the user guide.
+
+      ## Tests
+
+      The docs build passes.
+```
+
+| Key | Meaning |
+|---|---|
+| `ref` | **required**: a name for the ticket, unique in the file |
+| `title` | **required**: one line of at most 256 characters |
+| `body` | **required**: markdown with a `## <name>` heading per required section, at most `[intake] max_body_bytes` |
+| `project` or `repo` | **required**, one of the two: a configured project, or its repository |
+| `tier`, `size` | a configured tier and size |
+| `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
+| `priority` | 0 to 100, higher first |
+| `labels` | a list of texts |
+
+Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
+Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.
+
+The JSON schema is [`schemas/tickets-1.json`](schemas/tickets-1.json), for editors and agents that check as they write.
+It covers the shape only, not what depends on your configuration.
