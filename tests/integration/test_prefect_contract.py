@@ -369,6 +369,40 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert prefect_io.find_runs(["torca-ticket:tickets/idem"], [StateType.SCHEDULED]) == []
 
 
+def test_read_run_logs_and_newest_first(contract: tuple[PrefectServer, Any]) -> None:
+    """What ``torca jobs`` reads: every log record in time order, and the newest runs first."""
+    from prefect import get_client
+    from prefect.client.schemas.actions import LogCreate
+
+    later = datetime.now(UTC) + timedelta(hours=1)
+    first = prefect_io.submit_job(_spec("complete", "logs-a"), scheduled_time=later)
+    second = prefect_io.submit_job(
+        _spec("complete", "logs-b"), scheduled_time=later + timedelta(hours=1)
+    )
+    # More than one page of the server's log endpoint, written newest first.
+    records = [
+        LogCreate(
+            name="t",
+            level=20,
+            message=f"line {n}",
+            timestamp=later + timedelta(seconds=n),
+            flow_run_id=first.id,
+        )
+        for n in reversed(range(250))
+    ]
+    with get_client(sync_client=True) as client:
+        client._client.post("/logs/", json=[r.model_dump(mode="json") for r in records])
+
+    lines = prefect_io.read_run_logs(first.id)
+    assert [line.message for line in lines] == [f"line {n}" for n in range(250)]
+    assert prefect_io.read_run_logs(second.id) == []
+    both = {first.id, second.id}
+    newest = prefect_io.find_runs(["torca"], [StateType.SCHEDULED], newest_first=True)
+    assert [r.id for r in newest if r.id in both] == [second.id, first.id]
+    for run in (first, second):
+        prefect_io.cancel_run(run.id)
+
+
 def test_set_run_state_of_another_run(contract: tuple[PrefectServer, Any]) -> None:
     run = prefect_io.submit_job(
         _spec("complete", "set-state"), scheduled_time=datetime.now(UTC) + timedelta(hours=1)
