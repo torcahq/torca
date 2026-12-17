@@ -55,3 +55,30 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## Reviewing waiting results
+
+A finished ticket of a project whose publisher has `type = "repos"` is `in_review`. `torca review`, run on the Bridge,
+shows what is waiting and closes it. It never merges or pushes: you merge in the pull request or by hand.
+
+```sh
+torca review [--project P] [--json]     # every waiting result
+torca review ID [--json]                # one, with its diffstat, the agent's summary and flag lines
+torca review ID --merged [--commit SHA] # you merged it: the ticket becomes done
+torca review ID --reject --note TEXT [--requeue]
+```
+
+The list shows the branch, the pull request (or `not promoted`), whether verify passed (`passed`, `failed` or `none`)
+and how many commits the base has that the branch does not. That count uses the base as the entry last fetched it;
+listing and showing do not fetch. The summary is written by the agent: treat it as untrusted.
+
+With `--commit`, the base branch is first fetched into the entry (with the `read_token` or `token` of the
+`promote_via` publisher, else your own git set-up). The commit must be on the base branch and contain the result
+branch: its tip, or an equivalent change for each of its commits (`git cherry`). A squash merge of a branch with
+several commits matches neither, so mark it with `--merged` alone.
+
+`--reject` adds the note as a comment and blocks the ticket. With `--requeue` the ticket is made `ready` again, as
+`torca ticket requeue` does; the note is not put into the next prompt. The rejected branch stays in the entry, and an
+open pull request stays open.
+
+An unknown ticket exits with 6; a ticket that is not `in_review`, or not on a `repos` project, exits with 5.

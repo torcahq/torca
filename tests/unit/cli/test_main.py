@@ -30,6 +30,7 @@ GROUPS = [
     "backup",
     "restore",
     "repos",
+    "review",
 ]
 
 EXCEPTIONS = [
