@@ -1,7 +1,8 @@
 """The gateway: one ASGI app that checks a host token and forwards the Prefect API (SPEC §10.1, R9).
 
 ``/api/...`` requests and websockets need ``Authorization: Bearer <token>`` (a token of
-:mod:`torca.gateway.tokens`) and go to the Prefect server; ``/healthz`` needs nothing. A missing
+:mod:`torca.gateway.tokens`) and go to the Prefect server; ``/metrics`` needs the
+same token; ``/healthz`` needs nothing. A missing
 or wrong token gets a 401 without a body. The token and the ``Authorization`` header are never
 logged; access log lines (logger ``torca.gateway``) name the host the token belongs to.
 """
@@ -24,6 +25,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
 from torca.gateway import proxy, tokens
+from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
 __all__ = ["TOKEN_CACHE_S", "TokenCache", "bearer_token", "create_app", "store_verifier"]
@@ -107,11 +109,12 @@ def create_app(
     http_timeout_s: float = proxy.HTTP_TIMEOUT_S,
     ws_idle_timeout_s: float = proxy.WS_IDLE_TIMEOUT_S,
     max_body_bytes: int = proxy.MAX_BODY_BYTES,
+    metrics: Callable[[], str] | None = None,
 ) -> Starlette:
     """The gateway app, forwarding to ``prefect_url`` (the Prefect API URL, ending in ``/api``).
 
     ``verify`` maps a token to its host, or None (:func:`store_verifier` in production);
-    ``clock`` times the token cache.
+    ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
     """
     cache = TokenCache(verify, clock=clock)
     clients: list[httpx.AsyncClient] = []
@@ -134,9 +137,12 @@ def create_app(
     async def healthz(_: Request) -> Response:
         return PlainTextResponse("ok")
 
-    async def forward(request: Request) -> Response:
+    async def authorize(request: Request) -> str | None:
         token = bearer_token(request.headers)
-        host = None if token is None else await cache.host(token)
+        return None if token is None else await cache.host(token)
+
+    async def forward(request: Request) -> Response:
+        host = await authorize(request)
         if host is None:
             log.info("%s %s 401 host=-", request.method, request.url.path)
             return _unauthorized()
@@ -168,6 +174,7 @@ def create_app(
     return Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET", "HEAD"]),
+            Route("/metrics", metrics_endpoint(authorize, metrics, clock=clock), methods=["GET"]),
             Route("/api/{path:path}", forward, methods=_METHODS),
             WebSocketRoute("/api/{path:path}", forward_ws),
         ],
