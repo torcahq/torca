@@ -1,0 +1,1 @@
+Chaos test C5: when a job fills the scratch disk, the size watch ends it `infra_failure`, the disk guard stops the host from accepting work, the janitor evicts the finished job folder, and the retry succeeds. The test mounts a small tmpfs (or a loopback image) and is skipped where it cannot.
