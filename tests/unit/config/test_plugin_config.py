@@ -54,8 +54,8 @@ def test_command_argv_keeps_strict_types() -> None:
 def test_publisher_type_from_table() -> None:
     for name in ("github", "repos", "fake"):
         assert PublisherConfig.model_validate({"type": name}).type == name
-    with pytest.raises(ValidationError, match="unknown publisher type 'gitlab'; available: fake"):
-        PublisherConfig.model_validate({"type": "gitlab"})
+    with pytest.raises(ValidationError, match="unknown publisher type 'nope'; available: fake"):
+        PublisherConfig.model_validate({"type": "nope"})
     # No built-in publisher declares a Config, so any key beyond the common ones is unknown.
     with pytest.raises(ValidationError) as caught:
         TorcaConfig.model_validate({"publishers": {"p": {"type": "github", "owner": "x"}}})

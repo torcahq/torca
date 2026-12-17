@@ -139,6 +139,16 @@
           },
           "title": "Labels",
           "type": "array"
+        },
+        "touches": {
+          "default": [],
+          "description": "Files, folders (ending in '/') or globs this ticket will change.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Touches",
+          "type": "array"
         }
       },
       "required": [

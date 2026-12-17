@@ -6,13 +6,15 @@ reserve and the per-pass claim cap; candidate chains, tiers, fair share and budg
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from torca.config.schema import LandingConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
+from torca.landing import InflightItem, paths_overlap
 from torca.model import Pause, WorkItem
 from torca.store import QuotaWindowRow
 
@@ -47,6 +49,10 @@ class PlanInputs:
     """``[quota] reserve``; ``None`` turns the check off."""
     quota_windows: Sequence[QuotaWindowRow] = ()
     """Last-seen usage windows per runner account (the account is the runner name)."""
+    inflight: Sequence[InflightItem] = ()
+    """Tickets whose results are not merged yet; a candidate overlapping one of its repo waits."""
+    landing: Mapping[str, LandingConfig] = field(default_factory=dict)
+    """``[projects.<p>.landing]`` per project; a project not listed uses the defaults."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +127,29 @@ def _reserve_reason(c: Candidate, inputs: PlanInputs) -> str | None:
     )
 
 
+def _repo(c: Candidate) -> str:
+    return c.spec.repo.slug or c.spec.repo.url
+
+
+def _overlap_reason(c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]) -> str | None:
+    """The reason when the candidate's ``touches`` overlap a ticket of the same repository that
+    is in flight, or a candidate already selected in this pass. No ``touches``, no hold."""
+    touches = c.item.touches
+    landing = inputs.landing.get(c.spec.project) or LandingConfig()
+    if not touches or not landing.hold_on_overlap:
+        return None
+    repo, own = _repo(c), c.item.ref.id
+    others = [(i.ticket_id, i.paths) for i in inputs.inflight if i.repo == repo]
+    others += [(s.item.ref.id, tuple(s.item.touches)) for s in selected if _repo(s) == repo]
+    for ticket_id, paths in others:
+        if ticket_id == own:
+            continue
+        hit = paths_overlap(touches, paths, landing.shared)
+        if hit:
+            return f"overlaps ticket {ticket_id}: {hit[0]}"
+    return None
+
+
 def plan(inputs: PlanInputs) -> Plan:
     """Decide which candidates start now and why each other item waits."""
     waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
@@ -156,6 +185,8 @@ def plan(inputs: PlanInputs) -> Plan:
                 reason = "look-ahead full"
             elif len(selected) >= inputs.max_claims_per_pass:
                 reason = "max claims per pass"
+            else:
+                reason = _overlap_reason(c, inputs, selected)
         if reason is None:
             free[route] -= 1
             selected.append(c)

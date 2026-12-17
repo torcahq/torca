@@ -172,3 +172,14 @@ def test_published_schema_matches_model() -> None:
         'uv run python -c "import json; from torca.storyfile import json_schema; '
         'print(json.dumps(json_schema(), indent=2))" > docs/schemas/tickets-1.json'
     )
+
+
+def test_storyfile_touches_optional(tmp_path: Path) -> None:
+    path = write(tmp_path, document(ticket("a", touches=["./docs/*.md"]), ticket("b")))
+    assert [t.touches for t in load(path).tickets] == [["docs/*.md"], []]
+
+    with pytest.raises(StoryFileError) as error:
+        load(write(tmp_path, document(ticket("a", touches=["ok", "/abs"]))))
+    (problem,) = error.value.problems
+    assert (problem.ref, problem.field) == ("a", "touches.1")
+    assert "touches entry '/abs'" in problem.message

@@ -361,6 +361,9 @@ def test_submit_job_idempotent(contract: tuple[PrefectServer, Any]) -> None:
     assert [r.id for r in prefect_io.find_runs([f"torca-key:{spec.job_key}"])] == [first.id]
     scheduled = prefect_io.find_runs(["torca-ticket:tickets/idem"], [StateType.SCHEDULED])
     assert [r.id for r in scheduled] == [first.id]
+    queued = prefect_io.find_runs([], [StateType.SCHEDULED], queues=["default"])
+    assert first.id in [r.id for r in queued]
+    assert prefect_io.find_runs([], [StateType.SCHEDULED], queues=["no-such-queue"]) == []
 
     # A run that has not started is cancelled at once.
     assert prefect_io.cancel_run(first.id)
@@ -599,3 +602,14 @@ def test_isolation_ignores_user_profile(
     assert seen["settings_api_url"] == server.api_url
     assert seen["settings_home"] == str(torca_home)
     assert not (user_home / ".prefect" / "storage").exists()
+
+
+def test_delete_worker_and_server_date(contract: tuple[PrefectServer, Any]) -> None:
+    """``hosts forget`` deletes a worker record; the clock guard needs a ``Date`` header."""
+    server, _ = contract
+    url = f"{server.api_url}/work_pools/{POOL}/workers/heartbeat"
+    httpx.post(url, json={"name": "gone"}, timeout=10).raise_for_status()
+    assert prefect_io.delete_worker(POOL, "gone")
+    assert not prefect_io.delete_worker(POOL, "gone")
+    assert "gone" not in {w.name for w in prefect_io.list_workers(POOL)}
+    assert httpx.head(server.api_url, timeout=5).headers.get("date")

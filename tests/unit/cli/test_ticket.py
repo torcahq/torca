@@ -567,3 +567,49 @@ def test_show_says_that_a_pause_holds_the_ticket(
 
     assert json.loads(ok("show", "1", "--json"))["waiting"] == waiting
     assert (f"waiting: {waiting}" in ok("show", "1")) is (waiting is not None)
+
+
+def test_touches_roundtrip_add_show(store: Store) -> None:
+    add("Add export", "--touches", "./src/torca/plan.py", "--touches", "docs/*.md")
+    add("No touches")
+    wanted = ["src/torca/plan.py", "docs/*.md"]
+
+    assert json.loads(ok("show", "1", "--json"))["touches"] == wanted
+    assert "touches: src/torca/plan.py, docs/*.md\n" in ok("show", "1")
+    assert json.loads(ok("show", "2", "--json"))["touches"] == []
+    assert "touches:" not in ok("show", "2")
+    item = TicketsTracker(store=store).get(ref_of(1))
+    assert item is not None
+    assert item.touches == wanted
+    with store.read() as db:
+        rows = db.execute("SELECT touches_json FROM tickets ORDER BY id").fetchall()
+    assert rows[1]["touches_json"] is None
+
+
+@pytest.mark.parametrize("entry", ["../x", "src/../../x", "/etc/passwd", ".//x", "", "./"])
+def test_touches_rejects_parent_and_absolute(entry: str, store: Store) -> None:
+    result = run("add", "t", "--repo", "api", "--touches", entry)
+
+    assert result.exit_code == 1
+    assert f"touches entry {entry!r}" in result.stderr
+    with pytest.raises(ValueError, match="touches entry"):
+        store.add_ticket(project="api", title="t", created_by="test", touches=[entry])
+    assert store.list_tickets() == []
+
+
+def test_touches_json_input(store: Store) -> None:
+    code, results = batch(
+        line(touches=["./src/torca/gateway/", "src/**/*.py"]),
+        line(touches=["../x"]),
+        line(touches=["a"] * 51),
+        line(touches=["a"] * 50),
+    )
+
+    assert code != 0
+    assert "touches entry '../x'" in results[1]["error"]
+    assert "at most 50" in results[2]["error"]
+    first, last = (store.get_ticket(results[i]["id"]) for i in (0, 3))
+    assert first is not None
+    assert last is not None
+    assert first.touches == ("src/torca/gateway/", "src/**/*.py")
+    assert len(last.touches) == 50
