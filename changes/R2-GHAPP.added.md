@@ -1,0 +1,1 @@
+`torca connect github --app` creates a private GitHub App with GitHub's manifest flow; with `auth = "app"` the Bridge's publisher, promote, the GitHub Issues feeder and `torca doctor` use short-lived installation tokens scoped to one repository, so no personal token is needed on any machine.

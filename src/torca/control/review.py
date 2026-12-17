@@ -13,7 +13,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from torca import paths
 from torca.codestore import CodeStore, CodeStoreError
@@ -26,6 +26,7 @@ from torca.model import ItemState
 from torca.plugins import ItemRef, PublisherError, TrackerError, TrackerUnavailable
 from torca.promote import last_finished
 from torca.publishers.github import GithubPublisher
+from torca.publishers.github_app import app_kwargs
 from torca.redact import redact_model
 from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -260,11 +261,17 @@ def _base_token(ctx: _Context, project: ProjectConfig) -> SecretValue | None:
     Its read token is preferred. Without one, git uses the Bridge user's own set-up.
     """
     publisher = ctx.config.publishers.get(project.promote_via or "")
+    repo = RepoRef(url=project.repo, base_branch=project.base_branch)
+    if publisher is not None and publisher.auth == "app":
+        return GithubPublisher(**app_kwargs(publisher), **_api(publisher.api_url)).git_auth(repo)
     secret = (publisher.read_token or publisher.token) if publisher else ""
     if not secret:
         return None
-    repo = RepoRef(url=project.repo, base_branch=project.base_branch)
     return GithubPublisher(token=secret).git_auth(repo)
+
+
+def _api(api_url: str | None) -> dict[str, Any]:
+    return {} if api_url is None else {"api_url": api_url}
 
 
 def mark_merged(
