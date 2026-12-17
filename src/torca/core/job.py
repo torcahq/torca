@@ -388,6 +388,27 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+MAX_CHANGED_FILES = 500
+"""A result lists at most this many changed files, the ``"…"`` entry of a cut list included."""
+
+
+def _changed_files(ws: Workspace, commit: str) -> list[str]:
+    """The files ``commit`` changed since it left the job's base commit, sorted and capped.
+
+    A rename lists both paths. A git error leaves the list empty: the result is already pushed.
+    """
+    try:
+        found = ws._paths("--name-only", f"{ws.base_commit}...{commit}")
+    except WorkspaceError as exc:
+        log.warning("cannot list changed files: %s", get_redactor().redact(str(exc)))
+        return []
+    # A path that is not UTF-8 cannot go into JSON as it is.
+    paths = sorted(p.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for p in found)
+    if len(paths) > MAX_CHANGED_FILES:
+        paths = [*paths[: MAX_CHANGED_FILES - 1], "…"]
+    return paths
+
+
 # ---------------------------------------------------------------------------------------- publish
 
 PublisherFactory = Callable[[JobSpec], Publisher]
@@ -689,6 +710,7 @@ class _Job:
     keep_home: bool = False
     verify: VerifyResult = field(default_factory=VerifyResult)
     published: PublishResult | None = None
+    changed_files: list[str] = field(default_factory=list)
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
 
@@ -871,6 +893,8 @@ class _Job:
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
+            if self.published is not None and self.published.commit:
+                self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
 
     def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
@@ -1013,6 +1037,7 @@ class _Job:
                 "branch": self.published.branch,
                 "commit": self.published.commit,
                 "pr_url": self.published.pr_url,
+                "changed_files": self.changed_files,
             }
         result = JobResult(
             job_key=job_key,

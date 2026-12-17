@@ -65,6 +65,7 @@ __all__ = [
     "PrefectPort",
     "ReportDeps",
     "ReportOutcome",
+    "changed_files",
     "extract_flags",
     "parse_job_key",
     "report_pass",
@@ -270,6 +271,7 @@ class _Plan:
             "verify_ran": result.verify.ran,
             "verify_passed": result.verify.passed,
             "base_commit": result.base_commit,
+            "changed_files": result.changed_files,
             "verify_signature": verify_pause.signature(result.verify),
             "summary_md": result.summary_md,
         }
@@ -297,6 +299,19 @@ class _Plan:
 
 def _recorded(events: list[Event], key: str) -> Event | None:
     return next((e for e in events if e.dedup_key == key), None)
+
+
+def changed_files(store: Store, ticket_id: int) -> list[str]:
+    """The files the ticket's latest reported run changed (``JobResult.changed_files``).
+
+    The latest run is the one with the highest run number, so a late report of an older run does
+    not replace it. Empty when no run was reported, or when the latest one pushed no commit.
+    """
+    finished = [e for e in store.list_events(ticket_id) if e.type == FINISHED_EVENT]
+    if not finished:
+        return []
+    latest = max(finished, key=lambda e: parse_job_key(e.job_key or "").run)
+    return list(latest.data.get("changed_files") or [])
 
 
 def _declines_before(events: list[Event], job_key: str) -> int:
