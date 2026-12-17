@@ -341,10 +341,11 @@ class ChangeAction(StrEnum):
     """A route queue whose route or runner is no longer configured. Reported, never deleted."""
     KEPT = "kept"
     """A bare ``<route>`` queue (Release 1) that still has Scheduled or Pending runs: old workers
-    still take them. Deleted by a later apply once it is empty."""
-    DELETE = "delete"
+    still take them. Retired by a later apply once it is empty."""
+    RETIRE = "retire"
     """A bare ``<route>`` queue (Release 1) of a configured route with no Scheduled or Pending
-    runs left."""
+    runs left: its ``torca_route`` description is cleared, so it is no longer a route queue.
+    It is never deleted: a worker polling a missing queue silently takes no run at all."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +456,8 @@ def queue_for(route: str, runner_name: str) -> str:
     Only workers that have ``runner_name`` poll it, so a job never reaches a machine without its
     runner. Release 1 used the bare ``<route>``; :func:`parse_queue` reads both.
     """
+    if QUEUE_RUNNER_SEP in route:
+        raise ValueError(f"route names cannot contain {QUEUE_RUNNER_SEP!r}: {route!r}")
     return f"{route}{QUEUE_RUNNER_SEP}{runner_name}"
 
 
@@ -1347,6 +1350,8 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
     }
     check_variable(PAUSES_VARIABLE, pauses)
     check_variable(INSTALL_VARIABLE, install)
+    if bad := sorted(name for name in cfg.routes if QUEUE_RUNNER_SEP in name):
+        raise ValueError(f"route names cannot contain {QUEUE_RUNNER_SEP!r}: {', '.join(bad)}")
     queues = tuple(
         _QueueSpec(
             name=queue_for(name, runner),
@@ -1369,6 +1374,8 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
 _WAITING_STATES = (StateType.SCHEDULED, StateType.PENDING)
 _POOL_DEFAULT_QUEUE_DESCRIPTION = "The work pool's default queue."
 """What Prefect writes on the ``default`` queue it creates with every pool."""
+_RETIRED_QUEUE_DESCRIPTION = "A retired torca route queue (Release 1); no runs are sent here."
+"""What :func:`apply` writes on a bare ``<route>`` queue it retires (not a route description)."""
 
 
 def _count_waiting(client: SyncPrefectClient, pool: str, queue: str) -> int:
@@ -1487,7 +1494,12 @@ def _plan(desired: _Desired, current: _Current) -> list[Change]:
                 )
             else:
                 changes.append(
-                    Change(ObjectKind.WORK_QUEUE, name, ChangeAction.DELETE, "no runs left")
+                    Change(
+                        ObjectKind.WORK_QUEUE,
+                        name,
+                        ChangeAction.RETIRE,
+                        "no runs left; no longer a route queue (not deleted)",
+                    )
                 )
         elif name not in configured and _route_info(current.queues[name]) is not None:
             changes.append(
@@ -1574,15 +1586,19 @@ def _ensure_queues(pool: str, queues: Sequence[_QueueSpec]) -> None:
     _call(f"apply: work queues of {pool}", converge)
 
 
-def _delete_empty_queues(pool: str, names: Iterable[str]) -> list[str]:
-    """Delete each queue of ``names`` that has no Scheduled or Pending run; returns the ones kept.
+def _retire_empty_queues(pool: str, names: Iterable[str]) -> list[str]:
+    """Retire each queue of ``names`` that has no Scheduled or Pending run; returns the ones kept.
 
-    Counted again right before deleting: a queue with runs is never deleted. Prefect cannot
-    delete a pool's default queue (named ``default``, so it was the ``default`` route of Release
-    1): it gets its original description back and is no longer a route queue."""
+    A retired queue keeps existing but loses its ``torca_route`` description, so
+    :func:`read_routes` no longer lists it and workers stop polling it at their next start. It is
+    not deleted: Prefect answers 404 to a worker's whole poll when one of its queues is missing,
+    and a worker started while the queue existed would then silently take no run at all. Counted
+    again right before retiring: a queue with runs stays a route queue. The pool's default queue
+    (named ``default``, so it was the ``default`` route of Release 1) gets Prefect's original
+    description back."""
     from prefect.exceptions import ObjectNotFound
 
-    def delete(client: SyncPrefectClient) -> list[str]:
+    def retire(client: SyncPrefectClient) -> list[str]:
         kept: list[str] = []
         default_id = client.read_work_pool(pool).default_queue_id
         for name in names:
@@ -1591,13 +1607,15 @@ def _delete_empty_queues(pool: str, names: Iterable[str]) -> list[str]:
                 continue
             with contextlib.suppress(ObjectNotFound):
                 queue = client.read_work_queue_by_name(name, work_pool_name=pool)
-                if queue.id == default_id:
-                    client.update_work_queue(queue.id, description=_POOL_DEFAULT_QUEUE_DESCRIPTION)
-                else:
-                    client.delete_work_queue_by_id(queue.id)
+                description = (
+                    _POOL_DEFAULT_QUEUE_DESCRIPTION
+                    if queue.id == default_id
+                    else _RETIRED_QUEUE_DESCRIPTION
+                )
+                client.update_work_queue(queue.id, description=description)
         return kept
 
-    return _call(f"apply: old queues of {pool}", delete)
+    return _call(f"apply: old queues of {pool}", retire)
 
 
 def _ensure_deployment(spec: _DeploymentSpec) -> None:
@@ -1638,10 +1656,10 @@ def apply(
 
     The control flows are not on the pool: ``torca bridge run`` serves them (O5). A queue whose
     route or runner is no longer configured is reported as ``removed`` and kept. A bare
-    ``<route>`` queue of Release 1 is ``kept`` while it has Scheduled or Pending runs and deleted
-    once it has none (docs/queues.md). With ``dry_run`` nothing is
-    written and the changes that would be made are returned. ``installation`` defaults to
-    ``[bridge] installation``, else this machine's generated id
+    ``<route>`` queue of Release 1 is ``kept`` while it has Scheduled or Pending runs and retired
+    (its route description cleared, never deleted) once it has none (docs/queues.md). With
+    ``dry_run`` nothing is written and the changes that would be made are returned.
+    ``installation`` defaults to ``[bridge] installation``, else this machine's generated id
     (:func:`torca.paths.installation_id`).
     """
     desired = _desired(cfg, installation)
@@ -1657,11 +1675,11 @@ def apply(
         _ensure_queues(desired.pool, desired.queues)
     if (ObjectKind.DEPLOYMENT, JOB_DEPLOYMENT) in todo:
         _ensure_deployment(desired.deployment)
-    if old := [c.name for c in changes if c.action is ChangeAction.DELETE]:
-        kept = set(_delete_empty_queues(desired.pool, old))
+    if old := [c.name for c in changes if c.action is ChangeAction.RETIRE]:
+        kept = set(_retire_empty_queues(desired.pool, old))
         changes = [
             Change(c.kind, c.name, ChangeAction.KEPT, f"queue {c.name} kept: runs arrived")
-            if c.action is ChangeAction.DELETE and c.name in kept
+            if c.action is ChangeAction.RETIRE and c.name in kept
             else c
             for c in changes
         ]

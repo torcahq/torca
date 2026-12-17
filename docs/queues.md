@@ -39,11 +39,16 @@ Earlier releases used one queue per route, named after the route. After the upgr
 
 - `torca bridge apply` creates the new queues. It keeps a bare `<route>` queue while it still has Scheduled or Pending
   runs and prints `kept … (queue <route> kept: N runs left (old workers))`. Once the queue is empty, the next
-  `bridge apply` deletes it (it never deletes a queue with runs). Prefect cannot delete a pool's `default` queue: that
-  one gets Prefect's own description back and stops being a route queue.
-- An upgraded worker also polls the bare `<route>` queue while it is still there (it reads the queue list from Prefect
-  each time its Prefect worker starts), so runs submitted before the upgrade still run.
+  `bridge apply` retires it: the queue stays, but its route description is cleared (a pool's `default` queue gets
+  Prefect's own description back), so it is no longer a route queue. It is not deleted: Prefect refuses a worker's
+  whole poll when one of its queues is missing, so a worker still polling a deleted queue would silently take no runs.
+- An upgraded worker also polls the bare `<route>` queue while it is still a route queue (it reads the queue list from
+  Prefect each time its Prefect worker starts), so runs submitted before the upgrade still run. After the queue is
+  retired, a running worker keeps polling the empty queue, which does no harm, and drops it at its next start.
 - A worker that was not upgraded keeps polling the bare queues only. They get no new runs, and the Bridge's
   minimum worker version (`min_worker_version` in `torca_install`) makes such a worker stop its Prefect worker.
 
-Run `torca bridge apply` again after the old runs have drained to remove the bare queues.
+Run `torca bridge apply` again after the old runs have drained to retire the bare queues. Delete them by hand only
+once every worker has restarted.
+
+Route names cannot contain `@`: it separates the route from the runner in a queue name.
