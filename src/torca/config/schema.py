@@ -336,6 +336,10 @@ class ProjectConfig(_Table):
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     landing: LandingConfig = Field(default_factory=LandingConfig)
+    #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
+    weight: PositiveInt = 1
+    #: Most jobs of the project running (or queued) at once; unset means no cap.
+    max_running: PositiveInt | None = None
 
 
 class RunnerConfig(_Table):
@@ -599,6 +603,10 @@ class IntakeConfig(_Table):
     lookahead: PositiveInt = 2
     max_claims_per_pass: PositiveInt = 10
     max_body_bytes: PositiveInt = 48 * 1024
+    #: Most jobs running (or queued) at once over all projects; unset means no cap.
+    max_running_total: PositiveInt | None = None
+    #: A ticket with ``priority >= urgent_priority`` skips the fair-share order.
+    urgent_priority: Annotated[int, Field(ge=0, le=100)] = 100
 
 
 class ReconcileConfig(_Table):
