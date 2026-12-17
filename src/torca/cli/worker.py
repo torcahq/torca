@@ -21,6 +21,7 @@ from torca.host import service
 from torca.host import upgrade as upgrading
 from torca.host.service import System
 from torca.host.watchkeeper import DRAIN_FILE, AlreadyRunning, Watchkeeper
+from torca.redact import redact_model
 
 app = typer.Typer(help="Run this machine as a worker.", no_args_is_help=True)
 
@@ -327,7 +328,11 @@ def _service_present(system: System) -> service.Kind | None:
 
 
 def _upgrade_host(
-    chosen: CliOptions, system: System, kind: service.Kind, timeout_s: float
+    chosen: CliOptions,
+    system: System,
+    kind: service.Kind,
+    timeout_s: float,
+    installer: upgrading.PackageInstaller,
 ) -> upgrading.UpgradeHost:
     def guarded(action: Callable[[], object]) -> None:
         try:
@@ -346,8 +351,10 @@ def _upgrade_host(
         guarded(lambda: control.drain(host_config_path=chosen.host_config, undrain=True))
 
     def check() -> str:
+        # The command the installer just installed, not the one running this upgrade (a dev
+        # venv, `python -m torca` or another install earlier on PATH would check the old code).
         argv = upgrading.check_command(
-            service.torca_executable(),
+            installer.executable,
             config=chosen.config.absolute() if chosen.config else None,
             host_config=chosen.host_config.absolute() if chosen.host_config else None,
         )
@@ -404,13 +411,13 @@ def upgrade(
     result = upgrading.upgrade(
         version,
         installer=installer,
-        host=_upgrade_host(chosen, system, kind, timeout_s),
+        host=_upgrade_host(chosen, system, kind, timeout_s, installer),
         state_dir=paths.state_dir(),
         minimum=minimum,
         on_step=show,
     )
     if chosen.json_output:
-        emit_json(result)
+        emit_json(redact_model(result))
     if result.outcome == "rolled_back":
         raise ChecksFailed(f"{result.target} failed; rolled back to {result.installed}")
     if not result.ok:
