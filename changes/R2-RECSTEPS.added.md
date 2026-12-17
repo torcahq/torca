@@ -1,0 +1,1 @@
+The reconcile pass runs extra steps: every module in the new package `torca.core.steps` that defines `step(ctx)` runs once per pass, sorted by name, after the built-in checks. A step that fails is logged and listed in the pass's `skipped` as `step <module>: <reason>`; it never stops the pass.

@@ -47,6 +47,8 @@ One pass makes these repairs, in this order:
 (h) **Starved routes**: a configured route that no fresh, accepting host has listed for
     ``route_starved_after_s`` gives one ``route_starved`` notice, again only after a host has
     served it in between.
+(i) **Extra steps**: every step module in :mod:`torca.core.steps` runs once, sorted by name
+    (:mod:`torca.core.reconcile_steps`); one that raises is skipped and named in ``skipped``.
 
 **One writer of ticket state.** The reconciler never decides what a job's end means for its
 ticket: (a), (c) and (d) create the report run (idempotency key ``report:<job_key>``) and the
@@ -82,6 +84,7 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
+from torca.core import reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.report import parse_job_key
@@ -364,6 +367,7 @@ class _Pass:
             self._pull_requests(tickets)
             self._merged_without_pr(tickets)
         self._host_notices()
+        self._extra_steps()
         return self.out
 
     # ------------------------------------------------------------------------- bookkeeping
@@ -426,6 +430,29 @@ class _Pass:
             self.now,
             notifiers=self.deps.notifiers,
         )
+
+    # ----------------------------------------------------------------------- (i) steps
+
+    def _extra_steps(self) -> None:
+        """Run each step of :mod:`torca.core.reconcile_steps`; a failing step is skipped."""
+        try:
+            modules = reconcile_steps.step_modules()
+        except Exception as exc:
+            self._skip("steps", exc)
+            return
+        ctx = reconcile_steps.StepContext(
+            deps=self.deps,
+            now=self.now,
+            notice=self._notice,
+            repair=lambda kind, ref, detail: self._repair(
+                kind, ref, detail, dedup_key=f"{kind}:{ref}"
+            ),
+        )
+        for module in modules:
+            try:
+                reconcile_steps.load_step(module)(ctx)
+            except Exception as exc:
+                self._skip(f"step {module}", exc)
 
     # ------------------------------------------------------------------- (0) pause expiry
 
