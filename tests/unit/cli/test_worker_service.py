@@ -62,7 +62,7 @@ def machine(
     monkeypatch.setattr(cli, "service_system", system)
     monkeypatch.setattr(service, "torca_executable", lambda: "/opt/bin/torca")
     monkeypatch.setattr(capabilities, "detect", lambda: set())
-    monkeypatch.setattr(control, "connect", lambda _url: prefect)
+    monkeypatch.setattr(control, "connect", lambda _url, _key=None: prefect)
     return home / ".config" / "systemd" / "user" / service.UNIT_NAME
 
 
@@ -98,6 +98,36 @@ def test_uninstall_purge_removes_state_and_report(
     assert not (tmp_path / "state").exists()
     assert not (config_folder / "host.toml").exists()
     assert list(prefect.variables) == ["torca_host_host-b"]
+
+
+def test_purge_deletes_the_report_with_the_host_token(
+    config_folder: Path, tmp_path: Path, prefect: FakePrefectIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "torca_h_" + "A" * 43  # a made-up token
+    token_file = tmp_path / "host-token"
+    token_file.write_text(token + "\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    (config_folder / "host.toml").write_text(
+        f'name = "host-a"\n[bridge]\napi_url = "http://127.0.0.1:4220/api"\n'
+        f'token = "file:{token_file}"\n'
+    )
+
+    def gateway(_url: str, key: str | None = None) -> FakePrefectIO:
+        if key != token:  # the gateway answers 401 without the host's token
+            raise prefect_io.PrefectError("401 Unauthorized")
+        return prefect
+
+    monkeypatch.setattr(control, "connect", gateway)
+    _invoke("install")
+    result = _invoke("uninstall", "--purge", "--yes")
+    assert result.exit_code == 0, result.output
+    assert list(prefect.variables) == ["torca_host_host-b"]
+    assert token not in result.output
+    plan = control.PurgePlan(
+        host_config="host.toml", state_dir="state", variable="v", api_url="u", token=token
+    )
+    assert token not in repr(plan)
+    assert "token" not in plan.model_dump()
 
 
 def test_purge_needs_confirmation(

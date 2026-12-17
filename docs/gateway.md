@@ -127,7 +127,8 @@ machine itself keeps using Prefect directly.
 
 The token goes to the Prefect worker that the Watchkeeper starts (as `PREFECT_API_KEY`, and as
 the `Authorization` header in `PREFECT_CLIENT_CUSTOM_HEADERS` for Prefect's websockets) and to
-torca's own Prefect calls on that host. The job flow runs inside that worker, so it has the
+torca's own Prefect calls on that host (`worker check`, `worker upgrade`, `worker service
+uninstall --purge`). The job flow runs inside that worker, so it has the
 token too, but the agent and verify commands of a job never get it: their environment leaves out
 every `PREFECT_*` variable. The token is never logged.
 
