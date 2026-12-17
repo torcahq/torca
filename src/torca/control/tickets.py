@@ -285,8 +285,8 @@ def _creator() -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
-def _add(ctx: _Context, ticket: LineInput) -> AddView:
-    """Add one ticket; all of it or nothing."""
+def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> AddView:
+    """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
     if ticket.repo not in ctx.config.projects:
         raise NotFound(f'no project "{ticket.repo}" in the configuration')
     route = ticket.route if isinstance(ticket, NewTicket) else None
@@ -295,7 +295,7 @@ def _add(ctx: _Context, ticket: LineInput) -> AddView:
     row, created = ctx.store.add_ticket(
         project=ticket.repo,
         title=ticket.title,
-        created_by=_creator(),
+        created_by=created_by or _creator(),
         body=ticket.body or "",
         labels=ticket.labels or (),
         priority=50 if ticket.priority is None else ticket.priority,
