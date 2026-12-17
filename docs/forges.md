@@ -41,10 +41,10 @@ class TestMyForge(ForgeConformance):
     def make_forge(self):
         return MyForge(token="env:MY_FORGE_TOKEN")
 
-    def seed_branch(self, head): ...      # push a commit on `head`
-    def close_pr(self, pr_url): ...       # close without merging
+    def seed_branch(self, head): ...  # push a commit on `head`
+    def close_pr(self, pr_url): ...  # close without merging
     def set_checks(self, head, state): ...  # make the checks of `head` read `state`
-    def make_conflict(self, head): ...    # make the pull request of `head` conflict with its base
+    def make_conflict(self, head): ...  # make the pull request of `head` conflict with its base
 ```
 
 Set the class attribute `repo` to the repository the tests may open pull requests in. The suite checks that opening a
