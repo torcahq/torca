@@ -1,0 +1,1 @@
+Chaos test C3, re-thought as "GitHub is down": while GitHub answers 502 or refuses connections, the feeder imports every issue once and promote on pass opens one pull request per finished ticket after GitHub is back, with one `feeder_down` or `forge_down` notice and one `resumed` notice. Workers keep running torca repos jobs during the outage.
