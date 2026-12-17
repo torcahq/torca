@@ -46,8 +46,9 @@ Markdown is sent as it is; there is no HTML part.
 ## Failures
 
 A failed delivery is logged with the type of the error and the SMTP code, never the password, and does not stop a
-flow. A message that the server refuses for any recipient counts as failed, even if other recipients got it. If no
-other channel delivered it either, it is sent again the next time the same notice occurs.
+flow. A message that the server accepts for at least one recipient counts as delivered: the refused recipients are
+logged as a count, and the notice is not sent to them again within the cooldown. A message refused for every recipient
+counts as failed. If no other channel delivered it either, it is sent again the next time the same notice occurs.
 
 The channel's health check connects, starts TLS, logs in, sends `NOOP` and quits. It sends no e-mail, so it does not
 show that the server accepts your sender and recipients. Check that once with your provider.

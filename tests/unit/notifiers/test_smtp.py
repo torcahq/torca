@@ -92,8 +92,22 @@ def test_message_shape(smtp: type[_FakeSMTP]) -> None:
     )
 
 
-def test_refused_recipient_returns_false(smtp: type[_FakeSMTP]) -> None:
+def test_partly_refused_message_counts_as_delivered(
+    smtp: type[_FakeSMTP], caplog: pytest.LogCaptureFixture
+) -> None:
+    # True starts the cooldown: the accepted recipients are not mailed again at every recurrence.
     smtp.refused = {"dev@example.com": (550, b"no")}
+    assert _notifier().send(_notice()) is True
+    assert "refused 1 of 2 recipients" in caplog.text
+
+
+def test_message_refused_for_every_recipient_returns_false(
+    smtp: type[_FakeSMTP], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: _FakeSMTP, msg: EmailMessage) -> None:
+        raise smtplib.SMTPRecipientsRefused({})
+
+    monkeypatch.setattr(smtp, "send_message", refuse)
     assert _notifier().send(_notice()) is False
 
 

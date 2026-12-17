@@ -26,7 +26,10 @@ _log = logging.getLogger(__name__)
 
 
 class SmtpNotifier:
-    """Sends each notice to every address in ``to``; False on any error."""
+    """Sends each notice to every address in ``to``.
+
+    False on any error; True once the server accepts the message for at least one of them.
+    """
 
     PLUGIN_NAME = "smtp"
     type = "smtp"
@@ -132,7 +135,8 @@ class SmtpNotifier:
                 len(refused),
                 len(self._config.to),
             )
-            return False
+        # Accepted for at least one recipient (a full refusal raises), so it is delivered:
+        # False would hold off the cooldown and mail the others again at every recurrence.
         return True
 
     def healthcheck(self) -> CheckResult:
