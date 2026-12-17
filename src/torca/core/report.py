@@ -260,6 +260,7 @@ class _Plan:
     def to_data(self, result: JobResult) -> dict[str, Any]:
         return {
             "outcome": result.outcome.value,
+            "detail": result.detail,
             "decided": self.outcome.value,
             "decline_reason": result.decline_reason,
             "target": None if self.target is None else self.target.value,
