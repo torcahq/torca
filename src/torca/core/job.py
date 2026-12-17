@@ -17,14 +17,16 @@ Steps:
    F8); none free is ``declined``. The lock is an ``flock``, so a crashed job frees its slot.
 3. Create the workspace and clone (three tries on :class:`TransientGitError`, with the local mirror
    and ``start_ref``), then the context repositories (J4).
-4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT`` and
-   ``TORCA_JOB_ID`` added to the environment it scrubs from; the agent's process group is recorded
+4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT``,
+   ``TORCA_JOB_ID`` and the job's commit identity (``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``) added to
+   the environment it scrubs from; the agent's process group is recorded
    in ``meta.json``. With ``[guards] max_workspace_gb`` a :class:`~torca.host.size_watch.SizeWatch`
    measures the workspace meanwhile; once it is over the limit the runner is cancelled and the job
    is ``infra_failure`` (``workspace over <n> GB``) whatever the runner returned, with no publish.
 5. Map exceptions to outcomes (J9): a credential in the workspace or a full disk is
    ``infra_failure``, a cancel is ``cancelled``, anything else unexpected is ``infra_failure``.
-6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs (a hit is ``task_failed``), the
+6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs and the commit identities (a hit
+   is ``task_failed``, ``identity_refused: <n> commit(s)`` for a foreign identity), the
    ``verify`` commands through ProcessHost (``on_fail`` = ``draft_pr`` | ``fail`` | ``ignore``),
    then ``ports.fence()`` right before the push and again before the pull request call (SPEC §9.2),
    and the push and pull request through the job's :class:`~torca.plugins.Publisher` (the run
@@ -77,10 +79,12 @@ from torca.host.workspace import (
     CredentialLeak,
     DeniedFile,
     Fenced,
+    IdentityRefused,
     PushRefused,
     TransientGitError,
     Workspace,
     WorkspaceError,
+    identity_env,
 )
 from torca.model import JobPhase, Outcome
 from torca.paths import data_dir
@@ -276,9 +280,10 @@ class RunnerSetup:
     type: str
     state_dir: Path
     environ: Mapping[str, str]
-    """The environment the runner scrubs the agent's from; holds the ``TORCA_JOB_*`` variables."""
+    """The environment the runner scrubs the agent's from; holds the ``TORCA_JOB_*`` variables and
+    the job's ``GIT_AUTHOR_*``/``GIT_COMMITTER_*`` identity."""
     pass_env: tuple[str, ...]
-    """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` variables."""
+    """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` and identity variables."""
 
 
 RunnerFactory = Callable[[RunnerSetup], Runner]
@@ -386,6 +391,27 @@ def _no_space(exc: BaseException) -> bool:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+MAX_CHANGED_FILES = 500
+"""A result lists at most this many changed files, the ``"…"`` entry of a cut list included."""
+
+
+def _changed_files(ws: Workspace, commit: str) -> list[str]:
+    """The files ``commit`` changed since it left the job's base commit, sorted and capped.
+
+    A rename lists both paths. A git error leaves the list empty: the result is already pushed.
+    """
+    try:
+        found = ws._paths("--name-only", f"{ws.base_commit}...{commit}")
+    except WorkspaceError as exc:
+        log.warning("cannot list changed files: %s", get_redactor().redact(str(exc)))
+        return []
+    # A path that is not UTF-8 cannot go into JSON as it is.
+    paths = sorted(p.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for p in found)
+    if len(paths) > MAX_CHANGED_FILES:
+        paths = [*paths[: MAX_CHANGED_FILES - 1], "…"]
+    return paths
 
 
 # ---------------------------------------------------------------------------------------- publish
@@ -528,7 +554,8 @@ def publish(
 ) -> PublishOutcome:
     """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
 
-    1. An added file matching the deny-globs is ``task_failed`` (nothing is pushed).
+    1. An added file matching the deny-globs, or a commit whose author or committer e-mail is not
+       in ``spec.git.allowed_emails``, is ``task_failed`` (nothing is pushed).
     2. ``verify`` runs; on failure ``on_fail`` decides: ``fail`` → ``task_failed`` with no push,
        ``draft_pr`` → a draft pull request carrying the test output, ``ignore`` → as if it passed.
     3. ``ports.fence()`` right before the push, then the push through ``publisher`` (the run
@@ -543,7 +570,8 @@ def publish(
     redact = get_redactor().redact
     try:
         ws.check_deny_globs(None, DEFAULT_DENY_GLOBS)
-    except DeniedFile as exc:
+        ws.check_identity()
+    except (DeniedFile, IdentityRefused) as exc:
         return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), VerifyResult())
 
     verify = run_verify(
@@ -610,7 +638,7 @@ def publish(
         if not text.startswith(PUBLISHER_AUTH_DETAIL):
             text = f"{PUBLISHER_AUTH_DETAIL} {text}"
         return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
-    except DeniedFile as exc:
+    except (DeniedFile, IdentityRefused) as exc:
         return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
     except (PushRefused, WorkspaceError, PublisherError) as exc:
         return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify)
@@ -689,6 +717,7 @@ class _Job:
     keep_home: bool = False
     verify: VerifyResult = field(default_factory=VerifyResult)
     published: PublishResult | None = None
+    changed_files: list[str] = field(default_factory=list)
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
 
@@ -802,17 +831,19 @@ class _Job:
         self._check_cancel()
 
         assert self.slot is not None  # noqa: S101 - taken before _work runs
+        identity = identity_env(spec.git)
         environ = {
             **self.environ,
             SLOT_ENV: str(self.slot.index),
             JOB_ID_ENV: spec.job_key,
+            **identity,
         }
         setup = RunnerSetup(
             name=spec.runner.name,
             type=spec.runner.type,
             state_dir=self.state_dir,
             environ=environ,
-            pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV),
+            pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV, *identity),
         )
         self.runner = runner = self.runner_factory(setup)
         with contextlib.suppress(Exception):
@@ -876,6 +907,8 @@ class _Job:
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
+            if self.published is not None and self.published.commit:
+                self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
 
     def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
@@ -1018,6 +1051,7 @@ class _Job:
                 "branch": self.published.branch,
                 "commit": self.published.commit,
                 "pr_url": self.published.pr_url,
+                "changed_files": self.changed_files,
             }
         result = JobResult(
             job_key=job_key,

@@ -13,6 +13,7 @@ __all__ = ["StdoutNotifier"]
 class StdoutNotifier:
     """Prints a notice to standard output (or the stream given)."""
 
+    PLUGIN_NAME = "stdout"
     type = "stdout"
 
     def __init__(self, stream: TextIO | None = None) -> None:
