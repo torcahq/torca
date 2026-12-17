@@ -18,18 +18,20 @@ def make(**projects: str) -> TorcaConfig:
     return TorcaConfig.model_validate({"publishers": publishers, "projects": tables})
 
 
-def test_no_features_floor_version() -> None:
-    cfg = make(app="github")
-    assert features_in_use(cfg) == set()
-    assert required_worker_version(cfg) == prefect_io.MIN_WORKER_VERSION
-    # A repos publisher that no project uses changes nothing.
-    assert required_worker_version(make()) == prefect_io.MIN_WORKER_VERSION
+def test_no_features_floor_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compat, "FEATURE_MIN_VERSION", {"repos_publisher": "0.2.0"})
+    monkeypatch.setattr(compat, "features_in_use", lambda cfg: set())
+    assert required_worker_version(make(app="github")) == prefect_io.MIN_WORKER_VERSION
 
 
 def test_repos_project_raises_minimum() -> None:
+    # Every config has a runner, so account pauses are always possible (``account_scope``).
+    assert features_in_use(make(app="github")) == {"account_scope"}
+    # A repos publisher that no project uses changes nothing.
+    assert "repos_publisher" not in features_in_use(make())
     cfg = make(app="github", lib="store")
-    assert features_in_use(cfg) == {"repos_publisher"}
-    assert required_worker_version(cfg) == "0.2.0"
+    assert features_in_use(cfg) == {"repos_publisher", "account_scope"}
+    assert required_worker_version(cfg) == compat.FEATURE_MIN_VERSION["account_scope"]
 
 
 def test_max_of_features(monkeypatch: pytest.MonkeyPatch) -> None:

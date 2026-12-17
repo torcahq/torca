@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from torca import paths
-from torca.config.resolve import _repo_slug, project_for, resolve_job
+from torca.config.resolve import _repo_slug, account_key, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
@@ -86,6 +86,7 @@ _STARTED = (StateType.RUNNING, StateType.PAUSED, StateType.CANCELLING)
 running jobs for the fair share."""
 _ROUTE_TAG = "torca-route:"
 _PROJECT_TAG = "torca-project:"
+_RUNNER_TAG = "torca-runner:"
 
 
 class PrefectPort(Protocol):
@@ -172,6 +173,17 @@ def _running_by_project(runs: Sequence[RunInfo]) -> dict[str, int]:
             if tag.startswith(_PROJECT_TAG):
                 project = tag.removeprefix(_PROJECT_TAG)
                 counts[project] = counts.get(project, 0) + 1
+    return counts
+
+
+def _running_by_runner(runs: Sequence[RunInfo]) -> dict[str, int]:
+    """Unfinished job runs per runner name, from the ``torca-runner:<r>`` tag (``job_tags``)."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        for tag in run.tags:
+            if tag.startswith(_RUNNER_TAG):
+                runner = tag.removeprefix(_RUNNER_TAG)
+                counts[runner] = counts.get(runner, 0) + 1
     return counts
 
 
@@ -353,6 +365,12 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     unstarted = _unstarted_by_route(unstarted_runs)
     started_runs = deps.prefect.find_runs(["torca"], _STARTED)
     running = _running_by_project([*unstarted_runs, *started_runs])
+    accounts = {name: account_key(cfg, name) for name in cfg.runners}
+    caps: dict[str, int] = {}
+    for name, runner_cfg in cfg.runners.items():
+        if runner_cfg.max_concurrent is not None:
+            key = accounts[name]
+            caps[key] = min(caps.get(key, runner_cfg.max_concurrent), runner_cfg.max_concurrent)
     decided = plan(
         PlanInputs(
             candidates=candidates,
@@ -373,6 +391,9 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             max_running={name: proj.max_running for name, proj in cfg.projects.items()},
             max_running_total=cfg.intake.max_running_total,
             urgent_priority=cfg.intake.urgent_priority,
+            accounts=accounts,
+            running_by_runner=_running_by_runner([*unstarted_runs, *started_runs]) if caps else {},
+            max_concurrent=caps,
         )
     )
     waiting = {**failed, **decided.waiting}

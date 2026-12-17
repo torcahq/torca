@@ -354,6 +354,11 @@ class RunnerConfig(_Table):
     enforce_budget: Annotated[bool | Literal["auto"], PlainValidator(_enforce_budget)] = True
     #: Passed to the runner as is.
     options: dict[str, Any] = {}
+    #: The subscription or API account label; runners of one provider with the same label share
+    #: quota pauses and windows (``account:<provider>/<label>``, ``docs/accounts.md``).
+    account: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")] = "main"
+    #: At most this many unfinished runs of all runners on the account; ``None`` means no cap.
+    max_concurrent: PositiveInt | None = None
 
 
 def _github_repo(value: str) -> str:
