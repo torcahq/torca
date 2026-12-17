@@ -8,8 +8,7 @@ real binary.
 ## Who can use it
 
 Google replaced Gemini CLI with Antigravity CLI for individual accounts: since 18 June 2026 it
-[no longer serves](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
-free, Google AI Pro or Google AI Ultra logins. It still works with:
+no longer serves free, Google AI Pro or Google AI Ultra logins. It still works with:
 
 - a Gemini Code Assist **Standard or Enterprise** login, and
 - a **paid** Gemini API key or Gemini Enterprise Agent Platform API key.
