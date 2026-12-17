@@ -68,6 +68,23 @@ refused.
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
 
+## Building a batch branch
+
+Several finished tickets can reach the forge as one pull request. `torca.codestore_batch.build_batch` builds the branch
+for such a batch in the entry: it starts from the base branch and merges each result branch in the given order with
+`git merge --no-ff -m "torca: ticket <id>"`.
+
+- The merges run in a temporary worktree under `<entry>/torca-tmp/`, which is always removed. The base branch and
+  the result branches are only read.
+- The result is `refs/heads/<prefix>/batch/<name>` (`torca/batch/<name>` with the default prefix). It is written with
+  a compare-and-swap `git update-ref`, and only when the merged tree differs from the one it already points at, so
+  rebuilding an unchanged batch leaves it alone.
+- On the first conflict the merge is aborted, the ticket and the conflicting files are reported, and no ref is
+  written.
+- A batch name is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Every branch must be a
+  result branch under the entry's prefix (not a batch branch).
+- Merge commits are made as `torca <torca@localhost>`; the Bridge user's global git configuration is not read.
+
 ## How a worker runs a `repos` job
 
 When a JobSpec's `publish.type` is `"repos"`, the worker builds the `repos` publisher from `host.toml` `[repos]`
@@ -122,3 +139,24 @@ several commits matches neither, so mark it with `--merged` alone.
 open pull request stays open.
 
 An unknown ticket exits with 6; a ticket that is not `in_review`, or not on a `repos` project, exits with 5.
+
+## Pruning old result branches
+
+A result branch stays in its entry while its ticket is open. Once the ticket is `done` or `cancelled` and has not
+changed for `[repos] keep_days` days (default `30`; `0` never prunes), the Bridge deletes every run of it
+(`torca/<id>-<slug>/r1`, `r2`, …). The ticket id in the branch name says whose branch it is.
+
+```sh
+torca repos prune [--project P] [--dry-run] [--json]
+```
+
+The reconcile pass does the same, at most once a day per entry; each run is recorded as the event `repos.prune`.
+
+Never pruned: a branch of a ticket in any other state, of another project or of no known ticket; the base branch;
+anything under `torca/batch/`. Each delete is `git update-ref -d <ref> <old>`, a compare-and-swap against the commit
+the plan saw, so a branch that a worker moved in the meantime is kept (`prune` reports it as `kept`). The entry's
+`receive.denyDeletes` and hook guard pushes, not local ref updates; pruning leaves them on, so workers still cannot
+delete a branch. The branch's reflog goes with it; its commits stay until git collects garbage.
+
+A backup made before the prune keeps the pruned branches: `torca backup` bundles every result branch of every entry
+(`repos/<name>.bundle`), so a branch can be fetched back from that bundle. Pruning on the forge is not done.

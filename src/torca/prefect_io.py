@@ -89,6 +89,7 @@ __all__ = [
     "ChangeAction",
     "DeclineUnsupported",
     "JsonValue",
+    "LogLine",
     "ObjectKind",
     "PauseStoreMissing",
     "PrefectError",
@@ -119,6 +120,7 @@ __all__ = [
     "read_host_reports",
     "read_pauses",
     "read_routes",
+    "read_run_logs",
     "read_variable",
     "report_key",
     "report_tag",
@@ -202,6 +204,7 @@ _VARIABLE_NAME = re.compile(r"[a-z0-9_-]+")
 _RETRY_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_BACKOFF_S = 5.0
 _FIND_LIMIT = 200
+_LOG_PAGE = 200
 
 
 # ---------------------------------------------------------------------------------------- errors
@@ -292,6 +295,15 @@ class RunInfo:
     parameters: Mapping[str, Any] = field(default_factory=dict)
     expected_start_time: datetime | None = None
     run_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class LogLine:
+    """One log record of a flow run. ``level`` is a :mod:`logging` level number."""
+
+    timestamp: datetime
+    level: int
+    message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -815,9 +827,16 @@ def trigger(deployment: str, parameters: Mapping[str, Any] | None = None) -> Run
 
 
 def find_runs(
-    tags: Iterable[str], states: Iterable[StateType] | None = None, *, limit: int = _FIND_LIMIT
+    tags: Iterable[str],
+    states: Iterable[StateType] | None = None,
+    *,
+    limit: int = _FIND_LIMIT,
+    newest_first: bool = False,
 ) -> list[RunInfo]:
-    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states``."""
+    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states``.
+
+    Sorted by expected start time, oldest first unless ``newest_first``; ``limit`` cuts the end.
+    """
     from prefect.client.schemas.filters import (
         FlowRunFilter,
         FlowRunFilterState,
@@ -834,10 +853,14 @@ def find_runs(
             type=FlowRunFilterStateType(any_=[PrefectStateType(s.value) for s in states])
         )
 
+    order = (
+        FlowRunSort.EXPECTED_START_TIME_DESC
+        if newest_first
+        else FlowRunSort.EXPECTED_START_TIME_ASC
+    )
+
     def read(client: SyncPrefectClient) -> list[RunInfo]:
-        runs = client.read_flow_runs(
-            flow_run_filter=flt, sort=FlowRunSort.EXPECTED_START_TIME_ASC, limit=limit
-        )
+        runs = client.read_flow_runs(flow_run_filter=flt, sort=order, limit=limit)
         return [_run_info(r) for r in runs]
 
     return _call("find_runs", read)
@@ -864,6 +887,26 @@ def get_run_history(run_id: str) -> list[StateInfo]:
         return [info for s in states if (info := _state_info(s)) is not None]
 
     return _call("get_run_history", read)
+
+
+def read_run_logs(run_id: str) -> list[LogLine]:
+    """Every log record of a flow run, oldest first."""
+    from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
+    from prefect.client.schemas.sorting import LogSort
+
+    flt = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[_uuid(run_id)]))
+
+    def read(client: SyncPrefectClient) -> list[LogLine]:
+        lines: list[LogLine] = []
+        while True:
+            page = client.read_logs(
+                log_filter=flt, limit=_LOG_PAGE, offset=len(lines), sort=LogSort.TIMESTAMP_ASC
+            )
+            lines += [LogLine(log.timestamp, log.level, log.message) for log in page]
+            if len(page) < _LOG_PAGE:
+                return lines
+
+    return _call("read_run_logs", read)
 
 
 def set_run_state(
