@@ -15,6 +15,7 @@ from torca.cli.common import CliOptions, emit_json, options
 from torca.config.load import config_paths_for_children, load_config, load_host_config
 from torca.control import PolicyRefused, PrefectUnavailable
 from torca.control import worker as control
+from torca.host.service import System
 from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
 
 app = typer.Typer(help="Run this machine as a worker.", no_args_is_help=True)
@@ -178,3 +179,85 @@ def check(
     problem = control.failed(view)
     if problem is not None:
         raise problem
+
+
+service_app = typer.Typer(
+    help="Run the worker as a service (systemd, or launchd on macOS).", no_args_is_help=True
+)
+app.add_typer(service_app, name="service")
+
+
+def service_system() -> System:
+    """The machine the service commands act on (tests replace it)."""
+    return System()
+
+
+@service_app.command("install")
+def service_install(
+    ctx: typer.Context,
+    keep_awake: Annotated[
+        bool, typer.Option("--keep-awake", help="macOS: run under `caffeinate -s`.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the file and commands; change nothing.")
+    ] = False,
+) -> None:
+    """Install and start the worker as a service of this user."""
+    chosen = options(ctx)
+    view = control.service_install(
+        system=service_system(),
+        config_path=chosen.config,
+        host_config_path=chosen.host_config,
+        keep_awake=keep_awake,
+        dry_run=dry_run,
+    )
+    if chosen.json_output:
+        emit_json(view)
+        return
+    if chosen.quiet and not dry_run:
+        return
+    if dry_run:
+        typer.echo(f"would write {view.path}:\n\n{view.content}")
+        for command in view.commands:
+            typer.echo(f"would run: {command}")
+        return
+    typer.echo(f"wrote {view.path}")
+    for command in view.commands:
+        typer.echo(f"ran: {command}")
+    for hint in view.hints:
+        typer.echo(hint)
+
+
+@service_app.command("uninstall")
+def service_uninstall(
+    ctx: typer.Context,
+    purge: Annotated[
+        bool,
+        typer.Option(
+            "--purge", help="Also remove host.toml, the state folder and this host's report."
+        ),
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
+) -> None:
+    """Stop the worker service and remove it."""
+    chosen = options(ctx)
+    system = service_system()
+    plan = None
+    if purge:
+        plan = control.purge_plan(config_path=chosen.config, host_config_path=chosen.host_config)
+    if plan is not None and not yes:
+        typer.echo(
+            f"--purge removes {plan.host_config}, the folder {plan.state_dir} and the variable "
+            f"{plan.variable} on {plan.api_url}",
+            err=True,
+        )
+        typer.confirm("Remove them?", abort=True, err=True)
+    view = control.service_uninstall(system=system, purge=plan)
+    if chosen.json_output:
+        emit_json(view)
+        return
+    if chosen.quiet:
+        return
+    typer.echo(f"removed {view.path}" if view.removed else f"no service file at {view.path}")
+    for item in view.purged:
+        typer.echo(f"purged {item}")
