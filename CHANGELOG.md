@@ -20,7 +20,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - `torca.toml` and `host.toml` are validated on load, with errors that name the offending key; see `examples/`. (M1-E1-S2)
 - Release tags publish torca to PyPI (release candidates to TestPyPI) and attach Linux wheelhouses for offline installs to the GitHub release; `torca --version` prints the installed version. (M2-E1-S2)
 - Tickets are resolved into a job specification: project, `[defaults]` and per-ticket overrides in that order, the prompt template, the branch name and the runner options (including `repo_settings` and `permission_mode`). (M1-E1-S3)
-- - `docs/configuration.md` is now a complete reference: every key of `torca.toml`, `host.toml` and the built-in plug-ins, with type, default and meaning. (M2-E10-S1c)
+- `docs/configuration.md` is now a complete reference: every key of `torca.toml`, `host.toml` and the built-in plug-ins, with type, default and meaning. (M2-E10-S1c)
 - An operations guide now covers installing and running torca on a Bridge, a Linux worker and a WSL2 worker, with a configuration reference and a release checklist. (M1-E10-S4)
 - Per-host gateway tokens: `torca hosts token add | list | revoke` creates, lists and revokes the token each worker host will use to call the Bridge gateway. The Bridge store keeps only a prefix and a salted hash of each token. (M2-E11-S1a)
 - `torca gateway run`: the Bridge's one inbound service. It checks each worker host's gateway token (`Authorization: Bearer`) and forwards the Prefect API, HTTP and websockets, to the Prefect server on localhost. Configured in `[gateway]`; the server packages are the `gateway` extra. (M2-E11-S1b)
@@ -101,7 +101,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - `torca gateway run` serves the text of `torca metrics` at `/metrics`, behind a gateway token (`torca hosts token add scraper-<name>`), cached for 15 seconds (see `docs/metrics.md`). (M2-E7-S2b)
 - The Bridge's intake pass claims ready tickets and submits each as one job run on its route's queue, exactly once per run number; a dry run shows why every other ticket waits. (M1-E7-S3)
 - Quota accounts are keyed by provider: a `quota_exhausted` run pauses `account:<provider>/<label>` (for example `account:anthropic/main`), so runners on one subscription share the pause and the usage windows, and other providers keep working. New `[runners.<r>] account` and `max_concurrent` cap the unfinished runs of an account ([Quota accounts](docs/accounts.md)).
-  Account pauses are counted in `torca_pauses_active{scope_kind="account"}`; workers need a build after 0.2.0 (`0.2.1.dev0`) to read `account:` pauses. (M2-E7-S3)
+  Account pauses are counted in `torca_pauses_active{scope_kind="account"}`; workers need torca 1.0.0 to read `account:` pauses. (M2-E7-S3)
 - `torca dev run-job SPEC.json` runs one job by hand from a JobSpec file, with no intake and no Prefect: it checks the host's guards and `allowed_repos`, takes a per-host slot (`TORCA_JOB_SLOT`), clones a fresh workspace, runs the agent, runs `after_job` and cleans up, then prints the redacted `JobResult` as JSON and exits 0 only on `success`. Nothing is pushed yet. (M1-E7-S4)
 - A `ntfy` notification channel: push torca's notices to your phone through an ntfy server (see `docs/notify-ntfy.md`). (M2-E7-S4a)
 - A `webhook` notification channel that POSTs each notice as JSON, with an optional bearer token (see `docs/notify-webhook.md`). (M2-E7-S4b)
