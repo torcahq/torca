@@ -11,10 +11,11 @@ from typing import Annotated, Any
 import typer
 
 from torca.cli.common import CliOptions, emit_json, options
-from torca.control import PartialSuccess
+from torca.control import PartialSuccess, storyimport
 from torca.control import tickets as control
 from torca.model import ItemState
 from torca.redact import redact
+from torca.storyfile import StoryFileError
 
 app = typer.Typer(help="Add and manage torca tickets.", no_args_is_help=True)
 
@@ -38,6 +39,11 @@ _RESOLVED_ROWS = (
 def _failures() -> Iterator[None]:
     try:
         yield
+    except StoryFileError as error:
+        for problem in error.problems:
+            typer.echo(redact(f"error: {_clean(str(problem))}"), err=True)
+        typer.echo("nothing was added", err=True)
+        raise typer.Exit(2) from None
     except control.UnknownChoice as error:
         typer.echo(redact(f"error: {error}"), err=True)
         raise typer.Exit(2) from None
@@ -103,6 +109,51 @@ def _add_lines(config_path: str | None) -> None:
         raise PartialSuccess(f"{failed} of {total} line(s) failed")
 
 
+def _preview_lines(view: storyimport.PreviewView) -> list[str]:
+    lines = [f"dry run: {len(view.tickets)} ticket(s) would be added as {view.state.value}"]
+    for t in view.tickets:
+        lines.append(f"{_clean(t.ref)}: {_clean(t.title)}")
+        lines.append(f"  project: {_clean(t.project)}")
+        if "error" in t.resolved:
+            lines += _resolved_lines(t.resolved)
+        else:
+            values = {**t.resolved, **t.resolved["limits"]}
+            for name, key in _RESOLVED_ROWS:
+                value = values[key]
+                lines.append(f"  {name}: {'-' if value is None else _clean(str(value))}")
+        waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
+        lines.append(f"  waits on: {', '.join(waits) or '-'}")
+    return lines
+
+
+def _add_file(chosen: CliOptions, source: str, *, dry_run: bool, approve: bool, yes: bool) -> None:
+    if approve and not dry_run and not yes and not _is_tty():
+        raise typer.BadParameter("not on a terminal: give --yes to approve without asking")
+    plan = storyimport.read(_config(chosen), source)
+    if dry_run:
+        preview = storyimport.preview(plan, approve=approve)
+        if chosen.json_output:
+            emit_json(preview)
+        else:
+            for line in _preview_lines(preview):
+                typer.echo(redact(line))
+        return
+    if approve and not yes:
+        for t in plan.tickets:
+            typer.echo(redact(f"{_clean(t.ref)}  {_clean(t.project)}  {_clean(t.title)}"), err=True)
+        typer.confirm(f"Add {len(plan.tickets)} ticket(s) and approve them?", abort=True, err=True)
+    view = storyimport.create(plan, approve=approve)
+    if chosen.json_output:
+        emit_json(view)
+        return
+    state = "ready" if approve else "held"
+    typer.echo(f"added {len(view.tickets)} ticket(s) as {state} in batch {view.batch}")
+    for ref, ticket_id in view.tickets.items():
+        typer.echo(redact(f"  {_clean(ref)}: ticket {ticket_id}"))
+    if not approve:
+        typer.echo(f"approve them with: torca ticket approve --batch {view.batch}")
+
+
 @app.command()
 def add(
     ctx: typer.Context,
@@ -147,8 +198,23 @@ def add(
         str | None,
         typer.Option("--json", metavar="-", help="Read one ticket per JSON line from stdin."),
     ] = None,
+    from_file: Annotated[
+        str | None,
+        typer.Option(
+            "--from", metavar="FILE", help="Add the tickets of a story file (or -), held."
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="With --from: check and show, add nothing.")
+    ] = False,
+    approve: Annotated[
+        bool, typer.Option("--approve", help="With --from: add the tickets ready, not held.")
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", help="With --approve: do not ask for confirmation.")
+    ] = False,
 ) -> None:
-    """Add a ticket, or a batch of tickets with --json -."""
+    """Add a ticket, a batch with --json -, or a story file with --from."""
     chosen = options(ctx)
     given = {
         "title": title,
@@ -168,6 +234,16 @@ def add(
         "external_ref": external_ref,
         "held": held or None,
     }
+    if from_file is not None:
+        if json_source is not None or any(value is not None for value in given.values()):
+            raise typer.BadParameter("--from takes everything from its file: give no TITLE")
+        if yes and not approve:
+            raise typer.BadParameter("--yes goes with --approve")
+        with _failures():
+            _add_file(chosen, from_file, dry_run=dry_run, approve=approve, yes=yes)
+        return
+    if dry_run or approve or yes:
+        raise typer.BadParameter("--dry-run, --approve and --yes need --from")
     if json_source is not None:
         if json_source != "-":
             raise typer.BadParameter("--json reads from stdin: use --json -")
@@ -322,16 +398,27 @@ def _confirm(tickets: list[control.TicketView]) -> None:
 @app.command()
 def approve(
     ctx: typer.Context,
-    ticket_ids: Annotated[list[int], typer.Argument(metavar="ID...", help="Ticket numbers.")],
+    ticket_ids: Annotated[
+        list[int] | None, typer.Argument(metavar="[ID...]", help="Ticket numbers.")
+    ] = None,
+    batch: Annotated[
+        str | None, typer.Option(metavar="B", help="Every held ticket of this batch.")
+    ] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
     json_output: JsonFlag = False,
 ) -> None:
     """Approve held tickets, so that they can run."""
     chosen = options(ctx)
+    if bool(ticket_ids) == (batch is not None):
+        raise typer.BadParameter("give ticket IDs or --batch")
     if not yes and not _is_tty():
         raise typer.BadParameter("not on a terminal: give --yes to approve without asking")
     with _failures():
-        plan = control.approval_plan(_config(chosen), ticket_ids)
+        if batch is not None:
+            ticket_ids = storyimport.held_in_batch(_config(chosen), batch)
+            if not ticket_ids:
+                typer.echo(f"no held tickets in batch {_clean(batch)}", err=True)
+        plan = control.approval_plan(_config(chosen), ticket_ids or [])
         if plan.held and not yes:
             _confirm(plan.held)
         done = control.approve(_config(chosen), [t.id for t in plan.held])

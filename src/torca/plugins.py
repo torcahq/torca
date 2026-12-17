@@ -53,6 +53,7 @@ __all__ = [
     "Counted",
     "CredentialPlan",
     "DuplicatePluginError",
+    "HomeBind",
     "ItemRef",
     "ItemState",
     "Notification",
@@ -248,17 +249,32 @@ class RunnerProbe(BaseModel):
     detail: str = ""
 
 
+class HomeBind(BaseModel):
+    """A folder under the service user's home that the agent needs (R28 (5)).
+
+    ``path`` is under the home (``~`` allowed, for example ``~/.codex``). ``writable`` is for
+    agents that refresh their tokens in place; otherwise the folder is read-only to the agent.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    writable: bool = False
+
+
 class CredentialPlan(BaseModel):
     """How the core must prepare the agent's environment; applied without knowing what it means.
 
     ``env`` maps variable names to secret references (``env:`` or ``file:``), never to values.
-    ``keep_home`` runs the agent with the service user's real ``HOME`` (host login).
+    ``keep_home`` runs the agent with the service user's real ``HOME`` (host login). ``binds``
+    lists home folders the agent needs; only the sandbox uses them (M2-E6-S1b).
     """
 
     model_config = ConfigDict(frozen=True)
 
     keep_home: bool = False
     env: dict[str, str] = Field(default_factory=dict)
+    binds: list[HomeBind] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)

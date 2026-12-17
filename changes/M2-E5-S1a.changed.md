@@ -1,0 +1,1 @@
+Runners whose agent writes JSON event files now share one base, `StreamRunner` (`torca.runners.stream`); `claude_agent` is its first subclass and behaves as before, except that `probe` adds a soft warning when the SDK version is outside the tested range. `CredentialPlan` gains `binds` (`HomeBind`) for the sandbox; see `docs/runners-stream.md`.

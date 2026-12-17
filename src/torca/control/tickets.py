@@ -431,10 +431,13 @@ def list_tickets(
     states: Collection[ItemState] = (),
     since: datetime | None = None,
     attention: bool = False,
+    project: str | None = None,
+    batch: str | None = None,
 ) -> TicketListView:
     """Tickets by priority, or with ``since`` those changed from then on, oldest change first.
 
-    The filters combine. A ``since`` without a time zone is read as UTC.
+    The filters combine. A ``since`` without a time zone is read as UTC. ``batch`` is the id
+    that ``ticket add --from`` gave.
     """
     ctx = _open(config_path)
     with _errors():
@@ -451,6 +454,10 @@ def list_tickets(
             tickets = ctx.store.list_tickets()
         if states:
             tickets = [t for t in tickets if t.state in states]
+        if project is not None:
+            tickets = [t for t in tickets if t.project == project]
+        if batch is not None:
+            tickets = [t for t in tickets if t.batch == batch]
         views = [
             TicketView(**_fields(t, _current_flags(t.state, ctx.store.ticket_events(t.id))))
             for t in tickets

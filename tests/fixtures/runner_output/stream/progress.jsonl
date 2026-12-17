@@ -1,0 +1,7 @@
+{"progress": {"turn": 1, "text": "reading the code"}}
+{"sleep": 0.6}
+{"quota_warning": {"window": "five_hour", "utilization": 0.9}}
+{"progress": {"turn": 2, "text": "editing"}}
+{"sleep": 0.6}
+{"progress": {"turn": 3, "text": "running the tests"}}
+{"result": {"ok": true, "turns": 3}}
