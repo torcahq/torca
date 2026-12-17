@@ -43,9 +43,7 @@ import tomli_w
 from tests.integration.torca_e2e_stack import GIT, Stack, git, torca_exe
 from tests.support.github_api import GithubEmulator
 from torca import prefect_io
-from torca.config.load import load_config
 from torca.model import job_key
-from torca.store import Store
 from torca.testing.prefect_harness import PrefectServer, descendants, wait_until
 
 pytestmark = [
@@ -412,14 +410,17 @@ class ReposStack(Stack):
 
 
 def _promote_pending(stack: ReposStack, ticket_id: int) -> str:
-    """Promote the ticket's waiting result now; return the source the promote is recorded with."""
-    # S10c: replace with a reconcile pass once promote = "on_pass" lands
-    done = stack.cli("--json", "promote", str(ticket_id))
-    view = json.loads(done.stdout)
-    assert [row["status"] for row in view["tickets"]] == ["promoted"], view
-    source = view["source"]
-    assert isinstance(source, str)
-    return source
+    """Wait for reconcile to promote the ticket's waiting result (``promote = "on_pass"``);
+    return the source the promote is recorded with."""
+    shown = stack.wait_for(
+        ticket_id, lambda t: bool(t.get("pr_url")), "reconcile to promote the result"
+    )
+    promotions = stack.show(ticket_id)["promotions"]
+    assert len(promotions) == 1, promotions
+    source = promotions[0]["source"]
+    assert source == "bridge", promotions
+    assert shown["state"] == "in_review", shown
+    return str(source)
 
 
 # ------------------------------------------------------------------------------- scenario
@@ -441,19 +442,6 @@ class Scenario:
     shown_first: dict[str, Any] = field(default_factory=dict)
     shown_second: dict[str, Any] = field(default_factory=dict)
     worker_envs: dict[int, dict[str, str]] = field(default_factory=dict)
-
-
-def _gap_back_to_in_review(stack: ReposStack, ticket_id: int) -> None:
-    """GAP: a successful repos job without a pull request ends ``done``, not ``in_review``
-    (src/torca/policy.py, T5 "success without a pull request"). Put the ticket where a repos
-    result should wait, so that the rest of the scenario can be tested.
-
-    The state machine has no edge from ``done`` back, so this does what ``Store.move`` does
-    without its transition check: one update and one ``state`` event."""
-    store = Store.in_data_dir(load_config(str(stack.config)).bridge.data_dir)
-    with store.transaction() as db:
-        db.execute("UPDATE tickets SET state = 'in_review' WHERE id = ?", (ticket_id,))
-        store.record(db, ticket_id, "state", body="test: GAP, a repos result waits in review")
 
 
 def _wait_done_by_reconcile(stack: ReposStack, ticket_id: int) -> str:
@@ -486,10 +474,7 @@ def scenario(
                 first, lambda t: t["state"] in ("in_review", "done"), "ticket 1's job to end"
             )
             state_after_job = shown["state"]
-            if state_after_job == "done":
-                _gap_back_to_in_review(stack, first)
-                shown = stack.show(first)
-            # Added once ticket 1 waits in review, so that the gap above cannot start it early.
+            # Added once ticket 1 waits in review: `--after 1` then holds it until the merge.
             second = stack.add("Build on the greeting", PROJECT, "--after", str(first))
             run = Scenario(stack, first, second, state_after_job=state_after_job)
 
@@ -507,15 +492,8 @@ def scenario(
             number = int(run.pr_url.rstrip("/").rsplit("/", 1)[-1])
             run.squash = stack.squash_merge(number, run.branch)
             run.state_after_reconcile = _wait_done_by_reconcile(stack, first)
-            if run.state_after_reconcile != "done":
-                # GAP: reconcile asks the project's own (repos) publisher for the pull request,
-                # so it never sees the merge. Close it by hand so the second ticket can start.
-                stack.cli("review", str(first), "--merged")
             stack.wait_state([first], "done")
-            # in_review once the T5 gap is fixed; done until then.
-            stack.wait_for(
-                second, lambda t: t["state"] in ("in_review", "done"), "ticket 2's job to end"
-            )
+            stack.wait_for(second, lambda t: t["state"] == "in_review", "ticket 2's job to end")
             run.shown_first = stack.show(first)
             run.shown_second = stack.show(second)
             run.worker_envs = stack.worker_environments()
@@ -528,22 +506,10 @@ def scenario(
 # ----------------------------------------------------------------------------------- tests
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="GAP: a successful repos job without a pull request is decided done, not "
-    "in_review (src/torca/policy.py, T5)",
-)
 def test_repos_result_waits_in_review(scenario: Scenario) -> None:
     assert scenario.state_after_job == "in_review"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="GAP: reconcile reads the pull request through the project's repos publisher, "
-    "which never reports a merge (src/torca/core/reconcile.py _pull_requests)",
-)
 def test_repos_promote_merge_done(scenario: Scenario) -> None:
     shown = scenario.shown_first
     assert shown["pr_url"] == scenario.pr_url
@@ -558,7 +524,7 @@ def test_repos_promote_merge_done(scenario: Scenario) -> None:
 
 
 def test_promotion_recorded(scenario: Scenario) -> None:
-    """The parts of the merge scenario that do not depend on the reconcile gap above."""
+    """The promotion is recorded on the ticket, and the result was built on the remote worker."""
     shown = scenario.shown_first
     assert shown["state"] == "done"
     assert shown["pr_url"] == scenario.pr_url
