@@ -1,0 +1,1 @@
+New `codex_cli` runner (not yet verified against a real Codex, and selectable only once runner plug-in discovery is in place): jobs run with `codex exec` on the service user's own `codex login` or an API key reference; see `docs/runner-codex.md`.
