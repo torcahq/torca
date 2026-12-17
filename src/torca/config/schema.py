@@ -318,8 +318,8 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the Bridge's
-    #: repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
+    #: Bridge's repos entry.
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
 
