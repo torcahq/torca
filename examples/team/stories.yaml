@@ -1,0 +1,53 @@
+# A story file (torca.tickets/1, see docs/writing-tickets.md). The tickets are added held:
+#   torca ticket add --from stories.yaml
+#   torca ticket approve --batch <batch>
+schema: torca.tickets/1
+tickets:
+  - ref: export
+    title: Add CSV export to the reports page
+    project: app
+    body: |
+      ## Why
+
+      People want the report data in a spreadsheet.
+
+      ## What to build
+
+      An export button on the reports page that downloads the visible rows as CSV.
+
+      ## Tests
+
+      A test for the columns and the quoting of the file.
+  - ref: export-filter
+    title: Apply the report filters to the CSV export
+    project: app
+    after: [export]
+    body: |
+      ## Why
+
+      An export that ignores the filters surprises people.
+
+      ## What to build
+
+      The export takes the same filters as the page.
+
+      ## Tests
+
+      A test that a filtered export holds only the matching rows.
+  - ref: export-docs
+    title: Document the CSV export
+    project: site
+    tier: standard
+    after: [export]
+    body: |
+      ## Why
+
+      Nobody finds what is not written down.
+
+      ## What to build
+
+      A short page about the export in the user guide.
+
+      ## Tests
+
+      The site builds and the new page is linked from the guide.
