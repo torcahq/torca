@@ -340,6 +340,10 @@ class FakePrefectIO:
         self._check()
         self.variables[name] = json.loads(json.dumps(value))
 
+    def delete_variable(self, name: str) -> bool:
+        self._check()
+        return self.variables.pop(name, None) is not None
+
     def read_pauses(self) -> PausesEnvelope:
         value = self.read_variable(_io.PAUSES_VARIABLE)
         if value is None:

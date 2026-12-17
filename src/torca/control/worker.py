@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import shlex
 import shutil
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
@@ -23,11 +24,24 @@ from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
 from torca import __version__, paths, prefect_io
-from torca.config.load import ConfigError, load_config, load_host_config
+from torca.config.load import (
+    CONFIG_VAR,
+    HOST_CONFIG_VAR,
+    ConfigError,
+    load_config,
+    load_host_config,
+)
 from torca.config.schema import HostConfig, RunnerConfig
 from torca.contracts.base import CONTRACT_MAJOR
-from torca.control import ChecksFailed, PolicyRefused, PrefectUnavailable, ViewModel
-from torca.host import capabilities
+from torca.contracts.hostreport import host_variable_name
+from torca.control import (
+    ChecksFailed,
+    PartialSuccess,
+    PolicyRefused,
+    PrefectUnavailable,
+    ViewModel,
+)
+from torca.host import capabilities, service
 from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
 from torca.host.watchkeeper import clear_auth_flag
 from torca.plugins import CheckResult, RunnerProbe
@@ -39,6 +53,8 @@ __all__ = [
     "CheckView",
     "JoinView",
     "ProbeRow",
+    "PurgePlan",
+    "ServiceView",
     "check",
     "check_compatibility",
     "connect",
@@ -46,7 +62,10 @@ __all__ = [
     "join",
     "make_runner",
     "normalise_host_name",
+    "purge_plan",
     "scratch_candidates",
+    "service_install",
+    "service_uninstall",
 ]
 
 
@@ -401,3 +420,130 @@ def failed(view: CheckView) -> ChecksFailed | None:
     problems = [f"{r.name}: {r.detail}" for r in view.checks if not r.ok and r.hard]
     problems += [f"probe {p.runner}: {p.detail}" for p in view.probes if not p.ok]
     return ChecksFailed("; ".join(problems)) if problems else None
+
+
+# ---------------------------------------------------------------------------------- service
+
+
+class ServiceView(ViewModel):
+    """The result of ``worker service install`` and ``uninstall``."""
+
+    path: str
+    dry_run: bool = False
+    content: str = ""
+    commands: list[str] = Field(default_factory=list)
+    hints: list[str] = Field(default_factory=list)
+    removed: bool = False
+    purged: list[str] = Field(default_factory=list)
+
+
+class PurgePlan(ViewModel):
+    """What ``worker service uninstall --purge`` removes."""
+
+    host_config: str
+    state_dir: str
+    variable: str
+    api_url: str
+
+
+def _absolute(path: Path | str | None) -> Path | None:
+    return Path(os.path.abspath(Path(path).expanduser())) if path else None
+
+
+def service_install(
+    *,
+    system: service.System,
+    config_path: Path | None = None,
+    host_config_path: Path | None = None,
+    keep_awake: bool = False,
+    dry_run: bool = False,
+    exe: str | None = None,
+) -> ServiceView:
+    """Install and start the worker service of this user (SPEC §11.2).
+
+    ``--config`` and ``--host-config``, or their environment variables, are written into the
+    service. Raises :class:`ChecksFailed` when the service cannot be installed.
+    """
+    config = _absolute(config_path or system.environ.get(CONFIG_VAR))
+    host_config = _absolute(host_config_path or system.environ.get(HOST_CONFIG_VAR))
+    # A file the worker cannot read would only show as a service that restarts for ever.
+    load_config(config)
+    load_host_config(host_config)
+    try:
+        result = service.install(
+            system.kind,
+            system=system,
+            exe=exe or service.torca_executable(),
+            state_dir=paths.state_dir().absolute(),
+            host_config=host_config,
+            config=config,
+            keep_awake=keep_awake,
+            wsl="wsl" in capabilities.detect(),
+            dry_run=dry_run,
+        )
+    except service.ServiceError as exc:
+        raise ChecksFailed(str(exc)) from None
+    return ServiceView(
+        path=str(result.path),
+        dry_run=dry_run,
+        content=result.content,
+        commands=[shlex.join(argv) for argv in result.commands],
+        hints=result.hints,
+    )
+
+
+def purge_plan(*, host_config_path: Path | None = None) -> PurgePlan:
+    """What a purge would remove. Raises :class:`PolicyRefused` if the state folder is one that
+    holds more than torca's state."""
+    named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
+    target = _absolute(named) or paths.config_dir() / "host.toml"
+    host = load_host_config(host_config_path)
+    state = paths.state_dir().resolve()
+    for keep in (Path.home(), paths.config_dir(), paths.data_dir()):
+        if keep.resolve().is_relative_to(state):
+            raise PolicyRefused(
+                f"not purging: the state folder {state} contains {keep}; remove it by hand"
+            )
+    return PurgePlan(
+        host_config=str(target),
+        state_dir=str(state),
+        variable=host_variable_name(host.name),
+        api_url=host.bridge.api_url,
+    )
+
+
+def service_uninstall(*, system: service.System, purge: PurgePlan | None = None) -> ServiceView:
+    """Stop and remove the worker service; with ``purge`` also this host's files and report.
+
+    The caller has confirmed the purge. Raises :class:`ChecksFailed` if the service cannot be
+    stopped (nothing is purged then) and :class:`PartialSuccess` if everything local was removed
+    but the host report could not be.
+    """
+    try:
+        result = service.uninstall(system.kind, system=system)
+    except service.ServiceError as exc:
+        raise ChecksFailed(str(exc)) from None
+    purged: list[str] = []
+    problem: str | None = None
+    if purge is not None:
+        # After the stop: a stopping worker publishes a last report. Before the state folder goes,
+        # because the Prefect client may write there.
+        try:
+            if connect(purge.api_url).delete_variable(purge.variable):
+                purged.append(f"variable {purge.variable}")
+        except prefect_io.PrefectError as exc:
+            problem = str(exc)
+        state = Path(purge.state_dir)
+        if state.exists():
+            shutil.rmtree(state)
+            purged.append(str(state))
+        host_config = Path(purge.host_config)
+        if host_config.exists():
+            host_config.unlink()
+            purged.append(str(host_config))
+    if problem is not None and purge is not None:
+        raise PartialSuccess(
+            f"the service, {purge.state_dir} and {purge.host_config} are removed, but not the "
+            f"variable {purge.variable}; delete it on the Bridge ({purge.api_url}): {problem}"
+        )
+    return ServiceView(path=str(result.path), removed=result.removed, purged=purged)

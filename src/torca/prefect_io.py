@@ -106,6 +106,7 @@ __all__ = [
     "apply",
     "cancel_run",
     "configure",
+    "delete_variable",
     "find_runs",
     "get_run",
     "get_run_history",
@@ -1004,6 +1005,20 @@ def write_variable(name: str, value: object) -> None:
         client.update_variable(VariableUpdate(name=name, value=value))
 
     _call(f"write_variable {name}", write)
+
+
+def delete_variable(name: str) -> bool:
+    """Delete variable ``name``; False if it did not exist."""
+    from prefect.exceptions import ObjectNotFound
+
+    def delete(client: SyncPrefectClient) -> bool:
+        try:
+            client.delete_variable_by_name(name)
+        except ObjectNotFound:
+            return False
+        return True
+
+    return _call(f"delete_variable {name}", delete)
 
 
 def _variables_with_prefix(prefix: str) -> list[tuple[str, JsonValue]]:
