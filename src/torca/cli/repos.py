@@ -23,7 +23,9 @@ _ALLOW = typer.Option(
     metavar="NAME[,NAME…]",
     help="Only these repos (comma-separated; may be repeated). Default: every repo.",
 )
-_ROOT = typer.Option("--root", metavar="DIR", help="The repos folder; default <data dir>/repos.")
+_ROOT = typer.Option(
+    "--root", metavar="DIR", help="The repos folder; default [repos] path, else <data dir>/repos."
+)
 _JSON = typer.Option("--json", help="Print JSON.")
 
 
@@ -44,7 +46,8 @@ def serve(
     except logic.Refused as refused:
         raise _refuse(f"torca repos serve: refused: {refused}") from None
     if root is None:
-        root = paths.data_dir(load_config(options(ctx).config).bridge.data_dir) / "repos"
+        cfg = load_config(options(ctx).config)
+        root = paths.repos_dir(cfg.bridge.data_dir, cfg.repos.path)
     code = logic.serve(os.environ.get("SSH_ORIGINAL_COMMAND"), root.expanduser(), names)
     raise typer.Exit(code)
 
