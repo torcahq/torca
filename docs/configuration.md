@@ -69,6 +69,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
 | torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
+| torca `[publishers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server; the Bridge uses it, workers do not yet |
 | torca `[routes.<name>]` | `requires` | `[]` | capabilities a worker must have; `[routes.default]` is built in |
 | torca `[routes.<name>]` | `priority` | `10` | lower numbers are served first |
 | torca `[notify]` | `cooldown` | `30m` | time before the same notice is sent again |
