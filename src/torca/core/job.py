@@ -61,9 +61,9 @@ from pydantic import ValidationError
 from torca import __version__
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
-from torca.contracts.base import ContractVersionError
+from torca.contracts.base import ContractVersionError, truncate_utf8_tail
 from torca.contracts.event import JobEvent
-from torca.contracts.jobresult import JobResult, VerifyResult
+from torca.contracts.jobresult import VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
@@ -399,6 +399,10 @@ class PublishOutcome:
     published: PublishResult | None = None
 
 
+_VERIFY_TAIL_SLACK = 256
+"""Bytes kept free in the verify tail for the command line, the status line and redaction."""
+
+
 def run_verify(
     spec: JobSpec,
     ws: Workspace,
@@ -435,7 +439,10 @@ def run_verify(
             cwd=ws.repo,
         )
         out = "\n".join(t.rstrip("\n") for t in (res.stdout_tail, res.stderr_tail) if t.strip())
-        chunks.append(f"$ {cmd}\n{out}".rstrip("\n"))
+        # Leave room for the "$ <cmd>" line and the status line: the tail keeps only the end, and
+        # the verify-failure pause reads the failing command from it.
+        room = VERIFY_TAIL_MAX_BYTES - len(cmd.encode("utf-8")) - _VERIFY_TAIL_SLACK
+        chunks.append(f"$ {cmd}\n{truncate_utf8_tail(out, max(room, 0))}".rstrip("\n"))
         if res.timed_out:
             chunks.append(f"[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
@@ -983,6 +990,7 @@ class _Job:
             started_at=self.started_at,
             ended_at=_now(),
             log_path=str(self.ws.logs) if self.ws is not None else None,
+            base_commit=self.ws.base_commit if self.ws is not None else None,
             events=list(self.events),
             verify=self.verify,
             **published,

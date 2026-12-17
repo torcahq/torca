@@ -15,6 +15,7 @@ from torca.config.schema import HostConfig
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.core.job import JobFenced, pr_body, run_job
+from torca.core.verify_pause import signature
 from torca.host.guards import GuardResult, auth_failed_at
 from torca.host.workspace import job_dir_name
 from torca.model import JobPhase, Outcome
@@ -392,6 +393,19 @@ def test_verify_timeout_fails(
     result = run(spec, ports, publisher, tmp_path, env)
     assert result.outcome is Outcome.TASK_FAILED
     assert "timed out" in result.verify.tail
+
+
+def test_long_verify_output_keeps_failing_command(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    cmd = "python3 -c 'print(\"x\" * 20000)'; exit 3"
+    spec = make_spec(publisher, verify={"commands": [cmd], "on_fail": "fail"})
+    result = run(spec, ports, publisher, tmp_path, env)
+    assert result.outcome is Outcome.TASK_FAILED
+    assert f"$ {cmd}" in result.verify.tail
+    assert result.verify.tail.rstrip().endswith("[torca] exit 3")
+    assert signature(result.verify) == f"$ {cmd}\n[torca] exit 3"
 
 
 class AuthFailingPublisher(FakePublisher):

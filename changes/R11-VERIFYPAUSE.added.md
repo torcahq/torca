@@ -1,0 +1,1 @@
+A project is paused (until `torca resume project:<name>`) with one `verify_pause` notice when 3 of its tickets fail verify with the same failing command on the same base commit; `JobResult` now carries the job's `base_commit`.

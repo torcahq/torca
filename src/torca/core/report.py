@@ -39,6 +39,7 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
+from torca.core import verify_pause
 from torca.model import (
     ITEM_TRANSITIONS,
     Counted,
@@ -268,6 +269,8 @@ class _Plan:
             "branch": result.branch,
             "verify_ran": result.verify.ran,
             "verify_passed": result.verify.passed,
+            "base_commit": result.base_commit,
+            "verify_signature": verify_pause.signature(result.verify),
             "summary_md": result.summary_md,
         }
 
@@ -409,6 +412,19 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             again = _recorded(deps.store.list_events(ticket_id), record_key)
             if again is not None:
                 plan, replayed = _Plan.from_data(again.data), True
+
+    # 1b. A broken base: the same verify failure on the same base commit in enough tickets
+    # pauses the project (idempotent, so a replay runs it again to finish a crashed pass).
+    verify_pause.check(
+        deps.store,
+        plan.project,
+        result.base_commit,
+        verify_pause.signature(result.verify),
+        pauses=deps.prefect,
+        notify_cfg=cfg.notify,
+        now=deps.clock(),
+        notifiers=deps.notifiers,
+    )
 
     # 2. Facts of the run: the summary comment, the result branch, the cost and the pull request.
     deps.tracker.comment(item.ref, _comment(plan, result, key), f"result:{result.job_key}")
