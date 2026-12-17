@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from starlette.applications import Starlette
@@ -24,7 +25,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
-from torca.gateway import proxy, tokens
+from torca.gateway import git_http, proxy, tokens
 from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
@@ -109,12 +110,15 @@ def create_app(
     http_timeout_s: float = proxy.HTTP_TIMEOUT_S,
     ws_idle_timeout_s: float = proxy.WS_IDLE_TIMEOUT_S,
     max_body_bytes: int = proxy.MAX_BODY_BYTES,
+    repos_root: Path | None = None,
     metrics: Callable[[], str] | None = None,
 ) -> Starlette:
     """The gateway app, forwarding to ``prefect_url`` (the Prefect API URL, ending in ``/api``).
 
     ``verify`` maps a token to its host, or None (:func:`store_verifier` in production);
     ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
+    With ``repos_root``, ``/git/...`` serves the torca repos in it over git smart HTTP
+    (:mod:`torca.gateway.git_http`).
     """
     cache = TokenCache(verify, clock=clock)
     clients: list[httpx.AsyncClient] = []
@@ -152,6 +156,10 @@ def create_app(
         log.info("%s %s %d host=%s", request.method, request.url.path, response.status_code, host)
         return response
 
+    async def authorize_headers(headers: Headers) -> str | None:
+        token = bearer_token(headers)
+        return None if token is None else await cache.host(token)
+
     async def forward_ws(websocket: WebSocket) -> None:
         token = bearer_token(websocket.headers)
         host = None if token is None else await cache.host(token)
@@ -177,6 +185,7 @@ def create_app(
             Route("/metrics", metrics_endpoint(authorize, metrics, clock=clock), methods=["GET"]),
             Route("/api/{path:path}", forward, methods=_METHODS),
             WebSocketRoute("/api/{path:path}", forward_ws),
+            *([] if repos_root is None else [git_http.route(repos_root, authorize_headers)]),
         ],
         lifespan=lifespan,
     )

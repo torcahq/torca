@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 
+from torca import paths
 from torca.cli.common import options
 from torca.config.load import load_config
 from torca.control import pauses
@@ -66,6 +67,7 @@ def run(
         create_app(
             store_verifier(store),
             prefect_url,
+            repos_root=paths.repos_dir(config.bridge.data_dir, config.repos.path),
             metrics=metrics_text(config, store, pauses.connect(config)),
         ),
         host=host,
