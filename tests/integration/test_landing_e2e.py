@@ -302,7 +302,12 @@ class LandingStack(Stack):
         git(work, "merge", "-q", "--no-ff", "-m", f"Merge ticket {ticket_id}", "result")
         git(work, "push", "-q", "origin", "main")
         sha = git(work, "rev-parse", "HEAD")
-        self.cli("review", str(ticket_id), "--merged", "--commit", sha)
+        done = self.cli("review", str(ticket_id), "--merged", "--commit", sha, check=False)
+        # The landing step may see the merged branch on the forge first and set the ticket
+        # `done` itself; then the operator's `--merged` finds nothing left to do.
+        if done.returncode != 0:
+            assert "is done, not in_review" in done.stderr, done.stderr
+            assert self.show(ticket_id)["state"] == "done"
         return sha
 
     def commit_to_base(self, path: str, content: str, message: str) -> str:

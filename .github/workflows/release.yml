@@ -43,6 +43,10 @@ jobs:
 
   publish:
     needs: build
+    # Only once a PyPI trusted publisher exists for this repository (docs/release-checklist.md,
+    # "Publishing"): set the repository variable PYPI_PUBLISH to `true`. Until then a tag still
+    # makes the GitHub release with its wheelhouses.
+    if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: ${{ contains(github.ref_name, 'rc') && 'testpypi' || 'pypi' }}
