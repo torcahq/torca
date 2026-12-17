@@ -44,6 +44,8 @@ _SHAPES: tuple[str, ...] = (
     r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}",
     # AWS access key id.
     r"\bAKIA[0-9A-Z]{16}\b",
+    # torca Cloud connection tokens and torca host tokens (`torca_c_…`, `torca_h_…`).
+    r"(?<![A-Za-z0-9_-])torca_[ch]_[A-Za-z0-9_-]{16,}",
     # JSON Web Tokens (seen in recorded agent output).
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
 )
