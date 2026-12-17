@@ -359,7 +359,8 @@ class ProcessHost:
 
     ``redactor`` defaults to the process-wide one (:func:`torca.redact.get_redactor`), looked up at
     each run so that secrets resolved later are covered. ``term_grace_s`` is the wait between
-    SIGTERM and SIGKILL.
+    SIGTERM and SIGKILL. ``wrap`` rewrites every command before it starts, for example to run it
+    inside the host's sandbox (:func:`torca.host.sandbox.wrap`); the log shows the wrapped command.
     """
 
     def __init__(
@@ -368,8 +369,10 @@ class ProcessHost:
         redactor: Redactor | None = None,
         term_grace_s: float = TERM_GRACE_S,
         tail_chars: int = TAIL_CHARS,
+        wrap: Callable[[list[str]], list[str]] | None = None,
     ) -> None:
         self._redactor = redactor
+        self._wrap = wrap
         self.term_grace_s = term_grace_s
         self.tail_chars = tail_chars
 
@@ -403,6 +406,8 @@ class ProcessHost:
         argv = [os.fspath(a) for a in cmd]
         if not argv:
             raise ValueError("empty command")
+        if self._wrap is not None:
+            argv = self._wrap(argv)
         redactor = self._redactor or get_redactor()
         log = _Log(Path(log_path))
         try:

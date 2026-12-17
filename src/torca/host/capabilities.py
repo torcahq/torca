@@ -1,7 +1,8 @@
 """Host capabilities: detected facts plus declared ones (SPEC §4.4).
 
-Release 1 detects ``os:``, ``arch:``, ``cpu:``, ``ram_gb:`` and ``wsl``. Declared capabilities come
-from ``host.toml``. The rule grammar for derived classes (``large-ram``) is Release 2.
+Release 1 detects ``os:``, ``arch:``, ``cpu:``, ``ram_gb:`` and ``wsl``; ``sandbox:<mode>`` is added
+when the configured ``[sandbox] mode`` works here. Declared capabilities come from ``host.toml``.
+The rule grammar for derived classes (``large-ram``) is Release 2.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from torca.config.schema import HostConfig
+from torca.host.guards_sandbox import sandbox_capabilities
 
 __all__ = [
     "FactSource",
@@ -98,8 +100,12 @@ def detect(source: FactSource | None = None) -> set[str]:
 
 
 def capabilities_of(host: HostConfig, source: FactSource | None = None) -> set[str]:
-    """Detected plus declared capabilities of ``host``."""
-    return detect(source) | set(host.capabilities)
+    """Detected plus declared capabilities of ``host``, with ``sandbox:<mode>`` when it works.
+
+    The sandbox probes run only for a mode other than ``none``
+    (:func:`torca.host.guards_sandbox.sandbox_capabilities`).
+    """
+    return detect(source) | set(host.capabilities) | sandbox_capabilities(host.sandbox.mode)
 
 
 def missing(requires: Iterable[str], caps: Collection[str]) -> list[str]:

@@ -10,8 +10,7 @@ write anywhere that user can. SPEC §10.3 adds two optional layers on Linux, whi
 | `systemd` | a transient `systemd-run --user --scope` with memory, CPU and task limits |
 | `bwrap+systemd` | both: `systemd-run … -- bwrap … -- <job>`, so the limits also cover bwrap |
 
-The command lines are built by `torca.host.sandbox`. Jobs do not use them yet; host configuration and `min_sandbox`
-come in a later release.
+The command lines are built by `torca.host.sandbox`; [Configuring a host](#configuring-a-host) turns them on.
 
 ## bwrap
 
@@ -63,3 +62,49 @@ of one CPU (`200%` is two CPUs) and `tasks_max` a positive number.
 user session bus (no login session and no `loginctl enable-linger`) or systemd is not running (WSL without
 `systemd=true`). Limits only take effect when the `memory`, `cpu` and `pids` controllers are delegated to the user
 manager, which is the default on current distributions.
+
+## Configuring a host
+
+Set the mode in `host.toml`:
+
+```toml
+[sandbox]
+mode = "bwrap+systemd"   # "none" (default), "bwrap", "systemd" or "bwrap+systemd"
+memory_max = "4G"        # systemd modes only; unset means no limit
+cpu_quota = "200%"
+tasks_max = 512
+```
+
+With a mode other than `none`, every agent process and every `verify` command of a job runs wrapped, each in its own
+scope. Git (clone, commit, push) runs outside the sandbox. Writable inside the sandbox are:
+
+- the workspace (`repo/`) and the job tmp (`tmp/`);
+- the job's `logs/`, where runners write their result files;
+- the job's `home/`, unless the runner uses the service user's own home (`keep_home`, a host login);
+- the runner's credential folders (`CredentialPlan.binds`, for example `~/.codex`) that it marks writable. `~` is the
+  service user's home. Folders it does not mark writable are read-only; a folder that does not exist is skipped.
+
+A plan that would undo the sandbox (a writable `/` or `$HOME`) fails the job as `infra_failure` with detail
+`sandbox: …`.
+
+### Fail closed
+
+The worker probes the mode when it starts (`bwrap_works()`, `systemd_user_works()`):
+
+- If it works, the host publishes the capability `sandbox:<mode>`; `bwrap+systemd` also publishes `sandbox:bwrap` and
+  `sandbox:systemd`. Mode `none` publishes nothing.
+- The host check `sandbox` repeats the probe every check interval and before each job. When it fails, the check is a
+  hard failure: the host stops taking work and declines jobs. It never falls back to `none`.
+
+### Requiring a sandbox
+
+There is no project key for a minimum sandbox. A project that needs one uses a route that requires the capability, so
+only sandboxed hosts take its jobs (in `torca.toml`):
+
+```toml
+[routes.sandboxed]
+requires = ["sandbox:bwrap"]
+```
+
+A host whose sandbox stops working keeps the capability until it restarts, but its `sandbox` check declines every job,
+so such a route never runs a job unsandboxed.
