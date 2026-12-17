@@ -14,7 +14,7 @@ import tomli_w
 from torca import paths
 from torca.config.load import CONFIG_VAR, ConfigError, load_config
 from torca.config.schema import PublisherConfig
-from torca.config.secrets import SecretResolver
+from torca.config.secrets import SecretError, SecretResolver, import_keyring
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
 from torca.publishers.github import DEFAULT_API_URL, GithubPublisher
@@ -24,13 +24,15 @@ _REPO = re.compile(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
 _TOKEN = re.compile(r"[!-~]+")  # printable ASCII without spaces: it goes into an HTTP header
 _TOKEN_VAR = "TORCA_CONNECT_TOKEN"  # noqa: S105 - a variable name in an in-memory environment
 _WARNING = "warning: "
+_KEYRING_SERVICE = "torca"
+_KEYRING_HINT = "run without --keyring to store the token in a file (the default)"
 
 
 class ConnectView(ViewModel):
     """The result of ``connect github``. It never holds the token."""
 
     name: str
-    secret_path: str
+    secret_path: str  # with --keyring, the "keyring:torca/<name>" reference
     checked_repos: list[str]
     warnings: list[str]
 
@@ -79,6 +81,47 @@ def _check_token(token: str, api_url: str | None, repos: Sequence[str]) -> list[
     return warnings
 
 
+def _keyring_failed(reason: str) -> ChecksFailed:
+    return ChecksFailed(f"cannot use the OS keyring: {reason}; {_KEYRING_HINT}")
+
+
+def _keyring_read(name: str) -> str | None:
+    """The stored token, or ``None``. Also the check that a keyring backend can be used."""
+    try:
+        value: str | None = import_keyring().get_password(_KEYRING_SERVICE, name)
+    except SecretError as error:
+        raise _keyring_failed(str(error)) from None
+    except Exception as error:  # backends raise their own errors besides KeyringError
+        # Only the type: the message of a backend is not under our control.
+        raise _keyring_failed(type(error).__name__) from None
+    return value
+
+
+def _keyring_store(name: str, token: str) -> None:
+    try:
+        import_keyring().set_password(_KEYRING_SERVICE, name, token)
+    except Exception as error:  # the message of a backend could quote the token
+        raise _keyring_failed(type(error).__name__) from None
+    if _keyring_read(name) != token:  # e.g. the "null" backend drops what it is given
+        raise _keyring_failed("the backend did not keep the token")
+
+
+def _keyring_restore(name: str, previous: str | None) -> None:
+    """Undo :func:`_keyring_store`, as far as the backend allows."""
+    keyring = import_keyring()
+    with contextlib.suppress(Exception):
+        if previous is None:
+            keyring.delete_password(_KEYRING_SERVICE, name)
+        else:
+            keyring.set_password(_KEYRING_SERVICE, name, previous)
+
+
+def _write_config(source: Path, data: bytes) -> None:
+    target = source.resolve()  # a symlinked torca.toml stays a link
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+    _write_atomic(target, data, mode)
+
+
 def _write_atomic(path: Path, data: bytes, mode: int) -> None:
     """Replace ``path`` with ``data``; the file never exists with more rights than ``mode``."""
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mode 0600
@@ -114,12 +157,14 @@ def _with_table(source: Path, name: str, table: dict[str, str]) -> bytes:
     return new
 
 
-def _table_warnings(table: PublisherConfig, reference: str, api_url: str | None) -> list[str]:
+def _table_warnings(
+    table: PublisherConfig, reference: str, api_url: str | None, stored: str
+) -> list[str]:
     """What ``--force`` leaves undone in a table that already exists."""
     warnings = []
     if table.token != reference:
         warnings.append(
-            f'the existing table does not use the new secret file; set token = "{reference}" in it'
+            f'the existing table does not use the new {stored}; set token = "{reference}" in it'
         )
     if api_url is not None and table.api_url != api_url:
         warnings.append("--api-url was not written; the existing table is left as it is")
@@ -134,13 +179,15 @@ def connect_github(
     api_url: str | None = None,
     repos: Sequence[str] = (),
     force: bool = False,
+    keyring: bool = False,
 ) -> ConnectView:
     """Check ``token`` with GitHub, store it and add ``[publishers.<name>]`` to ``torca.toml``.
 
-    Nothing is written unless every check passes. With ``force`` an existing secret file is
-    replaced; an existing table is never changed. Raises :class:`InvalidInput`,
-    :class:`~torca.control.PolicyRefused` (something exists and ``force`` is not set),
-    :class:`~torca.control.ChecksFailed` and :class:`~torca.config.load.ConfigError`.
+    The token goes to a secret file, or with ``keyring`` to the OS keyring. Nothing is written
+    unless every check passes. With ``force`` an existing secret is replaced; an existing table is
+    never changed. Raises :class:`InvalidInput`, :class:`~torca.control.PolicyRefused` (something
+    exists and ``force`` is not set), :class:`~torca.control.ChecksFailed` and
+    :class:`~torca.config.load.ConfigError`.
     """
     token = token.strip()
     _check_input(token, name, api_url, repos)
@@ -149,16 +196,20 @@ def connect_github(
     named = config_path or os.environ.get(CONFIG_VAR)
     source = Path(named).expanduser() if named else paths.config_dir() / "torca.toml"
     secret = (paths.config_dir() / "secrets" / f"github-{name}.token").absolute()
-    reference = f"file:{secret}"
+    reference = f"keyring:{_KEYRING_SERVICE}/{name}" if keyring else f"file:{secret}"
+    location = reference if keyring else str(secret)
     existing = config.publishers.get(name)
     if not force:
         if existing is not None:
             raise PolicyRefused(
-                f"[publishers.{name}] already exists in {source}; "
-                "--force replaces only its secret file"
+                f"[publishers.{name}] already exists in {source}; --force replaces only its secret"
             )
-        if os.path.lexists(secret):
+        if not keyring and os.path.lexists(secret):
             raise PolicyRefused(f"{secret} already exists; --force replaces it")
+    # Read before GitHub is asked, so that a machine without a keyring fails at once.
+    previous = _keyring_read(name) if keyring else None
+    if not force and previous is not None:
+        raise PolicyRefused(f"{reference} already exists; --force replaces it")
 
     warnings = _check_token(token, api_url, repos)
 
@@ -170,7 +221,20 @@ def connect_github(
         source.parent.mkdir(parents=True, exist_ok=True)
         new_config = _with_table(source, name, table)
     else:
-        warnings += _table_warnings(existing, reference, api_url)
+        stored = "keyring entry" if keyring else "secret file"
+        warnings += _table_warnings(existing, reference, api_url, stored)
+
+    if keyring:
+        try:
+            _keyring_store(name, token)
+            if new_config is not None:
+                _write_config(source, new_config)
+        except BaseException:
+            _keyring_restore(name, previous)
+            raise
+        return ConnectView(
+            name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+        )
 
     secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     secret.parent.chmod(0o700)
@@ -178,14 +242,12 @@ def connect_github(
     _write_atomic(secret, f"{token}\n".encode(), 0o600)
     if new_config is not None:
         try:
-            target = source.resolve()  # a symlinked torca.toml stays a link
-            mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
-            _write_atomic(target, new_config, mode)
+            _write_config(source, new_config)
         except BaseException:
             if not had_secret:
                 secret.unlink(missing_ok=True)
             raise
 
     return ConnectView(
-        name=name, secret_path=str(secret), checked_repos=list(repos), warnings=warnings
+        name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
     )
