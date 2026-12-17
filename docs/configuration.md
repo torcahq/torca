@@ -54,6 +54,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
 | torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
+| torca `[projects.<name>.budget]` | `day`, `month` | none | this project's caps per day or month, `{ max_jobs = …, max_usd = … }`; see [budgets](budgets.md) |
 | torca `[projects.<name>]` | `weight` | `1` | the project's share of the workers against other projects; see [Fair share](#fair-share) |
 | torca `[projects.<name>]` | `max_running` | unset (no cap) | most jobs of the project queued or running at once |
 | torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
@@ -101,6 +102,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[quota]` | `default_pause` | `30m` | pause when a quota limit gives no reset time |
 | torca `[quota]` | `inline_wait_s` | `120` | accepted, not used in Release 1 |
 | torca `[quota]` | `reserve` | unset (off) | a fraction 0..1: start no job on a runner while one of its Claude usage windows is used this much, until that window resets; see below |
+| torca `[budget]` | `window_tz` | `UTC` | the time zone whose midnight starts a budget day or month ([budgets](budgets.md)) |
+| torca `[budget]` | `assumed_cost_usd` | `0.0` | what a run that reported no cost (a subscription login) counts toward `max_usd` |
+| torca `[budget]` | `day`, `month` | none | caps of all projects together, `{ max_jobs = …, max_usd = … }`; a reached cap pauses `all` until the window ends |
 | torca `[retry]` | `task_attempts` | `1` | runs allowed for a task failure before the ticket is blocked |
 | torca `[retry]` | `infra_backoff` | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
 | torca `[retry]` | `max_declines` | `5` | declined runs before one counts as an infrastructure failure |
