@@ -14,6 +14,7 @@ from torca.cli import (
     config,
     dev,
     doctor,
+    down,
     intake,
     pause,
     repos,
@@ -21,6 +22,7 @@ from torca.cli import (
     resume,
     status,
     ticket,
+    up,
     worker,
 )
 from torca.cli.common import CliOptions
@@ -140,5 +142,7 @@ for _name, _module in {
     "backup": backup,
     "restore": restore,
     "repos": repos,
+    "up": up,
+    "down": down,
 }.items():
     app.add_typer(_module.app, name=_name)
