@@ -64,6 +64,7 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 | `lint` | `ruff check` and `ruff format --check` |
 | `types` | `mypy` |
 | `unit` | unit and conformance tests on Python 3.12 and 3.13, without tests marked `quarantine` |
+| `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine` |
 | `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
 | `ci-ok` | fails if any job above failed or was cancelled |
