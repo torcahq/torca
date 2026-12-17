@@ -56,7 +56,7 @@ For each gated project:
    |---|---|
    | merged | records `gate.merged`; the ticket stays `in_review` until reconcile marks it `done` from the pull request |
    | conflict, not mergeable | blocks the ticket with the reason |
-   | checks not green | waits |
+   | checks not green | waits; after `ci_timeout_s` from when the gate first saw this head, blocks the ticket (`merge refused: checks (ci timeout)`) |
    | denied (the token may not merge) | sends a `gate_failed` notice and changes nothing; it tries again next pass |
 
 Every block sends a `gate_failed` notice and leaves a comment with the pull request, the reason and how to requeue the

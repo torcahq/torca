@@ -14,6 +14,7 @@ from torca.core.gate import (
     BLOCKED_EVENT,
     DENIED_EVENT,
     MERGED_EVENT,
+    WAITING_EVENT,
     gate_queue,
     gate_step,
 )
@@ -224,20 +225,63 @@ def test_repeat_pass_idempotent(env: Env) -> None:
     tid, branch = env.ticket(1)
     env.forge.script_checks(branch, ["red"], failing=["ci"])
     env.run()
-    before = (len(env.store.list_events()), len(env.store.ticket_events(tid)), len(env.notices))
-    env.run()
-    env.run()
-    after = (len(env.store.list_events()), len(env.store.ticket_events(tid)), len(env.notices))
+    assert env.get(tid).state is ItemState.BLOCKED
+
+    def comments() -> list[str | None]:
+        return [e.body for e in env.store.ticket_events(tid) if e.kind == "comment"]
+
+    before = ([e.id for e in env.store.list_events()], comments(), len(env.notices))
+    for _ in range(2):
+        # Put the ticket back at the head, so the pass reaches it and only dedup keeps it quiet.
+        with env.store.transaction() as db:
+            db.execute(
+                "UPDATE tickets SET state = ? WHERE id = ?", (ItemState.IN_REVIEW.value, tid)
+            )
+        assert [e.ticket.id for e in gate_queue(env.store, "app")] == [tid]
+        env.run()
+        assert env.get(tid).state is ItemState.BLOCKED
+    after = ([e.id for e in env.store.list_events()], comments(), len(env.notices))
     assert after == before
+    assert len(before[1]) == 1
+    assert before[2] == 1
     keys = [e.dedup_key for e in env.store.list_events() if e.type.startswith("gate.")]
     assert f"gate:{tid}:{1:040x}:block" in keys
 
-    merged, b2 = env.ticket(2)
+
+def test_repeat_wait_and_merge_idempotent(env: Env) -> None:
+    tid, branch = env.ticket(1)
+    env.forge.script_checks(branch, ["pending", "pending", "green"])
+    env.run()
+    env.run()  # still the head, still pending: no second gate.waiting
+    assert env.events(WAITING_EVENT) == [tid]
+    env.run()
+    env.run()  # merged head is skipped, not merged again
+    assert env.merges() == [env.get(tid).pr_url]
+    assert env.events(MERGED_EVENT) == [tid]
+    assert env.events(WAITING_EVENT) == [tid]
+    assert env.notices == []
+
+
+def test_merge_checks_times_out(env: Env) -> None:
+    tid, branch = env.ticket(1)
+    _, b2 = env.ticket(2)
+    env.forge.script_checks(branch, ["green"])
     env.forge.script_checks(b2, ["green"])
-    env.run()
-    env.run()
-    assert env.merges() == [env.get(merged).pr_url]
-    assert env.events(MERGED_EVENT) == [merged]
+    url = env.get(tid).pr_url
+    assert url is not None
+    checks = MergeResult(merged=False, reason="checks")
+    env.forge.script_merge(url, *([checks] * 4))
+    start = env.clock[0]
+    env.run(start)
+    env.run(start + timedelta(seconds=3600))  # not yet older than the timeout
+    assert env.get(tid).state is ItemState.IN_REVIEW
+    assert env.notices == []
+    env.run(start + timedelta(seconds=3601))
+    assert env.get(tid).state is ItemState.BLOCKED
+    blocked = [e for e in env.store.list_events() if e.type == BLOCKED_EVENT]
+    assert [e.data["reason"] for e in blocked] == ["merge refused: checks (ci timeout)"]
+    assert [n.kind for n in env.notices] == ["gate_failed"]
+    assert env.events(MERGED_EVENT) == []
 
 
 def test_required_checks_ignore_other_failures(env: Env) -> None:
