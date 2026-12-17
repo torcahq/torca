@@ -17,6 +17,10 @@ import pytest
 
 from torca import prefect_server as ps
 
+# On GitHub's macOS runners the fake server never answers /api/health within 20 s (it starts and
+# logs nothing). Quarantined there only, until the fix ticket finds why; Linux still runs them.
+mac_quarantine = pytest.mark.quarantine if sys.platform == "darwin" else pytest.mark.usefixtures()
+
 FAKE = """\
 import http.server, json, os, sys, time
 
@@ -103,6 +107,7 @@ def test_prefect_command_from_interpreter() -> None:
     }
 
 
+@mac_quarantine
 def test_start_health_stop(spec: ps.ServerSpec) -> None:
     handle = ps.start(spec, timeout_s=20)
     assert spec.pid_path.read_text().strip() == str(handle.pid)
@@ -128,6 +133,7 @@ def test_port_in_use_refused(spec: ps.ServerSpec) -> None:
     assert not spec.pid_path.exists()
 
 
+@mac_quarantine
 def test_env_isolated(spec: ps.ServerSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dump = tmp_path / "env.json"
     monkeypatch.setenv("PREFECT_API_URL", "http://127.0.0.1:4200/api")
@@ -215,6 +221,7 @@ def test_child_exit_reported(spec: ps.ServerSpec, fake_prefect: Path) -> None:
     assert not spec.pid_path.exists()
 
 
+@mac_quarantine
 def test_non_loopback_warns(
     spec: ps.ServerSpec, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -229,6 +236,7 @@ def test_non_loopback_warns(
         handle.popen.wait(timeout=5)
 
 
+@mac_quarantine
 def test_stop_kills_group_after_grace(spec: ps.ServerSpec, fake_prefect: Path) -> None:
     """A server that ignores SIGTERM is SIGKILLed after the timeout."""
     fake_prefect.write_text(

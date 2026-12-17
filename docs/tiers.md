@@ -24,7 +24,7 @@ chain = [{ runner = "claude", model = "sonnet" }]
 | `chain[].runner`, `chain[].model` | **required** | the runner and model of the step |
 | `chain[].budget_factor` | `1.0` | the step's budget is the size's `budget_usd` times this; must be above 0 |
 | `allow_downgrade` | `false` | after this tier's own steps, the steps of every tier below it follow |
-| `retry_on_next` | `false` | reserved: retrying a failed run on the next step (not used yet) |
+| `retry_on_next` | `false` | after a counted failure, the next run starts at the step after the one that failed |
 | `describe` | **required** | what belongs in this tier |
 
 ## Order of tiers
@@ -48,5 +48,43 @@ first.
 - A budget is passed only if the step's runner enforces budgets, so steps of one chain may differ there.
 
 The `--json` output of `torca ticket show` and of the story import report lists every step in `resolved.steps`; their
-text view shows only the first. For now a job still runs on the first step; choosing a later step at hand-out comes
-with the next change.
+text view shows only the first.
+
+## Fallback at hand-out
+
+Intake chooses the step when it hands a ticket out, never later: a job that is running stays on its step, and a step
+is never changed inside a run. For each ready ticket the steps are tried in order, and the first that can start now
+is taken. A step is skipped when:
+
+- a pause covers it (`all`, the project, its runner or its `account:<provider>/<label>`);
+- its account is at the quota reserve (`[quota] reserve`) or at `max_concurrent`;
+- no fresh host for the ticket's route has its runner logged in, or those hosts have no free slot (the look-ahead
+  counts per `<route>@<runner>` queue, see [Work queues](queues.md)).
+
+The steps of lower tiers (`allow_downgrade`) come after all of the tier's own steps, so they are only taken when none
+of those can start. The first run that goes to such a step adds one comment to the ticket, for example
+`ran on tier light: claude: paused: runner:claude until resumed. …`, naming the runner and model it used.
+
+A ticket that no step can take waits, and `torca intake --dry-run` gives the reason of every step:
+
+```text
+tickets/42  claude: paused: account:anthropic/main until resumed; codex: no free machine for runner codex on route default
+```
+
+The project's and the pool's running caps and the overlap with tickets in flight do not depend on the step: they hold
+the ticket whatever step is free. The `job.submitted` event of each run (`torca ticket show`) records the `tier`, the
+step's index `tier_step` and the `runner`.
+
+### Retry on the next step
+
+With `retry_on_next = true` on the ticket's own tier, a counted failure (a failed task or a timeout that is retried)
+starts the next run at the step after the one that failed. The report pass records that step as `failed_step` in the
+next run's `job.submitted` event, and later runs of the ticket (an intake hand-out after a decline, for example) start
+after it too. When the step after the failed one belongs to a lower tier (`allow_downgrade`), the report pass adds the same
+one-time ticket comment as a hand-out does, for example `ran on tier light: run 2 failed on tier step 1 …`. After a
+failure on the last step, the next run starts at the first step again. Infrastructure failures,
+declines and quota stops do not move the ticket along the chain: the next run keeps the step order it had.
+
+A retry submitted by the report pass goes straight to its step's queue; when that step is paused, the worker declines
+the run and the next hand-out falls back as above.
+
