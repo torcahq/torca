@@ -1,10 +1,10 @@
 """The ``claude_agent`` runner (SPEC §5.2): Claude through the Agent SDK, on the host's own login.
 
 :class:`ClaudeAgentRunner` never imports the SDK. ``run()`` starts
-``python -m torca.runners.claude_agent.child`` through ``ctx.process`` (own process group, scrubbed
-environment, timeout, redacted log), forwards the child's progress lines through ``ctx.emit`` at
-most every :data:`PROGRESS_INTERVAL_S` seconds, then reads the child's ``result.json`` and maps it
-with :func:`~torca.runners.claude_agent.mapping.map_evidence`.
+``python -m torca.runners.claude_agent.child`` through the generic
+:class:`~torca.runners.stream.StreamRunner` (own process group, scrubbed environment, timeout,
+redacted log, progress forwarded at most every :data:`PROGRESS_INTERVAL_S` seconds, cancel), then
+maps the child's ``result.json`` with :func:`~torca.runners.claude_agent.mapping.map_evidence`.
 
 Credentials (SPEC §10.2, R3): ``credentials = "host_login"`` (default) runs the agent with the
 service user's real ``HOME`` and no API key, so it uses the Claude login that user already has;
@@ -20,13 +20,10 @@ import importlib.metadata
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
-import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -35,7 +32,7 @@ from typing import Any, ClassVar
 from pydantic import BaseModel, ValidationError
 
 from torca.contracts.parts import Limits
-from torca.host.process import ProcessHost, ProcessResult, scrub_env
+from torca.host.process import ProcessHost, scrub_env
 from torca.plugins import (
     CredentialPlan,
     Outcome,
@@ -61,6 +58,14 @@ from torca.runners.claude_agent.options import (
     CredentialMode,
     budget_to_pass,
 )
+from torca.runners.stream import (
+    AGENT_LOG,
+    PROGRESS_INTERVAL_S,
+    ProgressForwarder,
+    SetupFailed,
+    StreamEnd,
+    StreamRunner,
+)
 
 __all__ = [
     "AGENT_LOG",
@@ -70,17 +75,12 @@ __all__ = [
     "ProgressForwarder",
 ]
 
-PROGRESS_INTERVAL_S = 5.0
-"""At most one progress line per this many seconds reaches ``ctx.emit``."""
-AGENT_LOG = "agent.log"
 AUTH_FLAG_DIR = "auth_failed"
 """``<state_dir>/auth_failed/<runner name>``: the sticky per-machine auth flag (SPEC §9.1)."""
 
 _API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # The fake SDK transport's switches; only tests set them (torca.testing.fake_sdk_transport).
 _TEST_ENV = (FAKE_TRANSPORT_ENV, "TORCA_TEST_FAKE_SDK_OPTIONS")
-_POLL_S = 0.25
-_CANCEL_GRACE_S = 10.0
 _VERSION_TIMEOUT_S = 10.0
 _INSTALL_HINT = "install torca[claude]"
 
@@ -88,68 +88,7 @@ _DEEP_PROBE_PROMPT = "Reply with exactly the word OK and nothing else. Do not us
 _DEEP_PROBE_MODEL = "haiku"
 
 
-class ProgressForwarder:
-    """Reads the child's ``progress.jsonl`` as it grows and forwards it through ``emit``.
-
-    Progress lines are throttled: at most one per ``interval_s`` (the newest one waiting); the first
-    is sent at once. ``quota.warning`` lines are sent at once and are not throttled.
-    """
-
-    def __init__(
-        self,
-        path: Path,
-        emit: Callable[[str, Mapping[str, Any]], None],
-        *,
-        interval_s: float = PROGRESS_INTERVAL_S,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._path = path
-        self._emit = emit
-        self._interval_s = interval_s
-        self._clock = clock
-        self._offset = 0
-        self._last: float | None = None
-        self._pending: dict[str, Any] | None = None
-
-    def poll(self) -> None:
-        """Read new complete lines and emit what is due."""
-        for line in self._read_new():
-            if line.get("kind") == "quota.warning":
-                self._safe_emit("quota.warning", {k: v for k, v in line.items() if k != "kind"})
-            elif line.get("kind") == "progress":
-                self._pending = {k: v for k, v in line.items() if k != "kind"}
-        now = self._clock()
-        if self._pending is not None and (
-            self._last is None or now - self._last >= self._interval_s
-        ):
-            self._safe_emit("progress", self._pending)
-            self._pending = None
-            self._last = now
-
-    def _read_new(self) -> list[dict[str, Any]]:
-        try:
-            with self._path.open("rb") as f:
-                f.seek(self._offset)
-                data = f.read()
-        except FileNotFoundError:
-            return []
-        end = data.rfind(b"\n") + 1
-        self._offset += end
-        lines: list[dict[str, Any]] = []
-        for raw in data[:end].splitlines():
-            with contextlib.suppress(ValueError):
-                value = json.loads(raw)
-                if isinstance(value, dict):
-                    lines.append(value)
-        return lines
-
-    def _safe_emit(self, kind: str, data: Mapping[str, Any]) -> None:
-        # A broken event sink must not end the agent's session.
-        with contextlib.suppress(Exception):
-            self._emit(kind, data)
-
-
-class ClaudeAgentRunner:
+class ClaudeAgentRunner(StreamRunner):
     """Runs one Claude Agent SDK session per job (SPEC §5.2, R31).
 
     ``name`` is the runner's config name (the sticky auth flag is kept per name); ``config`` is its
@@ -158,6 +97,13 @@ class ClaudeAgentRunner:
     from (default ``os.environ``), and ``pass_env`` names variables of it to keep (``host.toml``
     ``pass_env``).
     """
+
+    provider: ClassVar[str] = "anthropic"
+    TESTED_VERSIONS: ClassVar[str] = "==0.2.195"
+    """The ``claude-agent-sdk`` versions tested (the pin of the ``claude`` extra)."""
+    RESULT_FILE: ClassVar[str] = RESULT_FILE
+    PROGRESS_FILE: ClassVar[str] = PROGRESS_FILE
+    EVENTS_FILE: ClassVar[str] = EVENTS_FILE
 
     ConfigModel: ClassVar[type[BaseModel]] = ClaudeAgentConfig
     OptionsModel: ClassVar[type[BaseModel]] = ClaudeAgentJobOptions
@@ -182,7 +128,7 @@ class ClaudeAgentRunner:
         self._state_dir = state_dir
         self._pass_env = tuple(pass_env)
         self._python = python or sys.executable
-        self._progress_interval_s = progress_interval_s
+        self.progress_interval_s = progress_interval_s
         self.last_pgid: int | None = None
         """Process group of the latest child, for callers that record it (``meta.json``)."""
 
@@ -240,6 +186,9 @@ class ClaudeAgentRunner:
             )
         cli, cli_version, cli_problem = self._find_cli(sdk)
         version = _sdk_version(sdk)
+        warning = self.version_warning(version.removeprefix("claude-agent-sdk "))
+        if warning:
+            warning = f"claude-agent-sdk {warning}"
         if cli_version:
             version = f"{version}, Claude Code {cli_version}"
         if cli is None:
@@ -247,16 +196,22 @@ class ClaudeAgentRunner:
                 available=False,
                 version=version,
                 authenticated=False if flag else None,
-                detail="; ".join(d for d in (cli_problem, flag) if d),
+                detail="; ".join(d for d in (cli_problem, flag, warning) if d),
             )
         if deep:
-            return self._deep_probe(version)
-        present, cred_detail = self._credential_present()
-        if flag:
-            return RunnerProbe(available=True, version=version, authenticated=False, detail=flag)
-        return RunnerProbe(
-            available=True, version=version, authenticated=present, detail=cred_detail
-        )
+            probe = self._deep_probe(version)
+        elif flag:
+            probe = RunnerProbe(available=True, version=version, authenticated=False, detail=flag)
+        else:
+            present, cred_detail = self._credential_present()
+            probe = RunnerProbe(
+                available=True, version=version, authenticated=present, detail=cred_detail
+            )
+        if warning:  # soft: shown, never makes the runner unavailable
+            probe = probe.model_copy(
+                update={"detail": "; ".join(d for d in (probe.detail, warning) if d)}
+            )
+        return probe
 
     def _flag_detail(self) -> str:
         flag = self.auth_flag
@@ -370,92 +325,46 @@ class ClaudeAgentRunner:
 
     # -------------------------------------------------------------------------------------- run
 
-    def run(self, req: RunnerRequest, ctx: RunContext) -> RunnerResult:
-        """Run one session in a child process and map its evidence (SPEC §5.2 table)."""
+    def argv(self, req: RunnerRequest) -> list[str]:
+        return [self._python, "-P", "-m", "torca.runners.claude_agent.child"]
+
+    def stdin(self, req: RunnerRequest) -> bytes:
+        """The child's request (:meth:`child_request`); invalid job options end the run here."""
         try:
             job_opts = ClaudeAgentJobOptions.model_validate(req.options)
         except ValidationError as exc:
-            return RunnerResult(
-                outcome=Outcome.TASK_FAILED,
-                detail=f"invalid claude_agent options: {_brief(exc)}",
-                error_kind="invalid_options",
-            )
-        mode = self.credential_mode
+            raise SetupFailed(
+                RunnerResult(
+                    outcome=Outcome.TASK_FAILED,
+                    detail=f"invalid claude_agent options: {_brief(exc)}",
+                    error_kind="invalid_options",
+                )
+            ) from exc
+        return self.child_request(req, job_opts).model_dump_json().encode("utf-8")
+
+    def env(self, req: RunnerRequest) -> dict[str, str]:
         try:
-            env = self._child_env(req)
+            return self._child_env(req)
         except ValueError as exc:  # an unresolvable API key reference (SecretError)
-            return RunnerResult(
-                outcome=Outcome.AUTH_EXPIRED,
-                detail=f"API key not available: {exc}; {LOGIN_HINT_API_KEY}",
-                error_kind="no_credential",
-            )
-        child_req = self.child_request(req, job_opts)
+            raise SetupFailed(
+                RunnerResult(
+                    outcome=Outcome.AUTH_EXPIRED,
+                    detail=f"API key not available: {exc}; {LOGIN_HINT_API_KEY}",
+                    error_kind="no_credential",
+                )
+            ) from exc
 
-        log_dir = req.log_dir
-        log_dir.mkdir(parents=True, exist_ok=True)
-        for name in (RESULT_FILE, EVENTS_FILE, PROGRESS_FILE):
-            (log_dir / name).unlink(missing_ok=True)
-
-        forwarder = ProgressForwarder(
-            log_dir / PROGRESS_FILE, ctx.emit, interval_s=self._progress_interval_s
-        )
-        stop = threading.Event()
-        cancelled = threading.Event()
-        pgid_box: list[int] = []
-
-        def on_start(pgid: int) -> None:
-            pgid_box.append(pgid)
-            self.last_pgid = pgid
-            with contextlib.suppress(Exception):
-                ctx.emit("agent_started", {"pgid": pgid})
-
-        def watch() -> None:
-            cancel_sent: float | None = None
-            while not stop.wait(_POLL_S):
-                forwarder.poll()
-                if not pgid_box:
-                    continue
-                if cancel_sent is None and _cancel_requested(ctx):
-                    cancelled.set()
-                    cancel_sent = time.monotonic()
-                    _signal_group(pgid_box[0], signal.SIGTERM)
-                elif cancel_sent is not None and time.monotonic() - cancel_sent > _CANCEL_GRACE_S:
-                    _signal_group(pgid_box[0], signal.SIGKILL)
-                    cancel_sent = float("inf")
-
-        watcher = threading.Thread(target=watch, name=f"torca-claude-{req.job_key}", daemon=True)
-        watcher.start()
-        proc: ProcessResult | None = None
-        try:
-            proc = ctx.process.run(
-                [self._python, "-P", "-m", "torca.runners.claude_agent.child"],
-                timeout_s=req.limits.timeout_s,
-                log_path=log_dir / AGENT_LOG,
-                env=env,
-                cwd=req.workspace,
-                on_start=on_start,
-                stdin=child_req.model_dump_json().encode("utf-8"),
-            )
-        except OSError as exc:
-            return RunnerResult(
-                outcome=Outcome.INFRA_FAILURE,
-                detail=f"could not start the agent child: {exc.strerror or exc}",
-                error_kind="spawn_failed",
-            )
-        finally:
-            stop.set()
-            watcher.join(timeout=5)
-            forwarder.poll()
-
+    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+        """The SPEC §5.2 table (:func:`map_evidence`); it has its own no-result rule."""
         return map_evidence(
-            _read_evidence(log_dir / RESULT_FILE),
-            timed_out=proc.timed_out,
-            timeout_s=req.limits.timeout_s,
-            cancelled=cancelled.is_set(),
-            exit_code=proc.exit_code,
-            signal=proc.signal,
-            stderr_tail=proc.stderr_tail,
-            credentials=mode,
+            events,
+            timed_out=end.timed_out,
+            timeout_s=end.timeout_s,
+            cancelled=end.cancelled,
+            exit_code=end.exit_code,
+            signal=end.signal,
+            stderr_tail=end.stderr_tail,
+            credentials=self.credential_mode,
         )
 
     def child_request(
@@ -517,27 +426,6 @@ def _bundled_cli_version() -> str | None:
         return None
     value = getattr(mod, "__cli_version__", None)
     return value if isinstance(value, str) else None
-
-
-def _cancel_requested(ctx: RunContext) -> bool:
-    try:
-        return bool(ctx.cancel_requested())
-    except Exception:
-        return False
-
-
-def _signal_group(pgid: int, sig: signal.Signals) -> None:
-    if pgid > 1 and pgid != os.getpgrp():
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, sig)
-
-
-def _read_evidence(path: Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _brief(exc: ValidationError) -> str:
