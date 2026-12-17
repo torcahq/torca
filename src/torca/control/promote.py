@@ -9,18 +9,20 @@ reconciler's ``on_pass`` hook uses it too, so it knows nothing of the command li
 import contextlib
 import sqlite3
 from collections.abc import Iterator, Sequence
-from typing import Literal
+from typing import Literal, cast
 
+from torca import plugins
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
 from torca.control.tickets import _creator
+from torca.forges import Forge, is_forge
 from torca.paths import data_dir, installation_id, repos_dir
 from torca.plugins import PublisherAuthError, PublisherError, TrackerError, TrackerUnavailable
 from torca.promote import PromoteError, PromoteTarget, candidates, promote
-from torca.publishers.github import _AUTH_GIT, DEFAULT_API_URL, GithubPublisher
+from torca.publishers.github import _AUTH_GIT
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -84,11 +86,12 @@ class PromoteView(ViewModel):
 
 
 def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
-    """Where the result branches of ``project`` go: its torca repos entry, pushed to its GitHub
+    """Where the result branches of ``project`` go: its torca repos entry, pushed to its forge
     repository with the token of ``[publishers.<promote_via>]``.
 
-    Raises :class:`NotPromotable` for an unknown project, a project whose publisher is not
-    ``type = "repos"``, or one without ``promote_via``.
+    The forge is the publisher plug-in of ``promote_via``'s ``type``. Raises
+    :class:`NotPromotable` for an unknown project, a project whose publisher is not
+    ``type = "repos"``, one without ``promote_via``, or one whose ``promote_via`` is not a forge.
     """
     proj = config.projects.get(project)
     if proj is None:
@@ -101,13 +104,23 @@ def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
     if proj.promote_via is None:
         raise NotPromotable(f'project "{project}" has no promote_via publisher')
     via = config.publishers.get(proj.promote_via)
-    if via is None or via.type != "github":
+    if via is None:
+        raise NotPromotable(f'project "{project}": no publisher "{proj.promote_via}" (promote_via)')
+    try:
+        cls = plugins.load("publisher", via.type)
+    except (plugins.UnknownPluginError, plugins.PluginLoadError) as error:
         raise NotPromotable(
-            f'project "{project}": promote_via "{proj.promote_via}" is not a github publisher'
+            f'project "{project}": promote_via "{proj.promote_via}": {error}'
+        ) from error
+    if not _can_promote(cls):
+        raise NotPromotable(
+            f'project "{project}": promote_via "{proj.promote_via}" has type "{via.type}",'
+            " which is not a forge (it cannot open pull requests)"
         )
-    # [publishers.<p>] has no api_url key yet; use it once it does.
-    api_url = str(getattr(via, "api_url", None) or DEFAULT_API_URL)
-    forge = GithubPublisher(token=via.token, read_token=via.read_token, api_url=api_url)
+    kwargs = {"token": via.token, "read_token": via.read_token}
+    if via.api_url:
+        kwargs["api_url"] = via.api_url
+    forge = cast(Forge, cls(**kwargs))
     installation = config.bridge.installation or installation_id(data_dir(config.bridge.data_dir))
     return PromoteTarget(
         project=project,
@@ -120,6 +133,14 @@ def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
             repos_dir(config.bridge.data_dir, config.repos.path), installation=installation
         ),
         has_verify=bool(proj.verify.commands),
+    )
+
+
+def _can_promote(cls: object) -> bool:
+    """A full :class:`~torca.forges.Forge`, or (until M2-E4-S1b gives ``GithubPublisher``
+    ``check_status`` and ``merge``) one with the two methods promote calls."""
+    return is_forge(cls) or all(
+        callable(getattr(cls, name, None)) for name in ("git_auth", "open_pull_request")
     )
 
 
