@@ -27,6 +27,7 @@ from torca.cli import (
     review,
     status,
     ticket,
+    ticket_guide,  # noqa: F401 - adds "ticket guide"
     up,
     worker,
 )

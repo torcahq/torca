@@ -419,6 +419,15 @@ class ReposConfig(_Table):
     path: Name | None = None
 
 
+class TicketsConfig(_Table):
+    """``[tickets]``: what a story file's tickets must hold (``torca ticket guide``)."""
+
+    #: Each must be a ``## <name>`` heading in a ticket's body.
+    required_sections: list[Name] = ["Why", "What to build", "Tests"]
+    #: Shown by the guide; unset means one made of the required sections.
+    body_template: str | None = None
+
+
 #: Entries that exist even when the file does not mention them.
 _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
     "trackers": {"tickets": {"type": "tickets"}},
@@ -446,6 +455,7 @@ class TorcaConfig(_Table):
     repos: ReposConfig = Field(default_factory=ReposConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
+    tickets: TicketsConfig = Field(default_factory=TicketsConfig)
 
     @model_validator(mode="before")
     @classmethod
