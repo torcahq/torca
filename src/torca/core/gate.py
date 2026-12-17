@@ -15,8 +15,9 @@ For each project with ``[projects.<p>.gate] enabled = true``:
   failing checks; **green** merges it;
 - a merge that returns ``ok`` records ``gate.merged`` and leaves the ticket ``in_review``:
   reconcile (f) marks it ``done`` from the pull request state, so ``done`` has one writer.
-  ``conflict`` and ``not_mergeable`` block the ticket; ``checks`` waits; ``denied`` sends a
-  ``gate_failed`` notice and changes nothing.
+  ``conflict`` and ``not_mergeable`` block the ticket; ``checks`` waits, up to ``ci_timeout_s``
+  after the gate first saw this head, then blocks it; ``denied`` sends a ``gate_failed`` notice
+  and changes nothing.
 
 Every action is recorded as an event with the dedup key ``gate:<ticket>:<head sha>:<action>``, and
 a notice is sent only when its event is new, so a second pass over the same state does nothing
@@ -271,7 +272,10 @@ class _Gate:
             )
             _log.info("gate: merged %s (ticket %s)", entry.pr_url, entry.ticket.id)
         elif result.reason == "checks":
-            return  # The forge still waits for required checks: look again next pass.
+            # The forge still waits for required checks: look again next pass, but no longer than
+            # the CI timeout (a required check that never reports would hold the queue for ever).
+            if self.now - since > timedelta(seconds=settings.ci_timeout_s):
+                self.block(entry, f"merge refused: checks ({CI_TIMEOUT_REASON})", ())
         elif result.reason == "denied":
             if self.store.append_event(
                 DENIED_EVENT,
