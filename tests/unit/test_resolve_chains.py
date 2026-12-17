@@ -83,6 +83,15 @@ def test_explicit_runner_single_step():
     assert summary(cfg, model="pinned") == [("high", "claude", "pinned", False)]
 
 
+def test_project_model_single_step():
+    # A model pinned above the tier fits only the first step's runner: no other step follows.
+    cfg = make_cfg(high={"allow_downgrade": True}, project={"model": "pinned"})
+    assert summary(cfg) == [("high", "claude", "pinned", False)]
+    # A project that names its own tier keeps the whole chain.
+    cfg = make_cfg(project={"tier": "high"})
+    assert [s[1:3] for s in summary(cfg)] == [("claude", "big"), ("other", "other-big")]
+
+
 def test_downgrade_appends_lower_tier():
     cfg = make_cfg(high={"allow_downgrade": True})
     assert summary(cfg) == [

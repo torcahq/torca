@@ -2,7 +2,7 @@
 
 A tier (see [Tiers and sizes](configuration.md#tiers-and-sizes)) names an ordered `chain` of steps. Each step is a
 runner and a model. The first step is the agent that normally takes the ticket; the steps after it are the agents of
-the same tier that can take it instead when the first is paused, busy or has no machine (R29).
+the same tier that can take it instead when the first is paused, busy or has no machine.
 
 ```toml
 [tiers.high]
@@ -36,14 +36,17 @@ in that order. Only the flag of the ticket's own tier counts.
 ## How the steps are resolved
 
 The steps of a ticket are the chain of the tier that chose its runner, each step taking that tier's place in the
-layers. So a project or ticket key such as `model`, `timeout_s` or `budget_usd` still beats every step, as it beats
-the first.
+layers. So a project or ticket key such as `timeout_s` or `budget_usd` still beats every step, as it beats the
+first.
 
 - A ticket that names `runner` or `model` (for example `torca ticket add --runner …`) has exactly one step: no
   fallback.
+- A layer that pins `model` above the tier (for example a project's own `model` under a `[defaults]` tier) gives
+  one step: the pinned model fits only the first step's runner.
 - A runner that no tier chose (a layer's own `runner` key) gives one step too.
 - `budget_factor` scales only a budget that a size set; a `budget_usd` key is a cap someone chose and is kept.
 - A budget is passed only if the step's runner enforces budgets, so steps of one chain may differ there.
 
-`torca ticket show` and the story import report list every step. For now a job still runs on the first step;
-choosing a later step at hand-out comes with the next change.
+The `--json` output of `torca ticket show` and of the story import report lists every step in `resolved.steps`; their
+text view shows only the first. For now a job still runs on the first step; choosing a later step at hand-out comes
+with the next change.

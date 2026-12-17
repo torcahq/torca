@@ -311,7 +311,9 @@ def _steps(item: WorkItem, project: str, cfg: TorcaConfig) -> list[tuple[_Choice
     proj, chosen, tier_name = _choose(item, project, cfg)
     first = ResolvedStep(_runner_spec(proj, cfg, chosen), tier=tier_name)
     explicit = item.overrides.runner is not None or item.overrides.model is not None
-    if explicit or tier_name is None:
+    # A model that a layer pinned above the tier fits only the runner it was pinned with.
+    pinned = chosen["model"][1] != chosen["runner"][1]
+    if explicit or pinned or tier_name is None:
         return [(chosen, first)]
     tier = cfg.tiers[tier_name]
     picks = [(step, tier_name, False) for step in tier.chain]
@@ -332,9 +334,10 @@ def resolve_steps(item: WorkItem, project: str, cfg: TorcaConfig) -> list[Resolv
 
     When the runner comes from a tier, the steps are that tier's ``chain``; with the tier's
     ``allow_downgrade``, the chains of the tiers after it in ``[tiers]`` follow, marked
-    ``downgrade``. Each step takes the tier's place in the layers, so a layer's own ``model`` or
-    limits still beat it. A ticket that names ``runner`` or ``model``, or a runner that no tier
-    chose, gives exactly one step. The first step is the runner of :func:`resolve_job`.
+    ``downgrade``. Each step takes the tier's place in the layers, so a layer's own limits still
+    beat it. A ticket that names ``runner`` or ``model``, a layer that pins ``model`` above the
+    tier, or a runner that no tier chose, gives exactly one step. The first step is the runner of
+    :func:`resolve_job`.
     """
     return [step for _, step in _steps(item, project, cfg)]
 
