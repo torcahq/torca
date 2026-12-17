@@ -15,10 +15,24 @@ options.command = ["python3", "/opt/agents/echo_agent.py"]
 | Option | Meaning |
 |---|---|
 | `command` | The agent's argv, a list. No shell is involved: write `["bash", "-c", "…"]` if you want one. |
-| `keep_home` | `true` runs the command with the service user's real `HOME` (for a tool that keeps its login there). Default `false`: an empty `HOME` inside the job folder. |
-| `env` | Variables for the command, each a secret reference: `env = { AGENT_API_KEY = "env:AGENT_API_KEY" }` or `"file:/path"` (mode 0600). |
+| `keep_home` | `true` runs the command with the service user's real `HOME` (for a tool that keeps its login there). Default `false`: an empty `HOME` inside the job folder. Runner config only. |
+| `env` | Variables for the command, each a secret reference: `env = { AGENT_API_KEY = "env:AGENT_API_KEY" }` or `"file:/path"` (mode 0600). Runner config only. |
 
-A ticket's runner options override these key by key. A worker's health check reports the runner as available when
+A job's runner options override `command`. They cannot set `keep_home` or `env`: those decide which of the worker's
+secrets and files the agent gets, so only the runner's own config sets them.
+
+**Workers do not have that config yet.** In this release a worker builds the runner without its `[runners.<name>]`
+table, so `keep_home` and `env` have no effect on jobs. To give a wrapped tool its key, set the variable in the
+worker's environment and name it in `pass_env` in the worker's `host.toml`:
+
+```toml
+pass_env = ["SOME_AGENT_API_KEY"]
+```
+
+`pass_env` applies to every job on that worker, and torca does not register these values for redaction: only well-known
+token shapes are removed from logs.
+
+A worker's health check reports the runner as available when
 `command[0]` is found on `PATH`; whether the tool is logged in cannot be told without running it.
 
 ## What the command gets
@@ -63,7 +77,8 @@ output).
 - Without a result file, the outcome comes from the exit code and the output, in this order: `timeout` (torca
   stopped the command), `auth_expired`, `quota_exhausted` or `infra_failure` when the end of the output matches a
   pattern of `src/torca/runners/patterns/shell.toml` (only for a non-zero exit), `infra_failure` for exit 126 or 127
-  (the command could not be run) or a signal, `task_failed` for any other non-zero exit, and `success` for exit 0.
+  (the command could not be run) or a signal, `task_failed` for any other non-zero exit, and `success` for exit 0. A run that exits 0 is a
+  `success` even if its output mentions, say, a rate limit, so that such text does not pause the runner.
 
 A wrapper that always writes a result file gives the most precise outcomes, usage and quota pauses.
 
@@ -105,7 +120,8 @@ with open(os.environ["TORCA_RESULT_FILE"], "w") as f:
 [runners.some_agent]
 type = "shell"
 options.command = ["python3", "/opt/agents/some_agent_wrapper.py"]
-options.env = { SOME_AGENT_API_KEY = "file:/etc/torca/some-agent.key" }
 ```
+
+The tool's key comes from the worker's `pass_env`, as described under [Configuration](#configuration).
 
 A wrapper that prints the tool's own progress as `TORCA_PROGRESS …` lines makes the run visible while it works.

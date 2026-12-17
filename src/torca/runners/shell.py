@@ -62,7 +62,6 @@ from torca.runners.cli import classify, load_patterns, parse_reset
 
 __all__ = [
     "AGENT_LOG",
-    "PLUGIN_NAME",
     "PROGRESS_MAX_CHARS",
     "PROGRESS_PREFIX",
     "PROMPT_FILE",
@@ -73,7 +72,6 @@ __all__ = [
     "ShellRunner",
 ]
 
-PLUGIN_NAME = "shell"
 RESULT_SCHEMA = "torca.shellresult/1"
 AGENT_LOG = "agent.log"
 PROMPT_FILE = "prompt.md"
@@ -86,13 +84,15 @@ RESULT_MAX_BYTES = 1024 * 1024
 _POLL_S = 0.25
 _CANCEL_GRACE_S = 10.0
 _TAIL_CHARS = 8 * 1024
+_CONFIG_ONLY = frozenset({"keep_home", "env"})
+"""Options that decide what the command may access: a job's options cannot set them."""
 
 
 # ---------------------------------------------------------------------------------------- models
 
 
-class ShellOptions(BaseModel):
-    """The runner's options (``[runners.<name>].options``); other keys are ignored.
+class _ShellAccess(BaseModel):
+    """What the command may access. Read from the runner's config only, never from a job.
 
     ``keep_home`` runs the command with the service user's real ``HOME`` (for an agent tool that
     keeps its own login there); ``env`` maps variable names to secret references (``env:NAME`` or
@@ -101,9 +101,14 @@ class ShellOptions(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    command: list[str] = Field(min_length=1)
     keep_home: bool = False
     env: dict[str, str] = Field(default_factory=dict)
+
+
+class ShellOptions(_ShellAccess):
+    """The runner's options (``[runners.<name>].options``); other keys are ignored."""
+
+    command: list[str] = Field(min_length=1)
 
 
 class _ResultUsage(BaseModel):
@@ -154,11 +159,13 @@ class ShellRunner:
     """Runs one agent command per job (SPEC §5.2, R28).
 
     ``config`` is the runner's ``[runners.<name>]`` table (its ``options`` are read) or the options
-    themselves; a job's ``options`` override it key by key. ``environ`` is the environment the
+    themselves; a job's ``options`` override it key by key, except ``keep_home`` and ``env``, which
+    only the config sets. ``environ`` is the environment the
     command's is scrubbed from (default ``os.environ``); ``pass_env`` names variables of it to keep.
     ``state_dir`` is accepted for the worker's constructor call and not used.
     """
 
+    PLUGIN_NAME: ClassVar[str] = "shell"
     provider: ClassVar[str] = "shell"
 
     def __init__(
@@ -183,12 +190,14 @@ class ShellRunner:
         self.last_pgid: int | None = None
 
     def _resolve_options(self, job: Mapping[str, Any] | None = None) -> ShellOptions:
-        return ShellOptions.model_validate({**self._options, **(job or {})})
+        allowed = {k: v for k, v in (job or {}).items() if k not in _CONFIG_ONLY}
+        return ShellOptions.model_validate({**self._options, **allowed})
 
     def credentials(self) -> CredentialPlan:
         """``keep_home`` and the ``env`` secret references of the configured options."""
         try:
-            opts = self._resolve_options()
+            # Not ShellOptions: the config may lack ``command``, which then comes with the job.
+            opts = _ShellAccess.model_validate(self._options)
         except ValidationError:
             return CredentialPlan()
         return CredentialPlan(keep_home=opts.keep_home, env=dict(opts.env))
