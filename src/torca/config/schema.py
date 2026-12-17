@@ -140,6 +140,40 @@ class PrefectConfig(_Table):
     pool: Name = "torca"
 
 
+class TierStep(_Table):
+    """One step of a tier's ``chain``."""
+
+    runner: Name
+    model: Name
+
+
+def _one_step(chain: list[TierStep]) -> list[TierStep]:
+    if len(chain) != 1:
+        raise ValueError("a chain has exactly one step; multi-step chains are Release 2")
+    return chain
+
+
+class TierConfig(_Table):
+    """``[tiers.<t>]``: how hard a ticket is, as the runner and model that take it."""
+
+    describe: Name
+    chain: Annotated[list[TierStep], AfterValidator(_one_step)]
+
+
+class SizeConfig(_Table):
+    """``[sizes.<s>]``: how big a ticket is, as the limits it sets. At least one is set."""
+
+    timeout_s: PositiveDuration | None = None
+    max_turns: PositiveInt | None = None
+    budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def _sets_a_limit(self) -> Self:
+        if self.timeout_s is None and self.max_turns is None and self.budget_usd is None:
+            raise ValueError("set at least one of timeout_s, max_turns or budget_usd")
+        return self
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -148,6 +182,8 @@ class DefaultsConfig(_Table):
     max_turns: PositiveInt = 200
     runner: Name = "claude"
     route: Name = "default"
+    tier: Name | None = None
+    size: Name | None = None
 
 
 class VerifyConfig(_Table):
@@ -200,6 +236,8 @@ class ProjectConfig(_Table):
     max_turns: PositiveInt | None = None
     runner: Name | None = None
     route: Name | None = None
+    tier: Name | None = None
+    size: Name | None = None
     repo: RepoUrl
     base_branch: Name = "main"
     branch_prefix: Name = "torca"
@@ -367,6 +405,8 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    tiers: dict[Name, TierConfig] = {}
+    sizes: dict[Name, SizeConfig] = {}
 
     @model_validator(mode="before")
     @classmethod
@@ -396,6 +436,39 @@ class TorcaConfig(_Table):
             )
             for name, project in self.projects.items()
             for key, message in self._promote_problems(project)
+        ]
+        if problems:
+            raise ValidationError.from_exception_data(type(self).__name__, problems)
+        return self
+
+    @model_validator(mode="after")
+    def _tier_and_size_references(self) -> Self:
+        references: list[tuple[tuple[str | int, ...], str, str, dict[str, Any]]] = [
+            (("tiers", name, "chain", index, "runner"), "runner", step.runner, self.runners)
+            for name, tier in self.tiers.items()
+            for index, step in enumerate(tier.chain)
+        ]
+        owners: list[tuple[tuple[str, ...], DefaultsConfig | ProjectConfig]] = [
+            (("defaults",), self.defaults),
+            *((("projects", name), project) for name, project in self.projects.items()),
+        ]
+        for loc, owner in owners:
+            if owner.tier is not None:
+                references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
+            if owner.size is not None:
+                references.append(((*loc, "size"), "size", owner.size, self.sizes))
+        problems = [
+            InitErrorDetails(
+                type=PydanticCustomError(
+                    "value_error",
+                    "{message}",
+                    {"message": f'unknown {kind} "{target}": there is no [{kind}s.{target}] table'},
+                ),
+                loc=loc,
+                input=None,
+            )
+            for loc, kind, target, known in references
+            if target not in known
         ]
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)

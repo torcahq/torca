@@ -208,7 +208,7 @@ def test_work_item_defaults_and_overrides() -> None:
     assert item.overrides == TicketOverrides(model="m")
     assert (item.start_ref, item.push_to) == ("torca/41-x/r1", "feature/x")
     with pytest.raises(ValidationError):
-        _item(overrides={"tier": "high"})
+        _item(overrides={"kind": "docs"})
     with pytest.raises(ValidationError):
         _item(priority=101)
 

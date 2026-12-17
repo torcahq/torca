@@ -1,11 +1,13 @@
 """Resolve one ticket and the configuration into one ``JobSpec`` (SPEC §6.1, §4.2, §8.4 step 2).
 
-Settings come in three layers: ``[defaults]``, then the project, then the ticket's own overrides.
+Settings come in layers, each beating the one before: ``[defaults]`` keys, project keys, the tier
+and size named by ``[defaults]``, by the project and by the ticket, then the ticket's own overrides.
 The result depends only on the arguments: no I/O, no clock, no randomness.
 """
 
 import re
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urlsplit
 
 from torca import paths
@@ -168,6 +170,71 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     )
 
 
+_CHOICE_KEYS = ("tier", "size", "runner", "model", "timeout_s", "max_turns", "budget_usd")
+_LIMIT_KEYS = ("timeout_s", "max_turns", "budget_usd")
+
+#: Each chosen key to ``(value, layer that set it)``; ``(None, None)`` when nothing did.
+_Choice = dict[str, tuple[Any, str | None]]
+
+
+def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConfig, _Choice]:
+    """The project, and the runner, model and limits of ``item`` with the layer behind each."""
+    proj = cfg.projects.get(project)
+    if proj is None:
+        raise ResolveError(f"unknown project {project!r}")
+    over, base = item.overrides, cfg.defaults
+    chosen: _Choice = dict.fromkeys(_CHOICE_KEYS, (None, None))
+
+    def apply(layer: str, values: Mapping[str, object]) -> None:
+        chosen.update({k: (v, layer) for k, v in values.items() if v is not None})
+
+    keys = ("runner", "model", "timeout_s", "max_turns")
+    apply("defaults", {k: getattr(base, k) for k in keys})
+    apply("project", {k: getattr(proj, k) for k in (*keys, "budget_usd")})
+    for layer, source in (("defaults", base), ("project", proj), ("ticket", over)):
+        if source.tier is not None:
+            tier = cfg.tiers.get(source.tier)
+            if tier is None:
+                raise ResolveError(f"unknown tier {source.tier!r}")
+            apply(layer, {"tier": source.tier})
+            apply(f"{layer}.tier", tier.chain[0].model_dump())
+        if source.size is not None:
+            size = cfg.sizes.get(source.size)
+            if size is None:
+                raise ResolveError(f"unknown size {source.size!r}")
+            apply(layer, {"size": source.size})
+            apply(f"{layer}.size", size.model_dump())
+    apply("ticket", {k: getattr(over, k) for k in (*keys, "budget_usd")})
+
+    runner_name = chosen["runner"][0]
+    runner_cfg = cfg.runners.get(runner_name)
+    if runner_cfg is None:
+        raise ResolveError(f"unknown runner {runner_name!r}")
+    if not _budget_allowed(runner_cfg):
+        chosen["budget_usd"] = (None, None)
+    budget, budget_layer = chosen["budget_usd"]
+    chosen["budget_usd"] = (budget or None, budget_layer)
+    return proj, chosen
+
+
+def resolved_choice(item: WorkItem, project: str, cfg: TorcaConfig) -> dict[str, Any]:
+    """What ``item`` would run with in ``project``, and which layer set each value.
+
+    The keys are ``tier``, ``size``, ``runner``, ``model``, ``limits`` (``timeout_s``,
+    ``max_turns``, ``budget_usd``) and ``layers``. ``layers`` maps each of those names, limits
+    included, to ``"defaults"``, ``"project"`` or ``"ticket"``, with ``.tier`` or ``.size`` added
+    when a tier or size of that layer set the value, or to ``None`` when nothing set it. Raises
+    :class:`ResolveError` as :func:`resolve_job` does for the project, tier, size and runner.
+    """
+    _, chosen = _choose(item, project, cfg)
+    values = {key: value for key, (value, _layer) in chosen.items()}
+    return {
+        **{key: value for key, value in values.items() if key not in _LIMIT_KEYS},
+        "limits": {key: values[key] for key in _LIMIT_KEYS},
+        "layers": {key: layer for key, (_value, layer) in chosen.items()},
+    }
+
+
 def resolve_job(
     item: WorkItem,
     project: str,
@@ -177,40 +244,27 @@ def resolve_job(
 ) -> JobSpec:
     """Build the ``JobSpec`` of run number ``run`` of ``item`` in ``project``.
 
-    ``model``, ``timeout_s``, ``max_turns``, ``route`` and ``runner`` come from the ticket's
-    overrides, else the project, else ``[defaults]``. ``budget_usd`` comes from the ticket, else
-    the project, and only when the runner enforces budgets; a zero budget counts as none.
+    ``route`` comes from the ticket's overrides, else the project, else ``[defaults]``. So do
+    ``model``, ``runner``, ``timeout_s`` and ``max_turns``, except that a tier (``runner``,
+    ``model``) or a size (the limits it names) beats the project and ``[defaults]`` keys, see the
+    module docstring. ``budget_usd`` comes from the ticket, else a size, else the project, and
+    only when the runner enforces budgets; a zero budget counts as none.
     """
-    proj: ProjectConfig | None = cfg.projects.get(project)
-    if proj is None:
-        raise ResolveError(f"unknown project {project!r}")
-    over, base = item.overrides, cfg.defaults
-
-    def pick[T](ticket: T | None, own: T | None, default: T) -> T:
-        for value in (ticket, own):
-            if value is not None:
-                return value
-        return default
-
-    runner_name = pick(over.runner, proj.runner, base.runner)
-    route_name = pick(over.route, proj.route, base.route)
-    runner_cfg = cfg.runners.get(runner_name)
-    if runner_cfg is None:
-        raise ResolveError(f"unknown runner {runner_name!r}")
+    proj, chosen = _choose(item, project, cfg)
+    runner_name = chosen["runner"][0]
+    runner_cfg = cfg.runners[runner_name]
+    route_name = next(
+        name for name in (item.overrides.route, proj.route, cfg.defaults.route) if name is not None
+    )
     route_cfg = cfg.routes.get(route_name)
     if route_cfg is None:
         raise ResolveError(f"unknown route {route_name!r}")
 
-    budget = pick(over.budget_usd, proj.budget_usd, None) if _budget_allowed(runner_cfg) else None
-    limits = Limits(
-        timeout_s=pick(over.timeout_s, proj.timeout_s, base.timeout_s),
-        max_turns=pick(over.max_turns, proj.max_turns, base.max_turns),
-        budget_usd=budget or None,
-    )
+    limits = Limits(**{key: chosen[key][0] for key in _LIMIT_KEYS})
     runner = RunnerSpec(
         name=runner_name,
         type=runner_cfg.type,
-        model=pick(over.model, proj.model, base.model),
+        model=chosen["model"][0],
         limits=limits,
         # The worker needs these to start the agent; the raw ``options`` table may override them.
         options={

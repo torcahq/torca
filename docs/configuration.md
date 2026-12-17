@@ -110,6 +110,51 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
 
+## Tiers and sizes
+
+A tier says how hard a ticket is and picks the runner and model. A size says how big it is and sets limits. So a
+ticket can say `high` and `L` instead of naming a model and limits. Both tables are optional; without them nothing
+changes.
+
+```toml
+[tiers.standard]
+describe = "Everyday changes"
+chain = [{ runner = "claude", model = "sonnet" }]
+
+[tiers.high]
+describe = "Protocols, security, concurrency, git plumbing"
+chain = [{ runner = "claude", model = "opus" }]
+
+[sizes.M]
+timeout_s = 5400
+max_turns = 200
+budget_usd = 6
+
+[defaults]
+tier = "standard"   # optional
+size = "M"          # optional
+```
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[tiers.<name>]` | `describe` | **required**: what belongs in this tier |
+| `[tiers.<name>]` | `chain` | **required**: exactly one `{ runner, model }` step (multi-step chains are Release 2); `runner` is a `[runners.<name>]` |
+| `[sizes.<name>]` | `timeout_s`, `max_turns`, `budget_usd` | limits of a job; each is optional, at least one is set |
+| `[defaults]`, `[projects.<name>]` | `tier`, `size` | optional; must name a `[tiers.<name>]` or `[sizes.<name>]` table |
+
+A ticket may name a `tier` and a `size` too. From lowest to highest precedence:
+
+1. `[defaults]` keys (`model`, `runner`, `timeout_s`, `max_turns`)
+2. project keys (the same, and `budget_usd`)
+3. the `tier` and `size` of `[defaults]`
+4. the `tier` and `size` of the project
+5. the `tier` and `size` of the ticket
+6. the ticket's own `model`, `runner`, `timeout_s`, `max_turns` and `budget_usd`
+
+So a tier or size in `[defaults]` beats a project's `model` or limits. A size changes only the limits it names; the
+others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
+chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
+
 ## torca repos and promote
 
 A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:

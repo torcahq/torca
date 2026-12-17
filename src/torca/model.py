@@ -242,6 +242,8 @@ class TicketOverrides(BaseModel):
     budget_usd: float | None = Field(default=None, ge=0)
     route: str | None = None
     runner: str | None = None
+    tier: str | None = None
+    size: str | None = None
 
 
 class WorkItem(BaseModel):
