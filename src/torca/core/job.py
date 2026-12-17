@@ -872,9 +872,16 @@ class _Job:
 
     def _classify(self, exc: BaseException) -> tuple[Outcome, str]:
         text = get_redactor().redact(str(exc))
-        if isinstance(exc, _Cancelled) or not isinstance(exc, Exception):
-            # KeyboardInterrupt, or Prefect's TerminationSignal (a BaseException) on cancel.
+        if isinstance(exc, _Cancelled | KeyboardInterrupt):
             return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+        if not isinstance(exc, Exception):
+            # Prefect's TerminationSignal (SIGTERM): a cancel only if one was asked for. A killed
+            # worker's process group gets SIGTERM too; that run was lost, not cancelled.
+            with contextlib.suppress(Exception):
+                if self.ports.cancel_requested():
+                    return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+            name = type(exc).__name__
+            return Outcome.INFRA_FAILURE, f"terminated without a cancel ({name}: {text})"
         with contextlib.suppress(Exception):
             if self.ports.cancel_requested():
                 return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})"

@@ -93,6 +93,9 @@ class FakePrefectIO:
 
     queue_for = staticmethod(_io.queue_for)
     outcome_for_run = staticmethod(_io.outcome_for_run)
+    torca_cancel_message = staticmethod(_io.torca_cancel_message)
+    torca_cancel_requested = staticmethod(_io.torca_cancel_requested)
+    TORCA_CANCEL_MARK = _io.TORCA_CANCEL_MARK
 
     def __init__(
         self,
@@ -299,6 +302,7 @@ class FakePrefectIO:
 
     def cancel_run(self, run_id: str, message: str = "cancelled by torca") -> bool:
         self._check()
+        message = _io.torca_cancel_message(message)
         with self._lock:
             run = self._run(run_id)
             current = run.state.type

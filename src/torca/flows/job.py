@@ -19,7 +19,10 @@ entrypoint (:data:`torca.prefect_io.JOB_ENTRYPOINT`). The flow is a thin Prefect
 
 The run ends by **returning** the state of :data:`~torca.prefect_io.OUTCOME_PREFECT_STATE` for the
 outcome (V4). A Prefect cancel arrives as ``TerminationSignal`` (V16): the core reports
-``cancelled``, and the agent's process group recorded in ``meta.json`` is killed in ``finally``.
+``cancelled`` only if torca asked for the cancel (:func:`~torca.prefect_io.torca_cancel_requested`
+on the run's state history); any other SIGTERM, such as a restarted Watchkeeper killing the process
+group of its dead predecessor's worker, is an ``infra_failure``. The agent's process group recorded
+in ``meta.json`` is killed in ``finally``.
 A fenced job reports nothing and ends ``Crashed`` (the reconciler owns its outcome).
 
 The host's settings come from ``host.toml`` in the torca config folder (``TORCA_CONFIG_DIR``), the
@@ -32,6 +35,7 @@ import contextlib
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -226,7 +230,29 @@ class PrefectJobPorts:
         return True
 
     def cancel_requested(self) -> bool:
-        return self.cancel.is_set()
+        """True once the job is to stop.
+
+        While a ``TerminationSignal`` is being handled, the run's state history on the server
+        decides: SIGTERM is a cancel only if torca asked for one (V16). That costs one API call,
+        made only then; the agent runner's polling never reaches the server.
+        """
+        if self.cancel.is_set():
+            return True
+        if isinstance(sys.exc_info()[1], TerminationSignal) and self.torca_cancelled():
+            self.cancel.set()
+            return True
+        return False
+
+    def torca_cancelled(self) -> bool:
+        """True if torca asked to cancel this run (its history carries torca's cancel mark)."""
+        if self._run_id is None:
+            return False
+        try:
+            history = self._io.get_run_history(self._run_id)
+        except Exception as exc:
+            _logger().warning("cannot read the run's states, taking SIGTERM as no cancel: %s", exc)
+            return False
+        return bool(prefect_io.torca_cancel_requested(history))
 
 
 # ------------------------------------------------------------------------------------ the flow
@@ -307,10 +333,13 @@ def job(spec: dict[str, Any]) -> object:
         logger.error("the report of %s was not delivered; the workspace is kept", key)
         result = exc.result
     except TerminationSignal:
-        # A cancel outside the core's own handling (V16): nothing ran that needs a report.
-        ports.cancel.set()
-        logger.warning("cancelled")
-        return terminal_state(Outcome.CANCELLED, "cancelled")
+        # A SIGTERM outside the core's own handling (V16): nothing ran that needs a report. Only
+        # torca's own cancel is `cancelled`; any other SIGTERM (a killed worker) lost the run.
+        if ports.cancel_requested():
+            logger.warning("cancelled")
+            return terminal_state(Outcome.CANCELLED, "cancelled")
+        logger.warning("terminated without a cancel: the run is lost")
+        return terminal_state(Outcome.INFRA_FAILURE, "terminated without a cancel")
     finally:
         _kill_agent(scratch, key)
     logger.info("job %s ended %s", result.job_key, result.outcome.value)
