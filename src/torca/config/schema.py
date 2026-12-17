@@ -318,7 +318,8 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` or ``"gitea"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
+    #: Bridge's repos entry.
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
 
@@ -754,8 +755,8 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type not in ("github", "gitea"):
-                message = f'publisher "{via}" must have type = "github" or "gitea"'
+            elif target.type not in ("github", "gitea", "gitlab"):
+                message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
                 problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
         if own is not None and own.auth == "app":
