@@ -333,3 +333,9 @@ def test_http_service_never_follows_redirects() -> None:
         with pytest.raises(ChecksFailed) as caught:
             control.HttpCloudService(URL, TOKEN).hello(hello)
         assert TOKEN not in str(caught.value)
+
+
+def test_connect_says_bye_after_its_check(config_folder: Path, service: StubService) -> None:
+    """The check's hello registers a throwaway instance; bye frees it for `cloud run`."""
+    assert connect().exit_code == 0
+    assert [c[0] for c in service.calls] == ["open", "hello", "bye"]
