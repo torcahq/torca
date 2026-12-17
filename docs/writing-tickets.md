@@ -1,7 +1,8 @@
 # Writing tickets as a story file
 
 A story file holds many tickets at once, in YAML or JSON, in the format `torca.tickets/1`. A planning agent or a
-person writes it. torca can describe and check the format; adding the tickets of a file is not available yet.
+person writes it. torca describes and checks the format, and [adds the tickets of a file](#add-the-tickets) once you
+have read it.
 
 ## Ask a planning agent
 
@@ -20,6 +21,24 @@ Then ask the agent to read it first, for example:
 > required section, and use `after` where a ticket needs another one first.
 
 If the agent cannot run commands on that machine, paste the guide's output into the request.
+
+## Add the tickets
+
+```sh
+torca ticket add --from stories.yaml --dry-run        # check, and show what each ticket would run with
+torca ticket add --from stories.yaml                  # add them all, held
+torca ticket list --state held
+torca ticket approve --batch <batch>                  # lists the held tickets and asks once
+```
+
+A file with any problem adds nothing: every problem is printed and the exit code is 2. Otherwise all tickets are added
+at once, `held`, and share a batch id, which is printed with the ticket id of each `ref`. Nothing runs before a person
+approves them, by batch or by id (see [Held tickets](operations.md#held-tickets)). Adding the same file again adds the
+tickets again.
+
+`--approve` adds them `ready` instead. It asks first; give `--yes` when not on a terminal, which includes reading the
+file from stdin with `--from -`. For JSON output, put the option before the command: `torca --json ticket add --from
+stories.yaml` prints `{"batch": …, "tickets": {ref: id}}`.
 
 ## The format
 
