@@ -116,6 +116,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
 | host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
+| host `[janitor]` | `job_keep_days` | `14` | days a finished job's folder is kept; see [The host janitor](janitor.md) |
+| host `[janitor]` | `interval_s` | `3600` | how often the worker looks for folders to delete |
 
 ## Tiers and sizes
 
