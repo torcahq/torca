@@ -28,6 +28,7 @@ import subprocess
 import sys
 import sysconfig
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,13 @@ network."""
 
 LOG_NAME = "server.log"
 PID_NAME = "server.pid"
+
+_PROC = Path("/proc")
+"""Where process state is read on Linux; elsewhere (macOS) it does not exist and ``ps`` is
+used."""
+
+_children: weakref.WeakValueDictionary[int, subprocess.Popen[Any]] = weakref.WeakValueDictionary()
+"""The servers this process started, by pid: :func:`stop` reaps them through their ``Popen``."""
 
 
 class ServerError(RuntimeError):
@@ -336,24 +344,44 @@ def _read_pid(pid_path: Path) -> int | None:
     return int(text) if text.isdigit() and int(text) > 0 else None
 
 
-def _alive(pid: int) -> bool:
-    """True if ``pid`` is a live process (a zombie counts as dead)."""
+def _alive(pid: int, popen: subprocess.Popen[Any] | None = None) -> bool:
+    """True if ``pid`` is a live process (a zombie counts as dead).
+
+    A child of this process is reaped through its ``Popen`` (``popen``, or the one :func:`start`
+    kept), so its exit code stays readable there. Any other zombie is found in ``/proc`` or, where
+    there is no ``/proc`` (macOS), with ``ps``.
+    """
+    if popen is None:
+        popen = _children.get(pid)
+    if popen is not None and popen.pid == pid:
+        return popen.poll() is None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    with contextlib.suppress(OSError, IndexError):
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        if stat.rsplit(")", 1)[1].split()[0] == "Z":
+    if (_PROC / "self").exists():
+        with contextlib.suppress(OSError, IndexError):
+            stat = (_PROC / str(pid) / "stat").read_text()
+            if stat.rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+        return True
+    with contextlib.suppress(OSError):
+        state = subprocess.run(  # noqa: S603
+            ["ps", "-o", "stat=", "-p", str(pid)],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if state.startswith("Z"):
             return False
     return True
 
 
 def _cmdline(pid: int) -> list[str] | None:
-    proc = Path(f"/proc/{pid}/cmdline")
-    if Path("/proc/self").exists():
+    proc = _PROC / str(pid) / "cmdline"
+    if (_PROC / "self").exists():
         try:
             raw = proc.read_bytes()
         except OSError:
@@ -371,7 +399,7 @@ def _cmdline(pid: int) -> list[str] | None:
 def _prefect_home_of(pid: int) -> str | None:
     """``PREFECT_HOME`` of ``pid`` (Linux only; ``None`` where it cannot be read)."""
     try:
-        raw = Path(f"/proc/{pid}/environ").read_bytes()
+        raw = (_PROC / str(pid) / "environ").read_bytes()
     except OSError:
         return None
     for item in raw.split(b"\0"):
@@ -389,18 +417,30 @@ def _is_our_server(pid: int, spec: ServerSpec) -> bool:
         return False
     if not any("prefect" in Path(a).name for a in args):
         return False
-    if Path("/proc/self/environ").exists():
+    if (_PROC / "self" / "environ").exists():
         home = _prefect_home_of(pid)
         if home is None or Path(home).resolve() != spec.home.resolve():
             return False
     return True
 
 
-def _healthy(spec: ServerSpec, timeout: float = 2.0) -> bool:
+def _probe(spec: ServerSpec, timeout: float = 2.0) -> str | None:
+    """Ask ``/api/health`` once: ``None`` if healthy, else why not.
+
+    ``trust_env=False``: the health URL is the server's own address, so no proxy setting of the
+    environment may route it elsewhere.
+    """
     try:
-        return httpx.get(spec.health_url, timeout=timeout).status_code == 200
-    except httpx.HTTPError:
-        return False
+        response = httpx.get(spec.health_url, timeout=timeout, trust_env=False)
+    except httpx.HTTPError as error:
+        return f"{type(error).__name__}: {error}"
+    if response.status_code != 200:
+        return f"HTTP {response.status_code}"
+    return None
+
+
+def _healthy(spec: ServerSpec, timeout: float = 2.0) -> bool:
+    return _probe(spec, timeout) is None
 
 
 def _set_pdeathsig() -> None:
@@ -433,14 +473,11 @@ def _kill_group(pid: int, timeout_s: float, popen: subprocess.Popen[Any] | None 
         with contextlib.suppress(ProcessLookupError, PermissionError):
             if leads_group:
                 os.killpg(pid, sig)
-            elif sig == signal.SIGTERM or _alive(pid):
+            elif sig == signal.SIGTERM or _alive(pid, popen):
                 os.kill(pid, sig)
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
-            if popen is not None:
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    popen.wait(timeout=0.1)
-            if not _alive(pid):
+            if not _alive(pid, popen):
                 break
             time.sleep(0.1)
 
@@ -489,11 +526,13 @@ def start(
             start_new_session=True,
             preexec_fn=_set_pdeathsig if foreground else None,
         )
+    _children[popen.pid] = popen
     tmp = spec.pid_path.with_suffix(".pid.tmp")
     tmp.write_text(f"{popen.pid}\n", encoding="utf-8")
     tmp.replace(spec.pid_path)
     handle = ServerHandle(pid=popen.pid, api_url=spec.api_url, log_path=spec.log_path, popen=popen)
     deadline = time.monotonic() + timeout_s
+    probe: str | None = "no health probe yet"
     while True:
         code = popen.poll()
         if code is not None:
@@ -502,14 +541,16 @@ def start(
                 f"the Prefect server exited with code {code} before it was healthy; "
                 f"see {spec.log_path}:\n{_log_tail(spec)}"
             )
-        if _healthy(spec):
+        probe = _probe(spec)
+        if probe is None:
             log.info("Prefect server running at %s (pid %d)", spec.api_url, popen.pid)
             return handle
         if time.monotonic() >= deadline:
             _kill_group(popen.pid, 10.0, popen)
             spec.pid_path.unlink(missing_ok=True)
             raise ServerError(
-                f"the Prefect server was not healthy within {timeout_s:g} s and was stopped; "
+                f"the Prefect server was not healthy within {timeout_s:g} s and was stopped "
+                f"(last probe of {spec.health_url}: {redact(probe)}); "
                 f"see {spec.log_path}:\n{_log_tail(spec)}"
             )
         time.sleep(0.25)

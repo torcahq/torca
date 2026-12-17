@@ -1,0 +1,1 @@
+`torca down` (and stopping the embedded Prefect server) no longer waits the whole grace period on macOS: a server that exited but was not reaped yet now counts as stopped there too. The server's health check ignores proxy settings from the environment, and a start that times out now says why the last health probe failed.
