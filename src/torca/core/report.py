@@ -266,6 +266,9 @@ class _Plan:
             "cost_usd": result.usage.cost_usd,
             "pr_url": result.pr_url,
             "branch": result.branch,
+            "verify_ran": result.verify.ran,
+            "verify_passed": result.verify.passed,
+            "summary_md": result.summary_md,
         }
 
     @classmethod
