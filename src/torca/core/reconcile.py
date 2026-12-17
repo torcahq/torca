@@ -124,6 +124,7 @@ from torca.promote import (
     promote,
     verify_ok,
 )
+from torca.publishers.github_app import app_kwargs
 from torca.redact import redact
 from torca.store import Event, Store, StoreError
 
@@ -222,7 +223,7 @@ def bridge_publisher(config: TorcaConfig, name: str) -> Publisher | None:
         return None
     cls = plugins.load("publisher", cfg.type)
     api = {} if cfg.api_url is None else {"api_url": cfg.api_url}
-    return cast("Publisher", cls(token=cfg.token, read_token=cfg.read_token, **api))
+    return cast("Publisher", cls(**app_kwargs(cfg), **api))
 
 
 def _utc_now() -> datetime:

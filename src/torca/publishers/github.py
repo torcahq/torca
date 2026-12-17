@@ -33,6 +33,7 @@ from torca.plugins import (
     PullRequestState,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.publishers.github_app import GithubApp, shared_app
 
 if TYPE_CHECKING:
     from torca.host.workspace import Workspace
@@ -58,6 +59,10 @@ class GithubPublisher:
 
     ``token`` and ``read_token`` are secret references (``file:`` or ``env:``), resolved at the
     moment of use. ``read_token`` falls back to ``token``. ``api_url`` is for GitHub Enterprise.
+
+    With ``app_id`` and ``private_key`` (a secret reference to the app's PEM key), or ``app``,
+    every call uses an installation token of the GitHub App scoped to the one repository
+    (:mod:`torca.publishers.github_app`) and ``token`` and ``read_token`` are not used.
     """
 
     def __init__(
@@ -69,6 +74,9 @@ class GithubPublisher:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        app_id: int | None = None,
+        private_key: str = "",
+        app: GithubApp | None = None,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -76,6 +84,9 @@ class GithubPublisher:
         self._api_url = api_url.rstrip("/")
         self._resolver = resolver or SecretResolver()
         self._client = client or httpx.Client(timeout=timeout_s)
+        if app is None and app_id is not None:
+            app = shared_app(app_id, private_key, self._api_url)
+        self._app = app
 
     # ------------------------------------------------------------------------------------ secrets
 
@@ -87,9 +98,19 @@ class GithubPublisher:
         except SecretError as e:
             raise _auth_error(f"cannot resolve {what}: {e}") from e
 
+    def _write_secret(self, repo: RepoRef) -> SecretValue:
+        if self._app is not None:
+            return self._app.token(*self._owner_repo(repo))
+        return self._secret(self._token_ref, "token")
+
+    def _read_secret(self, repo: RepoRef) -> SecretValue:
+        if self._app is not None:
+            return self._app.token(*self._owner_repo(repo))
+        return self._secret(self._read_ref, "read_token")
+
     def git_auth(self, repo: RepoRef) -> SecretValue | None:
         """The write token for git over HTTPS (handed to git through the askpass helper)."""
-        return self._secret(self._token_ref, "token")
+        return self._write_secret(repo)
 
     # --------------------------------------------------------------------------------------- HTTP
 
@@ -153,7 +174,7 @@ class GithubPublisher:
         workspace.check_push_ref(
             ref, branch_prefix=branch_prefix, push_to=req.push_to, base_branch=req.base
         )
-        secret = self._secret(self._token_ref, "token")
+        secret = self._write_secret(req.repo)
         try:
             commit = workspace.push(
                 ref,
@@ -185,7 +206,7 @@ class GithubPublisher:
 
         For a branch that is already on GitHub (the Bridge's promote pushes it first).
         """
-        secret = self._secret(self._token_ref, "token")
+        secret = self._write_secret(req.repo)
         return self._ensure_pr(req, secret)
 
     def _ensure_pr(self, req: PublishRequest, secret: SecretValue) -> str:
@@ -259,7 +280,7 @@ class GithubPublisher:
         self, repo: RepoRef, head: str, *, _secret: SecretValue | None = None
     ) -> PullRequest | None:
         """The pull request of ``head``: the open one, else a merged one, else the latest closed."""
-        secret = _secret or self._secret(self._read_ref, "read_token")
+        secret = _secret or self._read_secret(repo)
         found = self._list(repo, head, "all", secret)
         if not found:
             return None
@@ -275,6 +296,8 @@ class GithubPublisher:
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
         """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        if self._app is not None:
+            return self._app_healthcheck(repo)
         try:
             secret = self._secret(self._token_ref, "token")
             self._request("GET", "/user", secret)
@@ -296,6 +319,34 @@ class GithubPublisher:
                 "use a token limited to contents and pull requests",
             )
         return CheckResult(ok=True, detail=f"token can push to {owner}/{name}")
+
+    def _app_healthcheck(self, repo: RepoRef | None) -> CheckResult:
+        """The app's JWT is accepted; with ``repo``, it can mint a token that may push there."""
+        app = self._app
+        if app is None:
+            return CheckResult(ok=False, detail="no GitHub App is configured")
+        try:
+            if repo is None:
+                return CheckResult(ok=True, detail=f"GitHub App {app.check()} is valid")
+            owner, name = self._owner_repo(repo)
+            perms = app.permissions(owner, name)
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
+        missing = [
+            key for key in ("contents", "pull_requests") if perms and perms.get(key) != "write"
+        ]
+        if missing:
+            return CheckResult(
+                ok=False,
+                detail=f"the GitHub App may not write {' and '.join(missing)} on {owner}/{name}",
+            )
+        if perms.get("workflows") == "write":
+            return CheckResult(
+                ok=True,
+                detail=f"warning: the GitHub App may change workflows on {owner}/{name}; "
+                "remove the workflows permission",
+            )
+        return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
 
 
 def _rate_limited(resp: httpx.Response) -> bool:

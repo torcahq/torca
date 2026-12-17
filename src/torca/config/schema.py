@@ -307,7 +307,33 @@ def _github_repo(value: str) -> str:
 
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GithubRepo = Annotated[str, AfterValidator(_github_repo)]
-_GITHUB_ISSUES_KEYS = ("repos", "ready_label", "allowed_actors", "token", "api_url")
+_GITHUB_ISSUES_KEYS = (
+    "repos",
+    "ready_label",
+    "allowed_actors",
+    "token",
+    "api_url",
+    "auth",
+    "app_id",
+    "private_key",
+)
+_APP_KEYS = ("app_id", "private_key")
+
+
+def _auth_problem(auth: str, fields: dict[str, object], token_keys: tuple[str, ...]) -> str | None:
+    """What is wrong with the GitHub credential keys of a table, or ``None``."""
+    if auth == "app":
+        missing = [key for key in _APP_KEYS if not fields[key]]
+        if missing:
+            return f'auth = "app" needs {" and ".join(missing)}'
+        extra = [key for key in token_keys if fields[key]]
+        if extra:
+            return f'auth = "app" takes no {", ".join(extra)}'
+        return None
+    extra = [key for key in _APP_KEYS if fields[key]]
+    if extra:
+        return f'{", ".join(extra)} need auth = "app"'
+    return None
 
 
 class TrackerConfig(_Table):
@@ -328,6 +354,12 @@ class TrackerConfig(_Table):
     token: SecretRef = ""
     #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
     api_url: Name | None = None
+    #: ``github_issues``: ``"token"`` uses ``token``; ``"app"`` the GitHub App ``app_id``.
+    auth: Literal["token", "app"] = "token"
+    #: ``github_issues`` with ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: ``github_issues`` with ``auth = "app"``: the app's private key, as a secret reference.
+    private_key: SecretRef = ""
 
     @model_validator(mode="after")
     def _keys_of_type(self) -> Self:
@@ -336,9 +368,13 @@ class TrackerConfig(_Table):
             if extra:
                 raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
         else:
-            missing = [key for key in ("repos", "token") if not getattr(self, key)]
+            needed = ("repos",) if self.auth == "app" else ("repos", "token")
+            missing = [key for key in needed if not getattr(self, key)]
             if missing:
                 raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
+            fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token")}
+            if problem := _auth_problem(self.auth, fields, ("token",)):
+                raise ValueError(problem)
         return self
 
 
@@ -355,11 +391,26 @@ class PublisherConfig(_Table):
     read_token: SecretRef = ""
     #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
     api_url: Name | None = None
+    #: ``"token"`` uses ``token`` and ``read_token``; ``"app"`` mints installation tokens of the
+    #: GitHub App ``app_id`` on the Bridge (``torca connect github --app``).
+    auth: Literal["token", "app"] = "token"
+    #: With ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: With ``auth = "app"``: the app's private key, as a secret reference (``file:``).
+    private_key: SecretRef = ""
 
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
-        if self.type == "repos" and (self.token or self.read_token):
-            raise ValueError('a "repos" publisher takes no token or read_token')
+        if self.type == "repos":
+            if self.token or self.read_token:
+                raise ValueError('a "repos" publisher takes no token or read_token')
+            app_keys = [k for k in ("auth", *_APP_KEYS) if k in self.model_fields_set]
+            if app_keys:
+                raise ValueError(f'a "repos" publisher takes no {", ".join(app_keys)}')
+            return self
+        fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token", "read_token")}
+        if problem := _auth_problem(self.auth, fields, ("token", "read_token")):
+            raise ValueError(problem)
         return self
 
 
@@ -588,6 +639,15 @@ class TorcaConfig(_Table):
             elif target.type != "github":
                 problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
         own = self.publishers.get(project.publisher)
+        if own is not None and own.auth == "app":
+            # Workers hold no app key: an app publisher is only used on the Bridge.
+            problems.append(
+                (
+                    "publisher",
+                    'a publisher with auth = "app" is used on the Bridge only; '
+                    'set it as promote_via with a "repos" publisher',
+                )
+            )
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"
         promotes = project.promote == "on_pass" or via is not None

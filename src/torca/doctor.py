@@ -27,6 +27,7 @@ from torca.core.intake import HOST_REPORT_INTERVAL_S
 from torca.plan import FRESH_INTERVALS
 from torca.plugins import CheckResult, PublisherError
 from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
+from torca.publishers.github_app import AppNotInstalled, GithubApp
 from torca.redact import redact
 
 __all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
@@ -143,11 +144,58 @@ def _check_repo(client: httpx.Client, url: str, token: SecretValue) -> CheckResu
     return CheckResult(ok=True, detail=f"{repo}: HTTP {status}")
 
 
+def check_app(
+    publisher: PublisherConfig, repos: list[str], app: GithubApp | None = None
+) -> CheckResult:
+    """The GitHub App can mint a token for every repository in ``repos``.
+
+    Repositories the app is not installed on are named, with the link that installs it.
+    """
+    if app is None:
+        app = GithubApp(
+            app_id=publisher.app_id or 0,  # the schema requires it with auth = "app"
+            private_key=publisher.private_key,
+            api_url=publisher.api_url or DEFAULT_API_URL,
+            client=httpx.Client(timeout=TIMEOUT_S),
+        )
+    details, missing, link, ok = [], [], "", True
+    for url in repos:
+        try:
+            owner, name = GithubPublisher._owner_repo(RepoRef(url=url, base_branch="main"))
+        except PublisherError:
+            details.append("cannot find owner and repository in the repo URL")
+            ok = False
+            continue
+        try:
+            app.token(owner, name)
+        except AppNotInstalled as exc:
+            missing.append(f"{owner}/{name}")
+            link = exc.install_url
+            continue
+        except PublisherError as exc:
+            details.append(f"{owner}/{name}: {exc}")
+            ok = False
+            continue
+        details.append(f"{owner}/{name}: app token")
+    if missing:
+        details.append(f"app not installed on {', '.join(missing)}; install it: {link}")
+        ok = False
+    if not repos:
+        try:
+            details.append(f"app {app.check()}")
+        except PublisherError as exc:
+            return CheckResult(ok=False, detail=str(exc))
+    return CheckResult(ok=ok, detail="; ".join(details))
+
+
 def check_publisher(publisher: PublisherConfig, repos: list[str]) -> CheckResult:
     """The publisher's read token can read every repository in ``repos``.
 
-    As on the Bridge, an unset ``read_token`` falls back to ``token``.
+    As on the Bridge, an unset ``read_token`` falls back to ``token``. With ``auth = "app"``,
+    see :func:`check_app`.
     """
+    if publisher.auth == "app":
+        return check_app(publisher, repos)
     ref = publisher.read_token or publisher.token
     if not ref:
         return CheckResult(ok=False, detail="no read_token is configured")
@@ -219,6 +267,9 @@ def _publisher_rows(config: TorcaConfig) -> list[DoctorRow]:
     repos: dict[str, list[str]] = {}
     for _name, project in sorted(config.projects.items()):
         repos.setdefault(project.publisher, []).append(project.repo)
+        via = config.publishers.get(project.promote_via or "")
+        if via is not None and via.auth == "app":  # the app must reach the repos it promotes to
+            repos.setdefault(project.promote_via or "", []).append(project.repo)
     # A publisher without a table is "fake" (nothing to check) or unknown (see `projects`).
     return [
         _row(f"publisher:{name}", check_publisher(config.publishers[name], urls))
