@@ -1,12 +1,12 @@
 """One intake pass: claim ready tickets and submit their job runs (SPEC §3.3, §8.3, §8.4).
 
 A pass reads the ready tickets, resolves each into a ``JobSpec`` (run number = the ticket's
-``runs`` + 1), reads pauses, host reports and unstarted runs per route, and lets :func:`plan`
-choose. Before it claims anything, it refreshes the base branch of every chosen project whose
-publisher has ``type = "repos"`` in torca repos (once per project, ``IntakeDeps.refresh``): when
-the fetch fails and the entry has no base branch, that project's tickets wait with the reason
-``code store: …``; when the entry still has an older base, a warning is logged and its jobs start
-from it. For every chosen ticket it then:
+``runs`` + 1), reads pauses, host reports, unstarted runs per route and unfinished runs per
+project (for the fair share), and lets :func:`plan` choose. Before it claims anything, it
+refreshes the base branch of every chosen project whose publisher has ``type = "repos"`` in torca
+repos (once per project, ``IntakeDeps.refresh``): when the fetch fails and the entry has no base
+branch, that project's tickets wait with the reason ``code store: …``; when the entry still has an
+older base, a warning is logged and its jobs start from it. For every chosen ticket it then:
 
 1. claims it with a fresh claim id and reads the claim back (``confirm_claim``); a loser logs
    ``lost claim`` and skips the ticket (SPEC §3.6);
@@ -81,7 +81,11 @@ READY_LIMIT = 500
 """Most ready tickets read per pass."""
 
 _UNSTARTED = (StateType.SCHEDULED, StateType.PENDING)
+_STARTED = (StateType.RUNNING, StateType.PAUSED, StateType.CANCELLING)
+"""Unfinished runs that are not counted as unstarted; with ``_UNSTARTED`` they make a project's
+running jobs for the fair share."""
 _ROUTE_TAG = "torca-route:"
+_PROJECT_TAG = "torca-project:"
 
 
 class PrefectPort(Protocol):
@@ -157,6 +161,17 @@ def _unstarted_by_route(runs: Sequence[RunInfo]) -> dict[str, int]:
             if tag.startswith(_ROUTE_TAG):
                 route = tag.removeprefix(_ROUTE_TAG)
                 counts[route] = counts.get(route, 0) + 1
+    return counts
+
+
+def _running_by_project(runs: Sequence[RunInfo]) -> dict[str, int]:
+    """Unfinished job runs per project, from the ``torca-project:<p>`` tag (``job_tags``)."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        for tag in run.tags:
+            if tag.startswith(_PROJECT_TAG):
+                project = tag.removeprefix(_PROJECT_TAG)
+                counts[project] = counts.get(project, 0) + 1
     return counts
 
 
@@ -334,7 +349,10 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id())
     pauses = deps.prefect.read_pauses().pauses
     reports = list(deps.prefect.read_host_reports().values())
-    unstarted = _unstarted_by_route(deps.prefect.find_runs(["torca"], _UNSTARTED))
+    unstarted_runs = deps.prefect.find_runs(["torca"], _UNSTARTED)
+    unstarted = _unstarted_by_route(unstarted_runs)
+    started_runs = deps.prefect.find_runs(["torca"], _STARTED)
+    running = _running_by_project([*unstarted_runs, *started_runs])
     decided = plan(
         PlanInputs(
             candidates=candidates,
@@ -350,6 +368,11 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
             inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
             landing={name: proj.landing for name, proj in cfg.projects.items()},
+            running_by_project=running,
+            weights={name: proj.weight for name, proj in cfg.projects.items()},
+            max_running={name: proj.max_running for name, proj in cfg.projects.items()},
+            max_running_total=cfg.intake.max_running_total,
+            urgent_priority=cfg.intake.urgent_priority,
         )
     )
     waiting = {**failed, **decided.waiting}
