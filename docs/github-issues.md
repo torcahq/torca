@@ -51,9 +51,9 @@ When a `github_issues` tracker is configured, `torca bridge run` also serves the
 - checks who applied the label (see above); an untrusted issue gets its one comment and is not imported;
 - skips an issue that changed after the label was applied: an edit of the title or body, a comment, another label.
   Trust is about who applied the label, so torca only imports what that person saw. To import the issue as it is
-  now, a trusted person removes the ready label and applies it again. A change within 5 seconds of the label counts as
-  part of labelling (GitHub can record the label's own update a moment later). A skipped issue is logged as a
-  warning by the `github_issues` flow, with the reason;
+  now, a trusted person removes the ready label and applies it again. There is no grace period, so the issue's author
+  cannot slip an edit in right after the label. A skipped issue is logged as a warning by the `github_issues` flow,
+  with the reason;
 - adds the ticket, with the issue's title and body as they are at that moment, `created_by = "github:<labeller>"`
   and the issue URL in the ticket's history, posts one comment on the issue that names the ticket and adds the label
   `torca:queued`. If that comment or label fails, the next pass finishes it.

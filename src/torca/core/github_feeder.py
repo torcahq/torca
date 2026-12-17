@@ -32,7 +32,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
 
 from torca.config.resolve import _repo_slug
 from torca.config.schema import TorcaConfig, TrackerConfig
@@ -62,10 +61,6 @@ QUEUED_LABEL = "torca:queued"
 
 
 _log = logging.getLogger(__name__)
-
-#: GitHub may set an issue's ``updated_at`` a moment after the label event that caused it; an
-#: update within this slack of the label is taken as the label itself.
-LABEL_CLOCK_SLACK = timedelta(seconds=5)
 
 
 def external_ref(repo: str, number: int) -> str:
@@ -280,7 +275,10 @@ def _changed_after_label(it: _Issue) -> str:
     if not applied:  # The trust check needs one; this is a backstop.
         return f"no {it.tracker.ready_label!r} label event"
     labelled_at, _ = max(applied)
-    if it.issue.updated_at > labelled_at + LABEL_CLOCK_SLACK:
+    # Strict on purpose: any slack lets the issue's author race an edit in right after the label.
+    # If GitHub stamps updated_at after the label event, the issue is skipped (and logged), never
+    # imported with content nobody trusted.
+    if it.issue.updated_at > labelled_at:
         return (
             f"the issue changed after the {it.tracker.ready_label!r} label was applied; "
             "apply the label again to import it as it is now"
