@@ -36,6 +36,8 @@ Issues = "https://github.com/torcahq/torca/issues"
 
 [dependency-groups]
 dev = [
+    # A local SMTP server for the tests of the `smtp` notifier.
+    "aiosmtpd>=1.4",
     "hypothesis>=6",
     "jsonschema>=4",
     # Same range as the `keyring` extra, so that types and tests see it after a plain `uv sync`.

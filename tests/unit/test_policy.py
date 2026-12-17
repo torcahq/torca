@@ -21,6 +21,7 @@ from torca.policy import (
     DECLINE_JITTER,
     HOST_LOST_DETAIL,
     PUBLISHER_AUTH_DETAIL,
+    WORKFLOW_PUSH_DETAIL,
     Decision,
     decide,
     decline_backoff,
@@ -612,3 +613,12 @@ def test_repos_result_waits_in_review() -> None:
     assert pushed.transition.dst is S.DONE
     # A github result without a pull request is unchanged.
     assert _decide(_result(O.SUCCESS, **branch)).transition.dst is S.DONE  # type: ignore[union-attr]
+
+
+def test_workflow_push_refused_blocks_at_once() -> None:
+    detail = f"{WORKFLOW_PUSH_DETAIL} .github/workflows/ci.yml"
+    decision = _decide(_result(O.TASK_FAILED, detail=detail), _item(attempts=0))
+    assert decision.target is S.BLOCKED
+    assert not decision.requeue
+    assert decision.counted is Counted.ATTEMPT  # never an infra failure
+    assert decision.notify_kinds == ("blocked",)

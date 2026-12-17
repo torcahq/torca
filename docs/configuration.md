@@ -48,6 +48,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `open_pr` | `true` | open a pull request |
 | torca `[projects.<name>]` | `draft` | `false` | open it as a draft |
 | torca `[projects.<name>]` | `pr_labels` | `["agent"]` | labels of the pull request |
+| torca `[projects.<name>]` | `workflow_push` | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | torca `[projects.<name>]` | `after_job` | `[]` | shell commands run on the worker after every job, 60 s each |
 | torca `[projects.<name>]` | `mirror_path` | none | local mirror on the worker that speeds up clones |
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
@@ -55,6 +56,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
 | torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
 | torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
+| torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
+| torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
 | torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
 | torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
 | torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
@@ -111,12 +114,15 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
 | torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
+| torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
+| torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
+| torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
 | torca `[gateway]` | `listen` | `127.0.0.1:4220` | `HOST:PORT` that `torca gateway run` listens on, plain HTTP; see [Gateway](gateway.md#proxy) |
 | torca `[gateway]` | `prefect_url` | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
-| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl` |
+| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored (see `[sandbox]`) |
 | host (top level) | `routes` | `"auto"` | serve every route this host satisfies, or a list of route names |
 | host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
 | host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
@@ -131,6 +137,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
 | host `[janitor]` | `job_keep_days` | `14` | days a finished job's folder is kept; see [The host janitor](janitor.md) |
 | host `[janitor]` | `interval_s` | `3600` | how often the worker looks for folders to delete |
+| host `[sandbox]` | `mode` | `"none"` | `none`, `bwrap`, `systemd` or `bwrap+systemd`; see [Sandboxing jobs](sandbox.md) |
+| host `[sandbox]` | `memory_max`, `cpu_quota`, `tasks_max` | unset | limits of the `systemd` modes, for example `"4G"`, `"200%"`, `512` |
 
 ## Tiers and sizes
 

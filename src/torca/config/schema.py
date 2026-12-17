@@ -266,6 +266,26 @@ class CleanupConfig(_Table):
     keep_failed_h: NonNegativeInt = 48
 
 
+class GateConfig(_Table):
+    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
+
+    #: How long a pull request's checks may stay pending before its ticket is blocked.
+    ci_timeout_s: PositiveDuration = 3600
+    method: Literal["merge", "squash", "rebase"] = "squash"
+    #: Checks whose failure blocks; unset means every check the forge reports.
+    required_checks: list[Name] | None = None
+
+
+class ProjectGateConfig(_Table):
+    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
+    ``[gate]``."""
+
+    enabled: bool = False
+    ci_timeout_s: PositiveDuration | None = None
+    method: Literal["merge", "squash", "rebase"] | None = None
+    required_checks: list[Name] | None = None
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -285,6 +305,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[Name] = ["agent"]
+    #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
+    workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
     after_job: list[Name] = []
     mirror_path: Name | None = None
@@ -296,8 +318,9 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``type = "github"`` or ``"gitea"`` publisher that promotes from the Bridge's repos entry.
     promote_via: Name | None = None
+    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
 
 
 class RunnerConfig(_Table):
@@ -407,7 +430,8 @@ class PublisherConfig(_Table):
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
-    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    #: API address of a GitHub Enterprise server (unset means github.com) or of a Gitea server,
+    #: used by the Bridge.
     api_url: Name | None = None
     #: ``"token"`` uses ``token`` and ``read_token``; ``"app"`` mints installation tokens of the
     #: GitHub App ``app_id`` on the Bridge (``torca connect github --app``).
@@ -437,7 +461,15 @@ class PublisherConfig(_Table):
     def _plugin_keys(self) -> Self:
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
-        self._plugin_config = plugins.validate_config("publisher", self.type, self.model_extra)
+        keys = dict(self.model_extra or {})
+        # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
+        try:
+            model = plugins.config_model("publisher", self.type)
+        except plugins.PluginLoadError:
+            model = None  # validate_config reports it
+        if self.api_url is not None and model is not None and "api_url" in model.model_fields:
+            keys["api_url"] = self.api_url
+        self._plugin_config = plugins.validate_config("publisher", self.type, keys)
         return self
 
     @property
@@ -644,6 +676,7 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
@@ -733,8 +766,9 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type != "github":
-                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+            elif target.type not in ("github", "gitea"):
+                message = f'publisher "{via}" must have type = "github" or "gitea"'
+                problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
         if own is not None and own.auth == "app":
             # Workers hold no app key: an app publisher is only used on the Bridge.
@@ -753,6 +787,9 @@ class TorcaConfig(_Table):
             problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
         if project.promote == "on_pass" and via is None:
             problems.append(("promote_via", 'required when promote = "on_pass"'))
+        if project.gate.enabled and via is None:
+            # The gate merges on the forge with the token of the promote_via publisher.
+            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 
@@ -794,6 +831,23 @@ class HostJanitorConfig(_Table):
     interval_s: PositiveDuration = 3600
 
 
+class HostSandboxConfig(_Table):
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+
+    See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
+    """
+
+    mode: Literal["none", "bwrap", "systemd", "bwrap+systemd"] = "none"
+    #: A systemd size such as ``4G`` or ``50%``; unset means no limit.
+    memory_max: (
+        Annotated[str, Field(pattern=r"^(?:\d+[KMGT]?|\d+(?:\.\d+)?%|infinity)$")] | None
+    ) = None
+    #: A percentage of one CPU such as ``200%``; unset means no limit.
+    cpu_quota: Annotated[str, Field(pattern=r"^\d+(?:\.\d+)?%$")] | None = None
+    #: Most processes and threads at once; unset means no limit.
+    tasks_max: PositiveInt | None = None
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
@@ -814,3 +868,4 @@ class HostConfig(_Table):
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
     janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
+    sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)
