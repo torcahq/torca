@@ -16,6 +16,7 @@ from torca.cli import (
     doctor,
     intake,
     pause,
+    repos,
     restore,
     resume,
     status,
@@ -138,5 +139,6 @@ for _name, _module in {
     "doctor": doctor,
     "backup": backup,
     "restore": restore,
+    "repos": repos,
 }.items():
     app.add_typer(_module.app, name=_name)
