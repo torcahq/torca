@@ -1,5 +1,6 @@
 """Discovery of the store's migrations (:mod:`torca.store_migrations`)."""
 
+import dataclasses
 import importlib
 import sqlite3
 import sys
@@ -10,7 +11,7 @@ from types import ModuleType
 import pytest
 
 import torca.store as store_module
-from torca.store import DB_NAME, Store
+from torca.store import DB_NAME, Store, Ticket
 
 #: ``iterdump`` of a database written when the migrations were still one tuple in ``store.py``.
 OLD_DATABASE = Path(__file__).parents[1] / "fixtures" / "store_v4.sql"
@@ -88,3 +89,18 @@ def test_existing_database_needs_no_migration(
     fresh = tmp_path / "fresh" / DB_NAME
     Store(fresh)
     assert schema(fresh) == schema(old)
+
+
+def test_discovered_migrations_build_the_schema_the_code_reads(tmp_path: Path) -> None:
+    # A migration that another branch appended to the old tuple is lost in a merge unless it also
+    # gets its own file; a fresh store then lacks its column (``tickets.batch`` from release 2.0).
+    stored_as = {"labels": "labels_json", "after": "after_json", "overrides": "overrides_json"}
+    path = tmp_path / DB_NAME
+    Store(path)
+    db = sqlite3.connect(path)
+    try:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(tickets)")}
+    finally:
+        db.close()
+    fields = {stored_as.get(f.name, f.name) for f in dataclasses.fields(Ticket)}
+    assert fields - columns == set()

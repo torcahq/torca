@@ -1,15 +1,19 @@
-"""``torca config``: validate and show the configuration."""
+"""``torca config``: validate, show and migrate the configuration."""
 
+from pathlib import Path
 from typing import Annotated
 
 import tomli_w
 import typer
 
 from torca.cli.common import emit_json, options
-from torca.control import ChecksFailed
+from torca.config import migrate as migration
+from torca.config.load import ConfigError
+from torca.control import ChecksFailed, ViewModel
 from torca.control import config as control
+from torca.redact import redact
 
-app = typer.Typer(help="Check and show the configuration.", no_args_is_help=True)
+app = typer.Typer(help="Check, show and migrate the configuration.", no_args_is_help=True)
 
 
 def _table(failures: list[control.Failure]) -> str:
@@ -21,11 +25,43 @@ def _table(failures: list[control.Failure]) -> str:
     )
 
 
+_KINDS: tuple[migration.Kind, ...] = ("torca", "host")
+
+
+def _with_versions(
+    view: control.ValidationView, paths: dict[migration.Kind, Path | None]
+) -> control.ValidationView:
+    """``view`` with the files of an older or newer format added."""
+    found: list[control.Failure] = []
+    for kind in _KINDS:
+        source, _ = migration.config_file(kind, paths[kind])
+        try:
+            document = migration.read_document(source)
+        except ConfigError:
+            continue  # Absent, or the loader has reported it.
+        try:
+            migration.check_version(document, kind, source)
+        except ConfigError as error:
+            # The loader has its own say about a version that is not an integer.
+            reported = {(failure.file, failure.key) for failure in view.failures}
+            found.extend(
+                control.Failure(file=str(source), key=key, message=message)
+                for key, message in error.problems
+                if (str(source), key) not in reported
+            )
+    if not found:
+        return view
+    return control.ValidationView(ok=False, failures=[*found, *view.failures])
+
+
 @app.command()
 def validate(ctx: typer.Context) -> None:
     """Check torca.toml (with projects/*.toml) and host.toml. Exits 4 on any failure."""
     chosen = options(ctx)
-    view = control.validate(chosen.config, chosen.host_config)
+    view = _with_versions(
+        control.validate(chosen.config, chosen.host_config),
+        {"torca": chosen.config, "host": chosen.host_config},
+    )
     if chosen.json_output:
         emit_json(view)
     elif not view.ok:
@@ -59,3 +95,55 @@ def show(
     else:
         # TOML has no null: unset keys are left out.
         typer.echo(tomli_w.dumps(view.model_dump(mode="json", exclude_none=True)), nl=False)
+
+
+class _Migrated(ViewModel):
+    file: str
+    result: migration.MigrateResult
+
+
+class _MigrationView(ViewModel):
+    written: bool
+    files: list[_Migrated]
+
+
+@app.command()
+def migrate(
+    ctx: typer.Context,
+    write: Annotated[
+        bool,
+        typer.Option("--write", help="Change the files, after copying each to <file>.bak-<n>."),
+    ] = False,
+) -> None:
+    """Convert torca.toml and host.toml from an older torca. Shows the changes without --write."""
+    chosen = options(ctx)
+    paths = {"torca": chosen.config, "host": chosen.host_config}
+    found: list[tuple[Path, migration.Kind]] = []
+    for kind in _KINDS:
+        source, named = migration.config_file(kind, paths[kind])
+        if named or source.exists():
+            found.append((source, kind))
+    # All files are checked before the first is written: a refusal leaves both as they were.
+    results = [migration.migrate(source, kind) for source, kind in found]
+    if write:
+        results = [migration.migrate(source, kind, write=True) for source, kind in found]
+    # A diff quotes lines of the file, which may hold a secret pasted by mistake.
+    files = [
+        _Migrated(file=str(source), result=r.model_copy(update={"diff": redact(r.diff)}))
+        for (source, _), r in zip(found, results, strict=True)
+    ]
+    if chosen.json_output:
+        emit_json(_MigrationView(written=write, files=files))
+        return
+    for item in files:
+        old, new = item.result.old, item.result.new
+        if old != new:
+            typer.echo(item.result.diff, nl=False)
+            verb = "migrated" if write else "would migrate"
+            typer.echo(f"{item.file}: {verb} from version {old} to {new}")
+        elif not chosen.quiet:
+            typer.echo(f"{item.file}: already at version {new}")
+    if not files and not chosen.quiet:
+        typer.echo("no configuration files")
+    if not write and any(item.result.diff for item in files):
+        typer.echo("run `torca config migrate --write` to apply")

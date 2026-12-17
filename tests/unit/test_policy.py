@@ -579,3 +579,25 @@ def test_cancelled_item_is_left_alone() -> None:
     d = _decide(_result(O.AUTH_EXPIRED, detail=f"{PUBLISHER_AUTH_DETAIL} 403"), item)
     assert d.pause is not None
     assert str(d.pause.scope) == "project:web"
+
+
+def _repos_spec(**publish: Any) -> JobSpec:
+    return SPEC.model_copy(
+        update={"publish": SPEC.publish.model_copy(update={"type": "repos", **publish})}
+    )
+
+
+def test_repos_result_waits_in_review() -> None:
+    """A torca repos result has a branch but no pull request until it is promoted (M1-E6-S10d)."""
+    branch = {"branch": "torca/42-fix-login/r2", "commit": "a" * 40}
+    decision = _decide(_result(O.SUCCESS, **branch), spec=_repos_spec())
+    assert decision.transition is not None
+    assert decision.transition.dst is S.IN_REVIEW
+    assert decision.transition.id == "T4"
+    # Without a branch, or pushed onto an existing branch, it is still T5 "done".
+    assert _decide(_result(O.SUCCESS), spec=_repos_spec()).transition.dst is S.DONE  # type: ignore[union-attr]
+    pushed = _decide(_result(O.SUCCESS, **branch), spec=_repos_spec(push_to="feature/x"))
+    assert pushed.transition is not None
+    assert pushed.transition.dst is S.DONE
+    # A github result without a pull request is unchanged.
+    assert _decide(_result(O.SUCCESS, **branch)).transition.dst is S.DONE  # type: ignore[union-attr]

@@ -19,7 +19,9 @@ Steps:
    and ``start_ref``), then the context repositories (J4).
 4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT`` and
    ``TORCA_JOB_ID`` added to the environment it scrubs from; the agent's process group is recorded
-   in ``meta.json``.
+   in ``meta.json``. With ``[guards] max_workspace_gb`` a :class:`~torca.host.size_watch.SizeWatch`
+   measures the workspace meanwhile; once it is over the limit the runner is cancelled and the job
+   is ``infra_failure`` (``workspace over <n> GB``) whatever the runner returned, with no publish.
 5. Map exceptions to outcomes (J9): a credential in the workspace or a full disk is
    ``infra_failure``, a cancel is ``cancelled``, anything else unexpected is ``infra_failure``.
 6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs (a hit is ``task_failed``), the
@@ -69,6 +71,7 @@ from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
 from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
+from torca.host.size_watch import GB, SizeWatch
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     CredentialLeak,
@@ -136,6 +139,8 @@ DEFAULT_API_GRACE_S = 600.0
 REPORT_BACKOFF_S = 2.0
 REPORT_BACKOFF_MAX_S = 60.0
 MAX_EVENTS = 50
+SIZE_WATCH_S = 30.0
+"""How often the workspace is measured while the agent runs (``[guards] max_workspace_gb``)."""
 _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
 VERIFY_LOG = "verify.log"
@@ -816,14 +821,36 @@ class _Job:
             options=dict(spec.runner.options),
             log_dir=ws.logs,
         )
+        # SPEC §6.2 max_workspace_gb: a runaway workspace cancels the runner and fails the job.
+        max_gb = self.host_cfg.guards.max_workspace_gb
+        watch = None if max_gb is None else SizeWatch(ws.root, int(max_gb * GB), SIZE_WATCH_S)
+
+        def cancel_requested() -> bool:
+            return (watch is not None and watch.exceeded) or self.ports.cancel_requested()
+
         ctx = RunContext(
             process=_AgentProcessHost(ws.record_pgid),
             emit=self._emit,
-            cancel_requested=self.ports.cancel_requested,
+            cancel_requested=cancel_requested if watch is not None else self.ports.cancel_requested,
             log_dir=ws.logs,
         )
         self._phase(JobPhase.AGENT_RUNNING)
-        res = runner.run(req, ctx)
+        res: RunnerResult | None = None
+        try:
+            if watch is not None:
+                watch.start()
+            res = runner.run(req, ctx)
+        except Exception:
+            if watch is None or not watch.exceeded:
+                raise
+        finally:
+            if watch is not None:
+                watch.stop()
+        if watch is not None and watch.exceeded:
+            detail = f"workspace over {max_gb:g} GB"
+            log.warning("job %s stopped: %s", spec.job_key, detail)
+            return Outcome.INFRA_FAILURE, detail, res
+        assert res is not None  # noqa: S101 - runner.run returned or raised
         outcome, detail = res.outcome, res.detail
         if outcome is Outcome.SUCCESS:
             ws.commit_leftovers()
