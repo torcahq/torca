@@ -29,7 +29,10 @@ GROUPS = [
     "doctor",
     "backup",
     "restore",
+    "connect",
     "repos",
+    "up",
+    "down",
 ]
 
 EXCEPTIONS = [

@@ -35,7 +35,7 @@ from torca.plugins import (
 if TYPE_CHECKING:
     from torca.host.workspace import Workspace
 
-__all__ = ["ENTRY_MARKER", "ReposPublisher"]
+__all__ = ["ENTRY_MARKER", "LsRemoteFailure", "ReposPublisher"]
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,12 @@ _HOOK_REFUSED = re.compile(
 _PUSH_FAILED = re.compile(r"failed to push some refs", re.IGNORECASE)
 # ``remote:`` lines of git's stderr; the first one follows the workspace's "...: " prefix.
 _REMOTE_LINE = re.compile(r"(?:^|(?<=: ))remote:[ \t]?(.*)$", re.MULTILINE)
+
+
+class LsRemoteFailure(CheckResult):
+    """A failed :meth:`ReposPublisher.healthcheck`, with all of ``git ls-remote``'s stderr."""
+
+    stderr: str
 
 
 class ReposPublisher:
@@ -209,7 +215,7 @@ class ReposPublisher:
         detail = f"{repo.url} is not reachable: {last}"
         if _SSH_FAILURE.search(done.stderr):
             detail += f" ({SSH_HINT})"
-        return CheckResult(ok=False, detail=detail)
+        return LsRemoteFailure(ok=False, detail=detail, stderr=done.stderr)
 
 
 def _hook_refused(text: str) -> bool:

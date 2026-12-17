@@ -1,0 +1,629 @@
+"""A small stateful emulator of the GitHub REST API, for tests. No network, no real token.
+
+:class:`GithubEmulator` answers on a ``respx`` router from in-memory state. Tests seed it with the
+``add_*``, ``grant``, ``label``, ``merge_pr`` and ``close_pr`` helpers, then run the code under test
+against it. Only the JSON fields torca reads are returned; shapes follow the public REST docs.
+Each endpoint and its documentation:
+
+- ``GET /user``
+  https://docs.github.com/en/rest/users/users#get-the-authenticated-user
+- ``GET /repos/{o}/{r}``
+  https://docs.github.com/en/rest/repos/repos#get-a-repository
+- ``GET /repos/{o}/{r}/issues``
+  https://docs.github.com/en/rest/issues/issues#list-repository-issues
+- ``GET /repos/{o}/{r}/issues/{n}``
+  https://docs.github.com/en/rest/issues/issues#get-an-issue
+- ``PATCH /repos/{o}/{r}/issues/{n}``
+  https://docs.github.com/en/rest/issues/issues#update-an-issue
+- ``POST /repos/{o}/{r}/issues/{n}/labels``
+  https://docs.github.com/en/rest/issues/labels#add-labels-to-an-issue
+- ``DELETE /repos/{o}/{r}/issues/{n}/labels/{name}``
+  https://docs.github.com/en/rest/issues/labels#remove-a-label-from-an-issue
+- ``GET /repos/{o}/{r}/issues/{n}/comments``
+  https://docs.github.com/en/rest/issues/comments#list-issue-comments
+- ``POST /repos/{o}/{r}/issues/{n}/comments``
+  https://docs.github.com/en/rest/issues/comments#create-an-issue-comment
+- ``DELETE /repos/{o}/{r}/issues/comments/{id}``
+  https://docs.github.com/en/rest/issues/comments#delete-an-issue-comment
+- ``GET /repos/{o}/{r}/issues/{n}/events``
+  https://docs.github.com/en/rest/issues/events#list-issue-events
+- ``GET /repos/{o}/{r}/collaborators/{u}/permission``
+  https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user
+- ``GET /repos/{o}/{r}/pulls``
+  https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+- ``POST /repos/{o}/{r}/pulls``
+  https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+- ``GET /repos/{o}/{r}/pulls/{n}``
+  https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
+
+Pagination: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+Rate limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+
+Where it is simpler than GitHub: there is no git behind it (branches are not checked, commit ids are
+made up), query parameters other than the ones above are ignored, and permissions are only checked
+for hidden private repositories, label and issue changes, comment deletion and the collaborator
+permission lookup. Timestamps come from a counter, so runs are repeatable.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatchcase
+from typing import Any
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+
+import httpx
+import pytest
+import respx
+
+__all__ = ["GithubEmulator", "RecordedRequest", "github_api"]
+
+DEFAULT_BASE_URL = "https://api.github.com"
+# Ordered from least to most access.
+ROLES = ("none", "read", "triage", "write", "maintain", "admin")
+MERGE_METHODS = ("merge", "squash", "rebase")
+
+
+@dataclass(frozen=True)
+class RecordedRequest:
+    """One request the emulator received. ``path`` is relative to the base URL."""
+
+    method: str
+    path: str
+    query: dict[str, str]
+    body: Any
+
+
+@dataclass
+class _Pull:
+    head: str
+    base: str
+    draft: bool = False
+    merged_at: str | None = None
+    merge_method: str | None = None
+    merge_commit_sha: str | None = None
+
+
+@dataclass
+class _Issue:
+    """An issue or a pull request: on GitHub they share numbers, labels, comments and events."""
+
+    number: int
+    title: str
+    body: str | None
+    user: str
+    created_at: str
+    updated_at: str
+    state: str = "open"
+    state_reason: str | None = None
+    closed_at: str | None = None
+    labels: list[str] = field(default_factory=list)
+    comments: list[dict[str, Any]] = field(default_factory=list)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    pull: _Pull | None = None
+
+
+@dataclass
+class _Repo:
+    owner: str
+    name: str
+    private: bool
+    default_role: str
+    grants: dict[str, str] = field(default_factory=dict)
+    issues: dict[int, _Issue] = field(default_factory=dict)
+
+
+@dataclass
+class _Fault:
+    path_glob: str
+    status: int
+    times: int
+
+
+class _ApiError(Exception):
+    def __init__(self, status: int, message: str, errors: list[dict[str, str]] | None = None):
+        super().__init__(message)
+        self.status = status
+        self.payload: dict[str, Any] = {"message": message}
+        if errors:
+            self.payload["errors"] = errors
+
+
+def _not_found() -> _ApiError:
+    return _ApiError(404, "Not Found")
+
+
+def _forbidden() -> _ApiError:
+    return _ApiError(403, "Resource not accessible by personal access token")
+
+
+def _invalid(message: str) -> _ApiError:
+    return _ApiError(422, "Validation Failed", [{"code": "custom", "message": message}])
+
+
+def _user_json(login: str) -> dict[str, Any]:
+    return {"login": login, "type": "User"}
+
+
+def _rank(role: str) -> int:
+    return ROLES.index(role)
+
+
+class GithubEmulator:
+    """In-memory GitHub, mounted on ``router`` for every URL under ``base_url``."""
+
+    def __init__(self, router: respx.Router, base_url: str = DEFAULT_BASE_URL) -> None:
+        self.base_url = base_url.rstrip("/")
+        parts = urlsplit(self.base_url)
+        self._prefix = parts.path
+        host = "github.com" if parts.netloc == "api.github.com" else parts.netloc
+        self._web_url = f"{parts.scheme}://{host}"
+        self.requests: list[RecordedRequest] = []
+        self._tokens: dict[str, str] = {}
+        self._logins: dict[str, str] = {}
+        self._repos: dict[str, _Repo] = {}
+        self._faults: list[_Fault] = []
+        self._ticks = 0
+        self._last_id = 0
+        router.route(url__regex=rf"^{re.escape(self.base_url)}(?=[/?]|$)").mock(
+            side_effect=self._handle
+        )
+
+    # -------------------------------------------------------------------------------------- seeds
+
+    def add_repo(self, slug: str, private: bool = False, permissions: str | None = None) -> None:
+        """Add ``owner/name``.
+
+        ``permissions`` is the role of users without a :meth:`grant`; by default ``read`` for a
+        public repository and ``none`` for a private one.
+        """
+        owner, name = slug.split("/")
+        role = permissions or ("none" if private else "read")
+        _rank(role)
+        self._repos[slug.casefold()] = _Repo(owner, name, private, role)
+        self._know(owner)
+
+    def add_user(self, login: str, token: str) -> None:
+        """Add a user who authenticates with ``token``."""
+        self._tokens[token] = self._know(login)
+
+    def grant(self, slug: str, login: str, permission: str) -> None:
+        """Set a user's role: ``admin|maintain|write|triage|read|none``."""
+        _rank(permission)
+        self._seeded_repo(slug).grants[self._know(login).casefold()] = permission
+
+    def add_issue(
+        self,
+        slug: str,
+        title: str,
+        body: str | None = "",
+        labels: Sequence[str] = (),
+        user: str = "octo-maintainer",
+    ) -> int:
+        """Open an issue as ``user`` and return its number. Each label records ``labeled``."""
+        repo = self._seeded_repo(slug)
+        issue = self._new_issue(repo, title, body, self._know(user))
+        for name in labels:
+            self._add_label(issue, name, issue.user)
+        return issue.number
+
+    def label(self, slug: str, number: int, label: str, actor: str) -> None:
+        """Add ``label`` as ``actor``, recording a ``labeled`` event (none if already there)."""
+        self._add_label(self._seeded_issue(slug, number), label, self._know(actor))
+
+    def merge_pr(self, slug: str, number: int, method: str = "merge") -> None:
+        """Merge an open pull request with ``merge``, ``squash`` or ``rebase``."""
+        if method not in MERGE_METHODS:
+            raise ValueError(f"unknown merge method {method!r}")
+        issue, pull = self._open_pull(slug, number)
+        actor = self._seeded_repo(slug).owner
+        pull.merge_method = method
+        pull.merge_commit_sha = f"{self._next_id():040x}"
+        pull.merged_at = self._now()
+        self._event(issue, "merged", actor)
+        self._set_state(issue, "closed", actor, at=pull.merged_at)
+
+    def close_pr(self, slug: str, number: int) -> None:
+        """Close an open pull request without merging it."""
+        issue, _ = self._open_pull(slug, number)
+        self._set_state(issue, "closed", self._seeded_repo(slug).owner)
+
+    def fail_next(self, path_glob: str, status: int, times: int = 1) -> None:
+        """Answer the next ``times`` requests whose path matches ``path_glob`` with ``status``.
+
+        ``*`` also matches ``/``. A failed request changes nothing. A 429 says that the rate limit
+        is used up.
+        """
+        self._faults.append(_Fault(path_glob, status, times))
+
+    # -------------------------------------------------------------------------------------- state
+
+    def _now(self) -> str:
+        self._ticks += 1
+        moment = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=self._ticks)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _next_id(self) -> int:
+        self._last_id += 1
+        return self._last_id
+
+    def _know(self, login: str) -> str:
+        return self._logins.setdefault(login.casefold(), login)
+
+    def _seeded_repo(self, slug: str) -> _Repo:
+        return self._repos[slug.casefold()]
+
+    def _seeded_issue(self, slug: str, number: int) -> _Issue:
+        return self._seeded_repo(slug).issues[number]
+
+    def _open_pull(self, slug: str, number: int) -> tuple[_Issue, _Pull]:
+        issue = self._seeded_issue(slug, number)
+        if issue.pull is None or issue.state != "open":
+            raise ValueError(f"{slug}#{number} is not an open pull request")
+        return issue, issue.pull
+
+    def _new_issue(self, repo: _Repo, title: str, body: str | None, user: str) -> _Issue:
+        now = self._now()
+        number = len(repo.issues) + 1
+        issue = _Issue(number, title, body, user, created_at=now, updated_at=now)
+        repo.issues[number] = issue
+        return issue
+
+    def _event(self, issue: _Issue, event: str, actor: str, **extra: Any) -> None:
+        issue.updated_at = self._now()
+        issue.events.append(
+            {
+                "id": self._next_id(),
+                "event": event,
+                "actor": _user_json(actor),
+                "created_at": issue.updated_at,
+                **extra,
+            }
+        )
+
+    def _add_label(self, issue: _Issue, name: str, actor: str) -> None:
+        if name.casefold() in (have.casefold() for have in issue.labels):
+            return
+        issue.labels.append(name)
+        self._event(issue, "labeled", actor, label={"name": name})
+
+    def _remove_label(self, issue: _Issue, name: str, actor: str) -> None:
+        issue.labels.remove(name)
+        self._event(issue, "unlabeled", actor, label={"name": name})
+
+    def _set_state(self, issue: _Issue, state: str, actor: str, at: str | None = None) -> None:
+        if issue.state == state:
+            return
+        issue.state = state
+        self._event(issue, "closed" if state == "closed" else "reopened", actor)
+        issue.closed_at = (at or issue.updated_at) if state == "closed" else None
+
+    def _role(self, repo: _Repo, login: str) -> str:
+        if login.casefold() == repo.owner.casefold():
+            return "admin"
+        return repo.grants.get(login.casefold(), repo.default_role)
+
+    def _require(self, repo: _Repo, login: str, role: str) -> None:
+        if _rank(self._role(repo, login)) < _rank(role):
+            raise _forbidden()
+
+    # --------------------------------------------------------------------------------------- HTTP
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        raw_path, _, raw_query = request.url.raw_path.decode("ascii").partition("?")
+        raw_path = raw_path.removeprefix(self._prefix) or "/"
+        path = unquote(raw_path)
+        query = dict(parse_qsl(raw_query, keep_blank_values=True))
+        body: Any = None
+        bad_json = False
+        if request.content:
+            try:
+                body = json.loads(request.content)
+            except ValueError:
+                bad_json = True
+                body = request.content
+        self.requests.append(RecordedRequest(request.method, path, query, body))
+        fault = self._take_fault(path)
+        if fault is not None:
+            return fault
+        try:
+            scheme, _, token = request.headers.get("authorization", "").partition(" ")
+            login = self._tokens.get(token) if scheme == "Bearer" else None
+            if login is None:
+                raise _ApiError(401, "Bad credentials")
+            if bad_json:
+                raise _ApiError(400, "Problems parsing JSON")
+            # Split before decoding, so that an encoded "/" stays inside its label name.
+            segments = [unquote(s) for s in raw_path.strip("/").split("/")]
+            return self._route(request.method, segments, query, body, login)
+        except _ApiError as e:
+            return httpx.Response(e.status, json=e.payload)
+
+    def _take_fault(self, path: str) -> httpx.Response | None:
+        for fault in self._faults:
+            if fault.times > 0 and fnmatchcase(path, fault.path_glob):
+                fault.times -= 1
+                if fault.status == 429:
+                    return httpx.Response(
+                        429,
+                        headers={"x-ratelimit-remaining": "0", "retry-after": "1"},
+                        json={"message": "API rate limit exceeded"},
+                    )
+                return httpx.Response(fault.status, json={"message": "Server Error"})
+        return None
+
+    def _route(
+        self, method: str, seg: list[str], query: dict[str, str], body: Any, login: str
+    ) -> httpx.Response:
+        if method == "GET" and seg == ["user"]:
+            return httpx.Response(200, json=_user_json(login))
+        if len(seg) < 3 or seg[0] != "repos":
+            raise _not_found()
+        repo = self._repos.get(f"{seg[1]}/{seg[2]}".casefold())
+        if repo is None or (repo.private and self._role(repo, login) == "none"):
+            raise _not_found()
+        match method, seg[3:]:
+            case "GET", []:
+                return httpx.Response(200, json=self._repo_json(repo, login))
+            case "GET", ["issues"]:
+                return self._list_issues(repo, query)
+            case "DELETE", ["issues", "comments", comment_id]:
+                return self._delete_comment(repo, comment_id, login)
+            case _, ["issues", number, *rest]:
+                return self._issue(method, repo, self._find(repo, number), rest, query, body, login)
+            case "GET", ["collaborators", user, "permission"]:
+                return self._permission(repo, user, login)
+            case "GET", ["pulls"]:
+                return self._list_pulls(repo, query)
+            case "POST", ["pulls"]:
+                return self._create_pull(repo, body, login)
+            case "GET", ["pulls", number]:
+                issue = self._find(repo, number)
+                if issue.pull is None:
+                    raise _not_found()
+                merged = issue.pull.merged_at is not None
+                return httpx.Response(200, json=self._pull_json(repo, issue) | {"merged": merged})
+        raise _not_found()
+
+    def _find(self, repo: _Repo, number: str) -> _Issue:
+        issue = repo.issues.get(int(number)) if number.isdecimal() else None
+        if issue is None:
+            raise _not_found()
+        return issue
+
+    def _page(
+        self,
+        repo: _Repo,
+        tail: str,
+        items: list[Any],
+        query: dict[str, str],
+        render: Callable[[Any], dict[str, Any]],
+    ) -> httpx.Response:
+        def positive(key: str, default: int) -> int:
+            value = query.get(key, "")
+            return int(value) if value.isdecimal() and int(value) > 0 else default
+
+        per_page = min(positive("per_page", 30), 100)
+        page = positive("page", 1)
+        last = max(1, -(-len(items) // per_page))
+        pages = {}
+        if page < last:
+            pages = {"next": page + 1, "last": last}
+        if page > 1:
+            pages |= {"first": 1, "prev": page - 1}
+        url = f"{self.base_url}/repos/{repo.owner}/{repo.name}/{tail}"
+        links = [f'<{url}?{urlencode(query | {"page": n})}>; rel="{r}"' for r, n in pages.items()]
+        chunk = items[(page - 1) * per_page : page * per_page]
+        headers = {"link": ", ".join(links)} if links else {}
+        return httpx.Response(200, headers=headers, json=[render(i) for i in chunk])
+
+    # -------------------------------------------------------------------------------------- JSON
+
+    def _repo_json(self, repo: _Repo, login: str) -> dict[str, Any]:
+        rank = _rank(self._role(repo, login))
+        needed = {
+            "admin": "admin",
+            "maintain": "maintain",
+            "push": "write",
+            "triage": "triage",
+            "pull": "read",
+        }
+        return {
+            "name": repo.name,
+            "full_name": f"{repo.owner}/{repo.name}",
+            "owner": _user_json(repo.owner),
+            "private": repo.private,
+            "default_branch": "main",
+            "permissions": {key: rank >= _rank(role) for key, role in needed.items()},
+        }
+
+    def _issue_json(self, repo: _Repo, issue: _Issue) -> dict[str, Any]:
+        kind = "issues" if issue.pull is None else "pull"
+        data = {
+            "number": issue.number,
+            "title": issue.title,
+            "body": issue.body,
+            "state": issue.state,
+            "state_reason": issue.state_reason,
+            "user": _user_json(issue.user),
+            "labels": [{"name": name} for name in issue.labels],
+            "comments": len(issue.comments),
+            "html_url": f"{self._web_url}/{repo.owner}/{repo.name}/{kind}/{issue.number}",
+            "created_at": issue.created_at,
+            "updated_at": issue.updated_at,
+            "closed_at": issue.closed_at,
+        }
+        if issue.pull is not None:
+            data["pull_request"] = {"merged_at": issue.pull.merged_at}
+        return data
+
+    def _pull_json(self, repo: _Repo, issue: _Issue) -> dict[str, Any]:
+        pull = issue.pull
+        assert pull is not None
+        data = self._issue_json(repo, issue)
+        del data["pull_request"], data["state_reason"], data["comments"]
+        return data | {
+            "draft": pull.draft,
+            "head": {"ref": pull.head, "label": f"{repo.owner}:{pull.head}"},
+            "base": {"ref": pull.base, "label": f"{repo.owner}:{pull.base}"},
+            "merged_at": pull.merged_at,
+            "merge_commit_sha": pull.merge_commit_sha,
+        }
+
+    # ------------------------------------------------------------------------------------ issues
+
+    def _list_issues(self, repo: _Repo, query: dict[str, str]) -> httpx.Response:
+        state = query.get("state", "open")
+        wanted = {n.casefold() for n in query.get("labels", "").split(",") if n}
+        found = [
+            issue
+            for issue in reversed(repo.issues.values())  # newest first, as GitHub
+            if state in ("all", issue.state) and wanted <= {n.casefold() for n in issue.labels}
+        ]
+        return self._page(repo, "issues", found, query, lambda i: self._issue_json(repo, i))
+
+    def _issue(
+        self,
+        method: str,
+        repo: _Repo,
+        issue: _Issue,
+        rest: list[str],
+        query: dict[str, str],
+        body: Any,
+        login: str,
+    ) -> httpx.Response:
+        tail = f"issues/{issue.number}"
+        match method, rest:
+            case "GET", []:
+                return httpx.Response(200, json=self._issue_json(repo, issue))
+            case "PATCH", []:
+                self._update_issue(repo, issue, body, login)
+                return httpx.Response(200, json=self._issue_json(repo, issue))
+            case "POST", ["labels"]:
+                self._require(repo, login, "triage")
+                names = body.get("labels") if isinstance(body, dict) else body
+                if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                    raise _invalid("labels must be a list of names")
+                for name in names:
+                    self._add_label(issue, name, login)
+                return httpx.Response(200, json=[{"name": n} for n in issue.labels])
+            case "DELETE", ["labels", name]:
+                self._require(repo, login, "triage")
+                have = next((n for n in issue.labels if n.casefold() == name.casefold()), None)
+                if have is None:
+                    raise _ApiError(404, "Label does not exist")
+                self._remove_label(issue, have, login)
+                return httpx.Response(200, json=[{"name": n} for n in issue.labels])
+            case "GET", ["comments"]:
+                return self._page(repo, f"{tail}/comments", issue.comments, query, dict)
+            case "POST", ["comments"]:
+                text = body.get("body") if isinstance(body, dict) else None
+                if not isinstance(text, str) or not text:
+                    raise _invalid("body is required")
+                now = self._now()
+                comment_id = self._next_id()
+                comment = {
+                    "id": comment_id,
+                    "body": text,
+                    "user": _user_json(login),
+                    "html_url": f"{self._issue_json(repo, issue)['html_url']}"
+                    f"#issuecomment-{comment_id}",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                issue.comments.append(comment)
+                issue.updated_at = now
+                return httpx.Response(201, json=comment)
+            case "GET", ["events"]:
+                return self._page(repo, f"{tail}/events", issue.events, query, dict)
+        raise _not_found()
+
+    def _update_issue(self, repo: _Repo, issue: _Issue, body: Any, login: str) -> None:
+        if login != issue.user:
+            self._require(repo, login, "triage")
+        if not isinstance(body, dict):
+            raise _invalid("a JSON object is required")
+        state = body.get("state", issue.state)
+        if state not in ("open", "closed"):
+            raise _invalid("state must be open or closed")
+        if state == "open" and issue.pull is not None and issue.pull.merged_at:
+            raise _invalid("a merged pull request cannot be reopened")
+        if "labels" in body:
+            self._require(repo, login, "triage")
+            names = body["labels"]
+            keep = {n.casefold() for n in names}
+            for old in [n for n in issue.labels if n.casefold() not in keep]:
+                self._remove_label(issue, old, login)
+            for name in names:
+                self._add_label(issue, name, login)
+        issue.title = body.get("title", issue.title)
+        issue.body = body.get("body", issue.body)
+        if state != issue.state:
+            default = "completed" if state == "closed" else "reopened"
+            issue.state_reason = body.get("state_reason", default)
+            self._set_state(issue, state, login)
+        issue.updated_at = self._now()
+
+    def _delete_comment(self, repo: _Repo, comment_id: str, login: str) -> httpx.Response:
+        for issue in repo.issues.values():
+            for comment in issue.comments:
+                if str(comment["id"]) == comment_id:
+                    if comment["user"]["login"] != login:
+                        self._require(repo, login, "write")
+                    issue.comments.remove(comment)
+                    return httpx.Response(204)
+        raise _not_found()
+
+    def _permission(self, repo: _Repo, user: str, login: str) -> httpx.Response:
+        self._require(repo, login, "write")
+        known = self._logins.get(user.casefold())
+        if known is None:
+            raise _not_found()
+        role = self._role(repo, known)
+        # The legacy ``permission`` field folds maintain into write and triage into read.
+        legacy = {"maintain": "write", "triage": "read"}.get(role, role)
+        return httpx.Response(
+            200, json={"permission": legacy, "role_name": role, "user": _user_json(known)}
+        )
+
+    # ------------------------------------------------------------------------------------- pulls
+
+    def _list_pulls(self, repo: _Repo, query: dict[str, str]) -> httpx.Response:
+        state = query.get("state", "open")
+        owner, colon, branch = query.get("head", "").partition(":")
+        found = []
+        for issue in reversed(repo.issues.values()):
+            pull = issue.pull
+            if pull is None or state not in ("all", issue.state):
+                continue
+            # As GitHub, a ``head`` that is not ``owner:branch`` does not filter.
+            if colon and (owner.casefold(), branch) != (repo.owner.casefold(), pull.head):
+                continue
+            if query.get("base", pull.base) != pull.base:
+                continue
+            found.append(issue)
+        return self._page(repo, "pulls", found, query, lambda i: self._pull_json(repo, i))
+
+    def _create_pull(self, repo: _Repo, body: Any, login: str) -> httpx.Response:
+        data = body if isinstance(body, dict) else {}
+        for key in ("title", "head", "base"):
+            if not isinstance(data.get(key), str) or not data[key]:
+                raise _invalid(f"{key} is required")
+        head = data["head"].removeprefix(f"{repo.owner}:")
+        for other in repo.issues.values():
+            if other.pull is not None and other.state == "open" and other.pull.head == head:
+                raise _invalid(f"A pull request already exists for {repo.owner}:{head}.")
+        issue = self._new_issue(repo, data["title"], data.get("body"), login)
+        issue.pull = _Pull(head, data["base"], draft=bool(data.get("draft")))
+        return httpx.Response(201, json=self._pull_json(repo, issue))
+
+
+@pytest.fixture
+def github_api() -> Iterator[GithubEmulator]:
+    """An empty emulator of ``https://api.github.com``; any other HTTP request fails the test."""
+    with respx.mock(assert_all_called=False) as router:
+        yield GithubEmulator(router)

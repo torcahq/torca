@@ -25,6 +25,7 @@ BACKUP_FORMAT = 1
 MANIFEST_NAME = "manifest.json"
 STORE_NAME = "store.sqlite3"
 CONFIG_ARCHIVE_NAME = "config.tar.gz"
+BUNDLES_DIR = "repos"
 
 #: Files SQLite keeps next to a database. A leftover one would be applied to the restored file.
 _SIDECARS = ("-wal", "-shm", "-journal")
@@ -56,6 +57,8 @@ class RestorePlan:
     torca_version: str
     created_at: datetime
     store_sha256: str
+    bundles: tuple[Path, ...] = ()
+    """The torca repos bundles, which are never unpacked automatically."""
 
     @property
     def config_archive(self) -> Path:
@@ -66,6 +69,11 @@ class RestorePlan:
 def _sha256(path: Path) -> str:
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _is_bundle(name: str) -> bool:
+    folder, _, file = name.partition("/")
+    return folder == BUNDLES_DIR and file == Path(file).name and file.endswith(".bundle")
 
 
 def _manifest(folder: Path) -> _Manifest:
@@ -111,7 +119,7 @@ def check(backup: Path, data_dir: Path) -> RestorePlan:
         if name not in manifest.files:
             raise RestoreError(f"the manifest does not list {name}")
     for name, expected in manifest.files.items():
-        if name != Path(name).name:
+        if name != Path(name).name and not _is_bundle(name):
             raise RestoreError(f"the manifest lists a file outside the backup folder: {name!r}")
         path = backup / name
         if not path.is_file():
@@ -133,6 +141,9 @@ def check(backup: Path, data_dir: Path) -> RestorePlan:
         torca_version=manifest.torca_version,
         created_at=manifest.created_at,
         store_sha256=manifest.files[STORE_NAME].sha256,
+        bundles=tuple(
+            backup.resolve() / name for name in sorted(manifest.files) if _is_bundle(name)
+        ),
     )
 
 
