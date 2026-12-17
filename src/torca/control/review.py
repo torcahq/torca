@@ -25,7 +25,7 @@ from torca.control import NotFound, PolicyRefused, ViewModel
 from torca.model import ItemState
 from torca.plugins import ItemRef, PublisherError, TrackerError, TrackerUnavailable
 from torca.promote import last_finished
-from torca.publishers.github import GithubPublisher
+from torca.publishers.github import origin_auth
 from torca.redact import redact_model
 from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -255,16 +255,9 @@ def _ref(ctx: _Context, ticket: Ticket) -> ItemRef:
 
 
 def _base_token(ctx: _Context, project: ProjectConfig) -> SecretValue | None:
-    """The token of the ``promote_via`` publisher for fetching the base, if it has one.
-
-    Its read token is preferred. Without one, git uses the Bridge user's own set-up.
-    """
+    """The token of the ``promote_via`` publisher for fetching the base (:func:`origin_auth`)."""
     publisher = ctx.config.publishers.get(project.promote_via or "")
-    secret = (publisher.read_token or publisher.token) if publisher else ""
-    if not secret:
-        return None
-    repo = RepoRef(url=project.repo, base_branch=project.base_branch)
-    return GithubPublisher(token=secret).git_auth(repo)
+    return origin_auth(publisher, RepoRef(url=project.repo, base_branch=project.base_branch))
 
 
 def mark_merged(

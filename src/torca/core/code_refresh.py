@@ -6,8 +6,9 @@ sure the entry exists (:meth:`~torca.codestore.CodeStore.ensure_entry`) and fetc
 branch from origin (:meth:`~torca.codestore.CodeStore.refresh_base`, which never prunes: the
 ``torca/*`` result branches exist only in the entry).
 
-The fetch uses the ``read_token`` (else ``token``) of the project's ``promote_via`` publisher, or
-the Bridge user's own git credentials when there is none. Results are cached per instance, so one
+The fetch uses the credentials of the project's ``promote_via`` publisher: an installation token
+of the GitHub App with ``auth = "app"``, else its ``read_token`` (else ``token``), or the Bridge
+user's own git credentials when there is none. Results are cached per instance, so one
 intake pass fetches each entry at most once.
 """
 
@@ -20,6 +21,8 @@ from torca import paths
 from torca.codestore import CodeStore
 from torca.config.schema import TorcaConfig
 from torca.config.secrets import SecretResolver, SecretValue
+from torca.contracts.jobspec import RepoRef
+from torca.publishers.github import origin_auth
 from torca.redact import get_redactor
 
 __all__ = ["BaseRefresher", "RefreshResult", "default_refresher"]
@@ -88,12 +91,10 @@ class BaseRefresher:
         return RefreshResult(ok=True, commit=commit, reason="")
 
     def _token(self, project: str) -> SecretValue | None:
-        via = self.config.projects[project].promote_via
-        publisher = self.config.publishers.get(via) if via else None
-        if publisher is None:
-            return None
-        ref = publisher.read_token or publisher.token
-        return self._resolver.resolve(ref) if ref else None
+        proj = self.config.projects[project]
+        publisher = self.config.publishers.get(proj.promote_via) if proj.promote_via else None
+        repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+        return origin_auth(publisher, repo, self._resolver)
 
     def _has_base(self, project: str) -> bool:
         base = self.config.projects[project].base_branch
