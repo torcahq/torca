@@ -680,8 +680,10 @@ class GatewayConfig(_Table):
 
     ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
     Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
+    With ``enabled``, ``torca up`` starts the gateway and keeps Prefect on loopback.
     """
 
+    enabled: bool = False
     listen: Name = "127.0.0.1:4220"
     prefect_url: Name | None = None
 
@@ -861,9 +863,14 @@ class TorcaConfig(_Table):
 
 
 class HostBridge(_Table):
-    """``[bridge]`` in ``host.toml``."""
+    """``[bridge]`` in ``host.toml``.
+
+    ``token`` is this host's gateway token (``torca hosts token add``), a secret reference; the
+    Prefect worker child and torca's own Prefect calls send it as ``PREFECT_API_KEY``.
+    """
 
     api_url: Name = "http://127.0.0.1:4210/api"
+    token: SecretRef = ""
 
 
 def _off(value: object) -> object:

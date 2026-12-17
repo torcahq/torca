@@ -32,7 +32,8 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
     cfg = load_config(config)
     state = paths.state_dir()
     home = paths.data_dir() / "prefect"
-    prefect_io.configure(host.bridge.api_url, home, state_dir=state)
+    token = control.host_token(host)
+    prefect_io.configure(host.bridge.api_url, home, state_dir=state, api_key=token)
     return Watchkeeper(
         host,
         io=prefect_io,
@@ -43,6 +44,7 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
         runners=cfg.runners,
         pool=cfg.prefect.pool,
         lease_timeout_s=cfg.reconcile.lease_timeout_s,
+        api_key=token,
     )
 
 
@@ -303,9 +305,9 @@ def upgrade_installer() -> upgrading.PackageInstaller:
     return upgrading.UvInstaller.from_uv()
 
 
-def _bridge_minimum(api_url: str) -> str | None:
+def _bridge_minimum(api_url: str, token: str | None) -> str | None:
     try:
-        install = control.connect(api_url).read_variable(prefect_io.INSTALL_VARIABLE)
+        install = control.connect(api_url, token).read_variable(prefect_io.INSTALL_VARIABLE)
     except prefect_io.PrefectError as exc:
         raise PrefectUnavailable(
             f"cannot read the Bridge's minimum worker version from {api_url}: {exc}"
@@ -396,7 +398,7 @@ def upgrade(
             "no worker service on this host (install one with `torca worker service install`)"
         )
     host = load_host_config(chosen.host_config)
-    minimum = _bridge_minimum(host.bridge.api_url)
+    minimum = _bridge_minimum(host.bridge.api_url, control.host_token(host))
     if version is not None and upgrading.below_minimum(version, minimum):
         raise PolicyRefused(f"the Bridge needs torca {minimum} or newer; {version} is lower")
     try:

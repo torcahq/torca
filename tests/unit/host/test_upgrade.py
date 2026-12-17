@@ -17,6 +17,7 @@ from torca.host import service
 from torca.host import upgrade as upgrading
 from torca.host.upgrade import Step, UpgradeError, UpgradeHost, UvInstaller
 from torca.host.watchkeeper import DRAIN_FILE
+from torca.prefect_io import PrefectError
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 
@@ -316,7 +317,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
 
     monkeypatch.setattr(cli, "service_system", system)
     monkeypatch.setattr(cli, "upgrade_installer", lambda: installer)
-    monkeypatch.setattr(control, "connect", lambda _url: prefect)
+    monkeypatch.setattr(control, "connect", lambda _url, _key=None: prefect)
     monkeypatch.setattr(service, "torca_executable", lambda: "/opt/bin/torca")
     monkeypatch.setattr(upgrading, "run_check", check)
     unit = home / ".config" / "systemd" / "user" / service.UNIT_NAME
@@ -357,6 +358,34 @@ def test_cli_upgrade_runs_every_step(machine: dict[str, object]) -> None:
     state = machine["state"]
     assert isinstance(state, Path)
     assert not (state / DRAIN_FILE).exists()
+
+
+def test_cli_upgrade_reads_the_minimum_with_the_host_token(
+    machine: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_unit(machine)
+    token = "torca_h_" + "A" * 43  # a made-up token
+    token_file = tmp_path / "host-token"
+    token_file.write_text(token + "\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    (tmp_path / "config" / "host.toml").write_text(
+        f'name = "host-a"\n[bridge]\napi_url = "http://127.0.0.1:4220/api"\n'
+        f'token = "file:{token_file}"\n'
+    )
+    prefect = FakePrefectIO()
+    prefect.variables["torca_install"] = {"contract_major": 1, "min_worker_version": "0.4.0"}
+
+    def gateway(_url: str, key: str | None = None) -> FakePrefectIO:
+        if key != token:  # the gateway answers 401 without the host's token
+            raise PrefectError("401 Unauthorized")
+        return prefect
+
+    monkeypatch.setattr(control, "connect", gateway)
+    result = _invoke("--version", "0.3.0")
+    # The minimum was read through the gateway: the refusal names it.
+    assert result.exit_code != 0
+    assert "needs torca 0.4.0 or newer" in result.output, result.output
+    assert token not in result.output
 
 
 def test_cli_rollback_exits_4_with_json(
