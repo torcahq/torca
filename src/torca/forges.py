@@ -56,6 +56,8 @@ class CheckStatus(BaseModel):
     """Names of the failed checks (empty unless ``state`` is ``red``)."""
     url: str | None = None
     """Where a person sees the checks, when the forge has such a page."""
+    detail: str = ""
+    """How the state was decided, when that needs saying (for example which checks count)."""
 
 
 class MergeResult(BaseModel):

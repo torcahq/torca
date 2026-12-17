@@ -20,8 +20,55 @@ Credential problems raise `PublisherAuthError`, everything else `PublisherError`
 `is_forge(obj)` tells whether an object or a plug-in class has every method.
 
 `torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
-publisher that is not a forge. Until GitHub gets `check_status` and `merge`, the `github` publisher is accepted because
-it has the two methods promote calls (`git_auth` and `open_pull_request`).
+publisher that is not a forge.
+
+## GitHub
+
+The `github` publisher is a forge. `check_status` and `find_pr` read with `read_token` (or `token`); `merge` uses the
+write `token`. With `auth = "app"` both use an installation token.
+
+### Required checks
+
+`check_status` reads the check runs and the commit statuses of the head. Which of them count is set by
+`required_checks`:
+
+```toml
+[publishers.github]
+type = "github"
+token = "env:GITHUB_TOKEN"
+required_checks = ["ci / test", "ci / lint"]   # default: "branch_protection"
+```
+
+- `"branch_protection"` (default): the required status checks of the project's base branch. GitHub shows them only to
+  a token with admin access to the repository (fine-grained: *Administration: read*). When it answers 403 or 404 (not
+  allowed, not protected or no required checks), **all checks** count and `CheckStatus.detail` says so. Repository
+  rulesets are not read.
+- A list: these check run names and status contexts. An empty list means all checks count.
+
+With required names, a failing one gives `red` (with the names), else a running or not yet reported one gives
+`pending`, else `green`; other checks are ignored. Without any, every check counts, and a head without checks is
+`none`. A check run passes with the conclusion `success`, `neutral` or `skipped`.
+
+Reading checks needs a token that may read check runs and commit statuses. The GitHub App of
+[github-app.md](github-app.md) does not ask for *Checks* or *Commit statuses* access, so with `auth = "app"` GitHub may
+refuse `check_status` (`PublisherAuthError`).
+
+Nothing in torca calls `check_status` yet, and the publisher that torca builds from the config does not receive
+`required_checks`: it uses the default until the merge gate passes it on.
+
+### Merge
+
+| GitHub answers | `reason` |
+|---|---|
+| 200 | `ok` |
+| 403 | `denied` |
+| 409 (conflict, or the head changed during the merge) | `conflict` |
+| 405, and the pull request conflicts with its base | `conflict` |
+| 405 naming a status check | `checks` |
+| any other 405 (draft, closed, already merged, method not allowed, missing review) | `not_mergeable` |
+
+Any other error raises, as for every call. `merge` does not pin the head commit: commits pushed after `check_status`
+are merged too.
 
 ## Testing a forge
 
