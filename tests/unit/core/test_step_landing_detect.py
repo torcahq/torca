@@ -1,0 +1,359 @@
+"""The reconcile step ``landing_detect`` (R2-LAND-DETECT): conflicts of waiting results."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import httpx
+import pytest
+import respx
+
+from torca.codestore import CodeStore
+from torca.config.schema import TorcaConfig
+from torca.contracts.jobspec import RepoRef
+from torca.core.reconcile_steps import StepContext
+from torca.core.steps import landing_detect
+from torca.model import ItemState, WorkItem
+from torca.plugins import ItemRef, MergeCheck, Notification
+from torca.publishers.github import GithubPublisher
+from torca.store import Store
+
+GIT = shutil.which("git") or "git"
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+BRANCH = "torca/7-fix-it/r1"
+API = "https://api.github.com"
+PR_URL = "https://github.com/example-org/web/pull/12"
+TOKEN = "ghp_" + "FAKE" + "readonly0123456789abcdefghij"
+
+
+@pytest.fixture(autouse=True)
+def isolated_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.org")
+
+
+def git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(  # noqa: S603 - test helper
+        [GIT, *args], cwd=cwd, capture_output=True, text=True, check=True, env=dict(os.environ)
+    )
+    return result.stdout.strip()
+
+
+def item(
+    project: str, *, pr_url: str | None = None, state: ItemState = ItemState.IN_REVIEW
+) -> WorkItem:
+    extra: dict[str, Any] = {"branch": BRANCH}
+    if pr_url:
+        extra["pr_url"] = pr_url
+    return WorkItem(
+        ref=ItemRef(tracker="tickets", id="7"),
+        project=project,
+        title="fix it",
+        created_at=NOW,
+        updated_at=NOW,
+        runs=1,
+        state=state,
+        extra=extra,
+    )
+
+
+class Tracker:
+    name = "tickets"
+
+    def __init__(self, items: list[WorkItem]) -> None:
+        self.items = items
+        self.comments: dict[str, str] = {}
+
+    def list_claimed(self) -> list[WorkItem]:
+        return self.items
+
+    def comment(self, ref: ItemRef, body_md: str, dedup_key: str) -> None:
+        self.comments.setdefault(dedup_key, body_md)
+
+
+class Pass:
+    """Runs the step with a stub tracker and a real store; collects notices and comments."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        config: TorcaConfig,
+        items: list[WorkItem],
+        *,
+        code_store: CodeStore | None = None,
+        publisher: object = None,
+    ) -> None:
+        self.store = Store(tmp_path / "torca.db")
+        self.tracker = Tracker(items)
+        self.notices: list[Notification] = []
+        self.deps = SimpleNamespace(
+            config=config,
+            store=self.store,
+            tracker=self.tracker,
+            code_store=code_store,
+            publisher=lambda name: publisher,
+            installation_id=lambda: "test",
+        )
+
+    def run(self) -> None:
+        ctx = StepContext(
+            deps=cast("Any", self.deps),
+            now=NOW,
+            notice=self.notices.append,
+            repair=lambda *args: None,
+        )
+        landing_detect.step(ctx)
+
+    def events(self, type: str) -> list[dict[str, Any]]:
+        return [e.data for e in self.store.list_events() if e.type == type]
+
+
+# ------------------------------------------------------------------------------- torca repos
+
+
+class Repos:
+    """An origin with ``main``, a torca repos entry ``app`` and a result branch in it."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.origin = tmp_path / "origin.git"
+        self.work = tmp_path / "work"
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(tmp_path, "clone", "-q", str(self.origin), str(self.work))
+        git(self.work, "checkout", "-q", "-b", "main")
+        self.commit({"a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n"})
+        git(self.work, "push", "-q", "origin", "main")
+        self.code = CodeStore(tmp_path / "repos", installation="test")
+        self.entry = self.code.ensure_entry("app", f"file://{self.origin}")
+        self.code.refresh_base("app", "main")
+        self.config = TorcaConfig.model_validate(
+            {
+                "publishers": {"store": {"type": "repos"}},
+                "projects": {"app": {"repo": f"file://{self.origin}", "publisher": "store"}},
+            }
+        )
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, content in files.items():
+            (self.work / name).write_text(content)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "change")
+
+    def result(self, files: dict[str, str]) -> None:
+        """Push a result branch that changes ``files`` into the entry."""
+        git(self.work, "checkout", "-q", "-B", BRANCH, "main")
+        self.commit(files)
+        git(self.work, "push", "-q", str(self.entry), f"HEAD:refs/heads/{BRANCH}")
+        git(self.work, "checkout", "-q", "main")
+
+    def move_base(self, files: dict[str, str]) -> str:
+        """Commit ``files`` on origin's ``main``; return the new base commit."""
+        self.commit(files)
+        git(self.work, "push", "-q", "origin", "main")
+        return git(self.work, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repos(tmp_path: Path) -> Repos:
+    return Repos(tmp_path)
+
+
+def test_repos_conflict_names_paths(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n", "b.txt": "mine\n", "c.txt": "one\nmine\n"})
+    base = repos.move_base({"a.txt": "theirs\n", "b.txt": "theirs\n"})
+    run = Pass(tmp_path, repos.config, [item("app")], code_store=repos.code)
+    run.run()
+
+    assert run.events("landing.conflict") == [
+        {"branch": BRANCH, "base": base, "paths": ["a.txt", "b.txt"]}
+    ]
+    assert list(run.tracker.comments.values()) == ["CONFLICT: a.txt, b.txt"]
+    assert [n.kind for n in run.notices] == ["merge_conflict"]
+    assert run.notices[0].dedup_key == f"merge_conflict:7:{base}"
+
+
+def test_repos_clean_records_base(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    base = repos.move_base({"b.txt": "theirs\n"})
+    run = Pass(tmp_path, repos.config, [item("app")], code_store=repos.code)
+    run.run()
+
+    assert run.events("landing.checked") == [{"branch": BRANCH, "base": base, "result": "clean"}]
+    assert run.events("landing.conflict") == []
+    assert run.tracker.comments == {}
+    assert run.notices == []
+    # The merge check wrote no ref into the entry.
+    assert set(repos.code.result_branches("app", "torca")) == {BRANCH}
+
+
+def test_repos_old_git_is_unknown(tmp_path: Path, repos: Repos, caplog: Any) -> None:
+    repos.result({"a.txt": "mine\n"})
+    repos.code._git_version = (2, 37, 1)
+    run = Pass(tmp_path, repos.config, [item("app")], code_store=repos.code)
+    run.run()
+    run.run()
+
+    assert run.events("landing.checked") == []
+    warnings = [r for r in caplog.records if "older than 2.38" in r.getMessage()]
+    assert len(warnings) == 2  # one per pass
+
+
+def test_same_base_checked_once(
+    tmp_path: Path, repos: Repos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repos.result({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [item("app")], code_store=repos.code)
+    calls: list[str] = []
+    real = CodeStore.merge_check
+
+    def counted(self: CodeStore, name: str, branch: str, base: str) -> MergeCheck:
+        calls.append(branch)
+        return real(self, name, branch, base)
+
+    monkeypatch.setattr(CodeStore, "merge_check", counted)
+    run.run()
+    run.run()
+    assert len(calls) == 1
+
+    repos.move_base({"b.txt": "theirs\n"})
+    run.run()
+    assert len(calls) == 2
+    assert len(run.events("landing.checked")) == 2
+
+
+def test_notice_once_per_base(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    first = repos.move_base({"a.txt": "theirs\n"})
+    run = Pass(tmp_path, repos.config, [item("app")], code_store=repos.code)
+    run.run()
+    # A crash before ``landing.checked`` was recorded: the next pass checks again.
+    with run.store.transaction() as db:
+        db.execute("DELETE FROM events WHERE type = 'landing.checked'")
+    run.run()
+    assert [n.dedup_key for n in run.notices] == [f"merge_conflict:7:{first}"]
+    assert len(run.tracker.comments) == 1
+
+    second = repos.move_base({"a.txt": "theirs again\n"})
+    run.run()
+    run.run()
+    assert [n.dedup_key for n in run.notices] == [
+        f"merge_conflict:7:{first}",
+        f"merge_conflict:7:{second}",
+    ]
+    assert len(run.tracker.comments) == 2
+    assert [e["base"] for e in run.events("landing.conflict")] == [first, second]
+
+
+def test_tickets_not_in_review_ignored(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    repos.move_base({"a.txt": "theirs\n"})
+    run = Pass(
+        tmp_path, repos.config, [item("app", state=ItemState.RUNNING)], code_store=repos.code
+    )
+    run.run()
+    assert run.store.list_events() == []
+
+
+# ------------------------------------------------------------------------------------- github
+
+GITHUB_CONFIG = TorcaConfig.model_validate(
+    {
+        "publishers": {"gh": {"type": "github"}},
+        "projects": {"web": {"repo": "example-org/web", "publisher": "gh"}},
+    }
+)
+
+
+def _github(tmp_path: Path) -> GithubPublisher:
+    secret = tmp_path / "read"
+    secret.write_text(TOKEN + "\n")
+    secret.chmod(0o600)
+    return GithubPublisher(read_token=f"file:{secret}")
+
+
+def _mock_github(router: respx.Router, base_sha: str, pull: dict[str, Any]) -> respx.Route:
+    router.get(f"{API}/repos/example-org/web/git/ref/heads/main").mock(
+        return_value=httpx.Response(200, json={"object": {"sha": base_sha}})
+    )
+    return router.get(f"{API}/repos/example-org/web/pulls/12").mock(
+        return_value=httpx.Response(200, json=pull)
+    )
+
+
+def test_github_dirty_is_conflict(tmp_path: Path) -> None:
+    pub = _github(tmp_path)
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        pull = _mock_github(
+            router, "b" * 40, {"state": "open", "mergeable": True, "mergeable_state": "dirty"}
+        )
+        run.run()
+        assert pull.call_count == 1
+        assert pull.calls[0].request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+    assert run.events("landing.conflict") == [{"branch": BRANCH, "base": "b" * 40, "paths": []}]
+    assert list(run.tracker.comments.values()) == ["CONFLICT: see PR"]
+    assert run.notices[0].links == {"pull request": PR_URL}
+
+    repo = RepoRef(url="https://github.com/example-org/web.git", base_branch="main")
+    with respx.mock(assert_all_called=False) as router:
+        _mock_github(router, "b" * 40, {"state": "open", "mergeable": False})
+        assert pub.merge_check(repo, BRANCH, "main", pr_url=PR_URL).status == "conflict"
+        _mock_github(
+            router, "b" * 40, {"state": "open", "mergeable": True, "mergeable_state": "clean"}
+        )
+        assert pub.merge_check(repo, BRANCH, "main", pr_url=PR_URL) == MergeCheck.clean()
+
+
+def test_github_null_mergeable_is_unknown_and_retried(tmp_path: Path) -> None:
+    pub = _github(tmp_path)
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        pull = _mock_github(router, "c" * 40, {"state": "open", "mergeable": None})
+        run.run()
+        assert run.store.list_events() == []
+        run.run()
+        assert pull.call_count == 2  # asked again: GitHub computes it lazily
+
+        pull.mock(
+            return_value=httpx.Response(
+                200, json={"state": "open", "mergeable": True, "mergeable_state": "clean"}
+            )
+        )
+        run.run()
+        run.run()
+        assert pull.call_count == 3
+    assert run.events("landing.checked") == [
+        {"branch": BRANCH, "base": "c" * 40, "result": "clean"}
+    ]
+
+
+class NoMergeCheck:
+    """A publisher without the optional methods."""
+
+    def pr_state(self, repo: RepoRef, head: str) -> str:
+        raise AssertionError("not called")
+
+
+def test_publisher_without_merge_check_skipped(tmp_path: Path) -> None:
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=NoMergeCheck())
+
+    def no_tickets() -> list[WorkItem]:
+        raise AssertionError("tickets are not listed when no project can be checked")
+
+    run.tracker.list_claimed = no_tickets  # type: ignore[method-assign]
+    run.run()
+    assert run.store.list_events() == []
+    assert run.notices == []

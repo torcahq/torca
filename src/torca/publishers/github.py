@@ -25,6 +25,7 @@ from torca.contracts.jobspec import RepoRef
 from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused
 from torca.plugins import (
     CheckResult,
+    MergeCheck,
     PublisherAuthError,
     PublisherError,
     PublishRequest,
@@ -49,6 +50,7 @@ _AUTH_GIT = re.compile(
     re.IGNORECASE,
 )
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+_PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
 
 
 def origin_auth(
@@ -314,6 +316,48 @@ class GithubPublisher:
         """``open``, ``merged`` (any merge method), ``closed`` (unmerged) or ``none`` (F15)."""
         pr = self.find_pr(repo, head)
         return pr.state if pr else "none"
+
+    # ---------------------------------------------------------------------------------- landing
+
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        """The commit ``base`` points at on GitHub (``GET /git/ref/heads/<base>``, read token)."""
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        data = self._request(
+            "GET", f"/repos/{owner}/{name}/git/ref/heads/{quote(base, safe='/')}", secret
+        ).json()
+        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
+        if not isinstance(sha, str) or not sha:
+            raise PublisherError(f"GitHub gave no commit for {owner}/{name} {base}")
+        return sha
+
+    def merge_check(
+        self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+    ) -> MergeCheck:
+        """Does the pull request of ``head`` still merge? One ``GET /pulls/<n>`` (read token).
+
+        The number comes from ``pr_url``; without it the open pull request of ``head`` is looked
+        up first. ``mergeable`` false or ``mergeable_state`` ``dirty`` is a conflict (GitHub
+        names no paths); ``mergeable`` null is ``unknown``, as GitHub computes it lazily.
+        """
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        found = _PULL_NUMBER.search(pr_url or "")
+        if found is not None:
+            number = int(found.group(1))
+        else:
+            pr = self._open_pr(repo, head, secret)
+            if pr is None or pr.number is None:
+                return MergeCheck.unknown(f"no open pull request for {head}")
+            number = pr.number
+        data = self._request("GET", f"/repos/{owner}/{name}/pulls/{number}", secret).json()
+        if data.get("state") != "open":
+            return MergeCheck.unknown(f"pull request {number} is not open")
+        if data.get("mergeable") is False or data.get("mergeable_state") == "dirty":
+            return MergeCheck.conflict()
+        if data.get("mergeable") is None:
+            return MergeCheck.unknown("GitHub has not computed mergeability yet")
+        return MergeCheck.clean()
 
     # ------------------------------------------------------------------------------- healthcheck
 
