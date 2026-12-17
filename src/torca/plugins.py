@@ -6,12 +6,12 @@ Core code and plug-ins share the Protocols and types defined here. There are no 
 :func:`load` imports only on use. So ``available`` never imports a plug-in, and a runner that needs
 an optional dependency (``claude_agent``) costs nothing until it is used.
 
-The runner, publisher and notifier tables are discovered at first use: every module of
+The runner, publisher and notifier tables are discovered at import: every module of
 ``torca.runners``, ``torca.publishers`` and ``torca.notifiers`` (sub-packages included) is read,
 not imported, and each top-level class that sets ``PLUGIN_NAME = "<type>"`` in its body is listed
 under that name. Adding a plug-in is therefore one new module. Two classes with one name fail with
-:class:`DuplicatePluginError`. The ``fake`` types live in ``torca.testing`` and stay registered
-explicitly (:data:`_REGISTERED`).
+:class:`DuplicatePluginError`, and a module-level ``PLUGIN_NAME`` with :class:`PluginLoadError`.
+The ``fake`` types live in ``torca.testing`` and stay registered explicitly (:data:`_REGISTERED`).
 
 A plug-in class may define a nested pydantic model ``Config`` (``extra="forbid"``) for the keys of
 its config table; :func:`config_model` returns it (see ``docs/plugin-config.md``).
@@ -450,7 +450,7 @@ class DuplicatePluginError(PluginLoadError):
     """Two plug-ins of one kind declare the same ``PLUGIN_NAME``."""
 
 
-#: Filled at first use by :func:`_table` (see the module docstring).
+#: Filled at import by :func:`_fill_tables` (see the module docstring); discovery reads source only.
 RUNNERS: dict[str, str] = {}
 PUBLISHERS: dict[str, str] = {}
 NOTIFIERS: dict[str, str] = {}
@@ -461,7 +461,6 @@ _TABLES: dict[str, dict[str, str]] = {
     "publisher": PUBLISHERS,
     "notifier": NOTIFIERS,
 }
-_filled: set[str] = set()
 
 
 def available(kind: PluginKind) -> list[str]:
@@ -532,10 +531,12 @@ def _table(kind: str) -> dict[str, str]:
         raise UnknownPluginError(
             f"unknown plug-in kind {kind!r}; known: {', '.join(sorted(_TABLES))}"
         ) from None
-    if kind in _PACKAGES and kind not in _filled:
-        table.update(_merge(kind, _discover(_PACKAGES[kind]), _REGISTERED.get(kind, {})))
-        _filled.add(kind)
     return table
+
+
+def _fill_tables() -> None:
+    for kind, package in _PACKAGES.items():
+        _TABLES[kind].update(_merge(kind, _discover(package), _REGISTERED.get(kind, {})))
 
 
 def _merge(kind: str, found: dict[str, str], registered: dict[str, str]) -> dict[str, str]:
@@ -585,20 +586,30 @@ def _declared_plugins(path: Path) -> list[tuple[str, str]]:
         raise PluginLoadError(f"cannot read plug-in module {path}: {exc}") from exc
     out = []
     for node in tree.body:
+        if _sets_plugin_name(node):
+            raise PluginLoadError(f"{path}: set PLUGIN_NAME inside the plug-in class")
         if not isinstance(node, ast.ClassDef):
             continue
         for stmt in node.body:
-            target: ast.expr | None = None
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-                target = stmt.targets[0]
-            elif isinstance(stmt, ast.AnnAssign):
-                target = stmt.target
             value = getattr(stmt, "value", None)
             if (
-                isinstance(target, ast.Name)
-                and target.id == "PLUGIN_NAME"
+                _sets_plugin_name(stmt)
                 and isinstance(value, ast.Constant)
                 and isinstance(value.value, str)
             ):
                 out.append((value.value, node.name))
     return out
+
+
+def _sets_plugin_name(stmt: ast.stmt) -> bool:
+    """Whether ``stmt`` assigns ``PLUGIN_NAME`` (``=``, annotated or one of several targets)."""
+    if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+    elif isinstance(stmt, ast.AnnAssign):
+        targets = [stmt.target]
+    else:
+        return False
+    return any(isinstance(t, ast.Name) and t.id == "PLUGIN_NAME" for t in targets)
+
+
+_fill_tables()

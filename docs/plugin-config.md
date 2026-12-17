@@ -6,7 +6,7 @@ with its own model. So a new plug-in adds a module and does not edit `torca.conf
 
 ## Registering a plug-in
 
-The plug-in tables of runners, publishers and notifiers are discovered. torca reads (without importing) every module
+The plug-in tables of runners, publishers and notifiers are discovered when `torca.plugins` is imported. torca reads (without importing) every module
 of `torca.runners`, `torca.publishers` and `torca.notifiers`, sub-packages included, and lists each top-level class
 that sets `PLUGIN_NAME` under that name:
 
@@ -16,7 +16,8 @@ class PagerNotifier:
 ```
 
 The class is imported only when a config or a flow uses the type. Two classes with the same `PLUGIN_NAME` in one kind
-stop torca with `DuplicatePluginError`, naming both. The `fake` types used by tests stay registered by hand in
+stop torca with `DuplicatePluginError`, naming both. `PLUGIN_NAME` belongs in the class body: a module that sets it at
+module level stops torca with `PluginLoadError` ("set PLUGIN_NAME inside the plug-in class"). The `fake` types used by tests stay registered by hand in
 `torca.plugins`.
 
 ## Declaring `Config`
