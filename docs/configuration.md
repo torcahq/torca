@@ -14,8 +14,8 @@ torca config validate
 torca config show --resolved
 ```
 
-Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "secret ref" is `env:NAME` or
-`file:PATH`, never the secret itself (see [operations.md](operations.md#tokens)). Example files:
+Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "secret ref" is `env:NAME`,
+`file:PATH` or `keyring:SERVICE/NAME`, never the secret itself (see [operations.md](operations.md#tokens)). Example files:
 [torca.toml](../examples/torca.toml) and [host.toml](../examples/host.toml).
 
 ## Reference
@@ -298,7 +298,7 @@ See [Quota reserve](#quota-reserve) and [accounts.md](accounts.md).
 
 ### torca.toml: `[retry]`
 
-See [outages.md](outages.md).
+See [operations.md](operations.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
