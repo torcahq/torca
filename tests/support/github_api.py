@@ -35,6 +35,14 @@ Each endpoint and its documentation:
   https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
 - ``GET /repos/{o}/{r}/pulls/{n}``
   https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
+- ``PUT /repos/{o}/{r}/pulls/{n}/merge``
+  https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+- ``GET /repos/{o}/{r}/commits/{ref}/check-runs``
+  https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference
+- ``GET /repos/{o}/{r}/commits/{ref}/status``
+  https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
+- ``GET /repos/{o}/{r}/branches/{branch}/protection/required_status_checks`` (admin only)
+  https://docs.github.com/en/rest/branches/branch-protection#get-status-checks-protection
 
 GitHub App endpoints (seed with ``add_app``, ``install_app`` and ``add_manifest_code``):
 
@@ -63,6 +71,7 @@ permission lookup. Timestamps come from a counter, so runs are repeatable.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -105,6 +114,7 @@ class _Pull:
     merged_at: str | None = None
     merge_method: str | None = None
     merge_commit_sha: str | None = None
+    conflict: bool = False
 
 
 @dataclass
@@ -134,6 +144,9 @@ class _Repo:
     default_role: str
     grants: dict[str, str] = field(default_factory=dict)
     issues: dict[int, _Issue] = field(default_factory=dict)
+    check_runs: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # sha, name
+    statuses: dict[str, dict[str, str]] = field(default_factory=dict)  # sha, context -> state
+    required_checks: dict[str, list[str]] = field(default_factory=dict)  # protected branch
 
 
 @dataclass
@@ -264,6 +277,34 @@ class GithubEmulator:
         """Close an open pull request without merging it."""
         issue, _ = self._open_pull(slug, number)
         self._set_state(issue, "closed", self._seeded_repo(slug).owner)
+
+    def conflict_pr(self, slug: str, number: int) -> None:
+        """Make an open pull request conflict with its base."""
+        _, pull = self._open_pull(slug, number)
+        pull.conflict = True
+
+    def head_sha(self, slug: str, ref: str) -> str:
+        """The made-up commit id of ``ref`` (a branch, or already a commit id)."""
+        if re.fullmatch(r"[0-9a-f]{40}", ref):
+            return ref
+        return hashlib.sha1(f"{slug.casefold()}:{ref}".encode(), usedforsecurity=False).hexdigest()
+
+    def set_check_run(
+        self, slug: str, ref: str, name: str, conclusion: str | None = None, status: str = ""
+    ) -> None:
+        """Add or replace a check run of ``ref``; without ``conclusion`` it is still running."""
+        runs = self._seeded_repo(slug).check_runs.setdefault(self.head_sha(slug, ref), {})
+        status = status or ("completed" if conclusion else "in_progress")
+        runs[name] = {"name": name, "status": status, "conclusion": conclusion}
+
+    def set_status(self, slug: str, ref: str, context: str, state: str) -> None:
+        """Add or replace a commit status: ``error|failure|pending|success``."""
+        statuses = self._seeded_repo(slug).statuses
+        statuses.setdefault(self.head_sha(slug, ref), {})[context] = state
+
+    def protect_branch(self, slug: str, branch: str, required: Sequence[str]) -> None:
+        """Protect ``branch``, requiring the checks ``required``."""
+        self._seeded_repo(slug).required_checks[branch] = list(required)
 
     def add_app(self, app_id: int, private_key_pem: str, slug: str = "torca-test") -> None:
         """Add a GitHub App whose JWTs are signed with ``private_key_pem``."""
@@ -547,7 +588,20 @@ class GithubEmulator:
                 if issue.pull is None:
                     raise _not_found()
                 merged = issue.pull.merged_at is not None
-                return httpx.Response(200, json=self._pull_json(repo, issue) | {"merged": merged})
+                extra: dict[str, Any] = {"merged": merged}
+                if issue.pull.conflict:
+                    extra |= {"mergeable": False, "mergeable_state": "dirty"}
+                return httpx.Response(200, json=self._pull_json(repo, issue) | extra)
+            case "PUT", ["pulls", number, "merge"]:
+                return self._merge(repo, self._find(repo, number), body, login)
+            case "GET", ["commits", *ref, "check-runs"] if ref:
+                sha = self.head_sha(f"{repo.owner}/{repo.name}", "/".join(ref))
+                runs = list(repo.check_runs.get(sha, {}).values())
+                return self._counted(runs, "check_runs", query, {})
+            case "GET", ["commits", *ref, "status"] if ref:
+                return self._combined_status(repo, "/".join(ref), query)
+            case "GET", ["branches", branch, "protection", "required_status_checks"]:
+                return self._required_status_checks(repo, branch, login)
         raise _not_found()
 
     def _find(self, repo: _Repo, number: str) -> _Issue:
@@ -751,6 +805,34 @@ class GithubEmulator:
             200, json={"permission": legacy, "role_name": role, "user": _user_json(known)}
         )
 
+    # ------------------------------------------------------------------------------------ checks
+
+    def _counted(
+        self, items: list[Any], key: str, query: dict[str, str], extra: dict[str, Any]
+    ) -> httpx.Response:
+        per_page = min(int(query.get("per_page", 30)), 100)
+        start = (int(query.get("page", 1)) - 1) * per_page
+        data = {"total_count": len(items), key: items[start : start + per_page]}
+        return httpx.Response(200, json=extra | data)
+
+    def _combined_status(self, repo: _Repo, ref: str, query: dict[str, str]) -> httpx.Response:
+        sha = self.head_sha(f"{repo.owner}/{repo.name}", ref)
+        items = [{"context": c, "state": s} for c, s in repo.statuses.get(sha, {}).items()]
+        states = {item["state"] for item in items}
+        if states & {"error", "failure"}:
+            state = "failure"
+        else:
+            state = "pending" if "pending" in states or not states else "success"
+        return self._counted(items, "statuses", query, {"sha": sha, "state": state})
+
+    def _required_status_checks(self, repo: _Repo, branch: str, login: str) -> httpx.Response:
+        self._require(repo, login, "admin")
+        required = repo.required_checks.get(branch)
+        if required is None:
+            raise _ApiError(404, "Branch not protected")
+        checks = [{"context": name, "app_id": None} for name in required]
+        return httpx.Response(200, json={"contexts": required, "checks": checks})
+
     # ------------------------------------------------------------------------------------- pulls
 
     def _list_pulls(self, repo: _Repo, query: dict[str, str]) -> httpx.Response:
@@ -768,6 +850,33 @@ class GithubEmulator:
                 continue
             found.append(issue)
         return self._page(repo, "pulls", found, query, lambda i: self._pull_json(repo, i))
+
+    def _merge(self, repo: _Repo, issue: _Issue, body: Any, login: str) -> httpx.Response:
+        pull = issue.pull
+        if pull is None:
+            raise _not_found()
+        self._require(repo, login, "write")
+        method = body.get("merge_method", "merge") if isinstance(body, dict) else "merge"
+        if method not in MERGE_METHODS:
+            raise _invalid("merge_method must be merge, squash or rebase")
+        if issue.state != "open" or pull.draft or pull.conflict:
+            raise _ApiError(405, "Pull Request is not mergeable")
+        slug = f"{repo.owner}/{repo.name}"
+        sha = self.head_sha(slug, pull.head)
+        for name in repo.required_checks.get(pull.base, []):
+            run = repo.check_runs.get(sha, {}).get(name, {})
+            passed = run.get("conclusion") in ("success", "neutral", "skipped")
+            if not passed and repo.statuses.get(sha, {}).get(name) != "success":
+                raise _ApiError(405, f'Required status check "{name}" is expected.')
+        self.merge_pr(slug, issue.number, method)
+        return httpx.Response(
+            200,
+            json={
+                "sha": pull.merge_commit_sha,
+                "merged": True,
+                "message": "Pull Request successfully merged",
+            },
+        )
 
     def _create_pull(self, repo: _Repo, body: Any, login: str) -> httpx.Response:
         data = body if isinstance(body, dict) else {}
