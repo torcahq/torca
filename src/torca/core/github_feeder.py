@@ -17,6 +17,13 @@ An untrusted issue gets one comment that explains who may trigger work; a hidden
 ``<!-- torca dedup=… -->`` in the comment keeps later passes from posting it again. A failed
 GitHub lookup skips the issue for this pass, without a comment.
 
+Dependencies are this feeder's business only (the core knows just ``after``). A body line
+``Depends on #12``, ``Depends on owner/name#12`` or ``Depends on: #12, #13`` (any case, at most
+:data:`MAX_DEPENDENCIES` per issue) names an issue this one waits for. One that is a ticket goes
+into the new ticket's ``after``; else, while it is open or cannot be read, the issue is not
+imported (no comment); a closed one is ignored. Trusted issues with the ready label whose
+dependencies form a cycle are not imported, and each gets one comment that names the cycle.
+
 An imported issue gets one comment that names the ticket, then the label :data:`QUEUED_LABEL`.
 The label marks the import as finished: a pass that finds the ticket but not the label (the
 writes failed last time) posts the comment if it is missing and adds the label.
@@ -24,7 +31,8 @@ writes failed last time) posts the comment if it is missing and adds the label.
 Requests of one pass: one ``list`` request per repository page, then per issue not imported yet
 one events request and at most one permission request per new labeller and repository. An
 untrusted issue adds one comments request (and one comment the first time); an imported issue
-adds one comment and one label request, once.
+adds one comment and one label request, once. Each dependency that is not a ticket adds one issue
+request per tracker and pass, and an issue in a cycle one comments request.
 
 The way back is :func:`sync_pass`: each ticket with a ``gh:`` ``external_ref`` that changed since
 the last sync gets the one label of its state (none once ``done`` or ``cancelled``) and, once
@@ -51,13 +59,14 @@ from torca.control.tickets import LineInput, _add, _Context
 from torca.model import ItemState
 from torca.plugins import TrackerError, TrackerUnavailable
 from torca.store import Store, Ticket
-from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue
+from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue, _repo_path
 from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
     "BLOCKED_LABEL",
     "IN_REVIEW_LABEL",
+    "MAX_DEPENDENCIES",
     "QUEUED_LABEL",
     "RUNNING_LABEL",
     "SYNC_EVENT",
@@ -95,6 +104,14 @@ _LABEL_OF = {
     ItemState.BLOCKED: BLOCKED_LABEL,
 }
 _GH_REF = re.compile(r"gh:([^#\s]+/[^#\s]+)#([0-9]+)")
+MAX_DEPENDENCIES = 20
+_DEP = r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]{1,10}\b"
+# A line of its own (a list item counts), so prose and quotes that mention one do not.
+_DEP_LINE = re.compile(
+    rf"^[ \t]*(?:[-*+][ \t]+)?depends on[ \t]*:?[ \t]*"
+    rf"({_DEP}(?:(?:[ \t]*,(?:[ \t]*and\b)?|[ \t]+and\b)[ \t]*{_DEP})*)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 _log = logging.getLogger(__name__)
@@ -182,8 +199,9 @@ class Imported:
 class FeedResult:
     """What one pass did. Issues are named ``owner/name#number``.
 
-    ``skipped`` holds the issues left for a later pass and why: a failed lookup, or an edit after
-    the label. ``unmapped`` holds the repositories that do not map to exactly one project."""
+    ``skipped`` holds the issues left for a later pass and why: a failed lookup, an edit after
+    the label, an open dependency or a dependency cycle. ``unmapped`` holds the repositories that
+    do not map to exactly one project."""
 
     imported: list[Imported] = field(default_factory=list)
     untrusted: dict[str, str] = field(default_factory=dict)
@@ -220,12 +238,15 @@ def import_pass(
     """
     result = FeedResult()
     ctx = _Context(config, store, TicketsTracker(tracker_name(config), store=store))
+    # Every issue is listed before any is imported: a cycle can span repositories and trackers.
+    found: list[_Issue] = []
     for name, tracker in sorted(config.trackers.items()):
         if tracker.type != "github_issues":
             continue
         feed = feeds[name]
         feed.events.clear()
         feed.trust.new_pass()
+        is_open: dict[tuple[str, int], bool] = {}
         for repo in tracker.repos:
             projects = repo_projects(config, repo)
             if len(projects) != 1:
@@ -240,8 +261,12 @@ def import_pass(
             except (TrackerError, TrackerUnavailable) as e:
                 result.skipped[repo] = f"cannot list issues: {e}"
                 continue
-            for issue in issues:
-                _one(_Issue(ctx, tracker, feed, repo, projects[0], issue), result, dry_run=dry_run)
+            found += [
+                _Issue(ctx, tracker, feed, repo, projects[0], issue, is_open) for issue in issues
+            ]
+    cycles = _cycles(found)
+    for it in found:
+        _one(it, result, cycles.get(it.ref), dry_run=dry_run)
     return result
 
 
@@ -253,6 +278,18 @@ class _Issue:
     repo: str
     project: str
     issue: Issue
+    is_open: dict[tuple[str, int], bool]
+    """Whether a dependency is open, as read in this pass with this tracker's client."""
+
+    @property
+    def dependencies(self) -> list[tuple[str, int]]:
+        """``(repository, number)`` of each issue the body says this one depends on."""
+        found: dict[tuple[str, int], None] = {}
+        for line in _DEP_LINE.finditer(self.issue.body):
+            for wanted in re.findall(_DEP, line[1]):
+                repo, _, number = wanted.partition("#")
+                found[((repo or self.repo).casefold(), int(number))] = None
+        return list(found)[:MAX_DEPENDENCIES]
 
     @property
     def name(self) -> str:
@@ -263,7 +300,43 @@ class _Issue:
         return external_ref(self.repo, self.issue.number)
 
 
-def _one(it: _Issue, result: FeedResult, *, dry_run: bool) -> None:
+def _cycles(issues: Sequence[_Issue]) -> dict[str, list[str]]:
+    """The shortest dependency cycle through each issue that is in one, by ``external_ref``.
+
+    Only trusted issues with the ready label that are not tickets yet take part; a cycle through
+    any other issue just leaves them waiting for an open dependency."""
+    waiting = {
+        it.ref: it for it in issues if it.dependencies and _ticket_id(it.ctx.store, it.ref) is None
+    }
+    graph = {ref: [external_ref(*d) for d in it.dependencies] for ref, it in waiting.items()}
+    trusted = {}
+    for ref, it in waiting.items():
+        if _way_back(graph, ref) is None:  # No trust lookups for issues in no cycle.
+            continue
+        try:
+            label = it.tracker.ready_label
+            if it.feed.trust.check(it.repo, it.issue.number, label).trusted:
+                trusted[ref] = graph[ref]
+        except (TrackerError, TrackerUnavailable):
+            pass  # :func:`_one` reports it.
+    return {ref: cycle for ref in trusted if (cycle := _way_back(trusted, ref)) is not None}
+
+
+def _way_back(graph: Mapping[str, Sequence[str]], start: str) -> list[str] | None:
+    """The shortest path from ``start`` to itself, both ends included."""
+    paths = [[start]]
+    seen: set[str] = set()
+    for path in paths:  # Grows while it is walked: breadth first.
+        for ref in graph.get(path[-1], ()):
+            if ref == start:
+                return [*path, ref]
+            if ref in graph and ref not in seen:
+                seen.add(ref)
+                paths.append([*path, ref])
+    return None
+
+
+def _one(it: _Issue, result: FeedResult, cycle: list[str] | None, *, dry_run: bool) -> None:
     try:
         existing = _ticket_id(it.ctx.store, it.ref)
         if existing is not None:
@@ -277,19 +350,69 @@ def _one(it: _Issue, result: FeedResult, *, dry_run: bool) -> None:
             if not dry_run:
                 _explain(it, verdict)
             return
+        # Before the edit check: torca's own comment on the cycle counts as a change.
+        if cycle is not None:
+            _hold_cycle(it, result, cycle, dry_run=dry_run)
+            return
         changed = _changed_after_label(it)
         if changed:
             result.skipped[it.name] = changed
             return
+        after, waiting = _resolve_dependencies(it)
+        if waiting:
+            result.skipped[it.name] = f"waits for open dependencies: {', '.join(waiting)}"
+            return
         if dry_run:
             result.imported.append(Imported(it.name, 0))
             return
-        ticket_id, created = _import(it, verdict.actor or "")
+        ticket_id, created = _import(it, verdict.actor or "", after)
         result.imported.append(Imported(it.name, ticket_id))
         _announce(it, ticket_id, posted=False if created else None)
     except (TrackerError, TrackerUnavailable) as e:
         # Not an answer: try again next pass, and say nothing on the issue.
         result.skipped.setdefault(it.name, f"GitHub lookup failed: {e}")
+
+
+def _hold_cycle(it: _Issue, result: FeedResult, cycle: list[str], *, dry_run: bool) -> None:
+    # In code spans: a plain reference would add an event to the other issue.
+    path = " → ".join(f"`{ref.removeprefix('gh:')}`" for ref in cycle)
+    result.skipped[it.name] = f"dependency cycle: {path}"
+    if dry_run:
+        return
+    body = (
+        f"torca did not import this issue, because its dependencies form a cycle: {path}\n\n"
+        "Remove one of these dependencies, then remove the "
+        f"`{it.tracker.ready_label}` label and apply it again on each issue of the cycle."
+    )
+    key = f"cycle:{it.ref}:{','.join(sorted(set(cycle)))}"
+    _comment_once(it, body, key, posted=None)
+
+
+def _resolve_dependencies(it: _Issue) -> tuple[list[int], list[str]]:
+    """The ticket ids the new ticket comes after, and the open issues it has to wait for."""
+    after: list[int] = []
+    waiting: list[str] = []
+    for repo, number in it.dependencies:
+        ticket_id = _ticket_id(it.ctx.store, external_ref(repo, number))
+        if ticket_id is not None:
+            after.append(ticket_id)
+            continue
+        if (repo, number) not in it.is_open:
+            it.is_open[repo, number] = _is_open(it.feed.api, repo, number)
+        if it.is_open[repo, number]:
+            waiting.append(f"{repo}#{number}")
+    return after, waiting
+
+
+def _is_open(api: GithubIssuesApi, repo: str, number: int) -> bool:
+    """Whether the issue is open; one that cannot be read counts as open."""
+    # The client has no public call for one issue.
+    try:
+        response = api._request("GET", f"{_repo_path(repo)}/issues/{number}")
+        return bool(api._json(response)["state"] != "closed")
+    except (TrackerError, TrackerUnavailable) as e:
+        _log.info("github issues: cannot read %s#%d, taken as open: %s", repo, number, e)
+        return True
 
 
 def _labels(issue: Issue) -> set[str]:
@@ -331,10 +454,16 @@ def _changed_after_label(it: _Issue) -> str:
     return ""
 
 
-def _import(it: _Issue, actor: str) -> tuple[int, bool]:
+def _import(it: _Issue, actor: str, after: Sequence[int]) -> tuple[int, bool]:
     """Add the ticket; ``(id, created)``, ``created`` False if the ``external_ref`` existed."""
     issue = it.issue
-    line = LineInput(title=issue.title, repo=it.project, body=issue.body, external_ref=it.ref)
+    line = LineInput(
+        title=issue.title,
+        repo=it.project,
+        body=issue.body,
+        external_ref=it.ref,
+        after=list(after),
+    )
     view = _add(it.ctx, line, created_by=f"github:{actor}")
     if view.created:
         it.ctx.store.add_ticket_event(
