@@ -419,13 +419,30 @@ class ReposConfig(_Table):
     path: Name | None = None
 
 
+class KindConfig(_Table):
+    """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
+
+    #: The default tier, a ``[tiers.<t>]``.
+    tier: Name
+    #: Shown by ``torca ticket guide``.
+    describe: str = ""
+
+
+class LabelPrefixConfig(_Table):
+    """``[tickets.label_prefix]``: how the labels that torca reads begin."""
+
+    kind: Name = "kind:"
+
+
 class TicketsConfig(_Table):
-    """``[tickets]``: what a story file's tickets must hold (``torca ticket guide``)."""
+    """``[tickets]``: the ticket kinds, and what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
     required_sections: list[Name] = ["Why", "What to build", "Tests"]
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
+    kinds: dict[Name, KindConfig] = {}
+    label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
 #: Entries that exist even when the file does not mention them.
@@ -506,6 +523,10 @@ class TorcaConfig(_Table):
                 references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
             if owner.size is not None:
                 references.append(((*loc, "size"), "size", owner.size, self.sizes))
+        references += [
+            (("tickets", "kinds", name, "tier"), "tier", kind.tier, self.tiers)
+            for name, kind in self.tickets.kinds.items()
+        ]
         problems = [
             InitErrorDetails(
                 type=PydanticCustomError(
