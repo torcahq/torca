@@ -244,7 +244,7 @@ def test_gateway_url_when_token():
     assert pub.clone_source(http, None) == f"{GATEWAY}/git/app.git"
     env = pub.git_env()
     assert env["GIT_CONFIG_COUNT"] == "1"
-    assert env["GIT_CONFIG_KEY_0"] == "http.extraHeader"
+    assert env["GIT_CONFIG_KEY_0"] == f"http.{GATEWAY}/.extraHeader"
     assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Bearer {TOKEN}"
     # A JobSpec without http_path (an older Bridge) keeps today's URL.
     plain = RepoRef(url=SSH_URL, base_branch="main")
@@ -288,11 +288,20 @@ def test_token_not_on_command_line(tmp_path: Path, store: tuple[Path, Path]):
             assert git_env["GIT_CONFIG_VALUE_0"] == f"Authorization: Bearer {TOKEN}"
     # git reads the header from those variables.
     seen = subprocess.run(  # noqa: S603
-        [GIT, "config", "--get", "http.extraHeader"],
+        [GIT, "config", "--get-urlmatch", "http.extraHeader", f"{GATEWAY}/git/app.git"],
         env={**GIT_ENV, "HOME": str(tmp_path), **pub.git_env()},
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     assert seen.stdout.strip() == f"Authorization: Bearer {TOKEN}"
+    # Only for the gateway: any other URL (a context repo on a forge) gets no header.
+    for other_url in ("https://github.com/example-org/lib.git", "https://bridge.example.net/x"):
+        other = subprocess.run(  # noqa: S603
+            [GIT, "config", "--get-urlmatch", "http.extraHeader", other_url],
+            env={**GIT_ENV, "HOME": str(tmp_path), **pub.git_env()},
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert other.returncode == 1, other.stdout
+        assert TOKEN not in other.stdout
     # Nor in the clone's .git/config.
     assert TOKEN not in (w.repo / ".git" / "config").read_text()
 
