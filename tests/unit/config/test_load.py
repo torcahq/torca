@@ -32,7 +32,12 @@ def problems(path: Path) -> list[tuple[str, str]]:
 
 
 def test_examples_validate():
-    files = sorted(path for path in EXAMPLES.rglob("*.toml") if path.is_file())
+    # examples/plugin is a Python package with its own pyproject.toml, not torca config.
+    files = sorted(
+        path
+        for path in EXAMPLES.rglob("*.toml")
+        if path.is_file() and not path.is_relative_to(EXAMPLES / "plugin")
+    )
     assert [path.name for path in files] == ["host.toml", "torca.toml"]
     config = load_config(EXAMPLES / "torca.toml")
     assert list(config.projects) == ["api"]
