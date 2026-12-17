@@ -47,6 +47,24 @@ def test_pause_resume_and_dry_run_e2e(stack: Stack) -> None:
     assert len(stack.forge.pull_requests()) == len(tickets)
 
 
+def test_scheduled_run_of_a_paused_project_waits_e2e(stack: Stack) -> None:
+    """A worker declines the run scheduled before the pause; nothing counts against the ticket."""
+    # r1 crashes, so r2 is scheduled 6 s later: time enough to pause the project before it.
+    ticket = stack.add("scheduled before the pause", script="crash(exit=137, runs=1)")
+    stack.wait_for(ticket, lambda t: t["runs"] == 2, "the second run to be scheduled")
+    stack.cli("pause", "project:web", "--reason", "e2e test")
+
+    stack.wait_for(ticket, lambda t: t["state"] == "ready", "the decline")
+    time.sleep(8)  # several intake passes (poll interval 2 s)
+    held = stack.show(ticket)
+    assert (held["state"], held["runs"], held["attempts"]) == ("ready", 2, 0), held
+    assert held["infra_failures"] == 1, held  # from the crash only
+    assert held["waiting"] == "project paused", held
+
+    stack.cli("resume", "project:web")
+    stack.wait_state([ticket], "in_review")
+
+
 def test_start_ref_push_to_e2e(stack: Stack) -> None:
     # A first ticket makes branch B and its pull request.
     first = stack.add("first change")

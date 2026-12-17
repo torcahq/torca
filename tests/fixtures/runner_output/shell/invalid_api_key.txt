@@ -1,0 +1,2 @@
+agent: starting session
+error: Invalid API key provided. Check the key in your environment.

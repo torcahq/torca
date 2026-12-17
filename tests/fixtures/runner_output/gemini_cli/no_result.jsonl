@@ -1,0 +1,4 @@
+{"type":"init","timestamp":"2026-12-17T10:00:00.000Z","session_id":"00000000-0000-4000-8000-000000000001","model":"gemini-example"}
+{"type":"message","timestamp":"2026-12-17T10:00:00.000Z","role":"user","content":"Fix the bug."}
+{"type":"message","timestamp":"2026-12-17T10:00:00.000Z","role":"assistant","content":"Working on it.","delta":true}
+{"_stub":{"exit":1,"stderr":"Error: stream closed"}}

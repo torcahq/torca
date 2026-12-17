@@ -60,6 +60,10 @@ def up(
         elif not chosen.quiet:
             _print_up(view, foreground)
 
+    def progress(message: str) -> None:
+        if not chosen.quiet:
+            typer.echo(redact(message), err=True)
+
     try:
         control.up(
             chosen.config,
@@ -69,6 +73,7 @@ def up(
             worker=not no_worker,
             foreground=foreground,
             on_ready=ready,
+            progress=progress,
         )
     except control.StartError as error:
         typer.echo(redact(f"error: {error}"), err=True)
