@@ -31,6 +31,22 @@ def test_builtin_table_lists_types() -> None:
     assert set(NOTIFIERS) == {"stdout", "command", "fake"}
 
 
+def test_tables_filled_at_import() -> None:
+    """Direct readers of the tables see every built-in without calling ``available``/``load``."""
+    code = (
+        "import sys\n"
+        "from torca.plugins import NOTIFIERS, PUBLISHERS, RUNNERS\n"
+        "ok = {'claude_agent', 'fake'} <= set(RUNNERS)"
+        " and {'github', 'repos', 'fake'} <= set(PUBLISHERS)"
+        " and {'stdout', 'command', 'fake'} <= set(NOTIFIERS)\n"
+        "bad = [m for m in sys.modules if m.startswith(('torca.runners.',"
+        " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
+        "sys.exit(0 if ok and not bad else 1)\n"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", code], check=False)  # noqa: S603
+    assert done.returncode == 0
+
+
 def test_available_imports_nothing() -> None:
     code = (
         "import sys, torca.plugins as p\n"
@@ -122,3 +138,15 @@ def test_duplicate_plugin_name_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert "dupe_plugins_pkg.sub.two.Two" in str(caught.value)
     with pytest.raises(plugins.DuplicatePluginError, match="two runner plug-ins named 'fake'"):
         plugins._merge("runner", {"fake": "a.B"}, {"fake": "c.D"})
+
+
+@pytest.mark.parametrize(
+    "source",
+    ['PLUGIN_NAME = "shell"\n', 'PLUGIN_NAME: str = "shell"\n', 'PLUGIN_NAME = NAME = "shell"\n'],
+)
+def test_module_level_plugin_name_fails(tmp_path: Path, source: str) -> None:
+    module = tmp_path / "shell.py"
+    module.write_text(source + "\n\nclass ShellRunner:\n    pass\n")
+    with pytest.raises(PluginLoadError, match="set PLUGIN_NAME inside the plug-in class") as caught:
+        plugins._declared_plugins(module)
+    assert str(module) in str(caught.value)
