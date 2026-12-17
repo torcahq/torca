@@ -65,3 +65,26 @@ Requests per pass: 1 list request per page of 100 labelled issues per repository
 not imported yet, plus at most 1 permission request per new labeller and repository. An untrusted issue adds 1
 comments request each pass (and its one comment once); an imported issue adds 1 comment and 1 label request, once.
 An imported issue costs nothing on later passes beyond its place in the list.
+
+## Progress on the issue
+
+After the import, the same pass mirrors each ticket that changed since the last pass back to its issue. The issue
+carries at most one of these labels:
+
+| Ticket state | Label |
+|---|---|
+| `held`, `ready`, `retry` | `torca:queued` |
+| `claimed`, `running` | `torca:running` |
+| `in_review` | `torca:in-review` |
+| `blocked` | `torca:blocked` |
+| `done`, `cancelled` | none |
+
+torca comments once for the ticket's pull request, once when it is blocked (with the note of that change, such as
+`run r1: verify_failed`) and once when it is done. Issue comments are public, so they never carry the agent's summary,
+flags or ticket comments; `torca ticket show` has those. torca never closes or reopens the issue and never edits its
+body.
+
+If GitHub is unavailable, the sync stops and the next pass carries on from there. A deleted issue is logged once and
+skipped. An issue GitHub refuses for another reason is logged and tried again on every pass. The first pass after an
+upgrade syncs every imported ticket, finished ones too. A changed ticket costs up to 4 label requests, plus 1 comments
+request and its new comments when there is something to say.
