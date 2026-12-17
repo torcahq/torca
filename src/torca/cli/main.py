@@ -117,7 +117,9 @@ def command_modules() -> dict[str, Any]:
     """Every module of :mod:`torca.cli` that defines ``app`` is a top-level command of that name.
 
     A new command is a new module: no list here to edit, so parallel changes do not collide.
-    Helpers without ``app`` (``common``) and this module are skipped.
+    Helpers without ``app`` (``common``) and this module are skipped, and so is a module whose
+    ``app`` is another command's (``ticket_guide`` imports ``ticket.app`` to add ``ticket guide``;
+    importing it is enough).
     """
     import torca.cli as package
 
@@ -126,7 +128,8 @@ def command_modules() -> dict[str, Any]:
         if info.name in ("main",) or info.name.startswith("_"):
             continue
         module = importlib.import_module(f"torca.cli.{info.name}")
-        if isinstance(getattr(module, "app", None), typer.Typer):
+        command = getattr(module, "app", None)
+        if isinstance(command, typer.Typer) and all(m.app is not command for m in found.values()):
             found[info.name.replace("_", "-")] = module
     return found
 

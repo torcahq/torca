@@ -77,3 +77,24 @@ def test_error_message_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_verbose_and_quiet_conflict() -> None:
     assert CliRunner().invoke(app, ["-v", "-q", "status"]).exit_code == 2
+
+
+def test_module_sharing_an_app_is_not_a_second_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from torca.cli import ticket
+
+    shared = types.ModuleType("torca.cli.zz_shared")
+    shared.app = ticket.app  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torca.cli.zz_shared", shared)
+    real = __import__("pkgutil").iter_modules
+
+    def with_shared(path: object) -> list[object]:
+        extra = types.SimpleNamespace(name="zz_shared")
+        return [*real(path), extra]
+
+    monkeypatch.setattr("torca.cli.main.pkgutil.iter_modules", with_shared)
+    found = command_modules()
+    assert "zz-shared" not in found
+    assert found["ticket"] is ticket
