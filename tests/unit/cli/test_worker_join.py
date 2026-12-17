@@ -202,6 +202,7 @@ def test_published_minimum_accepts_untagged_builds(own: str) -> None:
     ("own", "accepted"),
     [
         ("0.1.dev92+gb04fd2311", True),  # a checkout without tags: version unknown, warn only
+        ("0.0.1.dev1+g5dfddab5d", True),  # a shallow clone without tags (CI's checkout)
         ("0.0.0", True),  # no git metadata at all
         ("0.1.1.dev44+gb04fd2311", False),  # a real build after v0.1.0: older than 0.2.0
         ("0.1.0", False),
