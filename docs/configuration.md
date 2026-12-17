@@ -241,3 +241,9 @@ The numbers come from Claude's rate-limit events, which the `claude_agent` runne
 Bridge keeps per runner. So the reserve only knows what the last finished jobs saw: use outside torca since then is
 not counted, and nothing is known until a job has run. The account is the runner name, so runners that share one
 Claude login are tracked apart.
+
+## Event sinks
+
+`[[events.sinks]]` forwards torca's lifecycle events to a webhook; see [event-sinks.md](event-sinks.md). Keys of one
+sink: `name`, `type` (`"webhook"`), `url`, `token` (secret ref, default `""`), `kinds` (globs, default `["*"]`),
+`batch_max` (default `100`) and `from_start` (default `false`).

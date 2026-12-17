@@ -74,8 +74,8 @@ class _Writer(dict[str, str]):
         (self._dir / f"{name}.py").write_text(source)
 
 
-def test_no_steps_pass_unchanged(env: Env) -> None:
-    # The real package ships without steps: nothing is run and nothing is skipped.
+def test_no_steps_pass_unchanged(env: Env, steps: dict[str, str]) -> None:
+    # An empty step package: nothing is run and nothing is skipped.
     assert reconcile_steps.step_modules() == []
     out = env.reconcile()
     assert out.repairs == []
