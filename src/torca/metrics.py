@@ -18,6 +18,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
 from torca.core.intake import HOST_REPORT_INTERVAL_S
 from torca.core.report import FINISHED_EVENT
+from torca.model import _PAUSE_KINDS
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import PrefectError, RunInfo, StateType
 from torca.redact import redact
@@ -35,7 +36,7 @@ _UNFINISHED = (
     StateType.PAUSED,
     StateType.CANCELLING,
 )
-_SCOPE_KINDS = ("all", "project", "host", "runner")
+_SCOPE_KINDS = _PAUSE_KINDS
 
 
 class MetricsPort(Protocol):
