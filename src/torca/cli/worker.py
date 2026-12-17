@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -103,7 +104,11 @@ def _table(rows: list[control.CheckRow]) -> None:
 def join(
     ctx: typer.Context,
     url: Annotated[
-        str, typer.Argument(help="The Bridge's Prefect address, e.g. http://HOST:4210.")
+        str,
+        typer.Argument(
+            help="The Bridge's Prefect address, e.g. http://HOST:4210, or with --token the "
+            "gateway's, e.g. https://HOST/api."
+        ),
     ],
     no_service: Annotated[
         bool,
@@ -127,9 +132,19 @@ def join(
         list[str] | None, typer.Option("--routes", help="Serve only these routes; repeatable.")
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Replace an existing host.toml.")] = False,
+    token: Annotated[
+        str | None,
+        typer.Option(
+            "--token",
+            help="The host token for the gateway (`torca hosts token add`); `-` reads it from "
+            "stdin. Kept in a 0600 file next to host.toml.",
+        ),
+    ] = None,
 ) -> None:
     """Make this machine a pool host: write host.toml, check it, say how to start it."""
     chosen = options(ctx)
+    if token == "-":  # noqa: S105 - "read it from stdin", not a password
+        token = sys.stdin.readline()
     if not no_service:
         raise typer.BadParameter(
             "installing a service is not available yet; pass --no-service",
@@ -145,6 +160,7 @@ def join(
         capability=capability or (),
         routes=routes or (),
         force=force,
+        token=token,
     )
     if chosen.json_output:
         emit_json(view)
@@ -154,6 +170,8 @@ def join(
     typer.echo(
         f"wrote {view.host_config} (host {view.host}, limit {view.limit}, scratch {view.scratch})"
     )
+    if view.token_file:
+        typer.echo(f"stored the gateway token in {view.token_file} (mode 0600)")
     _table(view.checks)
     typer.echo(f"start it with:  {view.run_command}")
     typer.echo(f"as a service, see {view.unit_example}")

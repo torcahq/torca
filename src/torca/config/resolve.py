@@ -174,7 +174,8 @@ def _budget_allowed(runner: RunnerConfig) -> bool:
 def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfig) -> RepoRef:
     """Where the worker clones from: the project's repository, or for a project whose publisher
     has ``type = "repos"`` its torca repos entry on the Bridge (over SSH when ``[repos].ssh_host``
-    is set, else a local path). ``slug`` stays the repository's ``owner/name`` either way."""
+    is set, else a local path), with ``http_path`` for workers that reach it through the gateway.
+    ``slug`` stays the repository's ``owner/name`` either way."""
     slug = _repo_slug(item.repo or proj.repo)
     publisher = cfg.publishers.get(proj.publisher)
     if publisher is None or publisher.type != "repos":
@@ -189,6 +190,7 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
         start_ref=item.start_ref,
         slug=slug,
         local_path=entry,
+        http_path=f"/git/{project}.git",
     )
 
 
