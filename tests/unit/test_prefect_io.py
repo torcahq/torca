@@ -1,6 +1,13 @@
-"""Reading a job run's outcome from its Prefect states: torca's own cancel mark (V16)."""
+"""Reading a job run's outcome from its Prefect states: torca's own cancel mark (V16); a 401."""
 
 from __future__ import annotations
+
+import contextlib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
 
 from tests.unit.test_fake_prefect_io import make_spec
 from torca import prefect_io
@@ -55,3 +62,38 @@ def test_fake_cancel_run_marks_its_state() -> None:
     fake.set_run_state(run.id, StateType.RUNNING)
     fake.cancel_run(run.id, "cancelled by torca ticket cancel")
     assert fake.torca_cancel_requested(fake.get_run_history(run.id))
+
+
+def _answering(status: int) -> Any:
+    import httpx
+
+    def fn(client: Any) -> None:
+        request = httpx.Request("GET", "http://gateway/api/variables/name/x")
+        response = httpx.Response(status, request=request)
+        raise httpx.HTTPStatusError("refused", request=request, response=response)
+
+    return fn
+
+
+def test_a_401_is_auth_refused_and_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revoked host token gets one call and :class:`PrefectAuthRefused`, not a retry loop."""
+    calls: list[float] = []
+
+    @contextlib.contextmanager
+    def client(target: Any, *, timeout_s: float) -> Iterator[None]:
+        calls.append(timeout_s)
+        yield None
+
+    monkeypatch.setattr(prefect_io, "_client", client)
+    prefect_io.configure("http://gateway/api", tmp_path / "prefect")
+    try:
+        with pytest.raises(prefect_io.PrefectAuthRefused, match="answered 401"):
+            prefect_io._call("read_variable x", _answering(401))
+        assert len(calls) == 1
+        with pytest.raises(prefect_io.PrefectError) as other:
+            prefect_io._call("read_variable x", _answering(403))
+        assert not isinstance(other.value, prefect_io.PrefectAuthRefused)
+    finally:
+        prefect_io.reset()
