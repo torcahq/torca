@@ -30,13 +30,15 @@ def backup(
 ) -> None:
     """Back up the store and the config folder, secrets included."""
     chosen = options(ctx)
-    data = paths.data_dir(load_config(chosen.config).bridge.data_dir)
+    cfg = load_config(chosen.config)
+    data = paths.data_dir(cfg.bridge.data_dir)
     try:
         folder, manifest = logic.create_backup(
             data,
             paths.config_dir(),
             target=None if to is None else to.expanduser(),
             keep=keep,
+            repos_dir=paths.repos_dir(cfg.bridge.data_dir, cfg.repos.path),
         )
     except (logic.BackupError, OSError, sqlite3.Error) as error:
         typer.echo(redact(f"error: backup failed: {error}"), err=True)
