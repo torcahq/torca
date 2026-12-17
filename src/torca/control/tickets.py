@@ -31,6 +31,7 @@ from torca.control import ControlError, NotFound, ViewModel
 from torca.model import ItemState, TicketOverrides
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
+from torca.promote import PROMOTED_EVENT
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -150,6 +151,16 @@ class TicketListView(ViewModel):
     tickets: list[TicketView]
 
 
+class PromotionView(ViewModel):
+    """One ``item.promoted`` event: who pushed the result branch to GitHub, and its PR."""
+
+    at: datetime
+    source: str
+    mode: str
+    branch: str | None
+    pr_url: str | None
+
+
 class TicketDetailView(TicketView):
     """``ticket show``. ``flags`` holds every flag line the ticket ever got."""
 
@@ -165,6 +176,8 @@ class TicketDetailView(TicketView):
     run_state: str | None
     #: Why the run could not be looked up.
     run_error: str | None
+    #: Every promote of the ticket's result branches, oldest first.
+    promotions: list[PromotionView]
 
 
 class CancelView(ViewModel):
@@ -447,6 +460,17 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     with _errors():
         ticket = _require(ctx, ticket_id)
         events = ctx.store.ticket_events(ticket.id)
+        promotions = [
+            PromotionView(
+                at=e.ts,
+                source=str(e.data.get("source") or "unknown"),
+                mode=str(e.data.get("mode") or "manual"),
+                branch=e.data.get("branch"),
+                pr_url=e.data.get("pr_url"),
+            )
+            for e in ctx.store.list_events(ticket.id)
+            if e.type == PROMOTED_EVENT
+        ]
     result_key = f"comment:{ticket.id}:result:"
     summaries = [e.body for e in events if (e.dedup_key or "").startswith(result_key)]
     run_url = run_state = run_error = None
@@ -473,6 +497,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_url=run_url,
             run_state=run_state,
             run_error=run_error,
+            promotions=promotions,
         )
     )
 

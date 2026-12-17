@@ -45,8 +45,9 @@ class JobResult(Contract):
     """How one job run ended (``torca.jobresult/1``; same major as the JobSpec).
 
     An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
-    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows`` was added
-    within major 1: an older Bridge ignores it, and a result without it reads as empty.
+    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows`` and
+    ``base_commit`` were added within major 1: an older Bridge ignores them, and a result without
+    them reads as empty.
     """
 
     contract_name: ClassVar[str] = "jobresult"
@@ -63,6 +64,8 @@ class JobResult(Contract):
     ended_at: datetime | None = None
     branch: str | None = None
     commit: str | None = None
+    base_commit: str | None = None
+    """The commit the job's clone started from; ``None`` from older workers or before the clone."""
     pr_url: str | None = None
     verify: VerifyResult = Field(default_factory=VerifyResult)
     usage: Usage = Field(default_factory=Usage)

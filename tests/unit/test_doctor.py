@@ -11,6 +11,7 @@ import respx
 from typer.testing import CliRunner, Result
 
 from torca import doctor, prefect_io
+from torca.backup import LAST_BACKUP_FILE
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, SlotInfo
@@ -60,6 +61,7 @@ def _report(age_s: int = 5, **changes: object) -> HostReport:
 def config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("TORCA_CONFIG", raising=False)
     monkeypatch.setenv("TORCA_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("DOCTOR_TEST_TOKEN", TOKEN)
     path = tmp_path / "torca.toml"
     path.write_text(CONFIG, encoding="utf-8")
@@ -83,6 +85,11 @@ def http() -> Iterator[respx.MockRouter]:
         yield router
 
 
+def _backed_up(data: Path, age: timedelta) -> None:
+    when = (datetime.now(UTC) - age).isoformat()
+    (data / LAST_BACKUP_FILE).write_text(when + "\n", encoding="utf-8")
+
+
 def _run(*arguments: str) -> Result:
     return CliRunner().invoke(app, list(arguments))
 
@@ -91,7 +98,9 @@ def _rows(result: Result) -> dict[str, dict[str, object]]:
     return {row["name"]: row for row in json.loads(result.stdout)["checks"]}
 
 
-def test_healthy_exit_0(fake: Prefect, http: respx.MockRouter) -> None:
+def test_healthy_exit_0(fake: Prefect, http: respx.MockRouter, tmp_path: Path) -> None:
+    _backed_up(tmp_path, timedelta(hours=1))
+
     result = _run("doctor")
 
     assert result.exit_code == 0, result.output
@@ -99,7 +108,15 @@ def test_healthy_exit_0(fake: Prefect, http: respx.MockRouter) -> None:
     assert lines[0] == "bridge: ready"
     assert [line.split()[:2] for line in lines[1:]] == [
         [name, "ok"]
-        for name in ("config", "prefect", "pool", "publisher:github", "hosts:default", "projects")
+        for name in (
+            "config",
+            "prefect",
+            "pool",
+            "publisher:github",
+            "hosts:default",
+            "projects",
+            "backup",
+        )
     ]
     pulls = http.calls.last.request
     assert pulls.url.params["per_page"] == "1"
@@ -229,6 +246,36 @@ def test_project_with_unknown_route_fails(
     rows = _rows(run)
     assert list(rows) == ["config"]
     assert 'unknown route "nowhere"' in str(rows["config"]["detail"])
+
+
+def test_backup_never_warns(fake: Prefect, http: respx.MockRouter) -> None:
+    result = _run("doctor", "--json")
+
+    assert result.exit_code == 0, result.output
+    row = _rows(result)["backup"]
+    assert (row["ok"], row["hard"]) == (False, False)
+    assert "no backup recorded" in str(row["detail"])
+
+
+def test_backup_old_warns(fake: Prefect, http: respx.MockRouter, tmp_path: Path) -> None:
+    _backed_up(tmp_path, timedelta(days=3, hours=1))
+
+    result = _run("doctor", "--json")
+
+    assert result.exit_code == 0, result.output
+    row = _rows(result)["backup"]
+    assert (row["ok"], row["hard"]) == (False, False)
+    assert "last backup 3 d ago" in str(row["detail"])
+
+
+def test_backup_recent_ok(fake: Prefect, http: respx.MockRouter, tmp_path: Path) -> None:
+    _backed_up(tmp_path, timedelta(hours=5, minutes=1))
+
+    result = _run("doctor", "--json")
+
+    assert result.exit_code == 0, result.output
+    row = _rows(result)["backup"]
+    assert (row["ok"], row["detail"]) == (True, "last backup 5 h ago")
 
 
 def test_json_output(fake: Prefect, http: respx.MockRouter) -> None:
