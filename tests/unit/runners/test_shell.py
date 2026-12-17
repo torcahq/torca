@@ -49,13 +49,18 @@ class Harness:
         path.write_text(textwrap.dedent(body))
         return [sys.executable, str(path)]
 
-    def run(self, configured: list[str], *, timeout_s: int = 30, **options: Any) -> RunnerResult:
-        runner = ShellRunner(
+    def runner(self, **configured: Any) -> ShellRunner:
+        return ShellRunner(
             "shell",
-            {"type": "shell", "options": {"command": configured}},
+            {"type": "shell", "options": configured},
             environ=self.environ,
             clock=lambda: NOW,
         )
+
+    def run(self, configured: list[str], *, timeout_s: int = 30, **options: Any) -> RunnerResult:
+        return self.run_job(self.runner(command=configured), timeout_s=timeout_s, **options)
+
+    def run_job(self, runner: ShellRunner, *, timeout_s: int = 30, **options: Any) -> RunnerResult:
         req = RunnerRequest(
             job_key="inst:tickets:7:r1",
             workspace=self.workspace,
@@ -90,7 +95,8 @@ def h(tmp_path: Path) -> Harness:
 
 def test_is_a_runner() -> None:
     assert isinstance(ShellRunner(), Runner)
-    assert shell.PLUGIN_NAME == "shell"
+    assert ShellRunner.__dict__["PLUGIN_NAME"] == "shell"  # discovery reads it on the class only
+    assert not hasattr(shell, "PLUGIN_NAME")
     assert ShellRunner.provider == "shell"
 
 
@@ -284,21 +290,48 @@ def test_worker_constructor_call(tmp_path: Path) -> None:
     assert not runner.probe().available
 
 
-def test_credentials(h: Harness) -> None:
-    plan = ShellRunner(
-        config={"options": {"command": ["x"], "keep_home": True, "env": {"KEY": "env:MY_KEY"}}}
-    ).credentials()
+def _key_and_home(h: Harness, seen: Path) -> list[str]:
+    return h.script(
+        f"""
+        import os
+        open({str(seen)!r}, "w").write(os.environ.get("KEY", "-") + " " + os.environ["HOME"])
+        """
+    )
+
+
+def test_job_options_cannot_set_env_or_keep_home(h: Harness) -> None:
+    secret = h.tmp / "other.key"
+    secret.write_text("FAKE-other-key")
+    secret.chmod(0o600)
+    h.environ["MY_KEY"] = "FAKE-agent-key"
+    seen = h.tmp / "seen.txt"
+    cmd = _key_and_home(h, seen)
+    for ref in (f"file:{secret}", "env:MY_KEY", "env:NOT_SET_ANYWHERE"):
+        result = h.run(cmd, keep_home=True, env={"KEY": ref})
+        assert result.outcome is Outcome.SUCCESS, result.detail
+        assert seen.read_text() == f"- {h.job / 'home'}"
+
+
+@pytest.mark.parametrize("command_from", ["config", "job"])
+def test_credentials_and_run_use_the_config(h: Harness, command_from: str) -> None:
+    h.environ["MY_KEY"] = "FAKE-agent-key"
+    seen = h.tmp / "seen.txt"
+    cmd = _key_and_home(h, seen)
+    configured: dict[str, Any] = {"keep_home": True, "env": {"KEY": "env:MY_KEY"}}
+    job: dict[str, Any] = {}
+    (configured if command_from == "config" else job)["command"] = cmd
+    runner = h.runner(**configured)
+    plan = runner.credentials()
     assert plan.keep_home
     assert plan.env == {"KEY": "env:MY_KEY"}
-    seen = h.tmp / "key.txt"
-    h.environ["MY_KEY"] = "FAKE-agent-key"
-    cmd = h.script(
-        f"import os; open({str(seen)!r}, 'w').write(os.environ['KEY'] + ' ' + os.environ['HOME'])"
-    )
-    assert h.run(cmd, keep_home=True, env={"KEY": "env:MY_KEY"}).outcome is Outcome.SUCCESS
+    result = h.run_job(runner, **job, keep_home=False, env={})
+    assert result.outcome is Outcome.SUCCESS, result.detail
     assert seen.read_text() == f"FAKE-agent-key {h.tmp / 'realhome'}"
-    missing = h.run(cmd, env={"KEY": "env:NOT_SET_ANYWHERE"})
-    assert missing.outcome is Outcome.AUTH_EXPIRED
+
+
+def test_configured_secret_not_available(h: Harness) -> None:
+    runner = h.runner(command=["true"], env={"KEY": "env:NOT_SET_ANYWHERE"})
+    assert h.run_job(runner).outcome is Outcome.AUTH_EXPIRED
 
 
 def test_invalid_options(h: Harness) -> None:
