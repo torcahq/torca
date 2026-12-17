@@ -126,10 +126,10 @@ def test_launchd_install_and_uninstall(tmp_path: Path) -> None:
     system = _system(tmp_path, run, platform="darwin")
     result = service.install("launchd", system=system, exe="/t", state_dir=tmp_path / "state")
     assert run.calls[-1] == ["launchctl", "bootstrap", "gui/1000", str(result.path)]
-    run.answers = {}
-    run.calls.clear()
+    run = SlowBootout(polls=0)
+    system = _system(tmp_path, run, platform="darwin")
     assert service.uninstall("launchd", system=system).removed
-    assert run.calls[-1] == ["launchctl", "bootout", "gui/1000/com.torcahq.torca.worker"]
+    assert ["launchctl", "bootout", "gui/1000/com.torcahq.torca.worker"] in run.calls
     assert not result.path.exists()
 
 
@@ -139,3 +139,49 @@ def test_launchd_bootstrap_failure_is_retried_then_reported(tmp_path: Path) -> N
     with pytest.raises(service.ServiceError):
         service.install("launchd", system=system, exe="/t", state_dir=tmp_path / "state")
     assert sum("bootstrap" in call for call in run.calls) == 5
+
+
+class SlowBootout(Commands):
+    """``launchctl print`` still finds the agent for ``polls`` calls after ``bootout``."""
+
+    def __init__(self, polls: int) -> None:
+        super().__init__()
+        self.polls = polls
+
+    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        result = super().__call__(argv)
+        if "print" in argv and any("bootout" in call for call in self.calls):
+            if self.polls == 0:
+                result.returncode = 113
+            else:
+                self.polls -= 1
+        return result
+
+
+def _installed_agent(system: service.System) -> Path:
+    path = service.service_path("launchd", system)
+    path.parent.mkdir(parents=True)
+    path.write_text("x")
+    return path
+
+
+def test_launchd_uninstall_waits_until_the_agent_is_gone(tmp_path: Path) -> None:
+    run = SlowBootout(polls=3)
+    waits: list[float] = []
+    system = _system(tmp_path, run, platform="darwin", sleep=waits.append)
+    path = _installed_agent(system)
+    assert service.uninstall("launchd", system=system).removed
+    assert run.calls[-1] == ["launchctl", "print", "gui/1000/com.torcahq.torca.worker"]
+    assert run.polls == 0
+    assert len(waits) == 3
+    assert not path.exists()
+
+
+def test_launchd_uninstall_fails_when_the_agent_never_stops(tmp_path: Path) -> None:
+    waits: list[float] = []
+    system = _system(tmp_path, Commands(), platform="darwin", sleep=waits.append)
+    path = _installed_agent(system)
+    with pytest.raises(service.ServiceError, match="still loaded"):
+        service.uninstall("launchd", system=system)
+    assert sum(waits) >= service.STOP_TIMEOUT_S
+    assert path.exists()

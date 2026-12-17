@@ -57,6 +57,8 @@ _ENV_NAMES = (
     "TORCA_STATE_DIR",
 )
 _BOOTSTRAP_TRIES = 5
+_UNLOAD_POLL_S = 1.0
+_UNLOAD_POLLS = STOP_TIMEOUT_S + 5  # launchd kills the agent after STOP_TIMEOUT_S
 _COMMAND_TIMEOUT_S = 120.0
 
 _WSL_FIX = (
@@ -285,6 +287,22 @@ def _write(path: Path, content: str) -> None:
     tmp.replace(path)
 
 
+def _bootout(system: System) -> None:
+    """Unload the LaunchAgent and wait until it has stopped.
+
+    ``launchctl bootout`` returns before the agent has exited.
+    """
+    _checked(system, ["launchctl", "bootout", _target(system)])
+    for _ in range(_UNLOAD_POLLS):
+        if system.run(["launchctl", "print", _target(system)]).returncode != 0:
+            return
+        system.sleep(_UNLOAD_POLL_S)
+    raise ServiceError(
+        f"{_target(system)} is still loaded {STOP_TIMEOUT_S} s after `launchctl bootout`; "
+        "repeat this command when the worker has stopped"
+    )
+
+
 def install(
     kind: Kind,
     *,
@@ -372,6 +390,6 @@ def uninstall(kind: Kind, *, system: System) -> UninstallResult:
             _checked(system, _systemctl("daemon-reload"))
     else:
         if system.run(["launchctl", "print", _target(system)]).returncode == 0:
-            _checked(system, ["launchctl", "bootout", _target(system)])
+            _bootout(system)
         path.unlink(missing_ok=True)
     return UninstallResult(path, present)
