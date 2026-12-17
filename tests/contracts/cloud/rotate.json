@@ -1,0 +1,6 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "rotate",
+  "new_token": "torca_c_FAKE0000000000000000000000000000",
+  "clock": "2026-12-16T10:00:06Z"
+}

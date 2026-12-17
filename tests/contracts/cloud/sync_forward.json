@@ -1,0 +1,81 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:09Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [
+    {
+      "kind": "host",
+      "key": "worker-1",
+      "rev": "18f8e1b0345ebf23765c4ee00c2ca5d2a3a47ef1ed300bd34b8b3bf9fdd6572e",
+      "as_of": "2026-12-16T10:00:09Z",
+      "data": {
+        "host": "worker-1",
+        "version": "1.1.0",
+        "report_at": "2026-12-16T09:59:00Z",
+        "accepting": true,
+        "draining": false,
+        "slots_used": 1,
+        "slots_limit": 2,
+        "disk_free_gb": 120.5,
+        "disk_total_gb": 250.0,
+        "memory_free_gb": 9.5,
+        "memory_total_gb": 16.0,
+        "guards": [
+          {
+            "name": "disk",
+            "ok": true,
+            "detail": ""
+          }
+        ],
+        "runners": [
+          {
+            "name": "claude",
+            "type": "claude_code",
+            "available": true,
+            "authenticated": true,
+            "auth_failed_at": null,
+            "version": "2.1.0"
+          }
+        ],
+        "capabilities": [
+          "git",
+          "python3.12"
+        ],
+        "gpu": {
+          "count": 1
+        }
+      },
+      "shard": 3
+    },
+    {
+      "kind": "hologram",
+      "key": "h1",
+      "rev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "as_of": "2026-12-16T10:00:09Z",
+      "data": {
+        "beam": "blue"
+      }
+    }
+  ],
+  "removed": [],
+  "events": [
+    {
+      "table": "events",
+      "id": 1202,
+      "time": "2026-12-16T10:00:09Z",
+      "type": "warp.engaged",
+      "ticket_id": null,
+      "job_key": null,
+      "actor": null,
+      "data": {},
+      "warp_factor": 9
+    }
+  ],
+  "events_left": 0,
+  "results": [],
+  "compression_hint": "zstd"
+}

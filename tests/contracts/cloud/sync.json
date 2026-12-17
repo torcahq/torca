@@ -1,0 +1,282 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:03Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [
+    {
+      "kind": "host",
+      "key": "worker-1",
+      "rev": "18f8e1b0345ebf23765c4ee00c2ca5d2a3a47ef1ed300bd34b8b3bf9fdd6572e",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "host": "worker-1",
+        "version": "1.1.0",
+        "report_at": "2026-12-16T09:59:00Z",
+        "accepting": true,
+        "draining": false,
+        "slots_used": 1,
+        "slots_limit": 2,
+        "disk_free_gb": 120.5,
+        "disk_total_gb": 250.0,
+        "memory_free_gb": 9.5,
+        "memory_total_gb": 16.0,
+        "guards": [
+          {
+            "name": "disk",
+            "ok": true,
+            "detail": ""
+          }
+        ],
+        "runners": [
+          {
+            "name": "claude",
+            "type": "claude_code",
+            "available": true,
+            "authenticated": true,
+            "auth_failed_at": null,
+            "version": "2.1.0"
+          }
+        ],
+        "capabilities": [
+          "git",
+          "python3.12"
+        ]
+      }
+    },
+    {
+      "kind": "queue",
+      "key": "default",
+      "rev": "0a9fc47f79500d88343cceae84e8446740db906403c2fa4814b862d85e03f3fb",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "route": "default",
+        "unstarted": 3,
+        "running": 1,
+        "hosts": [
+          "worker-1"
+        ],
+        "no_host": false
+      }
+    },
+    {
+      "kind": "ticket",
+      "key": "42",
+      "rev": "dd22b70c6b41d966a4c153fec5c0a39448909d9cee071fa754c3bf1c766e6a86",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": 42,
+        "project": "web",
+        "state": "running",
+        "priority": 1,
+        "after": [
+          41
+        ],
+        "batch": null,
+        "runs": 1,
+        "attempts": 1,
+        "cost_usd": 0.85,
+        "waiting_reason": null,
+        "author": "cli:maintainer",
+        "digest": "sha256:5d41402abc4b2a76b9719d911017c592",
+        "created_at": "2026-12-16T08:00:00Z",
+        "updated_at": "2026-12-16T09:55:00Z",
+        "title": "Add a dark mode toggle",
+        "branch": "torca/42-dark-mode",
+        "pr_url": null,
+        "touches": [
+          "src/theme.ts"
+        ]
+      }
+    },
+    {
+      "kind": "ticket_text",
+      "key": "42",
+      "rev": "8818998bcfd444f14ab8eda7438b46756be60523cdbfdca958c680a6c6a3b268",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "ticket_id": 42,
+        "body": "Add a toggle in the settings page.",
+        "summary_md": null,
+        "digest": "sha256:5d41402abc4b2a76b9719d911017c592"
+      }
+    },
+    {
+      "kind": "run",
+      "key": "t42-r1",
+      "rev": "79cf4eb70f15147633daa957183619e93244723356b7217d0bd35125187a8425",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "job_key": "t42-r1",
+        "run_id": "0b5e7c3a-run-1",
+        "ticket_id": 42,
+        "run_number": 1,
+        "state": "running",
+        "phase": "agent_running",
+        "host": "worker-1",
+        "runner": "claude",
+        "model": "claude-opus-5-5",
+        "route": "default",
+        "started_at": "2026-12-16T09:55:00Z",
+        "ended_at": null,
+        "outcome": null,
+        "cost_usd": null,
+        "cost_estimated": null,
+        "verify": null
+      }
+    },
+    {
+      "kind": "result",
+      "key": "41",
+      "rev": "38238531b2225e64e7c9399d2f43c38efe20c49b929586e9b47d4b443ee28894",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "ticket_id": 41,
+        "branch": "torca/41-login",
+        "pr_url": "https://example.org/acme/web/pull/7",
+        "pr_state": "open",
+        "checks": "passing",
+        "conflict_paths": [],
+        "gate_state": "waiting",
+        "updated_at": "2026-12-16T09:30:00Z"
+      }
+    },
+    {
+      "kind": "pause",
+      "key": "runner:claude",
+      "rev": "1c4600bee149ba70abb20cca115187efc597d4af6dafc9df83232443198299f4",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "scope": "runner:claude",
+        "reason": "quota",
+        "since": "2026-12-16T09:50:00Z",
+        "until": "2026-12-16T11:00:00Z",
+        "set_by": "report",
+        "auto_resume": true,
+        "note": "",
+        "active": true
+      }
+    },
+    {
+      "kind": "budget",
+      "key": "project:web/day",
+      "rev": "79c82a6968273b5ea9af2b83576ab2019889d2834f5fc42adfbf88391c9bff86",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "scope": "project:web",
+        "period": "day",
+        "limit_usd": 20.0,
+        "spent_usd": 4.25,
+        "resets_at": "2026-12-17T00:00:00Z",
+        "exceeded": false
+      }
+    },
+    {
+      "kind": "quota",
+      "key": "claude/five_hour",
+      "rev": "1f09d56b48ed52a59d28154d595f031431cb31cc78b0c879fe2bc90552db783b",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "runner": "claude",
+        "window": "five_hour",
+        "used_pct": 62.0,
+        "status": "ok",
+        "resets_at": "2026-12-16T13:00:00Z",
+        "observed_at": "2026-12-16T09:59:00Z"
+      }
+    },
+    {
+      "kind": "project",
+      "key": "web",
+      "rev": "d01cee828b6b736463a0409330d41e56c474b977ad947c20fe55551093f071b7",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "name": "web",
+        "repo": null,
+        "publisher": null,
+        "base_branch": null,
+        "weight": null,
+        "limits": null
+      }
+    },
+    {
+      "kind": "notice",
+      "key": "n-118",
+      "rev": "c1675984e12ef0de522aeebfa1ace3262ebc027da0b5bccd3da35d1e97192a07",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": "n-118",
+        "notifier": "slack",
+        "topic": "job.failed",
+        "ticket_id": 40,
+        "job_key": "t40-r2",
+        "sent_at": "2026-12-16T09:20:00Z",
+        "delivered": true,
+        "count": 1
+      }
+    },
+    {
+      "kind": "sample",
+      "key": "2026-12-16T09:55:00Z",
+      "rev": "471f70d5d13a0935b4eafab53282f15185bde9326d999a367dfbec675fcfc072",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "time": "2026-12-16T09:55:00Z",
+        "slots_used": 1,
+        "slots_total": 2,
+        "waiting": 3,
+        "running": 1,
+        "finished": 12,
+        "cost_usd": 14.5
+      }
+    }
+  ],
+  "removed": [
+    {
+      "kind": "host",
+      "key": "worker-2"
+    }
+  ],
+  "events": [
+    {
+      "table": "events",
+      "id": 1201,
+      "time": "2026-12-16T09:55:00Z",
+      "type": "job.started",
+      "ticket_id": 42,
+      "job_key": "t42-r1",
+      "actor": "bridge",
+      "data": {
+        "host": "worker-1"
+      }
+    },
+    {
+      "table": "ticket_events",
+      "id": 311,
+      "time": "2026-12-16T09:55:00Z",
+      "type": "ticket.state",
+      "ticket_id": 42,
+      "job_key": null,
+      "actor": null,
+      "data": {
+        "from": "ready",
+        "to": "running"
+      }
+    }
+  ],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX5A7QW3E4R5T6Y7V8W9X0Z",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "state": "cancelled"
+      },
+      "finished_at": "2026-12-16T10:00:02Z"
+    }
+  ]
+}

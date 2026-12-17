@@ -1,0 +1,6 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "bye",
+  "reason": "stopped by torca down",
+  "clock": "2026-12-16T10:00:07Z"
+}

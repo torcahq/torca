@@ -1,0 +1,13 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "refusal",
+  "refusal": {
+    "code": "upgrade_required",
+    "reason": "This service speaks torca.cloud/2 and torca.cloud/3.",
+    "retry_after_s": null,
+    "protocols": [
+      "torca.cloud/2",
+      "torca.cloud/3"
+    ]
+  }
+}
