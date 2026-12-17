@@ -27,6 +27,9 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # Work queues ``<route>@<runner>`` (docs/queues.md): older workers poll the bare ``<route>``
     # queue, which gets no new runs. The first build after 0.2.0 (a dev build reads 0.2.1.devN).
     "runner_queues": "0.2.1.dev0",
+    # Quota pauses of ``account:<provider>/<label>`` (M2-E7-S3): older workers cannot parse the
+    # scope. Any configured runner can be paused that way. The first build after 0.2.0.
+    "account_scope": "0.2.1.dev0",
 }
 """Feature → the first torca version that understands it."""
 
@@ -38,6 +41,8 @@ def features_in_use(cfg: TorcaConfig) -> set[str]:
         publisher = cfg.publishers.get(project.publisher)
         if publisher is not None and publisher.type == "repos":
             used.add("repos_publisher")
+    if cfg.runners:
+        used.add("account_scope")
     return used
 
 

@@ -325,16 +325,18 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner")
+PauseKind = Literal["all", "project", "host", "runner", "account"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account")
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
+_ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
 
 @dataclass(frozen=True, slots=True)
 class PauseScope:
     """What a pause covers.
 
-    Release 1 forms: ``all``, ``project:<p>``, ``host:<h>`` and ``runner:<r>``.
+    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>`` and
+    ``account:<provider>/<label>`` (a quota account shared by the runners that name it).
     """
 
     kind: PauseKind
@@ -353,6 +355,10 @@ class PauseScope:
             if kind == known:
                 if not _SCOPE_VALUE.fullmatch(value):
                     raise ValueError(f"invalid pause scope {text!r}: bad {kind} name")
+                if known == "account" and not _ACCOUNT_VALUE.fullmatch(value):
+                    raise ValueError(
+                        f"invalid pause scope {text!r}: expected account:<provider>/<label>"
+                    )
                 return cls(known, value)
         raise ValueError(f"unknown pause scope {text!r}: expected {_scope_forms()}")
 
@@ -361,7 +367,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h> or runner:<r>"
+    return "all, project:<p>, host:<h>, runner:<r> or account:<provider>/<label>"
 
 
 def _parse_scope(value: object) -> PauseScope:

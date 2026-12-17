@@ -156,8 +156,16 @@ def decline_backoff(job_key: str, delay_s: int) -> int:
     return max(0, round(delay_s * (1 - DECLINE_JITTER + 2 * DECLINE_JITTER * unit)))
 
 
+def _quota_scope(spec: JobSpec) -> PauseScope:
+    key = spec.runner.account_key
+    return PauseScope("runner", spec.runner.name) if key is None else PauseScope("account", key)
+
+
 def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: datetime) -> Pause:
-    """The ``runner:<name>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+    """The ``account:<provider>/<label>`` pause of a ``quota_exhausted`` result (R31: no doubling).
+
+    Every runner on the account waits, and runners of other providers do not. A spec written
+    before the account key existed (no ``provider``) gets a ``runner:<name>`` pause instead.
 
     It lasts until ``quota.resets_at`` when the runner reported one in the future, else
     ``now + quota.default_pause``, and resumes on its own. A ``billing`` limit is the exception
@@ -165,7 +173,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
     """
     if result.quota is not None and result.quota.kind is QuotaKind.BILLING:
         return Pause(
-            scope=PauseScope("runner", spec.runner.name),
+            scope=_quota_scope(spec),
             reason=PauseReason.BILLING,
             since=now,
             until=None,
@@ -180,7 +188,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
         until = now + timedelta(seconds=quota_cfg.default_pause)
     kind = result.quota.kind.value if result.quota is not None else "unknown"
     return Pause(
-        scope=PauseScope("runner", spec.runner.name),
+        scope=_quota_scope(spec),
         reason=PauseReason.QUOTA,
         since=now,
         until=until,

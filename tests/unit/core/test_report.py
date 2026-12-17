@@ -325,7 +325,7 @@ def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
     assert len(pauses) == 1
     pause = pauses[0]
     assert (str(pause.scope), pause.reason, pause.until) == (
-        "runner:claude",
+        "account:anthropic/main",
         PauseReason.QUOTA,
         NOW + timedelta(hours=2),
     )
@@ -340,7 +340,7 @@ def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
     assert len(env.io.read_pauses().pauses) == 1
     quota_notices = [n for n in env.notifier.sent() if n.kind == "quota_pause"]
     assert len(quota_notices) == 1
-    assert "runner:claude" in quota_notices[0].title
+    assert "account:anthropic/main" in quota_notices[0].title
     item = env.item()
     assert (item.state, item.attempts) == (ItemState.READY, 0)
 
@@ -616,7 +616,7 @@ def test_report_stores_windows(tmp_path: Path) -> None:
     )
     env.report(first)
     stored = {(w.account, w.window): w.utilization for w in env.store.list_quota_windows()}
-    assert stored == {("claude", "five_hour"): 0.5, ("claude", "seven_day"): 0.2}
+    assert stored == {("anthropic/main", "five_hour"): 0.5, ("anthropic/main", "seven_day"): 0.2}
 
     # A later run: the latest value wins, and a window it did not report is kept.
     _start_run(env, 2)

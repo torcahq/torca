@@ -1,8 +1,8 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
 ``plan()`` does no I/O. It covers priority order, per-route capacity, pauses, the quota reserve,
-the per-pass claim cap and the weighted fair share between projects (step 4); candidate chains,
-tiers and budgets come later.
+the per-pass claim cap, the per-account running cap and the weighted fair share between projects
+(step 4); candidate chains, tiers and budgets come later.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.landing import InflightItem, paths_overlap
 from torca.model import Pause, WorkItem
+from torca.pauses import covers
 from torca.store import QuotaWindowRow
 
 FRESH_INTERVALS = 3
@@ -50,7 +51,7 @@ class PlanInputs:
     quota_reserve: float | None = None
     """``[quota] reserve``; ``None`` turns the check off."""
     quota_windows: Sequence[QuotaWindowRow] = ()
-    """Last-seen usage windows per runner account (the account is the runner name)."""
+    """Last-seen usage windows per quota account (``<provider>/<label>``)."""
     inflight: Sequence[InflightItem] = ()
     """Tickets whose results are not merged yet; a candidate overlapping one of its repo waits."""
     landing: Mapping[str, LandingConfig] = field(default_factory=dict)
@@ -67,6 +68,12 @@ class PlanInputs:
     urgent_priority: int | None = None
     """A candidate with ``priority >= urgent_priority`` goes before the fair share; ``None``
     turns this off."""
+    accounts: Mapping[str, str] = field(default_factory=dict)
+    """Runner name → its account key (``<provider>/<label>``)."""
+    running_by_runner: Mapping[str, int] = field(default_factory=dict)
+    """Unfinished job runs per runner name (``torca-runner:<r>`` tag)."""
+    max_concurrent: Mapping[str, int] = field(default_factory=dict)
+    """Account key → its running cap (``[runners.<r>] max_concurrent``); not listed, no cap."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,17 +99,13 @@ def _fresh_hosts(inputs: PlanInputs) -> list[HostReport]:
 
 
 def _paused_reason(c: Candidate, pauses: Sequence[Pause], now: datetime) -> str | None:
-    """The reason for the first active pause covering the item: ``all``, project, then runner."""
-    rank = {"all": 0, "project": 1, "runner": 2}
+    """The reason for the first active pause covering the item: ``all``, project, runner, then
+    account. Host pauses are left to the hosts."""
+    rank = {"all": 0, "project": 1, "runner": 2, "account": 3}
     covering = [
         p
         for p in pauses
-        if p.active_at(now)
-        and (
-            p.scope.kind == "all"
-            or (p.scope.kind == "project" and p.scope.value == c.spec.project)
-            or (p.scope.kind == "runner" and p.scope.value == c.spec.runner.name)
-        )
+        if p.active_at(now) and p.scope.kind in rank and covers(p, c.spec, host="")
     ]
     if not covering:
         return None
@@ -115,15 +118,22 @@ def _percent(fraction: float) -> str:
     return f"{round(fraction * 100, 1):g}%"
 
 
+def _account(c: Candidate, inputs: PlanInputs) -> str:
+    """The candidate's account key; for a spec without one, the configured key, else the runner
+    name (the account before keys existed)."""
+    runner = c.spec.runner
+    return runner.account_key or inputs.accounts.get(runner.name) or runner.name
+
+
 def _reserve_reason(c: Candidate, inputs: PlanInputs) -> str | None:
-    """The reason when a window of the item's runner account is used up to the reserve.
+    """The reason when a window of the item's account is used up to the reserve.
 
     Only windows whose reset is still ahead count; of several, the one that lifts last is named.
     """
     reserve = inputs.quota_reserve
     if reserve is None:
         return None
-    account = c.spec.runner.name
+    account = _account(c, inputs)
     over = [
         (w.resets_at, w.window, w)
         for w in inputs.quota_windows
@@ -222,6 +232,26 @@ def _cap_reason(c: Candidate, inputs: PlanInputs, taken: Mapping[str, int]) -> s
     return None
 
 
+def _account_cap_reason(
+    c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]
+) -> str | None:
+    """The reason when the candidate's account already has ``max_concurrent`` unfinished runs,
+    counting every runner name on the account and the candidates selected in this pass."""
+    account = _account(c, inputs)
+    cap = inputs.max_concurrent.get(account)
+    if cap is None:
+        return None
+    running = sum(
+        n
+        for name, n in inputs.running_by_runner.items()
+        if (inputs.accounts.get(name) or name) == account
+    )
+    running += sum(1 for s in selected if _account(s, inputs) == account)
+    if running >= cap:
+        return f"account {account} at max_concurrent {cap}"
+    return None
+
+
 def _behind_reason(
     c: Candidate,
     inputs: PlanInputs,
@@ -251,7 +281,8 @@ def plan(inputs: PlanInputs) -> Plan:
 
     Candidates are considered in fair-share order (urgent ones first, then the project that is
     furthest behind its weight). For each, pause, quota reserve and capacity are checked first,
-    then the running caps of the project and the pool, then the overlap with tickets in flight.
+    then the running caps of the project, the pool and the account, then the overlap with tickets
+    in flight.
     """
     waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
     selected: list[Candidate] = []
@@ -295,8 +326,10 @@ def plan(inputs: PlanInputs) -> Plan:
                     or "max claims per pass"
                 )
             else:
-                reason = _cap_reason(c, inputs, picker.taken) or _overlap_reason(
-                    c, inputs, selected
+                reason = (
+                    _cap_reason(c, inputs, picker.taken)
+                    or _account_cap_reason(c, inputs, selected)
+                    or _overlap_reason(c, inputs, selected)
                 )
         if reason is None:
             free[route] -= 1
