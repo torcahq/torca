@@ -1,12 +1,14 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
-``plan()`` does no I/O. Release 1 covers priority order, per-route capacity, pauses, the quota
-reserve and the per-pass claim cap; candidate chains, tiers, fair share and budgets come later.
+``plan()`` does no I/O. It covers priority order, per-route capacity, pauses, the quota reserve,
+the per-pass claim cap and the weighted fair share between projects (step 4); candidate chains,
+tiers and budgets come later.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -53,6 +55,18 @@ class PlanInputs:
     """Tickets whose results are not merged yet; a candidate overlapping one of its repo waits."""
     landing: Mapping[str, LandingConfig] = field(default_factory=dict)
     """``[projects.<p>.landing]`` per project; a project not listed uses the defaults."""
+    running_by_project: Mapping[str, int] = field(default_factory=dict)
+    """Unfinished job runs per project (queued or running)."""
+    weights: Mapping[str, int] = field(default_factory=dict)
+    """``[projects.<p>] weight``; a project not listed weighs 1. Empty keeps the plain priority
+    order (no weighted fair share)."""
+    max_running: Mapping[str, int | None] = field(default_factory=dict)
+    """``[projects.<p>] max_running``; a project not listed has no cap."""
+    max_running_total: int | None = None
+    """``[intake] max_running_total``; ``None`` means no cap."""
+    urgent_priority: int | None = None
+    """A candidate with ``priority >= urgent_priority`` goes before the fair share; ``None``
+    turns this off."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +164,95 @@ def _overlap_reason(c: Candidate, inputs: PlanInputs, selected: Sequence[Candida
     return None
 
 
+def _is_urgent(c: Candidate, inputs: PlanInputs) -> bool:
+    # Higher priority goes first (see ``_order``), so urgent means at or above the threshold.
+    return inputs.urgent_priority is not None and c.item.priority >= inputs.urgent_priority
+
+
+class _Picker:
+    """Hands out candidates in fair-share order, counting only those the caller accepts."""
+
+    def __init__(self, inputs: PlanInputs) -> None:
+        self.inputs = inputs
+        ordered = sorted(inputs.candidates, key=_order)
+        self.rank = {id(c): i for i, c in enumerate(ordered)}
+        self.urgent = deque(c for c in ordered if _is_urgent(c, inputs))
+        self.queues: dict[str, deque[Candidate]] = {}
+        for c in ordered:
+            if not _is_urgent(c, inputs):
+                key = c.spec.project if inputs.weights else ""
+                self.queues.setdefault(key, deque()).append(c)
+        self.taken: dict[str, int] = dict(inputs.running_by_project)
+
+    def _load(self, project: str) -> float:
+        return self.taken.get(project, 0) / self.inputs.weights.get(project, 1)
+
+    def _next(self) -> tuple[Candidate, bool] | None:
+        if self.urgent:
+            return self.urgent.popleft(), True
+        if not self.queues:
+            return None
+        key = min(self.queues, key=lambda p: (self._load(p), self.rank[id(self.queues[p][0])]))
+        queue = self.queues[key]
+        c = queue.popleft()
+        if not queue:
+            del self.queues[key]
+        return c, False
+
+    def take(self, c: Candidate) -> None:
+        self.taken[c.spec.project] = self.taken.get(c.spec.project, 0) + 1
+
+    def iterate(self, accept: Callable[[Candidate], bool]) -> Iterator[Candidate]:
+        while (picked := self._next()) is not None:
+            c, _ = picked
+            yield c
+            if accept(c):
+                self.take(c)
+
+
+def _cap_reason(c: Candidate, inputs: PlanInputs, taken: Mapping[str, int]) -> str | None:
+    """The reason when the candidate's project, or the whole pool, is at its running cap."""
+    project = c.spec.project
+    cap = inputs.max_running.get(project)
+    if cap is not None and taken.get(project, 0) >= cap:
+        return f"fair share: project {project} at max_running {cap}"
+    total = inputs.max_running_total
+    if total is not None and sum(taken.values()) >= total:
+        return f"pool at max_running_total {total}"
+    return None
+
+
+def _behind_reason(
+    c: Candidate,
+    inputs: PlanInputs,
+    selected: Sequence[Candidate],
+    rank: Mapping[int, int],
+    *,
+    same_route: bool,
+) -> str | None:
+    """``fair share: project <q> is behind`` when the candidate ran out of room only because a
+    candidate of project ``q`` that comes later in priority order was taken first (on the same
+    route when the room is the route's look-ahead)."""
+    if not inputs.weights or _is_urgent(c, inputs):
+        return None
+    for s in selected:
+        if (
+            s.spec.project != c.spec.project
+            and (not same_route or s.spec.route == c.spec.route)
+            and not _is_urgent(s, inputs)
+            and rank[id(s)] > rank[id(c)]
+        ):
+            return f"fair share: project {s.spec.project} is behind"
+    return None
+
+
 def plan(inputs: PlanInputs) -> Plan:
-    """Decide which candidates start now and why each other item waits."""
+    """Decide which candidates start now and why each other item waits.
+
+    Candidates are considered in fair-share order (urgent ones first, then the project that is
+    furthest behind its weight). For each, pause, quota reserve and capacity are checked first,
+    then the running caps of the project and the pool, then the overlap with tickets in flight.
+    """
     waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
     selected: list[Candidate] = []
     hosts = _fresh_hosts(inputs)
@@ -170,7 +271,9 @@ def plan(inputs: PlanInputs) -> Plan:
         )
         free[route] = max(0, slots + inputs.lookahead - inputs.unstarted_by_route.get(route, 0))
 
-    for c in sorted(inputs.candidates, key=_order):
+    picker = _Picker(inputs)
+    chosen: set[int] = set()
+    for c in picker.iterate(lambda c: id(c) in chosen):
         ref, route, runner = c.item.ref, c.spec.route, c.spec.runner.name
         reason = _paused_reason(c, inputs.pauses, inputs.now) or _reserve_reason(c, inputs)
         if reason is None:
@@ -182,14 +285,23 @@ def plan(inputs: PlanInputs) -> Plan:
             ):
                 reason = f"runner {runner} logged out on every host for route {route}"
             elif free[route] <= 0:
-                reason = "look-ahead full"
+                reason = (
+                    _behind_reason(c, inputs, selected, picker.rank, same_route=True)
+                    or "look-ahead full"
+                )
             elif len(selected) >= inputs.max_claims_per_pass:
-                reason = "max claims per pass"
+                reason = (
+                    _behind_reason(c, inputs, selected, picker.rank, same_route=False)
+                    or "max claims per pass"
+                )
             else:
-                reason = _overlap_reason(c, inputs, selected)
+                reason = _cap_reason(c, inputs, picker.taken) or _overlap_reason(
+                    c, inputs, selected
+                )
         if reason is None:
             free[route] -= 1
             selected.append(c)
+            chosen.add(id(c))
         else:
             waiting[ref] = reason
     return Plan(selected=selected, waiting=waiting)

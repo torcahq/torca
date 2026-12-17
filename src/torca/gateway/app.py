@@ -1,7 +1,8 @@
 """The gateway: one ASGI app that checks a host token and forwards the Prefect API (SPEC §10.1, R9).
 
 ``/api/...`` requests and websockets need ``Authorization: Bearer <token>`` (a token of
-:mod:`torca.gateway.tokens`) and go to the Prefect server; ``/healthz`` needs nothing. A missing
+:mod:`torca.gateway.tokens`) and go to the Prefect server; ``/metrics`` needs the
+same token; ``/healthz`` needs nothing. A missing
 or wrong token gets a 401 without a body. The token and the ``Authorization`` header are never
 logged; access log lines (logger ``torca.gateway``) name the host the token belongs to.
 """
@@ -25,6 +26,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
 from torca.gateway import git_http, proxy, tokens
+from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
 __all__ = ["TOKEN_CACHE_S", "TokenCache", "bearer_token", "create_app", "store_verifier"]
@@ -109,12 +111,14 @@ def create_app(
     ws_idle_timeout_s: float = proxy.WS_IDLE_TIMEOUT_S,
     max_body_bytes: int = proxy.MAX_BODY_BYTES,
     repos_root: Path | None = None,
+    metrics: Callable[[], str] | None = None,
 ) -> Starlette:
     """The gateway app, forwarding to ``prefect_url`` (the Prefect API URL, ending in ``/api``).
 
     ``verify`` maps a token to its host, or None (:func:`store_verifier` in production);
-    ``clock`` times the token cache. With ``repos_root``, ``/git/...`` serves the torca repos in
-    it over git smart HTTP (:mod:`torca.gateway.git_http`).
+    ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
+    With ``repos_root``, ``/git/...`` serves the torca repos in it over git smart HTTP
+    (:mod:`torca.gateway.git_http`).
     """
     cache = TokenCache(verify, clock=clock)
     clients: list[httpx.AsyncClient] = []
@@ -137,9 +141,12 @@ def create_app(
     async def healthz(_: Request) -> Response:
         return PlainTextResponse("ok")
 
-    async def forward(request: Request) -> Response:
+    async def authorize(request: Request) -> str | None:
         token = bearer_token(request.headers)
-        host = None if token is None else await cache.host(token)
+        return None if token is None else await cache.host(token)
+
+    async def forward(request: Request) -> Response:
+        host = await authorize(request)
         if host is None:
             log.info("%s %s 401 host=-", request.method, request.url.path)
             return _unauthorized()
@@ -149,7 +156,7 @@ def create_app(
         log.info("%s %s %d host=%s", request.method, request.url.path, response.status_code, host)
         return response
 
-    async def authorize(headers: Headers) -> str | None:
+    async def authorize_headers(headers: Headers) -> str | None:
         token = bearer_token(headers)
         return None if token is None else await cache.host(token)
 
@@ -175,9 +182,10 @@ def create_app(
     return Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET", "HEAD"]),
+            Route("/metrics", metrics_endpoint(authorize, metrics, clock=clock), methods=["GET"]),
             Route("/api/{path:path}", forward, methods=_METHODS),
             WebSocketRoute("/api/{path:path}", forward_ws),
-            *([] if repos_root is None else [git_http.route(repos_root, authorize)]),
+            *([] if repos_root is None else [git_http.route(repos_root, authorize_headers)]),
         ],
         lifespan=lifespan,
     )

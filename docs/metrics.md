@@ -1,8 +1,8 @@
 # Metrics
 
-`torca metrics` prints the state of one installation in the Prometheus text format (0.0.4). torca opens no port for
-it: run it on the Bridge and hand the text to your monitoring, for example through the node_exporter textfile
-collector.
+`torca metrics` prints the state of one installation in the Prometheus text format (0.0.4). torca opens no extra port
+for it: either scrape the [gateway](#scraping-the-gateway), or run the command on the Bridge and hand the text to your
+monitoring, for example through the node_exporter textfile collector.
 
 ```sh
 torca metrics                                  # to standard output
@@ -11,6 +11,39 @@ torca metrics --textfile /path/to/torca.prom   # writes torca.prom.tmp, then ren
 
 The file is readable by everyone (mode `0644`), because node_exporter usually runs as another user. It holds no
 secrets, but it does name your projects, routes, hosts and runner accounts.
+
+## Scraping the gateway
+
+`torca gateway run` serves the same text at `/metrics`. It needs a gateway token
+([gateway](gateway.md#tokens)); give each scraper its own, named `scraper-<name>`, on the Bridge:
+
+```sh
+torca hosts token add scraper-prometheus
+```
+
+Put the printed token in a file that only Prometheus can read, and scrape the gateway through the TLS
+endpoint in front of it:
+
+```yaml
+scrape_configs:
+  - job_name: torca
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 60s
+    scrape_timeout: 60s
+    authorization:
+      credentials_file: /etc/prometheus/torca.token
+    static_configs:
+      - targets: ["torca.example.org"]
+```
+
+- There is no separate scraper token type: any host token reads `/metrics`, and a scraper's token also
+  opens the Prefect API through the gateway. Keep it as safe as a worker's, and revoke it with
+  `torca hosts token revoke scraper-prometheus`.
+- The text is cached for 15 seconds.
+- Metrics that come from Prefect are read from `[prefect] api_url`, as `torca metrics` does.
+- While the Prefect server is down, a collection can take over 30 seconds because torca retries it
+  first, so keep `scrape_timeout` well above that, or the scrape fails instead of showing `torca_up` 0.
 
 ## Metrics and labels
 
