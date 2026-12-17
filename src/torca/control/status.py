@@ -7,24 +7,29 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Protocol
 
+from torca.budget import reached, resumes_at
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
 from torca.control.pauses import PauseView, pause_view
-from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_usages
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import RunInfo, StateType
 from torca.redact import redact_model
+from torca.store import Store
 
 __all__ = [
     "RUNS_PER_STATE",
+    "BudgetView",
+    "BudgetsView",
     "HostView",
     "JobView",
     "RouteView",
     "RunnerView",
     "StatusPort",
     "StatusView",
+    "budgets",
     "status",
 ]
 
@@ -108,6 +113,27 @@ class StatusView(ViewModel):
     hosts: list[HostView]
     truncated: bool
     """True when a state had more runs than one read returns, so ``jobs`` is incomplete."""
+
+
+class BudgetView(ViewModel):
+    """One configured budget in the window holding now. ``resumes_at`` is set when it is reached."""
+
+    scope: str
+    window: str
+    jobs: int
+    max_jobs: int | None
+    usd: float
+    max_usd: float | None
+    window_start: datetime
+    window_end: datetime
+    reached: bool
+    resumes_at: datetime | None
+
+
+class BudgetsView(ViewModel):
+    """``status --budgets``: every configured budget, ``[budget]`` first."""
+
+    budgets: list[BudgetView]
 
 
 def _utc_now() -> datetime:
@@ -215,3 +241,35 @@ def status(
             truncated=truncated,
         )
     )
+
+
+def budgets(
+    config_path: str | os.PathLike[str] | None,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> BudgetsView:
+    """Every ``[budget]`` and ``[projects.<p>.budget]`` cap with what it used, from the store.
+
+    Writes nothing and does not ask Prefect.
+    """
+    config = load_config(config_path)
+    events = Store.in_data_dir(config.bridge.data_dir).list_events()
+    views: list[BudgetView] = []
+    for used in budget_usages(config, events, clock()):
+        limit = used.limit
+        hit = reached(used) is not None
+        views.append(
+            BudgetView(
+                scope=limit.scope,
+                window=limit.window,
+                jobs=used.jobs,
+                max_jobs=limit.max_jobs,
+                usd=used.usd,
+                max_usd=limit.max_usd,
+                window_start=used.window_start,
+                window_end=used.window_end,
+                reached=hit,
+                resumes_at=resumes_at(used) if hit else None,
+            )
+        )
+    return redact_model(BudgetsView(budgets=views))
