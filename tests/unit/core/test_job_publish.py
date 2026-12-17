@@ -487,6 +487,44 @@ def test_no_publisher_keeps_commits_in_workspace(
     assert ports.fence_calls == 0
 
 
+def test_changed_files_listed_after_commit(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    runner = FileRunner({"src/b.py": "b\n", "a.txt": "a\n", "README.md": "changed\n"})
+    result = run(
+        make_spec(publisher), ports, publisher, tmp_path, env, runner_factory=lambda _s: runner
+    )
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert result.changed_files == ["README.md", "a.txt", "src/b.py"]
+    assert ports.reports[0].changed_files == result.changed_files
+
+
+def test_changed_files_empty_without_commit(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    runner = FileRunner({})
+    result = run(
+        make_spec(publisher), Ports(), publisher, tmp_path, env, runner_factory=lambda _s: runner
+    )
+    assert result.outcome is Outcome.NO_CHANGES, result.detail
+    assert result.commit is None
+    assert result.changed_files == []
+
+
+@pytest.mark.parametrize("count", [500, 501])
+def test_changed_files_capped(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str], count: int
+) -> None:
+    names = [f"f{i:03}.txt" for i in range(count)]
+    runner = FileRunner(dict.fromkeys(names, "x\n"))
+    result = run(
+        make_spec(publisher), Ports(), publisher, tmp_path, env, runner_factory=lambda _s: runner
+    )
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert result.changed_files == (names if count == 500 else [*names[:499], "…"])
+
+
 def test_pr_body_redacts_and_fences_the_tail(publisher: FakePublisher) -> None:
     from torca.redact import get_redactor
 
