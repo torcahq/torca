@@ -1,0 +1,1 @@
+Tiers and sizes: `[tiers.<name>]` maps a tier to a runner and model, `[sizes.<name>]` maps a size to limits, and `[defaults]`, projects and tickets may name them (one-step chains only; see `docs/configuration.md`).

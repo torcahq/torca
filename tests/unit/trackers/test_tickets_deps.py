@@ -121,7 +121,7 @@ def test_every_override_is_stored(tracker: TicketsTracker) -> None:
 
 
 @pytest.mark.parametrize(
-    "overrides", [{"tier": "high"}, {"timeout_s": 0}, {"max_turns": -1}, {"model": " "}]
+    "overrides", [{"kind": "docs"}, {"timeout_s": 0}, {"max_turns": -1}, {"model": " "}]
 )
 def test_bad_override_adds_nothing(tracker: TicketsTracker, overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=next(iter(overrides))):

@@ -48,7 +48,7 @@ def test_examples_validate():
             PUBLISHER + PROJECT.format(name="api") + "[projects.api.verify]\ncomands = []\n",
             "projects.api.verify.comands",
         ),
-        ("[tiers]\n", "tiers"),
+        ("[kinds]\n", "kinds"),
         ("[quota]\nreserv = 1\n", "quota.reserv"),
     ],
 )
