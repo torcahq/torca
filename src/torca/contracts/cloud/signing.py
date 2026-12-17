@@ -83,6 +83,30 @@ def canonical_json(value: object) -> bytes:
     return text.encode("utf-8")
 
 
+class DuplicateMemberError(ValueError):
+    """A JSON object names the same member twice; such a message is never verified or acted on."""
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise DuplicateMemberError(f"member {key!r} appears twice in one object")
+        out[key] = value
+    return out
+
+
+def loads_strict(text: str | bytes) -> dict[str, Any]:
+    """Parse JSON as a receiver of signed messages must: a duplicate member name at any depth is an
+    error. Parsers disagree on which of two equal names wins, so a signature checked by one parser
+    could cover a value another parser never sees.
+    """
+    value = json.loads(text, object_pairs_hook=_no_duplicates)
+    if not isinstance(value, dict):
+        raise ValueError("a torca.cloud/1 message is a JSON object")
+    return value
+
+
 def signed_bytes(message: Mapping[str, Any], purpose: Purpose = "request") -> bytes:
     """The bytes a signature covers: a fixed prefix, then the canonical JSON of ``message``.
 

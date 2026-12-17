@@ -36,8 +36,10 @@ from torca.contracts.cloud.requests import RequestArgs
 from torca.contracts.cloud.schema import json_schema, render
 from torca.contracts.cloud.signing import (
     CanonicalJsonError,
+    DuplicateMemberError,
     canonical_json,
     from_b64url,
+    loads_strict,
     record_rev,
     signed_bytes,
 )
@@ -371,3 +373,11 @@ def test_registry_refuses_bad_entries(plugin_root: Path) -> None:
     )
     with pytest.raises(registry.SeamError, match="SCOPE"):
         registry.handlers(share)
+
+
+def test_duplicate_member_names_are_refused() -> None:
+    assert loads_strict('{"a":1,"b":{"c":2}}') == {"a": 1, "b": {"c": 2}}
+    with pytest.raises(DuplicateMemberError):
+        loads_strict('{"args":{"ticket_id":1,"ticket_id":2},"signature":"x"}')
+    with pytest.raises(DuplicateMemberError):
+        loads_strict('{"signature":"x","signature":"y"}')

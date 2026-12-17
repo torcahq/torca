@@ -190,6 +190,9 @@ prefix || canonical_json(object without its top-level "signature" member)
   the top-level `signature` member is left out. A receiver must not rebuild the object from a parsed
   model: that drops members it does not know, and a field added in a later minor would break every
   signature.
+- The receiver parses the request text with a parser that **refuses a member name that appears twice**
+  in one object, at any depth (`torca.contracts.cloud.signing.loads_strict`). Otherwise one parser
+  could check the signature over one value and another act on the other value of the same name.
 - `signature` is the 64-byte Ed25519 signature, base64url without padding. `key_id` names the key and
   is itself signed.
 - Public keys are the raw 32 bytes, base64url without padding.
