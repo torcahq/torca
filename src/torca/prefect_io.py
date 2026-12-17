@@ -169,7 +169,9 @@ MIN_WORKER_VERSION = "0.0.0"
 """Oldest torca version a worker may run with this Bridge (published in ``torca_install``).
 
 Any Release 1 build qualifies, including untagged source builds (``0.0.1.devN`` before the first
-tag). Raise it when a release breaks what older workers understand."""
+tag). This is the floor: ``bridge apply`` publishes :func:`torca.compat.required_worker_version`,
+which raises it for the features the configuration uses. Raise the floor itself only for a change
+that every installation depends on; add a feature to :mod:`torca.compat` otherwise."""
 
 ROUTE_KEY = "torca_route"
 """Key of a route queue's description JSON: ``{"torca_route": {"requires": [...]}}``."""
@@ -1202,6 +1204,8 @@ def _job_parameter_schema() -> dict[str, Any]:
 
 
 def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
+    from torca.compat import required_worker_version  # it imports this module
+
     if installation is None:
         installation = cfg.bridge.installation or paths.installation_id(
             paths.data_dir(cfg.bridge.data_dir)
@@ -1210,7 +1214,7 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
     install = {
         "installation": installation,
         "contract_major": CONTRACT_MAJOR,
-        "min_worker_version": MIN_WORKER_VERSION,
+        "min_worker_version": required_worker_version(cfg),
     }
     check_variable(PAUSES_VARIABLE, pauses)
     check_variable(INSTALL_VARIABLE, install)
@@ -1317,13 +1321,20 @@ def _plan(desired: _Desired, current: _Current) -> list[Change]:
         changes.append(Change(ObjectKind.VARIABLE, PAUSES_VARIABLE, ChangeAction.UNCHANGED))
     else:
         changes.append(Change(ObjectKind.VARIABLE, PAUSES_VARIABLE, ChangeAction.CREATE))
+    install_detail = ""
     if current.install is None:
         install_action = ChangeAction.CREATE
     elif current.install != desired.install:
         install_action = ChangeAction.UPDATE
+        old_min = (
+            current.install.get("min_worker_version") if isinstance(current.install, dict) else None
+        )
+        new_min = desired.install.get("min_worker_version")
+        if old_min != new_min:
+            install_detail = f"min_worker_version {old_min} -> {new_min}"
     else:
         install_action = ChangeAction.UNCHANGED
-    changes.append(Change(ObjectKind.VARIABLE, INSTALL_VARIABLE, install_action))
+    changes.append(Change(ObjectKind.VARIABLE, INSTALL_VARIABLE, install_action, install_detail))
     return changes
 
 
