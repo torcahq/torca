@@ -242,7 +242,9 @@ def service_uninstall(
     """Stop the worker service and remove it."""
     chosen = options(ctx)
     system = service_system()
-    plan = control.purge_plan(host_config_path=chosen.host_config) if purge else None
+    plan = None
+    if purge:
+        plan = control.purge_plan(config_path=chosen.config, host_config_path=chosen.host_config)
     if plan is not None and not yes:
         typer.echo(
             f"--purge removes {plan.host_config}, the folder {plan.state_dir} and the variable "

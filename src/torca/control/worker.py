@@ -23,7 +23,7 @@ import tomli_w
 from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
-from torca import __version__, paths, prefect_io
+from torca import __version__, bridge, paths, prefect_io
 from torca.config.load import (
     CONFIG_VAR,
     HOST_CONFIG_VAR,
@@ -41,6 +41,7 @@ from torca.control import (
     PrefectUnavailable,
     ViewModel,
 )
+from torca.control.up import WATCHKEEPER_LOCK, lock_held
 from torca.host import capabilities, service
 from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
 from torca.host.watchkeeper import clear_auth_flag
@@ -492,9 +493,11 @@ def service_install(
     )
 
 
-def purge_plan(*, host_config_path: Path | None = None) -> PurgePlan:
+def purge_plan(
+    *, config_path: Path | None = None, host_config_path: Path | None = None
+) -> PurgePlan:
     """What a purge would remove. Raises :class:`PolicyRefused` if the state folder is one that
-    holds more than torca's state."""
+    holds more than torca's state, or is in use by a running Bridge."""
     named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
     target = _absolute(named) or paths.config_dir() / "host.toml"
     host = load_host_config(host_config_path)
@@ -504,6 +507,14 @@ def purge_plan(*, host_config_path: Path | None = None) -> PurgePlan:
             raise PolicyRefused(
                 f"not purging: the state folder {state} contains {keep}; remove it by hand"
             )
+    cfg = load_config(config_path)
+    if paths.state_dir(cfg.bridge.state_dir).resolve() == state and bridge.bridge_running(
+        paths.data_dir(cfg.bridge.data_dir)
+    ):
+        raise PolicyRefused(
+            f"not purging: a Bridge is running and uses the state folder {state}; "
+            "stop it (`torca down` or its service) first"
+        )
     return PurgePlan(
         host_config=str(target),
         state_dir=str(state),
@@ -516,8 +527,9 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
     """Stop and remove the worker service; with ``purge`` also this host's files and report.
 
     The caller has confirmed the purge. Raises :class:`ChecksFailed` if the service cannot be
-    stopped (nothing is purged then) and :class:`PartialSuccess` if everything local was removed
-    but the host report could not be.
+    stopped (nothing is purged then), :class:`PolicyRefused` if a worker still runs after that
+    (nothing is purged either) and :class:`PartialSuccess` if everything local was removed but
+    the host report could not be.
     """
     try:
         result = service.uninstall(system.kind, system=system)
@@ -526,6 +538,12 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
     purged: list[str] = []
     problem: str | None = None
     if purge is not None:
+        # A worker the service manager does not run: `torca up`, tmux, a scheduled task.
+        if lock_held(Path(purge.state_dir) / WATCHKEEPER_LOCK):
+            raise PolicyRefused(
+                f"not purging: a worker is still running on {purge.state_dir}; stop it "
+                "(`torca down`, tmux or its scheduled task) and repeat this command"
+            )
         # After the stop: a stopping worker publishes a last report. Before the state folder goes,
         # because the Prefect client may write there.
         try:

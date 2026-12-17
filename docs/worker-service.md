@@ -38,7 +38,10 @@ torca worker service uninstall --purge     # also remove this host's files and r
 ```
 
 `--purge` also removes `host.toml`, the whole state folder and the `torca_host_<name>` variable on the Bridge. It
-asks first; `--yes` skips the question. Job folders, the installed `torca` and your logins stay. On a machine that
-also runs the Bridge, the state folder is shared with it: run `torca down` or stop the Bridge service before a purge.
+asks first; `--yes` skips the question. Job folders, the installed `torca` and your logins stay.
+
+A purge is refused while something uses the state folder. Stop a worker you started another way (`torca down`, tmux, a
+scheduled task) first; the service itself may already be removed by then, so repeat the command. On a machine that also
+runs the Bridge, the state folder is shared with it: run `torca down` or stop the Bridge service before a purge.
 If the Bridge cannot be reached, the local files are still removed, the command exits with code 7 and you delete the
 variable on the Bridge.
