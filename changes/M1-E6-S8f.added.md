@@ -1,0 +1,1 @@
+Intake now refreshes the base branch of a project that publishes to torca repos right before it submits the project's jobs, creating the entry if needed; when the entry has no base branch, the tickets wait with the reason `code store: …`.

@@ -2,7 +2,11 @@
 
 A pass reads the ready tickets, resolves each into a ``JobSpec`` (run number = the ticket's
 ``runs`` + 1), reads pauses, host reports and unstarted runs per route, and lets :func:`plan`
-choose. For every chosen ticket it then:
+choose. Before it claims anything, it refreshes the base branch of every chosen project whose
+publisher has ``type = "repos"`` in torca repos (once per project, ``IntakeDeps.refresh``): when
+the fetch fails and the entry has no base branch, that project's tickets wait with the reason
+``code store: …``; when the entry still has an older base, a warning is logged and its jobs start
+from it. For every chosen ticket it then:
 
 1. claims it with a fresh claim id and reads the claim back (``confirm_claim``); a loser logs
    ``lost claim`` and skips the ticket (SPEC §3.6);
@@ -37,6 +41,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
+from torca.core.code_refresh import RefreshResult
 from torca.plan import Candidate, Plan, PlanInputs, plan
 from torca.plugins import TrackerAdapter, TrackerError, TrackerUnavailable, WorkItem
 from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
@@ -109,6 +114,9 @@ class IntakeDeps:
     clock: Callable[[], datetime] = field(default=_utc_now)
     installation: str | None = None
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
+    refresh: Callable[[str], RefreshResult] | None = None
+    """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted
+    (SPEC R16, §8.2a); None when no project uses a ``repos`` publisher."""
 
     def installation_id(self) -> str:
         if self.installation:
@@ -119,12 +127,21 @@ class IntakeDeps:
 
 
 def default_deps(config: TorcaConfig) -> IntakeDeps:
-    """The Bridge's real dependencies: its store, torca tickets and :mod:`torca.prefect_io`."""
+    """The Bridge's real dependencies: its store, torca tickets and :mod:`torca.prefect_io`, and
+    a base refresher for torca repos when a project uses a ``repos`` publisher."""
     from torca import prefect_io
+    from torca.core.code_refresh import default_refresher
 
     store = Store.in_data_dir(config.bridge.data_dir)
     tracker = TicketsTracker(name=tracker_name(config), store=store)
-    return IntakeDeps(config=config, tracker=tracker, prefect=prefect_io, store=store)
+    uses_repos = any(
+        (pub := config.publishers.get(proj.publisher)) is not None and pub.type == "repos"
+        for proj in config.projects.values()
+    )
+    refresh = default_refresher(config).refresh if uses_repos else None
+    return IntakeDeps(
+        config=config, tracker=tracker, prefect=prefect_io, store=store, refresh=refresh
+    )
 
 
 # ---------------------------------------------------------------------------------- reading
@@ -242,6 +259,39 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     return True, None, False
 
 
+def _refresh_bases(deps: IntakeDeps, selected: Sequence[Candidate]) -> dict[str, str]:
+    """Refresh the base branch of every ``repos`` project among ``selected``, once each.
+
+    Returns the projects whose jobs must wait, mapped to the reason. A failed fetch whose entry
+    still has the base branch is only logged: the jobs start from the base the entry has.
+    """
+    if deps.refresh is None:
+        return {}
+    blocked: dict[str, str] = {}
+    done: set[str] = set()
+    for c in selected:
+        project = c.spec.project
+        if c.spec.publish.type != "repos" or project in done:
+            continue
+        done.add(project)
+        try:
+            result = deps.refresh(project)
+        except Exception as exc:  # a refresh failure never stops the pass
+            result = RefreshResult(ok=False, commit=None, reason=f"refresh failed: {exc}")
+        if result.ok:
+            continue
+        if result.stale:
+            _log.warning(
+                "torca repos: %s; jobs of %s start from the base the entry has",
+                result.reason,
+                project,
+            )
+            continue
+        _log.warning("torca repos: %s; jobs of %s wait", result.reason, project)
+        blocked[project] = f"code store: {result.reason}"
+    return blocked
+
+
 # ------------------------------------------------------------------------------------- pass
 
 
@@ -283,9 +333,13 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     if dry_run:
         return Plan(selected=list(decided.selected), waiting=waiting)
 
+    blocked = _refresh_bases(deps, decided.selected)
     submitted: list[Candidate] = []
     stop_reason: str | None = None
     for c in decided.selected:
+        if c.spec.project in blocked:
+            waiting[c.item.ref] = blocked[c.spec.project]
+            continue
         if stop_reason is not None:
             waiting[c.item.ref] = f"not tried: {stop_reason}"
             continue
