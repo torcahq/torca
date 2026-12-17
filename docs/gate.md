@@ -8,8 +8,8 @@ The gate works on projects whose results are promoted from torca repos (see [pro
 GitHub with the token of the project's `promote_via` publisher. It runs on the Bridge, inside the reconcile pass, which
 is already serial; no extra Prefect deployment is needed.
 
-> The decision logic and the configuration are in place; the reconcile step that runs the gate is added by a later
-> change.
+The gate is the reconcile step `gate` (`torca.core.steps.gate`): every reconcile pass runs it once, after the built-in
+checks. Projects without `[projects.<p>.gate] enabled = true` are not touched.
 
 ## Configuration
 
@@ -67,3 +67,18 @@ ticket (`torca ticket requeue <id>`).
 Every action is recorded as an event (`gate.waiting`, `gate.merged`, `gate.blocked`, `gate.denied`) whose dedup key is
 `gate:<ticket>:<head sha>:<action>`; the head sha is the commit the promote pushed. A notice is only sent when its
 event is new, so passes that find the same state do nothing new.
+
+## In the reconcile pass
+
+Each pass, for each gated project, the step builds the forge from the project's `promote_via` publisher (its plug-in
+type and its `token`, as `torca promote` does) and handles the head of the queue. At most **one pull request per
+project is merged in a pass**. A merged ticket stays `in_review` until the next pass, whose pull request check sees the
+pull request merged and marks the ticket `done`; the gate then moves on to the next ticket. So three promoted tickets
+whose checks come back green, red and green end with the first and third `done` and the second `blocked`, its comment
+naming the failing check, each handled in turn.
+
+A pull request merged by a person, outside the gate, is handled the same way: the pull request check marks its ticket
+`done`, and the gate takes the next ticket as the head.
+
+A forge, tracker or store call that fails skips that project for the pass; the pass lists it in its skipped checks
+(`step torca.core.steps.gate: <project>: <reason>`) and the other projects still run.
