@@ -11,7 +11,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
 from torca.model import ITEM_TRANSITIONS, Counted, ItemState, Outcome, PauseReason, WorkItem
@@ -525,6 +525,17 @@ def test_budget_stop_branch() -> None:
     assert d.pause is None
     assert d.counted is Counted.ATTEMPT
     assert d.target is S.BLOCKED
+
+
+def test_paused_decline_never_counts_or_blocks() -> None:
+    paused = _result(O.DECLINED, decline_reason=DECLINE_PAUSED)
+    for declines in range(20):
+        decision = _decide(paused, _item(attempts=99, infra=99), declines=declines)
+        assert (decision.outcome, decision.target) == (O.DECLINED, S.READY)
+        assert (decision.counted, decision.requeue) == (Counted.NONE, False)
+        assert decision.notify_kinds == ()
+    disk = _result(O.DECLINED, detail="guard failed: disk_free: 2 GB free")
+    assert _decide(disk, declines=4).outcome is O.INFRA_FAILURE
 
 
 def test_decline_backoff_is_jittered_and_stable() -> None:
