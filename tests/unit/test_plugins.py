@@ -26,11 +26,11 @@ def test_builtin_table_lists_types() -> None:
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
     assert available("publisher") == ["fake", "github", "repos"]
-    assert available("notifier") == ["command", "fake", "stdout"]
+    assert available("notifier") == ["command", "fake", "smtp", "stdout"]
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
     assert set(PUBLISHERS) == {"github", "repos", "fake"}
-    assert set(NOTIFIERS) == {"stdout", "command", "fake"}
+    assert set(NOTIFIERS) == {"stdout", "command", "smtp", "fake"}
 
 
 def test_tables_filled_at_import() -> None:
@@ -40,7 +40,7 @@ def test_tables_filled_at_import() -> None:
         "from torca.plugins import NOTIFIERS, PUBLISHERS, RUNNERS\n"
         "ok = {'claude_agent', 'fake'} <= set(RUNNERS)"
         " and {'github', 'repos', 'fake'} <= set(PUBLISHERS)"
-        " and {'stdout', 'command', 'fake'} <= set(NOTIFIERS)\n"
+        " and {'stdout', 'command', 'smtp', 'fake'} <= set(NOTIFIERS)\n"
         "bad = [m for m in sys.modules if m.startswith(('torca.runners.',"
         " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
         "sys.exit(0 if ok and not bad else 1)\n"
@@ -109,6 +109,7 @@ def test_plugins_discovered() -> None:
     """The tables come from ``PLUGIN_NAME`` in the plug-in packages, plus the explicit fakes."""
     assert plugins._discover("torca.notifiers") == {
         "command": "torca.notifiers.command.CommandNotifier",
+        "smtp": "torca.notifiers.smtp.SmtpNotifier",
         "stdout": "torca.notifiers.stdout.StdoutNotifier",
     }
     assert plugins._discover("torca.publishers") == {
