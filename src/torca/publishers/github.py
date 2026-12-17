@@ -180,6 +180,14 @@ class GithubPublisher:
         pr_url = self._ensure_pr(req, secret)
         return PublishResult(branch=ref, commit=commit, pr_url=pr_url)
 
+    def open_pull_request(self, req: PublishRequest) -> str:
+        """Find the open pull request of ``req.branch`` or open it (draft, labels); no push.
+
+        For a branch that is already on GitHub (the Bridge's promote pushes it first).
+        """
+        secret = self._secret(self._token_ref, "token")
+        return self._ensure_pr(req, secret)
+
     def _ensure_pr(self, req: PublishRequest, secret: SecretValue) -> str:
         existing = self._open_pr(req.repo, req.branch, secret)
         if existing is None:

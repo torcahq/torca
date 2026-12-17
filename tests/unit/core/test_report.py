@@ -12,9 +12,10 @@ import pytest
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
+    FINISHED_EVENT,
     INTAKE_DEPLOYMENT,
     MAX_FLAGS,
     ReportDeps,
@@ -181,6 +182,20 @@ def test_success_links_pr_and_stores_cost(tmp_path: Path) -> None:
     assert (item.extra["pr_url"], item.extra["cost_usd"]) == (PR, 0.5)
     comment = env.store.ticket_events(1)
     assert any(PR in e.body for e in comment if e.kind == "comment")
+
+
+def test_finished_event_has_verify_and_summary(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    verify = VerifyResult(ran=True, passed=False, tail="1 failed")
+    env.report(_result(Outcome.SUCCESS, pr_url=PR, verify=verify, summary_md="Fixed it."))
+    found = [e for e in env.store.list_events(1) if e.type == FINISHED_EVENT]
+    assert len(found) == 1
+    data = found[0].data
+    assert (data["verify_ran"], data["verify_passed"], data["summary_md"]) == (
+        True,
+        False,
+        "Fixed it.",
+    )
 
 
 def test_no_changes_done_when_project_says_so(tmp_path: Path) -> None:

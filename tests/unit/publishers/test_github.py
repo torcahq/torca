@@ -159,6 +159,15 @@ def test_open_pr_idempotent(pub: GithubPublisher, ws: Workspace):
 
 
 @respx.mock
+def test_open_pull_request_reuses_open_pr(pub: GithubPublisher):
+    listing = respx.get(PULLS).mock(return_value=httpx.Response(200, json=[pr_json(7)]))
+    create = respx.post(PULLS).mock(return_value=httpx.Response(201, json=pr_json(8)))
+    assert pub.open_pull_request(request()) == "https://github.com/acme/web/pull/7"
+    assert create.call_count == 0
+    assert listing.calls[0].request.headers["authorization"] == f"Bearer {TOKEN}"
+
+
+@respx.mock
 def test_open_pr_race_422_reuses_existing(pub: GithubPublisher, ws: Workspace):
     respx.get(PULLS).mock(
         side_effect=[httpx.Response(200, json=[]), httpx.Response(200, json=[pr_json(9)])]
