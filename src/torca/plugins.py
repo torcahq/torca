@@ -28,7 +28,7 @@ import ast
 import importlib
 import importlib.util
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -85,6 +85,7 @@ __all__ = [
     "UnknownPluginError",
     "Usage",
     "WorkItem",
+    "WorkflowPushRefused",
     "available",
     "config_model",
     "load",
@@ -109,6 +110,15 @@ class PublisherError(Exception):
 
 class PublisherAuthError(PublisherError):
     """The publisher's credentials are missing, expired or lack a needed right."""
+
+
+class WorkflowPushRefused(PublisherError):
+    """The result changes CI workflow files and the worker may not push those. ``paths`` lists
+    them. Permanent: the same token would be refused again."""
+
+    def __init__(self, paths: Sequence[str]) -> None:
+        self.paths = list(paths)
+        super().__init__(f"push of workflow files refused: {', '.join(self.paths)}")
 
 
 # ------------------------------------------------------------------------------------ shared types

@@ -22,7 +22,7 @@ import httpx
 
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
-from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused
+from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused, WorkspaceError
 from torca.plugins import (
     CheckResult,
     MergeCheck,
@@ -32,6 +32,7 @@ from torca.plugins import (
     PublishResult,
     PullRequest,
     PullRequestState,
+    WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
@@ -49,6 +50,13 @@ _AUTH_GIT = re.compile(
     r"|\b(401|403)\b|invalid credentials|requested url returned error: 40[13]",
     re.IGNORECASE,
 )
+# GitHub's wording: "refusing to allow a Personal Access Token to create or update workflow
+# `.github/workflows/ci.yml` without `workflow` scope" (GitHub Apps: "`workflows` permission").
+_WORKFLOW_REFUSED = re.compile(
+    r"refusing to allow [^\n]*?\bworkflow\b[^\n]*?\b(scope|permission)\b", re.IGNORECASE
+)
+_WORKFLOW_PATH = re.compile(r"\.github/workflows/[^\s`'\")]+")
+WORKFLOW_DIR = ".github/workflows/"
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
 
@@ -82,6 +90,8 @@ class GithubPublisher:
 
     ``token`` and ``read_token`` are secret references (``file:`` or ``env:``), resolved at the
     moment of use. ``read_token`` falls back to ``token``. ``api_url`` is for GitHub Enterprise.
+    ``workflow_push`` says that ``token`` may change CI workflow files; without it a result that
+    does so is not pushed.
 
     With ``app_id`` and ``private_key`` (a secret reference to the app's PEM key), or ``app``,
     every call uses an installation token of the GitHub App scoped to the one repository
@@ -99,6 +109,7 @@ class GithubPublisher:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        workflow_push: bool = False,
         app_id: int | None = None,
         private_key: str = "",
         app: GithubApp | None = None,
@@ -109,6 +120,7 @@ class GithubPublisher:
         self._api_url = api_url.rstrip("/")
         self._resolver = resolver or SecretResolver()
         self._client = client or httpx.Client(timeout=timeout_s)
+        self._workflow_push = workflow_push
         if app is None and app_id is not None:
             app = shared_app(app_id, private_key, self._api_url)
         self._app = app
@@ -191,7 +203,8 @@ class GithubPublisher:
 
         With ``req.push_to`` the result is fast-forwarded onto that branch and no pull request is
         opened; the existing one, if any, is reported. The push rules (F19) are checked before
-        any HTTP call.
+        any HTTP call. A result that changes workflow files raises :class:`WorkflowPushRefused`:
+        before the push without ``workflow_push``, else when GitHub refuses it.
         """
         if workspace is None:
             raise PublisherError("publish() needs the job's workspace")
@@ -199,6 +212,9 @@ class GithubPublisher:
         workspace.check_push_ref(
             ref, branch_prefix=branch_prefix, push_to=req.push_to, base_branch=req.base
         )
+        workflows = _workflow_changes(workspace)
+        if workflows and not self._workflow_push:
+            raise WorkflowPushRefused(workflows)
         secret = self._write_secret(req.repo)
         try:
             commit = workspace.push(
@@ -211,10 +227,12 @@ class GithubPublisher:
                 deny_globs=deny_globs,
             )
         except PushRefused as e:
+            _check_workflow_refusal(e, workflows)
             if _AUTH_GIT.search(str(e)):
                 raise _auth_error("git push was refused for the token") from e
             raise
         except GitError as e:
+            _check_workflow_refusal(e, workflows)
             if _AUTH_GIT.search(str(e)):
                 raise _auth_error("git did not accept the token") from e
             raise
@@ -414,6 +432,24 @@ class GithubPublisher:
                 "remove the workflows permission",
             )
         return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
+
+
+def _workflow_changes(workspace: Workspace) -> list[str]:
+    """The workflow files ``HEAD`` changed (or removed) since it left the job's base commit."""
+    found = workspace._paths("--name-only", f"{workspace.base_commit}...HEAD")
+    return sorted(
+        p.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        for p in found
+        if p.startswith(WORKFLOW_DIR)
+    )
+
+
+def _check_workflow_refusal(error: WorkspaceError, changed: list[str]) -> None:
+    """Raise :class:`WorkflowPushRefused` if GitHub refused the push for workflow files."""
+    text = f"{error}\n{error.remote_status}"
+    if _WORKFLOW_REFUSED.search(text):
+        paths = changed or sorted(set(_WORKFLOW_PATH.findall(text)))
+        raise WorkflowPushRefused(paths) from error
 
 
 def _rate_limited(resp: httpx.Response) -> bool:
