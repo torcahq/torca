@@ -202,6 +202,8 @@ FENCING_TIMEOUT_S = 60.0
 
 API_URL_VAR = "TORCA_PREFECT_API_URL"
 HOME_VAR = "TORCA_PREFECT_HOME"
+API_KEY_VAR = "PREFECT_API_KEY"
+"""The host's gateway token (``host.toml [bridge] token``); Prefect sends it as a bearer token."""
 
 type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
 """A JSON value, as stored in a Prefect variable."""
@@ -549,6 +551,7 @@ class _Target:
     timeout_s: float
     state_dir: Path | None
     installation: str | None
+    api_key: str | None = field(default=None, repr=False)
 
 
 _target_cache: _Target | None = None
@@ -556,7 +559,11 @@ _saved_env: dict[str, str] | None = None
 
 
 def isolated_env(
-    api_url: str, home: Path | str, parent: Mapping[str, str] | None = None
+    api_url: str,
+    home: Path | str,
+    parent: Mapping[str, str] | None = None,
+    *,
+    api_key: str | None = None,
 ) -> dict[str, str]:
     """The environment of a torca process or a Prefect worker child (SPEC §8.5, R23).
 
@@ -564,6 +571,12 @@ def isolated_env(
     ``PREFECT_API_URL``, ``PREFECT_HOME`` and ``PREFECT_PROFILES_PATH`` (a file in torca's home,
     never the user's) are set, together with ``TORCA_PREFECT_API_URL`` and ``TORCA_PREFECT_HOME``
     so that a flow-run process can configure :mod:`torca.prefect_io` by itself.
+
+    With ``api_key`` (the host's gateway token), ``PREFECT_API_KEY`` is set (Prefect's HTTP client
+    sends it as ``Authorization: Bearer``) and so is ``PREFECT_CLIENT_CUSTOM_HEADERS`` with the same
+    header, because Prefect's events and logs websockets send only custom headers
+    (``docs/gateway.md``). Both are ``PREFECT_*`` names, which no agent or verify command gets
+    (:func:`torca.host.process.scrub_env`).
     """
     source = os.environ if parent is None else parent
     home_path = Path(home)
@@ -577,6 +590,9 @@ def isolated_env(
             HOME_VAR: str(home_path),
         }
     )
+    if api_key:
+        env[API_KEY_VAR] = api_key
+        env["PREFECT_CLIENT_CUSTOM_HEADERS"] = json.dumps({"Authorization": f"Bearer {api_key}"})
     return env
 
 
@@ -587,13 +603,16 @@ def configure(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     state_dir: Path | str | None = None,
     installation: str | None = None,
+    api_key: str | None = None,
 ) -> None:
     """Point this process at torca's Prefect server, isolated from the user's own Prefect set-up.
 
     Removes every ``PREFECT_*`` variable from ``os.environ``, sets torca's own (see
     :func:`isolated_env`) and reloads Prefect's global settings from them. ``state_dir`` holds the
     pauses lock (default :func:`torca.paths.state_dir`); ``installation`` is used to create an empty
-    pauses envelope when ``torca_pauses`` does not exist yet.
+    pauses envelope when ``torca_pauses`` does not exist yet. ``api_key`` is the host's gateway
+    token, sent on torca's own Prefect calls and set in the environment as :func:`isolated_env`
+    does.
     """
     global _target_cache, _saved_env
     if timeout_s <= 0:
@@ -602,7 +621,7 @@ def configure(
     home_path.mkdir(parents=True, exist_ok=True)
     if _saved_env is None:
         _saved_env = dict(os.environ)
-    new_env = isolated_env(api_url, home_path)
+    new_env = isolated_env(api_url, home_path, api_key=api_key)
     for key in [k for k in os.environ if k.startswith("PREFECT_") and k not in new_env]:
         del os.environ[key]
     os.environ.update(new_env)
@@ -615,6 +634,7 @@ def configure(
         timeout_s=timeout_s,
         state_dir=Path(state_dir) if state_dir is not None else None,
         installation=installation,
+        api_key=api_key or None,
     )
 
 
@@ -653,6 +673,7 @@ def _target() -> _Target:
             timeout_s=DEFAULT_TIMEOUT_S,
             state_dir=None,
             installation=None,
+            api_key=os.environ.get(API_KEY_VAR) or None,
         )
     return _target_cache
 
@@ -679,7 +700,7 @@ def _client(target: _Target, timeout_s: float) -> Iterator[SyncPrefectClient]:
     with temporary_settings(updates=updates):
         client = SyncPrefectClient(
             target.api_url,
-            api_key=None,
+            api_key=target.api_key,
             auth_string=None,
             httpx_settings={"timeout": httpx.Timeout(timeout_s)},
         )
