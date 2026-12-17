@@ -1,1 +1,0 @@
-Budgets: `[budget]` and `[projects.<p>.budget]` cap the jobs and US dollars per day or month; a reached budget pauses its scope until the window ends, sends one `budget_reached` notice, and `torca status --budgets` shows the usage.

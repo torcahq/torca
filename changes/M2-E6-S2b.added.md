@@ -1,1 +1,0 @@
-A host can cap the size of each job's workspace with `[guards] max_workspace_gb` in `host.toml`: the workspace is measured every 30 seconds while the agent runs, and a job that grows past the limit is cancelled and ends `infra_failure` (`workspace over <n> GB`) without publishing.

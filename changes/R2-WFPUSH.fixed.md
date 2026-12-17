@@ -1,1 +1,0 @@
-A result that changes `.github/workflows/` now blocks its ticket after one run with a clear reason, instead of being retried; set the project's `workflow_push = true` only if the worker's token may push such files.

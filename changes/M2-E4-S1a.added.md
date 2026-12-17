@@ -1,1 +1,0 @@
-The `Forge` protocol (`torca.forges`: pull requests, CI check status and merge), the scripted `torca.testing.fake_forge.FakeForge` and the forge conformance suite `torca.testing.conformance.forge.ForgeConformance` for plug-in authors; promote now builds its forge from the plug-in table and refuses a `promote_via` publisher that is not a forge. See `docs/forges.md`.

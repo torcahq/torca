@@ -1,1 +1,0 @@
-Chaos tests C8 (a worker dies right after pushing the result branch; expected to fail until the reconciler's synthesised report links the pushed branch) and C10 (a worker that speaks another contract major declines the job and another worker completes it).
