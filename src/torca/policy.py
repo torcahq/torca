@@ -256,6 +256,9 @@ def decide(
             comment: CommentKind = "verify_failed" if draft else "summary"
             if result.pr_url:
                 edge = _edge(src, ItemState.IN_REVIEW, "T4", "success with a pull request")
+            elif spec.publish.type == "repos" and result.branch and spec.publish.push_to is None:
+                # A torca repos result waits in the store until it is promoted or merged.
+                edge = _edge(src, ItemState.IN_REVIEW, "T4", "success with a result in torca repos")
             else:
                 edge = _edge(src, ItemState.DONE, "T5", "success without a pull request")
             return Decision(outcome, edge, None, Counted.ATTEMPT, comment_kind=comment)

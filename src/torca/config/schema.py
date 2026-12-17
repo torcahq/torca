@@ -28,7 +28,9 @@ from torca.paths import INSTALLATION_ID_PATTERN
 
 _DURATION = re.compile(r"(\d+)([smhd])")
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-_SECRET_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+")
+_SECRET_REF = re.compile(
+    r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+|keyring:[^/\x00\r\n]+/[^\x00\r\n]+"
+)
 
 
 def parse_duration(value: object) -> int:
@@ -48,13 +50,18 @@ def _is_secret_ref(value: str) -> bool:
 def _secret_ref(value: str) -> str:
     # The message must not repeat the value: it may be a secret pasted by mistake.
     if value and not _is_secret_ref(value):
-        raise ValueError('expected a secret reference "env:NAME" or "file:PATH", or ""')
+        raise ValueError(
+            'expected a secret reference "env:NAME", "file:PATH" or "keyring:SERVICE/NAME", or ""'
+        )
     return value
 
 
 def _credentials(value: str) -> str:
     if value != "host_login" and not _is_secret_ref(value):
-        raise ValueError('expected "host_login" or a secret reference "env:NAME" or "file:PATH"')
+        raise ValueError(
+            'expected "host_login" or a secret reference '
+            '"env:NAME", "file:PATH" or "keyring:SERVICE/NAME"'
+        )
     return value
 
 
@@ -103,7 +110,7 @@ def _default_limit() -> int:
     return max(1, (os.cpu_count() or 1) // 6)
 
 
-#: A reference to a secret (``env:NAME`` or ``file:PATH``), or ``""``. Never the secret itself.
+#: A secret reference (``env:``, ``file:`` or ``keyring:``), or ``""``. Never the secret itself.
 SecretRef = Annotated[str, AfterValidator(_secret_ref)]
 #: Seconds; written as an integer or as ``"45s"``, ``"30m"``, ``"6h"`` or ``"2d"``.
 Duration = Annotated[int, BeforeValidator(parse_duration)]
@@ -452,13 +459,30 @@ class ReposConfig(_Table):
     path: Name | None = None
 
 
+class KindConfig(_Table):
+    """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
+
+    #: The default tier, a ``[tiers.<t>]``.
+    tier: Name
+    #: Shown by ``torca ticket guide``.
+    describe: str = ""
+
+
+class LabelPrefixConfig(_Table):
+    """``[tickets.label_prefix]``: how the labels that torca reads begin."""
+
+    kind: Name = "kind:"
+
+
 class TicketsConfig(_Table):
-    """``[tickets]``: what a story file's tickets must hold (``torca ticket guide``)."""
+    """``[tickets]``: the ticket kinds, and what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
     required_sections: list[Name] = ["Why", "What to build", "Tests"]
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
+    kinds: dict[Name, KindConfig] = {}
+    label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
 #: Entries that exist even when the file does not mention them.
@@ -472,6 +496,8 @@ _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
 class TorcaConfig(_Table):
     """``torca.toml``. An empty file is a valid configuration."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
     prefect: PrefectConfig = Field(default_factory=PrefectConfig)
     defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
@@ -539,6 +565,10 @@ class TorcaConfig(_Table):
                 references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
             if owner.size is not None:
                 references.append(((*loc, "size"), "size", owner.size, self.sizes))
+        references += [
+            (("tickets", "kinds", name, "tier"), "tier", kind.tier, self.tiers)
+            for name, kind in self.tickets.kinds.items()
+        ]
         problems = [
             InitErrorDetails(
                 type=PydanticCustomError(
@@ -599,6 +629,8 @@ class GuardsConfig(_Table):
     extra_disk_paths: list[Name] = []
     min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
     probe_ttl_s: Duration = 600
+    #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
+    max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
 
 class HostReposConfig(_Table):
@@ -610,9 +642,20 @@ class HostReposConfig(_Table):
     ssh_command: str | None = None
 
 
+class HostJanitorConfig(_Table):
+    """``[janitor]`` in ``host.toml``: when finished job folders are deleted."""
+
+    #: Days a finished job's folder is kept, counted from its last update.
+    job_keep_days: NonNegativeInt = 14
+    #: How often the Watchkeeper looks for folders to delete.
+    interval_s: PositiveDuration = 3600
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: HostBridge = Field(default_factory=HostBridge)
     name: Name = Field(default_factory=_default_host_name)
     #: Unset means ``<data>/work``.
@@ -627,3 +670,4 @@ class HostConfig(_Table):
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
+    janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)

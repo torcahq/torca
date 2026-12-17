@@ -1,0 +1,1 @@
+`torca.budget` computes the jobs and money a budget has used in its day or month (in the installation's time zone) from the `job.finished` events, with the reason text and the time the budget resumes; nothing uses it yet.

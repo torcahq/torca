@@ -1,0 +1,237 @@
+"""Metrics of one installation as Prometheus text (format 0.0.4; SPEC §11.6, ``docs/metrics.md``).
+
+:func:`collect` reads the store and the Prefect API and writes nothing; :func:`render` turns the
+result into the exposition text. torca opens no port for it: ``torca metrics`` prints the text.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal, Protocol
+
+from torca import __version__, paths
+from torca.config.schema import TorcaConfig
+from torca.contracts.hostreport import HostReport
+from torca.contracts.pauses import PausesEnvelope
+from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.core.report import FINISHED_EVENT
+from torca.plan import FRESH_INTERVALS
+from torca.prefect_io import PrefectError, RunInfo, StateType
+from torca.redact import redact
+from torca.store import Store
+
+__all__ = ["RUNS_PER_STATE", "Metric", "MetricsPort", "Sample", "collect", "render"]
+
+RUNS_PER_STATE = 200
+"""Most runs read per state: the largest page a Prefect server returns."""
+
+_UNFINISHED = (
+    StateType.SCHEDULED,
+    StateType.PENDING,
+    StateType.RUNNING,
+    StateType.PAUSED,
+    StateType.CANCELLING,
+)
+_SCOPE_KINDS = ("all", "project", "host", "runner")
+
+
+class MetricsPort(Protocol):
+    """What :func:`collect` reads from :mod:`torca.prefect_io` (the module, or its double)."""
+
+    def find_runs(
+        self,
+        tags: Iterable[str],
+        states: Iterable[StateType] | None = None,
+        *,
+        limit: int = ...,
+    ) -> list[RunInfo]: ...
+
+    def read_pauses(self) -> PausesEnvelope: ...
+
+    def read_host_reports(self) -> dict[str, HostReport]: ...
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One series of a metric: its labels as ``(name, value)`` pairs, and the value."""
+
+    labels: tuple[tuple[str, str], ...]
+    value: float
+
+
+@dataclass(frozen=True)
+class Metric:
+    """One metric family. ``name`` is the full name, including ``torca_``."""
+
+    name: str
+    help: str
+    type: Literal["gauge", "counter"]
+    samples: tuple[Sample, ...]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _metric(
+    name: str,
+    help: str,
+    labels: Sequence[str],
+    values: Mapping[tuple[str, ...], float],
+    type: Literal["gauge", "counter"] = "gauge",
+) -> Metric:
+    """``values`` maps label values (in the order of ``labels``) to the sample value."""
+    samples = tuple(
+        Sample(tuple(zip(labels, (redact(v) for v in key), strict=True)), value)
+        for key, value in sorted(values.items())
+    )
+    return Metric(f"torca_{name}", help, type, samples)
+
+
+def _tag(run: RunInfo, name: str) -> str | None:
+    prefix = f"torca-{name}:"
+    return next((t.removeprefix(prefix) for t in run.tags if t.startswith(prefix)), None)
+
+
+def _store_metrics(store: Store, now: datetime) -> list[Metric]:
+    tickets: Counter[tuple[str, ...]] = Counter(
+        (t.state.value, t.project) for t in store.list_tickets()
+    )
+    finished: Counter[tuple[str, ...]] = Counter()
+    cost: dict[tuple[str, ...], float] = {}
+    for event in store.list_events():
+        if event.type != FINISHED_EVENT:
+            continue
+        project = str(event.data.get("project") or "")
+        finished[project, str(event.data.get("outcome") or "")] += 1
+        cost[(project,)] = cost.get((project,), 0.0) + float(event.data.get("cost_usd") or 0)
+    # A window that has reset since it was last seen no longer has the stored usage.
+    quota: dict[tuple[str, ...], float] = {
+        (w.account, w.window): w.utilization
+        for w in store.list_quota_windows()
+        if w.resets_at is None or w.resets_at > now
+    }
+    return [
+        _metric("tickets", "Tickets in the store.", ("state", "project"), tickets),
+        _metric(
+            "quota_utilization",
+            "Last seen use of a quota window of a runner account (1 is all of it).",
+            ("account", "window"),
+            quota,
+        ),
+        _metric(
+            "jobs_finished_total",
+            "Finished job runs.",
+            ("project", "outcome"),
+            finished,
+            "counter",
+        ),
+        _metric(
+            "cost_usd_total",
+            "Cost of finished job runs in US dollars.",
+            ("project",),
+            cost,
+            "counter",
+        ),
+    ]
+
+
+def _prefect_metrics(prefect: MetricsPort, now: datetime) -> list[Metric]:
+    runs: dict[str, RunInfo] = {}
+    # One read per state, so that many scheduled runs cannot hide the running ones. A run that
+    # changes state between two reads is counted once, with the later state.
+    for state in _UNFINISHED:
+        found = prefect.find_runs(["torca"], [state], limit=RUNS_PER_STATE)
+        # Only job runs carry a job key; intake and report runs do not.
+        runs.update({run.id: run for run in found if _tag(run, "key")})
+    unfinished: Counter[tuple[str, ...]] = Counter(
+        (_tag(run, "route") or "", run.state.type.value.lower() if run.state else "unknown")
+        for run in runs.values()
+    )
+
+    hosts: dict[tuple[str, ...], float] = {("fresh",): 0, ("stale",): 0}
+    free_slots: dict[tuple[str, ...], float] = {}
+    for report in prefect.read_host_reports().values():
+        if (now - report.ts).total_seconds() > FRESH_INTERVALS * HOST_REPORT_INTERVAL_S:
+            hosts[("stale",)] += 1
+            continue
+        hosts[("fresh",)] += 1
+        takes_jobs = report.accepting and not report.draining
+        free = max(0, report.slots.limit - report.slots.used) if takes_jobs else 0
+        free_slots[(report.host,)] = free
+
+    pauses: dict[tuple[str, ...], float] = {(kind,): 0 for kind in _SCOPE_KINDS}
+    for pause in prefect.read_pauses().pauses:
+        if pause.active_at(now):
+            pauses[(pause.scope.kind,)] += 1
+
+    return [
+        _metric("runs_unfinished", "Job runs not finished.", ("route", "state"), unfinished),
+        _metric("hosts", "Worker hosts by the age of their last report.", ("state",), hosts),
+        _metric(
+            "host_free_slots",
+            "Free job slots of a host; 0 if it takes no new jobs.",
+            ("host",),
+            free_slots,
+        ),
+        _metric("pauses_active", "Pauses in force.", ("scope_kind",), pauses),
+    ]
+
+
+def collect(
+    cfg: TorcaConfig,
+    store: Store,
+    prefect: MetricsPort,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> list[Metric]:
+    """Every metric of the installation.
+
+    If the Prefect API cannot be read, ``torca_up{component="prefect"}`` is 0 and the metrics that
+    come from it are left out; those from the store are still there.
+    """
+    now = clock()
+    installation = cfg.bridge.installation or paths.installation_id(
+        paths.data_dir(cfg.bridge.data_dir)
+    )
+    try:
+        from_prefect = _prefect_metrics(prefect, now)
+        up = 1
+    except PrefectError:
+        from_prefect = []
+        up = 0
+    return [
+        _metric(
+            "info",
+            "Version and installation id of torca; always 1.",
+            ("version", "installation"),
+            {(__version__, installation): 1},
+        ),
+        _metric("up", "1 if the component answered.", ("component",), {("prefect",): up}),
+        *_store_metrics(store, now),
+        *from_prefect,
+    ]
+
+
+def _escape_help(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("\n", "\\n")
+
+
+def _escape_label(value: str) -> str:
+    return _escape_help(value).replace('"', '\\"')
+
+
+def render(metrics: Iterable[Metric]) -> str:
+    """``metrics`` in the Prometheus text format 0.0.4, ending with a newline."""
+    lines: list[str] = []
+    for metric in metrics:
+        lines.append(f"# HELP {metric.name} {_escape_help(metric.help)}")
+        lines.append(f"# TYPE {metric.name} {metric.type}")
+        for sample in metric.samples:
+            labels = ",".join(f'{k}="{_escape_label(v)}"' for k, v in sample.labels)
+            series = f"{metric.name}{{{labels}}}" if labels else metric.name
+            lines.append(f"{series} {sample.value}")
+    return "".join(f"{line}\n" for line in lines)
