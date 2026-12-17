@@ -7,6 +7,8 @@ on:
     # `labeled` and `unlabeled` so that the `no-changelog` label takes effect: re-running a job
     # reuses the old event payload, with the old labels.
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # The merge queue tests each group of pull requests on top of main before it merges them.
+  merge_group:
 
 permissions:
   contents: read
