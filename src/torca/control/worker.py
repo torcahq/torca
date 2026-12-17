@@ -279,9 +279,12 @@ def _version(text: object) -> Version | None:
 
 def _untagged(version: Version) -> bool:
     """Whether this torca was built from a checkout without release tags, so it cannot know its
-    version: the build backend then reports ``0.1.devN`` (or ``0.0.0`` without git at all). A
-    real development build after a release reads like ``0.2.1.devN``."""
-    return version == Version("0.0.0") or (version.release == (0, 1) and version.dev is not None)
+    version: the build backend then reports ``0.1.devN`` or, in a shallow clone (CI's checkout),
+    ``0.0.1.devN`` (or ``0.0.0`` without git at all). A real development build after a release
+    reads like ``0.2.1.devN``."""
+    if version == Version("0.0.0"):
+        return True
+    return version.dev is not None and version.release <= (0, 1)
 
 
 def check_compatibility(install: object, *, own_version: str = __version__) -> None:
