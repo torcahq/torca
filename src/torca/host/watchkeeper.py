@@ -671,6 +671,8 @@ class Watchkeeper:
         self._clock_offset: float | None = None
         self._routes_known = False
         self._lock_fd: int | None = None
+        self.disk_pressure = False
+        """What the janitor last said about free space (``HostReport.disk_pressure``)."""
         self.version_refusal: str | None = None
         """Why ``torca_install`` refuses this torca, or ``None`` while it is compatible."""
         self._next_install_check: float | None = None
@@ -1166,6 +1168,7 @@ class Watchkeeper:
             guards=guards,
             runners=runners,
             scratch=self._disk(),
+            disk_pressure=self.disk_pressure,
         )
 
     def _probe(self, name: str) -> RunnerProbe:
@@ -1241,6 +1244,7 @@ class Watchkeeper:
             else:
                 self._check_runner_set()
             self.check()
+            self.relieve_disk()
             self._next_check = now + self.check_interval_s
             due_report = True
         else:
@@ -1260,7 +1264,23 @@ class Watchkeeper:
             keep_days=self.host.janitor.job_keep_days,
             interval_s=self.host.janitor.interval_s,
             active_keys=lambda: [job.job_key for job in self.running_jobs()],
+            archive=janitor.archive_settings(self.host, self.state_dir),
         )
+
+    def relieve_disk(self) -> bool:
+        """Clean-up stage 5: evict finished job folders if scratch is low on space, and set
+        :attr:`disk_pressure` for the host report."""
+        guard_ok = all(r.ok for r in self.results if getattr(r, "name", "") == "disk_free")
+        self.disk_pressure = janitor.relieve(
+            self.scratch.expanduser(),
+            self.host.guards.min_free_disk_gb,
+            guard_ok=guard_ok,
+            active_keys=lambda: [job.job_key for job in self.running_jobs()],
+            archive=janitor.archive_settings(self.host, self.state_dir),
+            mirrors=[Path(p) for p in self.host.janitor.evict_mirrors],
+            now=self.clock.time(),
+        )
+        return self.disk_pressure
 
     def run_once(self) -> HostReport | None:
         """Start-up, one check and one report; no child is started (``worker run --once``)."""

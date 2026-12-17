@@ -100,6 +100,8 @@ class HostReport(Contract):
     runners: dict[str, RunnerStatus] = Field(default_factory=dict)
     scratch: DiskInfo | None = None
     memory: MemoryInfo | None = None
+    #: The disk guard failed, or scratch has less than twice ``min_free_disk_gb`` free.
+    disk_pressure: bool = False
 
     def compact_json(self) -> str:
         """The report as compact JSON with non-ASCII escaped (the larger, safe measure, V6)."""
