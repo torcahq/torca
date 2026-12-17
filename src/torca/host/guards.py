@@ -313,7 +313,11 @@ class PauseGuard:
                     name=self.name,
                     ok=False,
                     detail=f"paused ({scope}): {pause.reason}",
-                    code=DECLINE_PAUSED,
+                    # Intake skips paused projects, runners and `all`, so such a run is not
+                    # offered again and its decline must not count. Intake does not check host
+                    # pauses: a host-pause decline keeps today's counting and backoff, or the
+                    # run would loop unbounded.
+                    code=DECLINE_PAUSED if scope.kind != "host" else None,
                 )
         return _result(self.name, True, "no active pause applies")
 
