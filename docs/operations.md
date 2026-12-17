@@ -407,6 +407,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
 including an invalid configuration. To check a worker host, run `torca worker check` on it.
