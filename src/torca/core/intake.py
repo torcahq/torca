@@ -35,13 +35,16 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from torca import paths
-from torca.config.resolve import project_for, resolve_job
+from torca.config.resolve import _repo_slug, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.core.code_refresh import RefreshResult
+from torca.core.report import changed_files
+from torca.landing import InflightItem
+from torca.model import ItemState
 from torca.plan import Candidate, Plan, PlanInputs, plan
 from torca.plugins import TrackerAdapter, TrackerError, TrackerUnavailable, WorkItem
 from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
@@ -176,6 +179,24 @@ def _candidates(
             continue
         candidates.append(Candidate(item, spec))
     return candidates, unmatched, failed
+
+
+_INFLIGHT = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW, ItemState.RETRY)
+
+
+def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
+    """Tickets whose results are not merged yet, each with its repository and with ``touches``
+    plus the files its latest run changed (``docs/landing.md``)."""
+    items: list[InflightItem] = []
+    for t in store.list_tickets(_INFLIGHT):
+        proj = cfg.projects.get(t.project)
+        repo = t.repo or (proj.repo if proj is not None else None)
+        if not repo:
+            continue
+        paths = tuple(dict.fromkeys([*t.touches, *changed_files(store, t.id)]))
+        if paths:
+            items.append(InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths))
+    return items
 
 
 # ---------------------------------------------------------------------------------- writing
@@ -327,6 +348,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             report_interval_s=HOST_REPORT_INTERVAL_S,
             quota_reserve=cfg.quota.reserve,
             quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
+            inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
+            landing={name: proj.landing for name, proj in cfg.projects.items()},
         )
     )
     waiting = {**failed, **decided.waiting}
