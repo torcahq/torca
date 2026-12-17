@@ -31,8 +31,9 @@ follow links: a linked job folder, or a linked `<scratch>/jobs`, is left alone.
 
 Before the janitor deletes a job folder, it writes `meta.json`, `logs/` and `out/` (not the `repo/` checkout) to
 `<archive_dir>/<host>/<yyyy-mm>/<job>.tar.gz`, reads the archive back to check it, and only then deletes the folder.
-If the archive cannot be written, the folder stays and is tried again on the next pass. The month is when the archive
-was written. Archives older than `archive_keep_days` are deleted.
+If the archive cannot be written, the folder stays and is tried again on the next pass. A folder that already has an
+archive (its delete failed after a good archive) is not archived again; only the delete is retried. The month is when
+the archive was written. Archives older than `archive_keep_days` are deleted.
 
 ```toml
 # host.toml
@@ -47,7 +48,8 @@ To look at an archived job: `tar -xzf <job>.tar.gz`.
 
 When free space on scratch drops below `[guards] min_free_disk_gb` (the disk guard's value), the worker does not
 wait for `job_keep_days`: on its next check (every 30 s) it deletes finished job folders, oldest first and archived
-as above, until free space is above `min_free_disk_gb` plus 10 %. If that is not enough, it then deletes the folders
+as above (if the archive cannot be written, for example because the disk is full, the folder is deleted without
+one: free space comes first), until free space is above `min_free_disk_gb` plus 10 %. If that is not enough, it then deletes the folders
 listed in `evict_mirrors`; a mirror only speeds up clones, and the next job clones without it. It never deletes the
 folder of a running job, and never anything outside scratch: a mirror path that is not inside scratch, or a link
 that leads out of it, is left alone.

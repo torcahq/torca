@@ -12,8 +12,10 @@ The Watchkeeper calls :func:`maybe_run` on every tick and :func:`relieve` on eve
 from __future__ import annotations
 
 import contextlib
+import glob
 import logging
 import os
+import re
 import shutil
 import stat
 import tarfile
@@ -36,6 +38,7 @@ __all__ = [
     "archive_settings",
     "disk_pressure",
     "evict",
+    "find_archive",
     "maybe_run",
     "plan_cleanup",
     "prune_archives",
@@ -170,6 +173,25 @@ def archive_job(root: Path, archive: Archive, now: float) -> Path:
     return dest
 
 
+def find_archive(root: Path, archive: Archive) -> Path | None:
+    """An existing archive of the job folder ``root`` (``<job>.tar.gz`` or ``<job>.<n>.tar.gz`` in
+    any month folder of this host), or ``None``.
+
+    A folder whose delete failed after a good archive is not archived again on the next pass.
+    """
+    pattern = re.compile(rf"{re.escape(root.name)}(\.\d+)?\.tar\.gz")
+    base = archive.dir / _archive_name(archive.host)
+    try:
+        months = sorted(p for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return None
+    for month in months:
+        for path in sorted(month.glob(f"{glob.escape(root.name)}*.tar.gz")):
+            if pattern.fullmatch(path.name) and path.is_file():
+                return path
+    return None
+
+
 def prune_archives(archive: Archive, now: float) -> list[Path]:
     """Delete archives last written more than ``keep_days`` ago, and month folders left empty.
 
@@ -204,12 +226,15 @@ def run_cleanup(
     *,
     archive: Archive | None = None,
     now: float | None = None,
+    archive_required: bool = True,
 ) -> list[Path]:
     """Delete the job folders ``paths`` (from :func:`plan_cleanup`), each archived first when
-    ``archive`` is given (stage 3).
+    ``archive`` is given (stage 3) and it has no archive yet (:func:`find_archive`).
 
     Returns the folders deleted, or with ``dry_run`` the ones that would be. A folder that cannot
     be archived or deleted is logged and left out (and, if its archive failed, left in place).
+    With ``archive_required=False`` (eviction: free space comes first) a folder whose archive
+    fails is deleted without one.
     """
     if dry_run:
         return list(paths)
@@ -219,10 +244,15 @@ def run_cleanup(
             if path.is_symlink():
                 log.warning("not deleting %s: it is a link", path)
                 continue
-            if archive is not None:
-                archive_job(
-                    path, archive, now if now is not None else datetime.now(UTC).timestamp()
-                )
+            if archive is not None and find_archive(path, archive) is None:
+                try:
+                    archive_job(
+                        path, archive, now if now is not None else datetime.now(UTC).timestamp()
+                    )
+                except (OSError, tarfile.TarError) as exc:
+                    if archive_required:
+                        raise
+                    log.warning("deleting %s without an archive: %s", path, exc)
             # meta.json goes last, so that a pass that fails half way is tried again.
             for entry in path.iterdir():
                 if entry.name != "meta.json":
@@ -301,8 +331,9 @@ def evict(
     now: float | None = None,
 ) -> list[Path]:
     """Stage 5: when scratch has less than ``min_free_gb`` free, delete finished job folders
-    oldest first (archived first with ``archive``), then the git ``mirrors`` that are under
-    scratch, until more than ``min_free_gb`` times :data:`EVICT_MARGIN` is free.
+    oldest first (archived first with ``archive``, but deleted anyway if the archive fails), then
+    the git ``mirrors`` that are under scratch, until more than ``min_free_gb`` times
+    :data:`EVICT_MARGIN` is free.
 
     Never an unfinished job, one in ``active_keys``, or anything not really inside scratch.
     Returns what was deleted.
@@ -326,7 +357,9 @@ def evict(
         if job.root.resolve().parent != jobs_dir:
             log.warning("not evicting %s: it is outside %s", job.root, jobs_dir)
             continue
-        deleted += run_cleanup([job.root], dry_run=False, archive=archive, now=stamp)
+        deleted += run_cleanup(
+            [job.root], dry_run=False, archive=archive, now=stamp, archive_required=False
+        )
         if _free_gb(scratch, free_of) > target:
             break
     else:

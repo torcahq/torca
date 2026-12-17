@@ -123,3 +123,36 @@ def test_archive_off(tmp_path: Path) -> None:
     assert run(scratch, state, cfg) == [job]
     assert not job.exists()
     assert not (state / "archive").exists()
+
+
+def test_failed_delete_is_not_archived_again(tmp_path: Path) -> None:
+    scratch = tmp_path / "scratch"
+    job = make_job(scratch / "jobs", "t-1-r1", age_days=15)
+    archive = janitor.Archive(dir=tmp_path / "archive", host="host-a", keep_days=30)
+    # An earlier pass archived the folder, then could not delete it.
+    first = janitor.archive_job(job, archive, NOW)
+
+    assert janitor.run_cleanup([job], dry_run=False, archive=archive, now=NOW + 3600) == [job]
+
+    assert not job.exists()
+    assert [p.name for p in first.parent.iterdir()] == ["t-1-r1.tar.gz"]
+    assert janitor.find_archive(job, archive) == first
+    assert janitor.find_archive(scratch / "jobs" / "t-1", archive) is None
+
+
+def test_eviction_deletes_when_the_archive_fails(tmp_path: Path) -> None:
+    scratch = tmp_path / "scratch"
+    job = make_job(scratch / "jobs", "t-1-r1", age_days=1)
+    blocked = tmp_path / "archive"
+    blocked.write_text("a file, not a folder: the archive cannot be written")
+    archive = janitor.Archive(dir=blocked, host="host-a", keep_days=30)
+
+    def free_bytes(_: Path) -> int:
+        return (100 if not job.exists() else 1) * 1024**3
+
+    evicted = janitor.evict(
+        scratch, 10, active_keys=[], free_bytes=free_bytes, archive=archive, now=NOW
+    )
+
+    assert evicted == [job]
+    assert not job.exists()
