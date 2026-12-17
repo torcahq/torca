@@ -1,0 +1,1 @@
+`torca promote --batch NAME` promotes every ticket of a story-file batch as one integration branch (`torca/batch/<name>`) and one pull request; the reconcile pass marks every ticket `done` when it is merged, and removes the link (tickets stay `in_review`) when it is closed without a merge.

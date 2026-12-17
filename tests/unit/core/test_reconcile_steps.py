@@ -74,9 +74,9 @@ class _Writer(dict[str, str]):
         (self._dir / f"{name}.py").write_text(source)
 
 
-def test_no_steps_pass_unchanged(env: Env) -> None:
-    # The real package's steps do nothing on a pass without a code store: no repair, no skip.
-    assert "torca.core.steps.repos_prune" in reconcile_steps.step_modules()
+def test_no_steps_pass_unchanged(env: Env, steps: dict[str, str]) -> None:
+    # An empty step package: nothing is run and nothing is skipped.
+    assert reconcile_steps.step_modules() == []
     out = env.reconcile()
     assert out.repairs == []
     assert out.skipped == []
