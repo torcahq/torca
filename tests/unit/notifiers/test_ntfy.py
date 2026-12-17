@@ -138,8 +138,10 @@ def test_built_from_config() -> None:
         {"topic": "a/b"},
         {"topic": ""},
         {"timeout_s": 0},
+        {"token": "tk_literal"},
     ],
 )
 def test_bad_config(keys: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         NtfyNotifier.Config.model_validate({"url": URL, "topic": "torca", **keys})
+    assert "tk_literal" not in str(refused.value)

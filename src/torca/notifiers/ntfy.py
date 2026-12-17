@@ -14,6 +14,7 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from torca.config.schema import SecretRef
 from torca.plugins import CheckResult, Notification, SecretResolver
 
 __all__ = ["MAX_BODY_BYTES", "NtfyNotifier"]
@@ -57,7 +58,7 @@ class NtfyNotifier:
         url: str
         """The server, for example ``http://127.0.0.1:8090``."""
         topic: Annotated[str, Field(pattern=r"^[-_A-Za-z0-9]{1,64}$")]
-        token: str = ""
+        token: SecretRef = ""
         """A secret reference (``env:NAME``, ``file:PATH``, …), never the token itself."""
         timeout_s: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 10
 
