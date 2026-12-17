@@ -3,18 +3,25 @@
 import contextlib
 import os
 import shutil
+import sqlite3
 import sys
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import BaseModel
 
+from torca import codestore_retention as retention
 from torca import codestore_serve as logic
 from torca import paths
 from torca.cli.common import emit_json, options
+from torca.codestore import CodeStoreError
 from torca.config.load import load_config
 from torca.control import repos as control
+from torca.redact import redact
+from torca.store import Store, StoreError
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -188,3 +195,73 @@ def url(
         emit_json(view)
     else:
         typer.echo(view.url)
+
+
+class _PruneRow(BaseModel):
+    project: str
+    pruned: list[str]
+    changed: dict[str, str]
+
+
+class _PruneView(BaseModel):
+    dry_run: bool
+    keep_days: int
+    projects: list[_PruneRow]
+
+
+@app.command()
+def prune(
+    ctx: typer.Context,
+    project: Annotated[
+        str | None,
+        typer.Option("--project", metavar="P", help="Only this project. Default: every project."),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what would be pruned; delete nothing.")
+    ] = False,
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Delete result branches of done or cancelled tickets older than [repos] keep_days."""
+    chosen = options(ctx)
+    cfg = load_config(chosen.config)
+    projects = (
+        {project: control._require(cfg, project)} if project else retention.repos_projects(cfg)
+    )
+    keep_days = cfg.repos.keep_days
+    now = datetime.now(UTC)
+    try:
+        tickets = Store.in_data_dir(cfg.bridge.data_dir).list_tickets(retention.PRUNABLE_STATES)
+        code_store = control._code_store(cfg)
+    except (StoreError, sqlite3.Error, OSError, ValueError) as error:
+        raise _refuse(f"error: {redact(str(error))}") from None
+    rows: list[_PruneRow] = []
+    failed: list[str] = []
+    for name, config in projects.items():
+        try:
+            result = retention.prune_entry(
+                code_store, name, config, now, keep_days, tickets=tickets, dry_run=dry_run
+            )
+        except (CodeStoreError, OSError) as error:
+            failed.append(f"error: {name}: {redact(str(error))}")
+            continue
+        rows.append(_PruneRow(project=name, pruned=result.pruned, changed=result.changed))
+    view = _PruneView(dry_run=dry_run, keep_days=keep_days, projects=rows)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif not projects:
+        typer.echo('no project has a "repos" publisher')
+    elif not chosen.quiet:
+        if keep_days == 0:
+            typer.echo("[repos] keep_days = 0: result branches are never pruned")
+        verb = "would prune" if dry_run else "pruned"
+        for row in rows:
+            for branch in row.pruned:
+                typer.echo(f"{row.project}: {verb} {branch}")
+            for branch, reason in row.changed.items():
+                typer.echo(f"{row.project}: kept {branch}: {reason}")
+            if not row.pruned and not row.changed:
+                typer.echo(f"{row.project}: nothing to prune")
+    for line in failed:
+        typer.echo(line, err=True)
+    if failed:
+        raise typer.Exit(7)

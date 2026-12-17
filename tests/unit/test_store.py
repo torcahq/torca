@@ -109,6 +109,33 @@ def test_migrations_from_empty_and_old(tmp_path: Path, monkeypatch: pytest.Monke
     assert [p.name for p in old.parent.glob("*.bak-*")] == ["torca.db.bak-1"]
 
 
+def test_migration_adds_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / DB_NAME
+    before = store_module.MIGRATIONS.index(("ALTER TABLE tickets ADD COLUMN batch TEXT",))
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:before])
+        # Plain SQL: `add_ticket` writes the column that this file does not have yet.
+        with Store(path).transaction() as db:
+            db.execute(
+                "INSERT INTO tickets (project, title, body, labels_json, priority, state,"
+                " created_by, created_at, updated_at) VALUES ('api', 'older', '', '[]', 50,"
+                " 'ready', 'cli:octo-maintainer', '2026-01-01T00:00:00Z',"
+                " '2026-01-01T00:00:00Z')"
+            )
+
+    upgraded = Store(path)
+    assert get(upgraded, 1).batch is None
+    assert add(upgraded, batch="b-1")[0].batch == "b-1"
+    backup = path.with_name(f"{DB_NAME}.bak-{before}")
+    db = sqlite3.connect(backup)
+    try:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(tickets)")}
+    finally:
+        db.close()
+    assert "title" in columns
+    assert "batch" not in columns
+
+
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / DB_NAME
     Store(path)

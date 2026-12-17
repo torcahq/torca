@@ -36,7 +36,7 @@ from pydantic import ValidationError
 
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.core import verify_pause
@@ -252,6 +252,7 @@ class _Plan:
         return {
             "outcome": result.outcome.value,
             "decided": self.outcome.value,
+            "decline_reason": result.decline_reason,
             "target": None if self.target is None else self.target.value,
             "release_to": self.release_to,
             "counted": self.counted.value,
@@ -300,10 +301,13 @@ def _recorded(events: list[Event], key: str) -> Event | None:
 
 
 def _declines_before(events: list[Event], job_key: str) -> int:
-    """Declines of this ticket in a row just before ``job_key`` (for ``max_declines``)."""
+    """Declines of this ticket in a row just before ``job_key`` (for ``max_declines``).
+
+    Declines because of a pause are skipped: they neither add to the row nor end it.
+    """
     count = 0
     for event in reversed([e for e in events if e.type == FINISHED_EVENT]):
-        if event.job_key == job_key:
+        if event.job_key == job_key or event.data.get("decline_reason") == DECLINE_PAUSED:
             continue
         if event.data.get("outcome") != Outcome.DECLINED.value:
             break
@@ -471,8 +475,12 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     sent = _notices(plan, result, key, item, flags, deps)
 
     # 8. Freed slot: run intake now instead of at its next poll (best effort).
+    # Not after a decline for a pause: a host may not have reported its pause yet, and an
+    # immediate pass would offer the run to it again at once. The next poll is soon enough.
+    paused = plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED
     try:
-        deps.prefect.trigger(deps.intake_deployment)
+        if not paused:
+            deps.prefect.trigger(deps.intake_deployment)
     except PrefectError as exc:
         _log.warning("report %s: cannot trigger intake: %s", result.job_key, redact(str(exc)))
 
@@ -624,6 +632,11 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = (
                 f"Run {run}: the publisher rejected its token. Project `{plan.project}` is paused "
                 f"until {pause_until}; the ticket is back in the queue."
+            )
+        case None if plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+            head = (
+                f"Run {run} was declined because of a pause; it does not count. The ticket "
+                "starts again when the pause is lifted."
             )
         case None if plan.outcome is Outcome.DECLINED:
             head = (
