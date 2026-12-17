@@ -60,9 +60,13 @@ __all__ = [
     "HttpCloudService",
     "InvalidInput",
     "ServiceFactory",
+    "check_token",
+    "check_url",
     "cloud_status",
     "connect_cloud",
     "disconnect",
+    "edit_cloud_table",
+    "parse_names",
     "say_hello",
     "set_policy",
 ]
@@ -240,7 +244,7 @@ def check_url(url: str) -> str:
 
 def parse_names(values: Iterable[str], known: Sequence[str], what: str) -> list[str]:
     """Comma- or space-separated names, checked against ``known``; ``none`` means no name."""
-    names: list[str] = Field(default_factory=list)
+    names: list[str] = []
     for value in values:
         for name in re.split(r"[,\s]+", value.strip()):
             if not name or name == "none":
@@ -306,7 +310,8 @@ def _table_span(lines: list[str]) -> tuple[int, int] | None:
 
 
 def _key_span(lines: list[str], start: int, end: int, key: str) -> tuple[int, int, str] | None:
-    """``(first, stop, comment)`` of the lines holding ``key`` and the comment after its value."""
+    """``(first, stop, comment)``: the lines holding ``key``, and the comment after its value
+    with the space before it."""
     pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
     for first in range(start, end):
         if not pattern.match(lines[first]):
@@ -322,7 +327,7 @@ def _key_span(lines: list[str], start: int, end: int, key: str) -> tuple[int, in
             for cut in (m.start() for m in re.finditer("#", tail)):
                 try:
                     if tomllib.loads(f"{head}\n{tail[:cut]}" if head else tail[:cut]) == whole:
-                        return first, last + 1, tail[cut:]
+                        return first, last + 1, tail[len(tail[:cut].rstrip()) :]
                 except tomllib.TOMLDecodeError:
                     continue
             return first, last + 1, ""
@@ -372,7 +377,7 @@ def edit_cloud_table(text: str, values: CloudValues | None) -> str:
                 end += 1
             else:
                 first, stop, comment = found
-                new = _render(key, values[key]) + (f" {comment}" if comment else "")
+                new = _render(key, values[key]) + comment
                 lines[first:stop] = [new]
                 end -= stop - first - 1
     result = "\n".join(lines) + "\n" if lines else ""
@@ -607,7 +612,7 @@ def disconnect(
     source = _source(config_path)
     config = load_config(config_path)
     cloud = _connected(config, source)
-    warnings: list[str] = Field(default_factory=list)
+    warnings: list[str] = []
     token: str | None = None
     secret: Path | None = None
     if cloud.token.startswith("file:"):

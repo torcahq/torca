@@ -146,7 +146,7 @@ def connect(
     ] = None,
     json_output: JsonOption = False,
 ) -> None:
-    """Check a connection token with torca Cloud, store it and write the cloud table into torca.toml."""
+    """Check a connection token with torca Cloud, store it, write the cloud table of torca.toml."""
     chosen = options(ctx)
     interactive = is_terminal()
     value = _read_token(token, interactive)
