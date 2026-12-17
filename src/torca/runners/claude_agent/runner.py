@@ -159,6 +159,8 @@ class ClaudeAgentRunner:
     ``pass_env``).
     """
 
+    PLUGIN_NAME = "claude_agent"
+
     ConfigModel: ClassVar[type[BaseModel]] = ClaudeAgentConfig
     OptionsModel: ClassVar[type[BaseModel]] = ClaudeAgentJobOptions
 
