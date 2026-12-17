@@ -25,14 +25,15 @@ def test_builtin_table_lists_types() -> None:
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
-    assert available("publisher") == ["fake", "github", "repos"]
-    # Inclusive: each notifier plug-in adds itself (its own tests check that); listing them all
-    # here made every new notifier conflict with every other.
+    assert {"fake", "github", "repos"} <= set(available("publisher"))
+    assert available("publisher") == sorted(available("publisher"))
+    # Inclusive: each plug-in adds itself (its own tests check that); listing them all here made
+    # every new notifier or forge conflict with every other.
     assert {"command", "fake", "smtp", "stdout", "webhook"} <= set(available("notifier"))
     assert available("notifier") == sorted(available("notifier"))
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
-    assert set(PUBLISHERS) == {"github", "repos", "fake"}
+    assert {"github", "repos", "fake"} <= set(PUBLISHERS)
     assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)
 
 
@@ -119,10 +120,13 @@ def test_plugins_discovered() -> None:
             "webhook": "torca.notifiers.webhook.WebhookNotifier",
         }.items()
     )
-    assert plugins._discover("torca.publishers") == {
-        "github": "torca.publishers.github.GithubPublisher",
-        "repos": "torca.publishers.repos.ReposPublisher",
-    }
+    assert (
+        plugins._discover("torca.publishers").items()
+        >= {
+            "github": "torca.publishers.github.GithubPublisher",
+            "repos": "torca.publishers.repos.ReposPublisher",
+        }.items()
+    )
     # Sub-packages are included.
     runners = plugins._discover("torca.runners")
     assert runners["claude_agent"] == "torca.runners.claude_agent.runner.ClaudeAgentRunner"
