@@ -14,6 +14,9 @@ import shutil
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from torca.host.process import ProcessHost, scrub_env
 from torca.plugins import CheckResult, Notification
@@ -27,15 +30,32 @@ _log = logging.getLogger(__name__)
 class CommandNotifier:
     """Runs ``argv`` once per notice; False on a non-zero exit, a timeout or a start error."""
 
+    PLUGIN_NAME = "command"
     type = "command"
+
+    class Config(BaseModel):
+        """The keys of a ``[notify.channels.<c>]`` table with ``type = "command"``."""
+
+        model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+        argv: list[str] = []
+
+        @model_validator(mode="after")
+        def _needs_argv(self) -> Self:
+            if not (self.argv and self.argv[0]):
+                raise ValueError('a "command" channel needs argv')
+            return self
 
     def __init__(
         self,
-        argv: Sequence[str],
+        argv: Sequence[str] | None = None,
         *,
+        config: Config | None = None,
         timeout_s: float = TIMEOUT_S,
         host: ProcessHost | None = None,
     ) -> None:
+        if argv is None and config is not None:
+            argv = config.argv
         if not argv or not argv[0]:
             raise ValueError("a command notifier needs argv")
         self._argv = list(argv)

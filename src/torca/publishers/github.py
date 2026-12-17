@@ -65,6 +65,8 @@ class GithubPublisher:
     (:mod:`torca.publishers.github_app`) and ``token`` and ``read_token`` are not used.
     """
 
+    PLUGIN_NAME = "github"
+
     def __init__(
         self,
         *,
