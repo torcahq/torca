@@ -20,6 +20,48 @@ Install the same `<ref>` on the Bridge and on every worker.
 The Bridge runs two services: a Prefect server of its own, and `torca bridge run`. You need
 [uv](https://docs.astral.sh/uv/) and git.
 
+### One-command start
+
+On a single machine, `torca up` replaces the steps below: it starts a Prefect server of torca's own, the Bridge and
+a worker, each as a background process, and it is safe to run again.
+
+```sh
+uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+torca up                          # the server listens on 127.0.0.1:4210
+torca down                        # stops what `torca up` started
+```
+
+What `torca up` does, in order:
+
+1. If `~/.config/torca/torca.toml` is missing, it writes a minimal one: a new installation id and `[prefect] api_url`
+   for the address the server listens on. It never edits an existing file: if that file's `api_url` disagrees with
+   `--bind`, it says so and exits with code 2. Without `--bind`, the address comes from the existing `api_url`.
+2. It starts the Prefect server (SQLite and logs in `~/.local/share/torca/prefect/`), unless one of torca's is
+   already running and healthy, or `--external URL` names a server you run yourself.
+3. It runs `torca bridge apply`.
+4. It starts `torca bridge run`, unless a Bridge is already running, and then `torca worker run`, unless
+   `--no-worker` is given or a worker is already running. Their logs and pid files are `bridge.log`, `bridge.pid`,
+   `worker.log` and `worker.pid` in `~/.local/state/torca/`. The worker reads `host.toml`; without one it uses the
+   default address `http://127.0.0.1:4210/api`, so with another `--bind` run `torca worker join <url> --no-service`
+   first.
+5. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
+   for other machines.
+
+Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Prefect profile of yours reaches it.
+
+| Option | Meaning |
+|---|---|
+| `--bind HOST:PORT` | where the server listens (default `127.0.0.1:4210`). Another host than loopback lets workers on other machines in; read [Security limits](#security-limits) first |
+| `--external URL` | use this Prefect server and start none; `torca down` leaves it alone |
+| `--no-worker` | start no worker on this machine |
+| `--foreground` | keep the server, the Bridge and the worker attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
+
+`torca down` stops the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
+SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge or worker you started
+another way (a systemd unit, for example) keeps running. It is safe to run again.
+
+`torca up` does not install services; for a Bridge that survives a reboot use the units below.
+
 ### The Prefect server unit
 
 torca uses an external Prefect server with its own virtual environment, `PREFECT_HOME` and port (4210), so it never
@@ -117,6 +159,12 @@ oldest backup folders beyond `--keep` in the target folder, and nothing else the
 
 Only the config folder is archived. A `torca.toml` named with `--config` or `TORCA_CONFIG`, and secret files outside
 the config folder, are not in the backup.
+
+For every [torca repos](repos.md) entry in `<data dir>/repos` that has result branches, the backup also holds
+`repos/<entry>.bundle`: a git bundle of those branches and the base branch, listed in `manifest.json` like the other
+files. Entries without result branches are skipped, and a bundle that cannot be written fails the whole backup.
+`torca restore` does not unpack bundles; after restoring, it prints one `git fetch` command per bundle, to run in a
+fresh entry.
 
 The Prefect server's own database is **not** included. It holds run history only; torca's tickets do not depend on
 it.
@@ -231,6 +279,12 @@ torca worker check --probe
 `worker check` also warns (`forge_tokens`) when no `[secrets]` token can read a GitHub repository in `allowed_repos`;
 it sends the `[secrets]` whose names start with `github` (`github_token`, or named like a `github` publisher) to
 the GitHub API to find out, never other secrets, and does not check write access.
+
+`worker join` and `worker check` also warn (`code_store`) when this host cannot reach torca repos on the Bridge: they
+run `git ls-remote` over SSH (with `host.toml` `[repos]`, 10 s timeout) on every `allowed_repos` entry that is an
+`ssh://` URL with `/repos/` in its path and `.git` at the end. Other forms, such as `host:repos/app.git`, are not
+checked. It tests read access only, not a push. See [Git over SSH for torca repos](repos-ssh.md) for the key and
+`known_hosts`.
 
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
@@ -395,6 +449,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
 including an invalid configuration. To check a worker host, run `torca worker check` on it.
@@ -451,6 +506,24 @@ token file on the worker, then `torca resume project:<name>` on the Bridge.
 `torca ticket requeue <id>` (add `--reset` to clear the failure counts).
 
 **A worker is gone.** Nothing to do: after `lease_timeout_s` (5 minutes by default) its jobs are retried elsewhere.
+
+## Held tickets
+
+A `held` ticket is in the queue but does not run until a person approves it. Use it for tickets written in bulk, by
+you or by a program, that someone should read first.
+
+```sh
+torca ticket add "Add CSV export" --repo api --held
+echo '{"title": "Document the export", "repo": "api", "held": true}' | torca ticket add --json -
+torca ticket list --state held
+torca ticket show 1             # read it before you approve it
+torca ticket approve 1 2        # lists the tickets and asks once
+torca ticket approve 1 2 --yes  # required when not on a terminal
+```
+
+`approve` makes `held` tickets `ready`. Any other ID is reported and skipped, and the exit code is then 7. To reject a
+held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
+Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
 
 ## Upgrade
 

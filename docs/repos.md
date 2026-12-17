@@ -43,6 +43,18 @@ The base branch is fetched from origin with exactly one refspec, `+refs/heads/<b
 in the store, and a fetch that mirrored origin would delete them. A force-push of the base branch on the forge is
 followed; a branch deleted on the forge stays in the entry.
 
+## Refreshing before intake submits
+
+Each intake pass refreshes the base branch of every project whose publisher has `type = "repos"` and that has a
+ticket about to start, at most once per project and pass. It creates the entry if it is missing, then fetches the
+base branch as described above. The fetch uses the `read_token` (else `token`) of the project's `promote_via`
+publisher, or the Bridge user's own git set-up when there is none.
+
+If the fetch fails but the entry already has the base branch, intake logs a warning and the jobs start from that
+older base. If the entry has no base branch, the project's tickets stay `ready` with the reason `code store: …` and
+are tried again in the next pass. Tickets of other projects are not affected. A dry run (`torca intake --dry-run`)
+fetches nothing.
+
 ## Tokens
 
 Without a token, git uses the Bridge user's own set-up (SSH keys, credential helper). With a token, the token is
@@ -55,3 +67,13 @@ refused.
 
 Promotion pushes exactly `refs/heads/<branch>:refs/heads/<branch>` from the entry to the forge: no force, no tags, no
 other branch, and only branches under the result prefix.
+
+## How a worker runs a `repos` job
+
+When a JobSpec's `publish.type` is `"repos"`, the worker builds the `repos` publisher from `host.toml` `[repos]`
+(`ssh_key`, `ssh_command`) and resolves no token, so a worker needs no `[secrets]` for it. The job clones from
+`file://<repo.local_path>` when that folder holds a `torca-entry.json` naming this installation (the worker runs on the
+Bridge machine), and from `repo.url` over SSH otherwise; the chosen source is logged. `allowed_repos` is always
+checked against `repo.url`. The result branch is pushed back to the same place. `GIT_SSH_COMMAND` is given to git only,
+never to the agent. A JobSpec without `publish.type` (from an older Bridge) keeps the earlier rule: the publisher named
+`fake` is the test publisher, any other is `github`.
