@@ -29,6 +29,7 @@ from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.control import ControlError, NotFound, ViewModel
+from torca.core.report import changed_files
 from torca.model import ItemState, TicketOverrides
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
@@ -186,6 +187,8 @@ class TicketDetailView(TicketView):
     run_state: str | None
     #: Why the run could not be looked up.
     run_error: str | None
+    #: The files the latest reported run changed; see ``JobResult.changed_files``.
+    changed_files: list[str]
     #: ``resolved_choice`` of the ticket, or ``{"error": ...}`` when it cannot resolve.
     resolved: dict[str, Any]
     #: Every promote of the ticket's result branches, oldest first.
@@ -495,6 +498,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
         ticket = _require(ctx, ticket_id)
         resolved = _resolved(ctx, ticket.id)
         events = ctx.store.ticket_events(ticket.id)
+        changed = changed_files(ctx.store, ticket.id)
         promotions = [
             PromotionView(
                 at=e.ts,
@@ -532,6 +536,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_url=run_url,
             run_state=run_state,
             run_error=run_error,
+            changed_files=changed,
             resolved=resolved,
             promotions=promotions,
         )
