@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainValidator,
+    PrivateAttr,
     ValidationError,
     model_validator,
 )
@@ -345,22 +346,39 @@ class TrackerConfig(_Table):
 class PublisherConfig(_Table):
     """``[publishers.<p>]``.
 
-    ``"github"`` opens the pull request from the worker; ``"repos"`` pushes to the Bridge's
-    torca repos entry, which needs no token on the worker.
+    ``type`` is a publisher plug-in (:func:`torca.plugins.available`). ``"github"`` opens the pull
+    request from the worker; ``"repos"`` pushes to the Bridge's torca repos entry, which needs no
+    token on the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
     """
 
-    type: Literal["github", "repos"]
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
     #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
     api_url: Name | None = None
 
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
+
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
         if self.type == "repos" and (self.token or self.read_token):
             raise ValueError('a "repos" publisher takes no token or read_token')
         return self
+
+    @model_validator(mode="after")
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        self._plugin_config = plugins.validate_config("publisher", self.type, self.model_extra)
+        return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class RouteConfig(_Table):
@@ -371,18 +389,33 @@ class RouteConfig(_Table):
 
 
 class ChannelConfig(_Table):
-    """``[notify.channels.<c>]``."""
+    """``[notify.channels.<c>]``.
 
-    type: Literal["stdout", "command"]
-    argv: list[str] = []
+    ``type`` is a notifier plug-in (:func:`torca.plugins.available`); every other key goes to the
+    plug-in's ``Config`` model (``argv`` for ``"command"``).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _argv_matches_type(self) -> Self:
-        if self.type == "command" and not (self.argv and self.argv[0]):
-            raise ValueError('a "command" channel needs argv')
-        if self.type == "stdout" and self.argv:
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        extra = self.model_extra or {}
+        if "argv" in extra and self.type != "command":
+            # The message of Release 1, kept for the most common mistake.
             raise ValueError('argv is only for a "command" channel')
+        self._plugin_config = plugins.validate_config("notifier", self.type, extra)
         return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class NotifyConfig(_Table):

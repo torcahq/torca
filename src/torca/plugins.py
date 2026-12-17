@@ -1,11 +1,20 @@
-"""Plug-in interfaces and the built-in table (SPEC §5, R31).
+"""Plug-in interfaces and the built-in tables (SPEC §5, R8, R31).
 
-Core code and plug-ins share the Protocols and types defined here. Release 1 has no entry points
-and no ``api_version`` check: plug-ins are found by type name in the tables :data:`TRACKERS`,
+Core code and plug-ins share the Protocols and types defined here. There are no entry points and no
+``api_version`` check: plug-ins are found by type name in the tables :data:`TRACKERS`,
 :data:`RUNNERS`, :data:`PUBLISHERS` and :data:`NOTIFIERS`, whose values are dotted paths that
 :func:`load` imports only on use. So ``available`` never imports a plug-in, and a runner that needs
-an optional dependency (``claude_agent``) costs nothing until it is used. Adding a runner or a
-tracker later is one new module and one table line.
+an optional dependency (``claude_agent``) costs nothing until it is used.
+
+The runner, publisher and notifier tables are discovered at import: every module of
+``torca.runners``, ``torca.publishers`` and ``torca.notifiers`` (sub-packages included) is read,
+not imported, and each top-level class that sets ``PLUGIN_NAME = "<type>"`` in its body is listed
+under that name. Adding a plug-in is therefore one new module. Two classes with one name fail with
+:class:`DuplicatePluginError`, and a module-level ``PLUGIN_NAME`` with :class:`PluginLoadError`.
+The ``fake`` types live in ``torca.testing`` and stay registered explicitly (:data:`_REGISTERED`).
+
+A plug-in class may define a nested pydantic model ``Config`` (``extra="forbid"``) for the keys of
+its config table; :func:`config_model` returns it (see ``docs/plugin-config.md``).
 
 Import boundary: a plug-in module may import only ``torca.contracts`` and ``torca.plugins`` (not
 enforced by a test before Release 2). Everything a plug-in needs from elsewhere is therefore
@@ -15,14 +24,18 @@ import ``torca.model`` or ``torca.config`` from a plug-in.
 
 from __future__ import annotations
 
+import ast
 import importlib
+import importlib.util
+import inspect
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_core import InitErrorDetails
 
 from torca.config.secrets import SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
@@ -39,6 +52,7 @@ __all__ = [
     "ClaimResult",
     "Counted",
     "CredentialPlan",
+    "DuplicatePluginError",
     "HomeBind",
     "ItemRef",
     "ItemState",
@@ -70,7 +84,9 @@ __all__ = [
     "Usage",
     "WorkItem",
     "available",
+    "config_model",
     "load",
+    "validate_config",
 ]
 
 # ------------------------------------------------------------------------------------------ errors
@@ -371,7 +387,7 @@ class Publisher(Protocol):
 
 
 class Notification(BaseModel):
-    """One notice for a person (SPEC §5.4; the fixed list of Release 1)."""
+    """One notice for a person (SPEC §5.4). ``kind`` is the fixed list, Release 2 kinds included."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -384,6 +400,15 @@ class Notification(BaseModel):
         "blocked",
         "flag",
         "verify_pause",
+        "budget_reached",
+        "gate_failed",
+        "forge_down",
+        "feeder_down",
+        "disk_pressure",
+        "host_forgotten",
+        "version_skew",
+        "merge_conflict",
+        "merge_rebuilt",
     ]
     severity: Literal["info", "warning", "error"]
     title: str
@@ -414,26 +439,18 @@ PluginKind = Literal["tracker", "runner", "publisher", "notifier"]
 TRACKERS: dict[str, str] = {
     "tickets": "torca.trackers.tickets.TicketsTracker",
 }
-RUNNERS: dict[str, str] = {
-    "claude_agent": "torca.runners.claude_agent.runner.ClaudeAgentRunner",
-    "fake": "torca.runners.fake.FakeRunner",
-}
-PUBLISHERS: dict[str, str] = {
-    "github": "torca.publishers.github.GithubPublisher",
-    "repos": "torca.publishers.repos.ReposPublisher",
-    "fake": "torca.publishers.fake.FakePublisher",
-}
-NOTIFIERS: dict[str, str] = {
-    "stdout": "torca.notifiers.stdout.StdoutNotifier",
-    "command": "torca.notifiers.command.CommandNotifier",
-    "fake": "torca.notifiers.fake.FakeNotifier",
-}
 
-_TABLES: dict[str, dict[str, str]] = {
-    "tracker": TRACKERS,
-    "runner": RUNNERS,
-    "publisher": PUBLISHERS,
-    "notifier": NOTIFIERS,
+#: Where the plug-ins of each discovered kind live.
+_PACKAGES: dict[str, str] = {
+    "runner": "torca.runners",
+    "publisher": "torca.publishers",
+    "notifier": "torca.notifiers",
+}
+#: Plug-ins listed by hand: the fakes, whose code lives in ``torca.testing``.
+_REGISTERED: dict[str, dict[str, str]] = {
+    "runner": {"fake": "torca.runners.fake.FakeRunner"},
+    "publisher": {"fake": "torca.publishers.fake.FakePublisher"},
+    "notifier": {"fake": "torca.notifiers.fake.FakeNotifier"},
 }
 
 
@@ -445,8 +462,25 @@ class PluginLoadError(ImportError):
     """A known plug-in could not be imported (missing module or optional dependency)."""
 
 
+class DuplicatePluginError(PluginLoadError):
+    """Two plug-ins of one kind declare the same ``PLUGIN_NAME``."""
+
+
+#: Filled at import by :func:`_fill_tables` (see the module docstring); discovery reads source only.
+RUNNERS: dict[str, str] = {}
+PUBLISHERS: dict[str, str] = {}
+NOTIFIERS: dict[str, str] = {}
+
+_TABLES: dict[str, dict[str, str]] = {
+    "tracker": TRACKERS,
+    "runner": RUNNERS,
+    "publisher": PUBLISHERS,
+    "notifier": NOTIFIERS,
+}
+
+
 def available(kind: PluginKind) -> list[str]:
-    """The type names of ``kind``, sorted. Imports nothing."""
+    """The type names of ``kind``, sorted. Imports no plug-in."""
     return sorted(_table(kind))
 
 
@@ -470,10 +504,128 @@ def load(kind: PluginKind, type: str) -> Callable[..., object]:
     return cls
 
 
+def config_model(kind: PluginKind, type: str) -> type[BaseModel] | None:
+    """The plug-in's nested ``Config`` model, or ``None`` when it declares none.
+
+    Imports the plug-in (:func:`load`), so it raises what :func:`load` raises.
+    """
+    model = getattr(load(kind, type), "Config", None)
+    if inspect.isclass(model) and issubclass(model, BaseModel):
+        return model
+    return None
+
+
+def validate_config(
+    kind: PluginKind, type: str, keys: Mapping[str, Any] | None
+) -> BaseModel | None:
+    """Check ``type`` names a plug-in and validate ``keys`` against its ``Config``.
+
+    Returns the validated ``Config``, or ``None`` when the plug-in declares none; then any key is
+    refused as unknown. Raises ``ValueError`` only (a :class:`pydantic.ValidationError` whose
+    locations are the keys, or :class:`UnknownPluginError`), also for a plug-in that cannot be
+    imported, so that a config model can call it from a validator.
+    """
+    try:
+        model = config_model(kind, type)
+    except PluginLoadError as exc:
+        raise ValueError(str(exc)) from None
+    keys = dict(keys or {})
+    if model is not None:
+        return model.model_validate(keys)
+    if keys:
+        raise ValidationError.from_exception_data(
+            f"{kind} {type}",
+            [InitErrorDetails(type="extra_forbidden", loc=(key,), input=None) for key in keys],
+        )
+    return None
+
+
 def _table(kind: str) -> dict[str, str]:
     try:
-        return _TABLES[kind]
+        table = _TABLES[kind]
     except KeyError:
         raise UnknownPluginError(
             f"unknown plug-in kind {kind!r}; known: {', '.join(sorted(_TABLES))}"
         ) from None
+    return table
+
+
+def _fill_tables() -> None:
+    for kind, package in _PACKAGES.items():
+        _TABLES[kind].update(_merge(kind, _discover(package), _REGISTERED.get(kind, {})))
+
+
+def _merge(kind: str, found: dict[str, str], registered: dict[str, str]) -> dict[str, str]:
+    table = dict(found)
+    for name, path in registered.items():
+        if name in table:
+            raise DuplicatePluginError(
+                f"two {kind} plug-ins named {name!r}: {table[name]} and {path}"
+            )
+        table[name] = path
+    return table
+
+
+def _discover(package: str) -> dict[str, str]:
+    """``{PLUGIN_NAME: "module.Class"}`` for the classes of ``package`` that declare a name.
+
+    Reads the source of every module (sub-packages included) without importing it.
+    """
+    spec = importlib.util.find_spec(package)
+    if spec is None or not spec.submodule_search_locations:
+        return {}
+    found: dict[str, str] = {}
+    for root in spec.submodule_search_locations:
+        base = Path(root)
+        for path in sorted(base.rglob("*.py")):
+            parts = path.relative_to(base).with_suffix("").parts
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            if not all(part.isidentifier() for part in parts):
+                continue
+            module = ".".join((package, *parts))
+            for name, cls in _declared_plugins(path):
+                dotted = f"{module}.{cls}"
+                if name in found:
+                    raise DuplicatePluginError(
+                        f"two plug-ins named {name!r} in {package}: {found[name]} and {dotted}"
+                    )
+                found[name] = dotted
+    return found
+
+
+def _declared_plugins(path: Path) -> list[tuple[str, str]]:
+    """``(PLUGIN_NAME, class name)`` for each top-level class of ``path`` that sets one."""
+    try:
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+    except (OSError, SyntaxError, ValueError) as exc:
+        raise PluginLoadError(f"cannot read plug-in module {path}: {exc}") from exc
+    out = []
+    for node in tree.body:
+        if _sets_plugin_name(node):
+            raise PluginLoadError(f"{path}: set PLUGIN_NAME inside the plug-in class")
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for stmt in node.body:
+            value = getattr(stmt, "value", None)
+            if (
+                _sets_plugin_name(stmt)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                out.append((value.value, node.name))
+    return out
+
+
+def _sets_plugin_name(stmt: ast.stmt) -> bool:
+    """Whether ``stmt`` assigns ``PLUGIN_NAME`` (``=``, annotated or one of several targets)."""
+    if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+    elif isinstance(stmt, ast.AnnAssign):
+        targets = [stmt.target]
+    else:
+        return False
+    return any(isinstance(t, ast.Name) and t.id == "PLUGIN_NAME" for t in targets)
+
+
+_fill_tables()
