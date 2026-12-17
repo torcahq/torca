@@ -1,4 +1,4 @@
-"""``torca ticket``: add, list, show, cancel and requeue torca tickets (SPEC §5.1a, R31).
+"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets (SPEC §5.1a, R31).
 
 The tickets are in the Bridge store, so these functions run on the Bridge. Only ``show`` and
 ``cancel`` talk to Prefect, and only for a ticket that has had a run.
@@ -81,6 +81,8 @@ class LineInput(BaseModel):
     after: list[int | str] | None = None
     start_ref: GitRef | None = None
     push_to: GitRef | None = None
+    #: Create the ticket ``held``: it does not run until it is approved.
+    held: bool | None = None
 
 
 class NewTicket(LineInput):
@@ -176,6 +178,25 @@ class RequeueView(ViewModel):
     state: ItemState
 
 
+class SkippedView(ViewModel):
+    """A ticket that ``ticket approve`` left alone, and why."""
+
+    id: int
+    reason: str
+
+
+class ApproveView(ViewModel):
+    approved: list[int]
+    skipped: list[SkippedView]
+
+
+class ApprovalPlanView(ViewModel):
+    """What ``ticket approve`` would do: the ``held`` tickets and the ones it would skip."""
+
+    held: list[TicketView]
+    skipped: list[SkippedView]
+
+
 # ------------------------------------------------------------------------------------- context
 
 
@@ -269,6 +290,7 @@ def _add(ctx: _Context, ticket: LineInput) -> AddView:
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,
         after=ticket.after or (),
+        state=ItemState.HELD if ticket.held else ItemState.READY,
         overrides=TicketOverrides(
             model=ticket.model,
             timeout_s=ticket.timeout_s,
@@ -453,6 +475,52 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_error=run_error,
         )
     )
+
+
+# ------------------------------------------------------------------------------------- approve
+
+
+def _not_held(ticket_id: int, ticket: Ticket | None) -> SkippedView | None:
+    if ticket is None:
+        return SkippedView(id=ticket_id, reason=f"no ticket {ticket_id}")
+    if ticket.state is not ItemState.HELD:
+        return SkippedView(id=ticket_id, reason=f"not held: it is {ticket.state.value}")
+    return None
+
+
+def _find(store: Store, db: sqlite3.Connection, ticket_id: int) -> Ticket | None:
+    return store.find_ticket(db, ticket_id) if 0 < ticket_id < 2**63 else None
+
+
+def approval_plan(config_path: str | None, ticket_ids: Sequence[int]) -> ApprovalPlanView:
+    """Which of the tickets can be approved. Changes nothing."""
+    ctx = _open(config_path)
+    held: list[TicketView] = []
+    skipped: list[SkippedView] = []
+    with _errors(), ctx.store.read() as db:
+        for ticket_id in dict.fromkeys(ticket_ids):
+            ticket = _find(ctx.store, db, ticket_id)
+            if reason := _not_held(ticket_id, ticket):
+                skipped.append(reason)
+            elif ticket is not None:
+                held.append(TicketView(**_fields(ticket, [])))
+    return redact_model(ApprovalPlanView(held=held, skipped=skipped))
+
+
+def approve(config_path: str | None, ticket_ids: Sequence[int]) -> ApproveView:
+    """Make ``held`` tickets ``ready`` (T15); the others are skipped with a reason."""
+    ctx = _open(config_path)
+    approved: list[int] = []
+    skipped: list[SkippedView] = []
+    for ticket_id in dict.fromkeys(ticket_ids):
+        with _errors(), ctx.store.transaction() as db:
+            ticket = _find(ctx.store, db, ticket_id)
+            if reason := _not_held(ticket_id, ticket):
+                skipped.append(reason)
+            elif ticket is not None:
+                ctx.store.move(db, ticket, ItemState.READY, body=f"approved by {_creator()}")
+                approved.append(ticket_id)
+    return ApproveView(approved=approved, skipped=skipped)
 
 
 # -------------------------------------------------------------------------- cancel and requeue
