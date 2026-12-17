@@ -1,0 +1,1 @@
+Merge gate on: the reconcile step `gate` runs the merge gate each pass for projects with `[projects.<p>.gate] enabled = true`, merging through the project's `promote_via` publisher (see `docs/gate.md`).

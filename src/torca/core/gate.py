@@ -1,8 +1,8 @@
 """The merge gate: wait for CI, then merge pull requests one at a time per project (SPEC §3.2).
 
 The gate runs as a reconcile step (the pass is already serial and retrying), so "one at a time"
-needs no Prefect object of its own. This module holds the decision logic; the step that calls
-:func:`gate_step` is registered separately. See ``docs/gate.md``.
+needs no Prefect object of its own. This module holds the decision logic; the reconcile step
+:mod:`torca.core.steps.gate` calls :func:`gate_step`. See ``docs/gate.md``.
 
 For each project with ``[projects.<p>.gate] enabled = true``:
 
