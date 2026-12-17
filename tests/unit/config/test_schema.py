@@ -93,7 +93,7 @@ def test_enforce_budget_values(value):
         ({"intake": {"lookahead": 0}}, "greater than 0"),
         ({"intake": {"lookahead": "2"}}, "integer"),
         ({"bridge": {"installation": "a:b"}}, "letters"),
-        ({"tiers": {}}, "Extra inputs"),
+        ({"kinds": {}}, "Extra inputs"),
         ({"runners": []}, "dictionary"),
     ],
 )
