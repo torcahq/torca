@@ -1,7 +1,8 @@
-"""``torca ticket``: add, list, show, cancel and requeue torca tickets."""
+"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets."""
 
 import contextlib
 import json
+import sys
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -122,6 +123,9 @@ def add(
         str | None,
         typer.Option(metavar="X", help="Your own id; adding it twice makes one ticket."),
     ] = None,
+    held: Annotated[
+        bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
+    ] = False,
     json_source: Annotated[
         str | None,
         typer.Option("--json", metavar="-", help="Read one ticket per JSON line from stdin."),
@@ -143,6 +147,7 @@ def add(
         "start_ref": start_ref,
         "push_to": push_to,
         "external_ref": external_ref,
+        "held": held or None,
     }
     if json_source is not None:
         if json_source != "-":
@@ -264,6 +269,49 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     for name, text in (("body", view.body), ("summary", view.summary)):
         if text:
             typer.echo(f"{name}:\n{_block(text)}")
+
+
+# ------------------------------------------------------------------------------------- approve
+
+
+def _is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm(tickets: list[control.TicketView]) -> None:
+    """List the tickets and ask once; anything but yes aborts. On stderr, so --json stays clean."""
+    for t in tickets:
+        typer.echo(f"#{t.id}  {_clean(t.project)}  {_clean(t.title)}", err=True)
+    typer.confirm(f"Approve {len(tickets)} ticket(s)?", abort=True, err=True)
+
+
+@app.command()
+def approve(
+    ctx: typer.Context,
+    ticket_ids: Annotated[list[int], typer.Argument(metavar="ID...", help="Ticket numbers.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
+    json_output: JsonFlag = False,
+) -> None:
+    """Approve held tickets, so that they can run."""
+    chosen = options(ctx)
+    if not yes and not _is_tty():
+        raise typer.BadParameter("not on a terminal: give --yes to approve without asking")
+    with _failures():
+        plan = control.approval_plan(_config(chosen), ticket_ids)
+        if plan.held and not yes:
+            _confirm(plan.held)
+        done = control.approve(_config(chosen), [t.id for t in plan.held])
+    view = control.ApproveView(approved=done.approved, skipped=plan.skipped + done.skipped)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        for ticket_id in view.approved:
+            typer.echo(f"approved ticket {ticket_id}")
+        for skip in view.skipped:
+            typer.echo(f"skipped ticket {skip.id}: {skip.reason}", err=True)
+    if view.skipped:
+        total = len(view.approved) + len(view.skipped)
+        raise PartialSuccess(f"{len(view.skipped)} of {total} ticket(s) skipped")
 
 
 # -------------------------------------------------------------------------- cancel and requeue

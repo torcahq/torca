@@ -29,7 +29,11 @@ GROUPS = [
     "doctor",
     "backup",
     "restore",
+    "connect",
     "repos",
+    "up",
+    "down",
+    "review",
     "promote",
 ]
 
