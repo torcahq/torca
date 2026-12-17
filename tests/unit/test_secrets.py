@@ -28,7 +28,6 @@ def _write(path: Path, content: str, mode: int) -> Path:
         pytest.param("file-missing", None, None, "cannot open", id="file-missing"),
         pytest.param("file-empty", 0o600, None, "empty", id="file-empty"),
         pytest.param("file-dir", None, None, "not a regular file", id="file-directory"),
-        pytest.param("keyring", None, None, "unsupported secret scheme 'keyring'", id="keyring"),
         pytest.param("cmd", None, None, "unsupported secret scheme 'cmd'", id="cmd"),
         pytest.param("bare", None, None, "not a secret reference", id="no-scheme"),
     ],
@@ -44,7 +43,6 @@ def test_secret_resolve(
         "env-missing": "env:TORCA_TEST_MISSING",
         "file-missing": f"file:{tmp_path / 'nope'}",
         "file-dir": f"file:{tmp_path}",
-        "keyring": "keyring:torca/anthropic",
         "cmd": "cmd:pass show torca",
         "bare": SECRET,
     }.get(kind, f"file:{path}")
