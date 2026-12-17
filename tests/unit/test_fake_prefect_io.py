@@ -290,11 +290,23 @@ def test_outcome_table_round_trips() -> None:
         (_s(StateType.CANCELLED, "Cancelled"), (), Outcome.CANCELLED),
         (_s(StateType.CANCELLED, "Something"), (), Outcome.CANCELLED),
         (_s(StateType.CRASHED), (_s(StateType.RUNNING),), Outcome.INFRA_FAILURE),
-        # V16: a cancelled run whose process exited quickly after SIGTERM is marked Crashed.
+        # V16: a run torca cancelled whose process exited quickly after SIGTERM is marked Crashed.
+        (
+            _s(StateType.CRASHED),
+            (
+                _s(StateType.RUNNING),
+                StateInfo(
+                    StateType.CANCELLING, "Cancelling", prefect_io.torca_cancel_message("by torca")
+                ),
+                _s(StateType.CRASHED),
+            ),
+            Outcome.CANCELLED,
+        ),
+        # A Cancelling torca did not set (a killed worker's SIGTERM) is a lost run.
         (
             _s(StateType.CRASHED),
             (_s(StateType.RUNNING), _s(StateType.CANCELLING), _s(StateType.CRASHED)),
-            Outcome.CANCELLED,
+            Outcome.INFRA_FAILURE,
         ),
     ],
 )

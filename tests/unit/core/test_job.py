@@ -732,6 +732,35 @@ def test_interrupt_is_cancelled(
     assert len(ports.reports) == 1
 
 
+class _Terminated(BaseException):
+    """Stands in for Prefect's ``TerminationSignal`` (SIGTERM), a BaseException."""
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_sigterm_is_cancelled_only_when_asked(
+    asked: bool,
+    remote: str,
+    state: Path,
+    scratch: Path,
+    env: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM nobody asked for (a killed worker's process group) lost the run: infra_failure."""
+
+    def terminated(self: Workspace, *args: Any, **kw: Any) -> str:
+        if asked:
+            ports.cancel.set()
+        raise _Terminated(15)
+
+    monkeypatch.setattr(Workspace, "clone", terminated)
+    ports = Ports()
+    result = run(make_spec(remote), ports, state=state, scratch=scratch, env=env)
+    assert result.outcome is (Outcome.CANCELLED if asked else Outcome.INFRA_FAILURE)
+    assert len(ports.reports) == 1
+    if not asked:
+        assert "terminated without a cancel" in result.detail
+
+
 def test_unknown_runner_type_is_infra_failure(
     remote: str, state: Path, scratch: Path, env: dict
 ) -> None:
