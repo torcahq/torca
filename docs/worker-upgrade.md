@@ -24,8 +24,8 @@ Each step prints one line (`<step>: ok` or `<step>: FAILED` and why):
 3. **install**: `uv tool install --force` with the source of the current install: the same package index, or the
    same git repository at the tag `v<version>`, with the same extras, Python version and `--with` packages. A
    torca installed from a folder (`uv tool install --editable .`) cannot be upgraded this way.
-4. **check**: `torca worker check` of the newly installed command; it passes when it exits 0 and the new version is
-   not lower than the Bridge's minimum.
+4. **check**: `torca worker check` of the newly installed command (the path in uv's receipt, not the `torca` that
+   runs the upgrade); it passes when it exits 0 and the new version is not lower than the Bridge's minimum.
 5. **rollback**, only if the install or the check failed: the recorded version is installed again, from exactly the
    source it came from, and checked again.
 6. **restart**: `systemctl --user restart torca-worker.service`, or `launchctl kickstart -k
@@ -41,6 +41,9 @@ Each step prints one line (`<step>: ok` or `<step>: FAILED` and why):
 | The previous version cannot be installed again either | 4 | stays drained, the service is not restarted |
 | Refused (no service, version below the minimum, not installed with `uv tool`) | 5 | unchanged |
 | The Bridge cannot be reached | 3 | unchanged |
+
+Step details (printed and in `--json`) leave out the `user:password@` part of index and git URLs, and known
+secrets are redacted.
 
 After a failed rollback, install a working version by hand, then run `torca worker check`, restart the service and
 `torca worker drain --undrain`.

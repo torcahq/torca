@@ -17,6 +17,7 @@ the real installer: ``uv tool install --force`` from the source the current inst
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -30,6 +31,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
 from torca.host.service import LAUNCHD_LABEL, UNIT_NAME, System
+from torca.redact import redact
 
 __all__ = [
     "VERSIONS_FILE",
@@ -45,6 +47,7 @@ __all__ = [
     "restart_command",
     "restart_service",
     "run_check",
+    "scrub",
     "upgrade",
 ]
 
@@ -56,6 +59,14 @@ _COMMAND_TIMEOUT_S = 900.0
 
 Outcome = Literal["upgraded", "unchanged", "rolled_back", "failed"]
 
+_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#@'\"`]+@")
+"""The ``user:password@`` part of a URL (an index URL or a ``git+https://`` source)."""
+
+
+def scrub(text: str) -> str:
+    """``text`` without the credentials of any URL in it, and with known secrets redacted."""
+    return redact(_USERINFO.sub(r"\g<scheme>", text))
+
 
 class UpgradeError(Exception):
     """A step of the upgrade failed. The message is shown to the user."""
@@ -63,6 +74,11 @@ class UpgradeError(Exception):
 
 class PackageInstaller(Protocol):
     """What installs torca on this host."""
+
+    @property
+    def executable(self) -> str:
+        """The path of the ``torca`` command this installer installs (the one to check)."""
+        ...
 
     def current_version(self) -> str:
         """The version of the installed ``torca`` command."""
@@ -170,7 +186,7 @@ def upgrade(
     target = version or "latest"
 
     def step(name: str, ok: bool, detail: str = "") -> bool:
-        record = Step(name=name, ok=ok, detail=detail)
+        record = Step(name=name, ok=ok, detail=scrub(detail))
         steps.append(record)
         if on_step is not None:
             on_step(record)
@@ -279,7 +295,7 @@ def _run(
 def _failure(argv: Sequence[str], result: subprocess.CompletedProcess[str]) -> str:
     lines = (result.stderr or result.stdout or "").strip().splitlines()
     detail = lines[-1] if lines else ""
-    return f"`{' '.join(argv)}` failed (exit {result.returncode}): {detail}".rstrip(": ")
+    return scrub(f"`{' '.join(argv)}` failed (exit {result.returncode}): {detail}".rstrip(": "))
 
 
 def _git_source(url: str) -> tuple[str, str, str]:

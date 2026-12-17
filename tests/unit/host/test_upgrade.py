@@ -23,6 +23,8 @@ from torca.testing.fake_prefect_io import FakePrefectIO
 class FakeInstaller:
     """Installs versions by name; the ones in ``broken`` fail their check."""
 
+    executable = "/tools/torca/bin/torca"
+
     def __init__(self, version: str = "0.2.0", *, fail_install: set[str] | None = None) -> None:
         self.version = version
         self.installs: list[str] = []
@@ -348,7 +350,9 @@ def test_cli_upgrade_runs_every_step(machine: dict[str, object]) -> None:
     ]
     assert lines[-1] == "torca 0.3.0 is running"
     commands = machine["commands"]
-    assert ["/opt/bin/torca", "worker", "check"] in commands  # type: ignore[operator]
+    # The check runs the command just installed, not the `torca` that runs the upgrade.
+    assert [FakeInstaller.executable, "worker", "check"] in commands  # type: ignore[operator]
+    assert not any(c[0] == "/opt/bin/torca" for c in commands)  # type: ignore[attr-defined]
     assert ["systemctl", "--user", "restart", service.UNIT_NAME] in commands  # type: ignore[operator]
     state = machine["state"]
     assert isinstance(state, Path)
@@ -395,3 +399,39 @@ def test_no_service_prints_manual_steps(machine: dict[str, object]) -> None:
     installer = machine["installer"]
     assert isinstance(installer, FakeInstaller)
     assert installer.installs == []
+
+
+def test_credentials_in_step_details_are_removed(
+    machine: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_unit(machine)
+    installer = machine["installer"]
+    assert isinstance(installer, FakeInstaller)
+    index = "https://deploy:s3cr3t-pw@pypi.example.org/simple"
+
+    def install(spec: str) -> None:
+        installer.installs.append(spec)
+        if spec == "0.3.0":
+            raise UpgradeError(
+                f"`uv tool install --force --index {index} torca==0.3.0` failed (exit 1): "
+                f"no torca==0.3.0 at {index} or git+https://bot:tok@example.org/example-org/app"
+            )
+        installer.version = spec
+
+    monkeypatch.setattr(installer, "install", install)
+    for json_output in (False, True):
+        installer.version = "0.2.0"
+        result = _invoke("--version", "0.3.0", json_output=json_output)
+        assert result.exit_code == 4, result.output
+        assert "s3cr3t-pw" not in result.output
+        assert "bot:tok" not in result.output
+        assert "https://pypi.example.org/simple" in result.output
+
+
+def test_failure_detail_strips_url_credentials() -> None:
+    argv = ["uv", "tool", "install", "--index", "https://user:pw@example.org/simple", "torca"]
+    failed = subprocess.CompletedProcess(argv, 2, "", "error: 401 from https://user:pw@example.org")
+    detail = upgrading._failure(argv, failed)
+    assert "user:pw" not in detail
+    assert "--index https://example.org/simple" in detail
+    assert detail.endswith("401 from https://example.org")
