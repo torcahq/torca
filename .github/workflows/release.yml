@@ -1,0 +1,114 @@
+name: release
+
+# Publishes a `vX.Y.Z` tag to PyPI and an `rc` tag to TestPyPI, and attaches offline wheelhouses to
+# the GitHub release. The one-off setup is in docs/release-checklist.md, "Publishing".
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.15"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Any other `v*` tag (a beta, a typo) must not reach PyPI.
+      - name: Check the tag
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]*)?$ ]]; then
+            echo "::error::Not a release tag: use vX.Y.Z, or vX.Y.Z-rcN for a release candidate."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          # No cache: nothing from an earlier run goes into a release.
+          enable-cache: false
+      # The version is the pushed tag, also when the same commit carries a candidate tag.
+      - run: SETUPTOOLS_SCM_PRETEND_VERSION="${GITHUB_REF_NAME#v}" uv build
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ contains(github.ref_name, 'rc') && 'testpypi' || 'pypi' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: >-
+            ${{ contains(github.ref_name, 'rc') && 'https://test.pypi.org/legacy/'
+            || 'https://upload.pypi.org/legacy/' }}
+
+  wheelhouse:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        python-version: ["3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      PYTHON_VERSION: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same torca wheel that `publish` uploads.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      # In a Debian bookworm container, so that pip does not pick wheels that need the runner's
+      # newer glibc.
+      - name: Build the wheelhouse
+        run: |
+          wheel=$(basename dist/torca-*.whl)
+          version=${wheel#torca-}
+          version=${version%%-*}
+          mkdir wheelhouse
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --volume "$PWD/dist:/dist:ro" --volume "$PWD/wheelhouse:/wheelhouse" \
+            "python:${PYTHON_VERSION}-bookworm" \
+            python -m pip wheel --wheel-dir /wheelhouse "/dist/${wheel}[claude]"
+          tarball="torca-${version}-wheelhouse-linux-$(uname -m)-py${PYTHON_VERSION}.tar.gz"
+          tar -czf "$tarball" -C wheelhouse .
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+      - name: Check that it installs without a network
+        run: scripts/check_wheelhouse.sh "$TARBALL"
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *rc* ]]; then
+            flags+=(--prerelease)
+          fi
+          # The matrix jobs run side by side: if another one creates the release first, the
+          # second `view` finds it.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" ||
+            gh release view "$GITHUB_REF_NAME" > /dev/null
+          gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
