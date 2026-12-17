@@ -1,0 +1,460 @@
+"""``torca worker upgrade``: drain, install, check, and roll back by itself (SPEC §7, §11.4).
+
+:func:`upgrade` runs the steps in order and reports each one as it ends:
+
+1. record the installed version in ``<state dir>/versions.json``;
+2. drain the host and wait for its jobs (``worker drain --wait``);
+3. install the new version through a :class:`PackageInstaller`;
+4. run ``torca worker check`` with the newly installed executable; its exit code decides;
+5. if the install or the check failed, install the recorded version again and check again;
+6. restart the worker service, so the Watchkeeper runs the installed code, and undrain.
+
+The steps that touch the machine (drain, check, restart) come in an :class:`UpgradeHost`, and the
+installer is a protocol, so tests run without ``uv`` or a service manager. :class:`UvInstaller` is
+the real installer: ``uv tool install --force`` from the source the current install came from.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from packaging.version import InvalidVersion, Version
+from pydantic import BaseModel, ConfigDict, Field
+
+from torca.host.service import LAUNCHD_LABEL, UNIT_NAME, System
+
+__all__ = [
+    "VERSIONS_FILE",
+    "PackageInstaller",
+    "Step",
+    "UpgradeError",
+    "UpgradeHost",
+    "UpgradeResult",
+    "UvInstaller",
+    "below_minimum",
+    "check_command",
+    "manual_steps",
+    "restart_command",
+    "restart_service",
+    "run_check",
+    "upgrade",
+]
+
+VERSIONS_FILE = "versions.json"
+"""In the state folder: the version before the last upgrade, its target and how it ended."""
+
+_COMMAND_TIMEOUT_S = 900.0
+"""``uv tool install`` may build wheels; everything else is quick."""
+
+Outcome = Literal["upgraded", "unchanged", "rolled_back", "failed"]
+
+
+class UpgradeError(Exception):
+    """A step of the upgrade failed. The message is shown to the user."""
+
+
+class PackageInstaller(Protocol):
+    """What installs torca on this host."""
+
+    def current_version(self) -> str:
+        """The version of the installed ``torca`` command."""
+        ...
+
+    def install(self, spec: str) -> None:
+        """Install version ``spec`` (``""``: the newest). Raises :class:`UpgradeError`."""
+        ...
+
+
+@dataclass(frozen=True)
+class UpgradeHost:
+    """The steps of an upgrade that act on this host; each raises :class:`UpgradeError`."""
+
+    draining: Callable[[], bool]
+    """Whether the host drains already (then the upgrade leaves it draining)."""
+    drain: Callable[[], None]
+    """Drain and wait until no job is unfinished."""
+    undrain: Callable[[], None]
+    check: Callable[[], str]
+    """Run ``torca worker check`` with the installed executable; raise if it fails."""
+    restart: Callable[[], None]
+    """Restart the worker service."""
+
+
+class Step(BaseModel):
+    """One step of an upgrade, as printed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+class UpgradeResult(BaseModel):
+    """The result of :func:`upgrade` (the ``--json`` view)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    previous: str
+    target: str
+    """The version asked for; ``latest`` without ``--version``."""
+    installed: str
+    """The version installed at the end."""
+    outcome: Outcome
+    steps: list[Step] = Field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        """Whether the asked-for version is installed and running."""
+        return self.outcome in ("upgraded", "unchanged")
+
+
+def _version(text: str) -> Version | None:
+    try:
+        return Version(text)
+    except InvalidVersion:
+        return None
+
+
+def below_minimum(version: str, minimum: str | None) -> bool:
+    """Whether ``version`` is lower than the Bridge's ``min_worker_version``."""
+    if minimum is None:
+        return False
+    wanted, have = _version(minimum), _version(version)
+    return wanted is not None and (have is None or have < wanted)
+
+
+def manual_steps(version: str | None) -> list[str]:
+    """What to do by hand on a host without a worker service."""
+    spec = f"=={version}" if version else ""
+    return [
+        "torca worker drain --wait",
+        f"uv tool install --force 'torca{spec}'   # keep the source, extras and --python you used",
+        "torca worker check",
+        "restart `torca worker run` (tmux, the WSL scheduled task, ...)",
+        "torca worker drain --undrain",
+    ]
+
+
+def _write_versions(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def upgrade(
+    version: str | None,
+    *,
+    installer: PackageInstaller,
+    host: UpgradeHost,
+    state_dir: Path,
+    minimum: str | None = None,
+    on_step: Callable[[Step], None] | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> UpgradeResult:
+    """Upgrade this host to ``version`` (``None``: the newest); roll back if it is unhealthy.
+
+    It never raises for a failed step: the result's ``outcome`` says how it ended. The host is
+    undrained at the end unless it drained before, or unless no working version is installed.
+    """
+    steps: list[Step] = []
+    target = version or "latest"
+
+    def step(name: str, ok: bool, detail: str = "") -> bool:
+        record = Step(name=name, ok=ok, detail=detail)
+        steps.append(record)
+        if on_step is not None:
+            on_step(record)
+        return ok
+
+    def attempt(name: str, action: Callable[[], str | None]) -> bool:
+        try:
+            detail = action()
+        except UpgradeError as exc:
+            return step(name, False, str(exc))
+        return step(name, True, detail or "")
+
+    def result(outcome: Outcome, installed: str) -> UpgradeResult:
+        versions["outcome"] = outcome
+        versions["installed"] = installed
+        versions["finished_at"] = now().isoformat(timespec="seconds")
+        _write_versions(versions_path, versions)
+        return UpgradeResult(
+            previous=previous, target=target, installed=installed, outcome=outcome, steps=steps
+        )
+
+    try:
+        previous = installer.current_version()
+    except UpgradeError as exc:
+        step("record", False, str(exc))
+        return UpgradeResult(
+            previous="unknown", target=target, installed="unknown", outcome="failed", steps=steps
+        )
+    versions_path = state_dir / VERSIONS_FILE
+    versions: dict[str, Any] = {
+        "previous": previous,
+        "target": target,
+        "started_at": now().isoformat(timespec="seconds"),
+    }
+    _write_versions(versions_path, versions)
+    step("record", True, f"{previous} in {versions_path}")
+    if version is not None and _version(version) == _version(previous):
+        step("install", True, f"{previous} is installed already; nothing to do")
+        return result("unchanged", previous)
+
+    was_draining = host.draining()
+
+    def undrain() -> None:
+        if was_draining:
+            step("undrain", True, "skipped: the host was draining before the upgrade")
+        else:
+            attempt("undrain", host.undrain)
+
+    if not attempt("drain", host.drain):
+        undrain()
+        return result("failed", previous)
+
+    def install_and_check(spec: str, label: str) -> str | None:
+        """The installed version if ``spec`` installed and passed its check, else ``None``."""
+        if not attempt(f"install {label}", lambda: installer.install(spec)):
+            return None
+        try:
+            installed = installer.current_version()
+        except UpgradeError as exc:
+            step(f"check {label}", False, str(exc))
+            return None
+        if below_minimum(installed, minimum):
+            step(f"check {label}", False, f"{installed} is below the Bridge's minimum {minimum}")
+            return None
+        if not attempt(f"check {label}", host.check):
+            return None
+        return installed
+
+    installed = install_and_check(version or "", target)
+    outcome: Outcome = "upgraded"
+    if installed is None:
+        installed = install_and_check(previous, f"{previous} (rollback)")
+        if installed is None:
+            step(
+                "rollback",
+                False,
+                f"{previous} could not be installed again; the host stays drained and the "
+                "service is not restarted: fix the install by hand",
+            )
+            return result("failed", "unknown")
+        outcome = "rolled_back"
+    if not attempt("restart", host.restart):
+        # The service runs the old code, or none; jobs must not start on it.
+        step("undrain", False, "skipped: the service did not restart; the host stays drained")
+        return result("failed", installed)
+    undrain()
+    return result(outcome, installed)
+
+
+# ----------------------------------------------------------------------------------- uv installer
+
+Command = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
+
+
+def _run(
+    argv: Sequence[str], timeout: float = _COMMAND_TIMEOUT_S
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # noqa: S603 - fixed commands, no shell
+            list(argv), capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(list(argv), 127, "", str(exc))
+
+
+def _failure(argv: Sequence[str], result: subprocess.CompletedProcess[str]) -> str:
+    lines = (result.stderr or result.stdout or "").strip().splitlines()
+    detail = lines[-1] if lines else ""
+    return f"`{' '.join(argv)}` failed (exit {result.returncode}): {detail}".rstrip(": ")
+
+
+def _git_source(url: str) -> tuple[str, str, str]:
+    """The receipt's ``git`` value split into (repository URL, ref, subdirectory)."""
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query))
+    ref = query.pop("rev", "") or query.pop("tag", "") or query.pop("branch", "")
+    subdirectory = query.pop("subdirectory", "")
+    base = urlunsplit(parts._replace(query=urlencode(query), fragment=""))
+    return base, ref, subdirectory
+
+
+class UvInstaller:
+    """Installs torca with ``uv tool install --force``, from the source of the current install.
+
+    The receipt of the ``torca`` tool (``<uv tool dir>/torca/uv-receipt.toml``) gives the source
+    (a package index or a git repository), the extras, the Python version and any ``--with``
+    packages; all are kept. A new version from git is the tag ``v<version>``. Installing the
+    version that was installed at the start installs exactly its old source again.
+    """
+
+    def __init__(
+        self,
+        receipt: Mapping[str, Any],
+        *,
+        uv: str = "uv",
+        run: Command = _run,
+    ) -> None:
+        tool = receipt.get("tool", {})
+        requirements = tool.get("requirements", [])
+        own = [r for r in requirements if r.get("name") == "torca"]
+        if not own:
+            raise UpgradeError("the uv receipt has no `torca` requirement")
+        self._entry: dict[str, Any] = own[0]
+        self._with = [r for r in requirements if r.get("name") != "torca"]
+        self._python: str | None = tool.get("python")
+        self._uv = uv
+        self._run = run
+        entry_points = [e for e in tool.get("entrypoints", []) if e.get("name") == "torca"]
+        if not entry_points:
+            raise UpgradeError("the uv receipt names no `torca` command")
+        self.executable = str(entry_points[0]["install-path"])
+        self._original: str | None = None
+
+    @classmethod
+    def from_uv(cls, *, uv: str = "uv", run: Command = _run) -> UvInstaller:
+        """The installer for the ``torca`` tool that ``uv`` manages on this host.
+
+        Raises :class:`UpgradeError` if torca was not installed with ``uv tool install``.
+        """
+        found = run([uv, "tool", "dir"])
+        if found.returncode != 0:
+            raise UpgradeError(_failure([uv, "tool", "dir"], found))
+        receipt = Path(found.stdout.strip()) / "torca" / "uv-receipt.toml"
+        try:
+            data = tomllib.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise UpgradeError(
+                f"torca was not installed with `uv tool install` ({receipt}: {exc}); "
+                "upgrade it by hand"
+            ) from None
+        return cls(data, uv=uv, run=run)
+
+    # ---------------------------------------------------------------------- requirements
+
+    def _name(self) -> str:
+        extras = self._entry.get("extras") or []
+        return f"torca[{','.join(extras)}]" if extras else "torca"
+
+    def _same_source(self) -> str:
+        """The requirement of the current install, as written in the receipt."""
+        entry, name = self._entry, self._name()
+        if "git" in entry:
+            base, ref, subdirectory = _git_source(entry["git"])
+            url = f"git+{base}" + (f"@{ref}" if ref else "")
+            return f"{name} @ {url}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
+        for key in ("url", "path", "directory"):
+            if key in entry:
+                location = entry[key]
+                if key != "url":
+                    location = Path(location).absolute().as_uri()
+                return f"{name} @ {location}"
+        # From an index: the receipt may hold no pin (or a range), so pin the recorded version.
+        return f"{name}=={self._original}" if self._original else name
+
+    def requirement(self, version: str) -> str:
+        """The requirement that installs ``version`` (``""``: the newest) from the same source.
+
+        Raises :class:`UpgradeError` when the source cannot give another version: a folder, or
+        a git repository without ``--version``.
+        """
+        entry, name = self._entry, self._name()
+        if "directory" in entry or entry.get("editable"):
+            raise UpgradeError(
+                f"torca was installed from the folder {entry.get('directory')}; upgrade it by hand"
+            )
+        if "git" in entry:
+            if not version:
+                raise UpgradeError("torca was installed from git: pass --version")
+            base, _ref, subdirectory = _git_source(entry["git"])
+            url = f"git+{base}@v{version}"
+            return f"{name} @ {url}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
+        # An index, a wheel file or a wheel URL: the new version comes from the package index.
+        return f"{name}=={version}" if version else name
+
+    def _command(self, requirement: str, *, editable: bool = False) -> list[str]:
+        argv = [self._uv, "tool", "install", "--force"]
+        if self._python:
+            argv += ["--python", self._python]
+        for extra in self._with:
+            argv += ["--with", f"{extra['name']}{extra.get('specifier', '')}"]
+        if "index" in self._entry and "git" not in self._entry:
+            argv += ["--index", str(self._entry["index"])]
+        if editable:
+            argv.append("--editable")
+        return [*argv, requirement]
+
+    # ---------------------------------------------------------------------- protocol
+
+    def current_version(self) -> str:
+        """The version ``torca --version`` of the installed command reports."""
+        argv = [self.executable, "--version"]
+        result = self._run(argv)
+        words = result.stdout.split()
+        if result.returncode != 0 or not words:
+            raise UpgradeError(_failure(argv, result))
+        if self._original is None:
+            self._original = words[-1]
+        return words[-1]
+
+    def install(self, spec: str) -> None:
+        """``uv tool install --force`` version ``spec`` (``""``: the newest)."""
+        if self._original is not None and spec == self._original:
+            argv = self._command(self._same_source(), editable=bool(self._entry.get("editable")))
+        else:
+            argv = self._command(self.requirement(spec))
+            if not spec:
+                argv.insert(4, "--upgrade")
+        result = self._run(argv)
+        if result.returncode != 0:
+            raise UpgradeError(_failure(argv, result))
+
+
+def restart_command(kind: Literal["systemd", "launchd"], *, uid: int) -> list[str]:
+    """The command that restarts the worker service (``worker service install``'s names)."""
+    if kind == "launchd":
+        return ["launchctl", "kickstart", "-k", f"gui/{uid}/{LAUNCHD_LABEL}"]
+    return ["systemctl", "--user", "restart", UNIT_NAME]
+
+
+def restart_service(kind: Literal["systemd", "launchd"], system: System) -> None:
+    """Restart the worker service; raise :class:`UpgradeError` if that fails."""
+    argv = restart_command(kind, uid=system.uid)
+    result = system.run(argv)
+    if result.returncode != 0:
+        raise UpgradeError(_failure(argv, result))
+
+
+def check_command(exe: str, *, config: Path | None, host_config: Path | None) -> list[str]:
+    """``torca worker check`` with ``exe`` and the same configuration files."""
+    argv = [exe]
+    if config is not None:
+        argv += ["--config", str(config)]
+    if host_config is not None:
+        argv += ["--host-config", str(host_config)]
+    return [*argv, "worker", "check"]
+
+
+def run_check(argv: Sequence[str], *, run: Command = _run) -> str:
+    """Run ``argv`` (a ``worker check``); raise :class:`UpgradeError` unless it exits 0."""
+    result = run(argv)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        raise UpgradeError(
+            f"`worker check` exited {result.returncode}" + (f": {detail[-1]}" if detail else "")
+        )
+    first = result.stdout.strip().splitlines()
+    return first[0] if first else ""
