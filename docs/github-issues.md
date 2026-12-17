@@ -24,3 +24,42 @@ the next pass then starts it.
 If GitHub cannot answer (network error, rate limit, a refused request), torca skips the issue for that pass, leaves no
 comment and tries again on the next pass. Permissions are looked up at most once per repository and login per pass,
 so a change of permission counts from the next pass on.
+
+## Importing issues
+
+A `github_issues` tracker makes torca import trusted, labelled issues as torca tickets. torca tickets stays the only
+queue: an imported issue is an ordinary ticket, which `torca ticket list` shows and intake runs.
+
+```toml
+[trackers.github]
+type = "github_issues"
+repos = ["example-org/app"]          # owner/name
+ready_label = "agent"                # the default
+allowed_actors = ["release-bot"]     # optional, see above
+token = "file:~/.config/torca/github-issues-token"
+# api_url = "https://github.example.com/api/v3"   # GitHub Enterprise only
+```
+
+Each repository must belong to exactly one project: the project whose `repo` names that repository (as a slug or a
+clone URL). A repository with no such project, or with several, is not read and is reported by every pass.
+
+When a `github_issues` tracker is configured, `torca bridge run` also serves the `github_issues` flow, every
+`[intake] poll_interval_s`, one pass at a time. A pass looks at the open issues that carry the ready label and:
+
+- skips the ones it imported before (the ticket's `external_ref` is `gh:<owner>/<name>#<number>`, which the store
+  keeps unique, so an issue never becomes two tickets);
+- checks who applied the label (see above); an untrusted issue gets its one comment and is not imported;
+- skips an issue that changed after the label was applied: an edit of the title or body, a comment, another label.
+  Trust is about who applied the label, so torca only imports what that person saw. To import the issue as it is
+  now, a trusted person removes the ready label and applies it again;
+- adds the ticket, with the issue's title and body as they are at that moment, `created_by = "github:<labeller>"`
+  and the issue URL in the ticket's history, posts one comment on the issue that names the ticket and adds the label
+  `torca:queued`. If that comment or label fails, the next pass finishes it.
+
+The token needs to read issues and to comment on and label them, and to read collaborator permissions (which takes
+write access to the repository).
+
+Requests per pass: 1 list request per page of 100 labelled issues per repository, plus 1 events request per issue
+not imported yet, plus at most 1 permission request per new labeller and repository. An untrusted issue adds 1
+comments request each pass (and its one comment once); an imported issue adds 1 comment and 1 label request, once.
+An imported issue costs nothing on later passes beyond its place in the list.

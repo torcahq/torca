@@ -1,0 +1,320 @@
+"""The GitHub Issues feeder: trusted, labelled issues become torca tickets (SPEC R14, §5.1).
+
+torca tickets stays the only queue. One :func:`import_pass` looks at the open issues that carry
+the ready label in every repository of every ``github_issues`` tracker and imports each one once,
+as a ticket with ``external_ref = "gh:<owner>/<name>#<number>"`` (unique in the store, so a
+second import is impossible even if two passes raced).
+
+An issue is imported only if
+
+- the person who last applied the ready label is trusted (:mod:`torca.trackers.github_trusted`),
+  and
+- nothing changed on the issue after that label event (``updated_at`` is not later): the trust
+  is about who applied the label, so a title or body edited afterwards, by anyone, is not what
+  that person approved. Re-applying the label approves the issue as it is then.
+
+An untrusted issue gets one comment that explains who may trigger work; a hidden marker
+``<!-- torca dedup=… -->`` in the comment keeps later passes from posting it again. A failed
+GitHub lookup skips the issue for this pass, without a comment.
+
+An imported issue gets one comment that names the ticket, then the label :data:`QUEUED_LABEL`.
+The label marks the import as finished: a pass that finds the ticket but not the label (the
+writes failed last time) posts the comment if it is missing and adds the label.
+
+Requests of one pass: one ``list`` request per repository page, then per issue not imported yet
+one events request and at most one permission request per new labeller and repository. An
+untrusted issue adds one comments request (and one comment the first time); an imported issue
+adds one comment and one label request, once.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from torca.config.resolve import _repo_slug
+from torca.config.schema import TorcaConfig, TrackerConfig
+from torca.config.secrets import SecretResolver
+from torca.control.tickets import LineInput, _add, _Context
+from torca.plugins import TrackerError, TrackerUnavailable
+from torca.store import Store
+from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue
+from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
+from torca.trackers.tickets import TicketsTracker, tracker_name
+
+__all__ = [
+    "QUEUED_LABEL",
+    "FeedResult",
+    "Imported",
+    "PassEvents",
+    "TrackerFeed",
+    "dedup_marker",
+    "external_ref",
+    "feeds_for",
+    "import_pass",
+    "repo_projects",
+]
+
+QUEUED_LABEL = "torca:queued"
+"""Put on an issue once it is a ticket and its comment is posted."""
+
+
+def external_ref(repo: str, number: int) -> str:
+    """``gh:<owner>/<name>#<number>``; the repository in lower case, as GitHub ignores case."""
+    return f"gh:{repo.casefold()}#{number}"
+
+
+def dedup_marker(key: str) -> str:
+    """The hidden line that identifies a torca comment by its dedup key."""
+    return f"<!-- torca dedup={key} -->"
+
+
+class PassEvents:
+    """The :class:`~torca.trackers.github_trusted.TrustLookups` of a feed.
+
+    Keeps each issue's label events for one pass, so the trust check and the edit check share
+    one events request. :meth:`clear` at the start of a pass."""
+
+    def __init__(self, api: GithubIssuesApi) -> None:
+        self._api = api
+        self._events: dict[tuple[str, int], list[LabelEvent]] = {}
+
+    def clear(self) -> None:
+        self._events.clear()
+
+    def label_events(self, repo: str, number: int) -> list[LabelEvent]:
+        key = (repo.casefold(), number)
+        found = self._events.get(key)
+        if found is None:
+            found = [
+                LabelEvent(e.event, e.label, e.actor or None, e.created_at)
+                for e in self._api.label_events(repo, number)
+            ]
+            self._events[key] = found
+        return found
+
+    def permission(self, repo: str, login: str) -> str:
+        return self._api.permission(repo, login)
+
+
+@dataclass(frozen=True)
+class TrackerFeed:
+    """What one ``github_issues`` tracker needs: its client, the cached lookups, the check."""
+
+    api: GithubIssuesApi
+    events: PassEvents
+    trust: TrustCheck
+
+    @classmethod
+    def build(cls, api: GithubIssuesApi, allowed_actors: Sequence[str]) -> TrackerFeed:
+        events = PassEvents(api)
+        return cls(api, events, TrustCheck(events, allowed_actors=allowed_actors))
+
+
+def feeds_for(
+    config: TorcaConfig, resolver: SecretResolver | None = None
+) -> dict[str, TrackerFeed]:
+    """A real :class:`TrackerFeed` for every ``github_issues`` tracker, by tracker name."""
+    return {
+        name: TrackerFeed.build(
+            GithubIssuesApi(
+                token=tracker.token,
+                api_url=tracker.api_url or DEFAULT_API_URL,
+                resolver=resolver,
+            ),
+            tracker.allowed_actors,
+        )
+        for name, tracker in sorted(config.trackers.items())
+        if tracker.type == "github_issues"
+    }
+
+
+@dataclass(frozen=True)
+class Imported:
+    """An issue that is now ticket ``ticket_id``."""
+
+    issue: str
+    ticket_id: int
+
+
+@dataclass
+class FeedResult:
+    """What one pass did. Issues are named ``owner/name#number``.
+
+    ``skipped`` holds the issues left for a later pass and why: a failed lookup, or an edit after
+    the label. ``unmapped`` holds the repositories that do not map to exactly one project."""
+
+    imported: list[Imported] = field(default_factory=list)
+    untrusted: dict[str, str] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)
+    unmapped: dict[str, str] = field(default_factory=dict)
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "imported": len(self.imported),
+            "untrusted": len(self.untrusted),
+            "skipped": len(self.skipped),
+            "unmapped": len(self.unmapped),
+        }
+
+
+def repo_projects(config: TorcaConfig, repo: str) -> list[str]:
+    """The projects whose ``repo`` is ``repo`` (the rule of ``project_for``), in name order."""
+    wanted = _repo_slug(repo)
+    return [n for n in sorted(config.projects) if _repo_slug(config.projects[n].repo) == wanted]
+
+
+def import_pass(
+    config: TorcaConfig,
+    store: Store,
+    feeds: Mapping[str, TrackerFeed],
+    *,
+    dry_run: bool = False,
+) -> FeedResult:
+    """One feeder pass over every ``github_issues`` tracker in ``config``.
+
+    ``feeds`` holds the :class:`TrackerFeed` of each such tracker, by name (:func:`feeds_for`
+    builds the real ones). With ``dry_run`` nothing is written: ``imported`` lists the issues
+    that would be imported, with ticket id 0.
+    """
+    result = FeedResult()
+    ctx = _Context(config, store, TicketsTracker(tracker_name(config), store=store))
+    for name, tracker in sorted(config.trackers.items()):
+        if tracker.type != "github_issues":
+            continue
+        feed = feeds[name]
+        feed.events.clear()
+        feed.trust.new_pass()
+        for repo in tracker.repos:
+            projects = repo_projects(config, repo)
+            if len(projects) != 1:
+                result.unmapped[repo] = (
+                    f"several projects have this repo: {', '.join(projects)}"
+                    if projects
+                    else "no project has this repo"
+                )
+                continue
+            try:
+                issues = feed.api.list_issues(repo, tracker.ready_label)
+            except (TrackerError, TrackerUnavailable) as e:
+                result.skipped[repo] = f"cannot list issues: {e}"
+                continue
+            for issue in issues:
+                _one(_Issue(ctx, tracker, feed, repo, projects[0], issue), result, dry_run=dry_run)
+    return result
+
+
+@dataclass(frozen=True)
+class _Issue:
+    ctx: _Context
+    tracker: TrackerConfig
+    feed: TrackerFeed
+    repo: str
+    project: str
+    issue: Issue
+
+    @property
+    def name(self) -> str:
+        return f"{self.repo}#{self.issue.number}"
+
+    @property
+    def ref(self) -> str:
+        return external_ref(self.repo, self.issue.number)
+
+
+def _one(it: _Issue, result: FeedResult, *, dry_run: bool) -> None:
+    try:
+        existing = _ticket_id(it.ctx.store, it.ref)
+        if existing is not None:
+            if not dry_run and QUEUED_LABEL.casefold() not in _labels(it.issue):
+                _announce(it, existing)
+            return
+        verdict = it.feed.trust.check(it.repo, it.issue.number, it.tracker.ready_label)
+        if not verdict.trusted:
+            result.untrusted[it.name] = verdict.reason
+            if not dry_run:
+                _explain(it, verdict)
+            return
+        changed = _changed_after_label(it)
+        if changed:
+            result.skipped[it.name] = changed
+            return
+        if dry_run:
+            result.imported.append(Imported(it.name, 0))
+            return
+        ticket_id, created = _import(it, verdict.actor or "")
+        result.imported.append(Imported(it.name, ticket_id))
+        _announce(it, ticket_id, posted=False if created else None)
+    except (TrackerError, TrackerUnavailable) as e:
+        # Not an answer: try again next pass, and say nothing on the issue.
+        result.skipped.setdefault(it.name, f"GitHub lookup failed: {e}")
+
+
+def _labels(issue: Issue) -> set[str]:
+    return {label.casefold() for label in issue.labels}
+
+
+def _ticket_id(store: Store, ref: str) -> int | None:
+    with store.read() as db:
+        row = db.execute("SELECT id FROM tickets WHERE external_ref = ?", (ref,)).fetchone()
+    return None if row is None else int(row[0])
+
+
+def _changed_after_label(it: _Issue) -> str:
+    """Why the issue may differ from what the labeller saw, or ``""``."""
+    wanted = it.tracker.ready_label.casefold()
+    applied = [
+        (event.created_at, index)
+        for index, event in enumerate(it.feed.events.label_events(it.repo, it.issue.number))
+        if event.event == "labeled" and event.label.casefold() == wanted
+    ]
+    if not applied:  # The trust check needs one; this is a backstop.
+        return f"no {it.tracker.ready_label!r} label event"
+    labelled_at, _ = max(applied)
+    if it.issue.updated_at > labelled_at:
+        return (
+            f"the issue changed after the {it.tracker.ready_label!r} label was applied; "
+            "apply the label again to import it as it is now"
+        )
+    return ""
+
+
+def _import(it: _Issue, actor: str) -> tuple[int, bool]:
+    """Add the ticket; ``(id, created)``, ``created`` False if the ``external_ref`` existed."""
+    issue = it.issue
+    line = LineInput(title=issue.title, repo=it.project, body=issue.body, external_ref=it.ref)
+    view = _add(it.ctx, line, created_by=f"github:{actor}")
+    if view.created:
+        it.ctx.store.add_ticket_event(
+            view.id,
+            "comment",
+            body=f"imported from {issue.html_url}, labelled by {actor}",
+            dedup_key=f"github.import:{it.ref}",
+            data={"url": issue.html_url, "labelled_by": actor},
+        )
+    return view.id, view.created
+
+
+def _explain(it: _Issue, verdict: Verdict) -> None:
+    body, key = explain(
+        verdict, it.repo, it.issue.number, it.tracker.ready_label, it.tracker.allowed_actors
+    )
+    _comment_once(it, body, key, posted=None)
+
+
+def _announce(it: _Issue, ticket_id: int, *, posted: bool | None = None) -> None:
+    """Post the comment that names the ticket (once), then add :data:`QUEUED_LABEL`.
+
+    ``posted=False`` says that no such comment can exist yet (the ticket is new)."""
+    body = f"torca queued this issue as ticket {ticket_id}."
+    _comment_once(it, body, f"queued:{it.ref}", posted=posted)
+    it.feed.api.add_labels(it.repo, it.issue.number, [QUEUED_LABEL])
+
+
+def _comment_once(it: _Issue, body: str, key: str, *, posted: bool | None) -> None:
+    marker = dedup_marker(key)
+    api = it.feed.api
+    if posted is None:
+        posted = any(marker in c.body for c in api.list_comments(it.repo, it.issue.number))
+    if not posted:
+        api.create_comment(it.repo, it.issue.number, f"{body}\n\n{marker}")
