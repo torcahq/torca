@@ -125,6 +125,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
 | torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
 | torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
+| torca `[gateway]` | `enabled` | `false` | `torca up` starts `torca gateway run` and keeps Prefect on loopback; see [Gateway](gateway.md#torca-up-with-the-gateway) |
 | torca `[gateway]` | `listen` | `127.0.0.1:4220` | `HOST:PORT` that `torca gateway run` listens on, plain HTTP; see [Gateway](gateway.md#proxy) |
 | torca `[gateway]` | `prefect_url` | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 | host (top level) | `name` | the machine's host name | the worker's name |
@@ -135,6 +136,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
 | host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
 | host `[bridge]` | `api_url` | `http://127.0.0.1:4210/api` | the Bridge's Prefect server, as this host reaches it |
+| host `[bridge]` | `token` | none | this host's [gateway](gateway.md#torca-up-with-the-gateway) token, a secret ref such as `file:~/.config/torca/host-token` |
 | host `[guards]` | `min_free_disk_gb` | `20` | free space needed to take a job |
 | host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
 | host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |

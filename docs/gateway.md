@@ -91,3 +91,47 @@ Checked with the pinned Prefect, 3.9.8 (`tests/integration/test_gateway_prefect.
   `PREFECT_CLIENT_CUSTOM_HEADERS='{"Authorization": "Bearer <token>"}'`; with it, the events
   client connects through the gateway. Setting this on workers is part of joining a worker through
   the gateway, not of the gateway itself.
+
+## `torca up` with the gateway
+
+Turn the gateway on in `torca.toml`:
+
+```toml
+[prefect]
+api_url = "http://127.0.0.1:4210/api"   # loopback only
+
+[gateway]
+enabled = true
+listen = "127.0.0.1:4220"
+```
+
+Then `torca up` starts `torca gateway run` as one more managed child, next to the Prefect server
+and the Bridge (log `gateway.log`, pid `gateway.pid` in the state folder), and `torca down` stops
+it. With the gateway enabled, Prefect must listen on loopback: `torca up` refuses a `--bind` (or
+a `[prefect] api_url`) that is not `127.0.0.1`, `::1` or `localhost`. A worker on the Bridge
+machine itself keeps using Prefect directly.
+
+`torca up` prints the next steps for each worker host:
+
+1. On the Bridge, `torca hosts token add <host>` prints the host's token.
+2. On the worker host, put the token in a file only that user can read, and name the gateway and
+   the file in `host.toml`:
+
+   ```toml
+   [bridge]
+   api_url = "https://bridge.example.org/api"   # the TLS address in front of the gateway
+   token = "file:~/.config/torca/host-token"
+   ```
+
+3. Run the `torca worker join` line that `torca up` printed, with the gateway's address.
+
+The token goes to the Prefect worker that the Watchkeeper starts (as `PREFECT_API_KEY`, and as
+the `Authorization` header in `PREFECT_CLIENT_CUSTOM_HEADERS` for Prefect's websockets) and to
+torca's own Prefect calls on that host. The job flow runs inside that worker, so it has the
+token too, but the agent and verify commands of a job never get it: their environment leaves out
+every `PREFECT_*` variable. The token is never logged.
+
+`torca worker check` then shows a `gateway` row: `ok` when `/api/health` answers `401` without
+the token and `200` with it. It fails (a soft check) when the token is refused, for example after
+`torca hosts token revoke`, or when `[bridge] api_url` answers without a token, which means it is
+not the gateway.

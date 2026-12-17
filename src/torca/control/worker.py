@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 import tomli_w
 from packaging.version import InvalidVersion, Version
 from pydantic import Field
@@ -36,6 +37,7 @@ from torca.config.load import (
     load_host_config,
 )
 from torca.config.schema import HostConfig, RunnerConfig
+from torca.config.secrets import SecretError, SecretResolver
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.contracts.hostreport import host_variable_name
 from torca.control import (
@@ -124,10 +126,61 @@ class JoinView(ViewModel):
 # ------------------------------------------------------------------------------------ helpers
 
 
-def connect(api_url: str) -> Any:  # noqa: ANN401 - the Prefect module, or a fake in tests
-    """Point torca's Prefect calls at ``api_url`` with the worker's own Prefect home."""
-    prefect_io.configure(api_url, paths.data_dir() / "prefect", state_dir=paths.state_dir())
+def connect(api_url: str, api_key: str | None = None) -> Any:  # noqa: ANN401 - or a fake
+    """Point torca's Prefect calls at ``api_url`` with the worker's own Prefect home.
+
+    ``api_key`` is the host's gateway token (:func:`host_token`), sent on every call.
+    """
+    prefect_io.configure(
+        api_url, paths.data_dir() / "prefect", state_dir=paths.state_dir(), api_key=api_key
+    )
     return prefect_io
+
+
+def host_token(host: HostConfig, resolver: SecretResolver | None = None) -> str | None:
+    """The resolved ``host.toml [bridge] token`` (registered with the redactor), or None if unset.
+
+    Raises :class:`ConfigError` when the reference cannot be resolved.
+    """
+    ref = host.bridge.token
+    if not ref:
+        return None
+    try:
+        return (resolver or SecretResolver()).resolve(ref).get_secret_value()
+    except SecretError as error:
+        raise ConfigError(Path("host.toml"), [("bridge.token", str(error))]) from None
+
+
+GATEWAY_TIMEOUT_S = 10.0
+
+
+def gateway_check(
+    api_url: str, token: str, *, transport: httpx.BaseTransport | None = None
+) -> HostCheck:
+    """Soft check: ``<api_url>/health`` answers 401 without the token and 200 with it.
+
+    The detail never holds the token.
+    """
+
+    def result(ok: bool, detail: str) -> HostCheck:
+        return HostCheck(name="gateway", ok=ok, detail=detail, hard=False)
+
+    url = api_url.rstrip("/") + "/health"
+    try:
+        with httpx.Client(timeout=GATEWAY_TIMEOUT_S, transport=transport) as client:
+            anonymous = client.get(url).status_code
+            with_token = client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code
+    except httpx.HTTPError as error:
+        return result(False, redact(f"{url} cannot be reached: {type(error).__name__}"))
+    if with_token == 401:
+        return result(False, "the gateway refuses this host's token (401); is it revoked?")
+    if with_token != 200:
+        return result(False, f"{url} answered {with_token} with the token")
+    if anonymous == 200:
+        return result(False, "answers without a token: [bridge] api_url is not the gateway")
+    if anonymous != 401:
+        return result(False, f"{url} answered {anonymous} without a token, expected 401")
+    return result(True, "ok")
 
 
 def make_runner(name: str, cfg: RunnerConfig, state_dir: Path) -> Any:  # noqa: ANN401
@@ -418,7 +471,8 @@ def check(
     host = load_host_config(host_config_path)
     runners = load_config(config_path).runners
     state_dir = paths.state_dir()
-    io = connect(host.bridge.api_url)
+    token = host_token(host)
+    io = connect(host.bridge.api_url, token) if token else connect(host.bridge.api_url)
 
     probes: list[ProbeRow] = []
     if probe:
@@ -433,6 +487,8 @@ def check(
     results = _checks(host, runners, io, state_dir)
     # Not in host_checks(): the Watchkeeper's guard loop must not call GitHub on every pass.
     results.append(forge_tokens(host))
+    if token is not None:
+        results.append(gateway_check(host.bridge.api_url, token))
     return CheckView(
         host=host.name,
         accepting=accepting(results),
