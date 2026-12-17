@@ -18,10 +18,16 @@ What it does, in order:
   --work-queue …`` runs in its own process group, with an environment that has no inherited
   ``PREFECT_*`` variable except torca's own (:func:`torca.prefect_io.isolated_env`). When it exits
   on its own it is restarted with exponential backoff (:data:`BACKOFF_START_S` doubling up to
-  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`).
+  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`), and the host checks run
+  again first, so a cause they see keeps it stopped.
 - **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure stops the child when no
   job is running (so the host pulls nothing); the child is started again once the checks pass.
   Then the host report ``torca_host_<name>`` is published.
+- **A refused token** (the gateway answers 401, ``torca hosts token revoke``): the child exits on
+  its first refused poll (Prefect's worker gives up on a 4xx), and the ``prefect`` check fails with
+  :data:`REFUSED_DETAIL`, so the child is not started again; the Watchkeeper logs it and keeps
+  calling only every :data:`CHECK_INTERVAL_S`, always refused. The host report cannot be
+  published, so ``torca status`` shows the host going stale.
 - **Clean-up stage 2** (SPEC §11.7, R24) at start and hourly: a kept ``repo/`` of a finished job is
   deleted once it is older than the job's ``keep_failed_h``; never one of an active job.
 - **Sticky auth flag** per runner, ``<state_dir>/auth_failed/<runner>`` (SPEC §9.1): while it is
@@ -98,6 +104,7 @@ __all__ = [
     "DRAIN_FILE",
     "INSTALL_CHECK_TTL_S",
     "INSTANCE_LOCK",
+    "REFUSED_DETAIL",
     "STABLE_AFTER_S",
     "AlreadyRunning",
     "Child",
@@ -145,6 +152,12 @@ STABLE_AFTER_S = 60.0
 
 STOP_GRACE_S = 10.0
 """Time a stopped child gets between SIGTERM and SIGKILL."""
+
+REFUSED_DETAIL = (
+    "the gateway refuses this host's token (401); is it revoked? Put a new one "
+    "(`torca hosts token add`) in host.toml [bridge] token and restart `torca worker run`"
+)
+"""Detail of the ``prefect`` check while the gateway answers 401: the child stays stopped."""
 
 AUTH_FLAG_DIR = "auth_failed"
 """``<state_dir>/auth_failed/<runner>``: the sticky per-machine auth flag (SPEC §9.1)."""
@@ -839,8 +852,11 @@ class Watchkeeper:
         """Whether the stop file of ``torca worker drain`` exists."""
         return (self.state_dir / DRAIN_FILE).exists()
 
-    def _prefect_ping(self) -> bool:
-        self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+    def _prefect_ping(self) -> bool | CheckResult:
+        try:
+            self.io.read_variable(_prefect_io.INSTALL_VARIABLE)
+        except _prefect_io.PrefectAuthRefused:
+            return CheckResult(ok=False, detail=REFUSED_DETAIL)
         return True
 
     def _pauses(self) -> list[Pause]:
@@ -1034,6 +1050,7 @@ class Watchkeeper:
         else:
             self._backoff = min(self._backoff * 2, BACKOFF_MAX_S)
         self._next_start = now + self._backoff
+        self._next_check = now  # check before the restart: a refused token stops it here
         log.warning(
             "the worker child exited with code %s after %.0f s; restart in %.0f s",
             code,
