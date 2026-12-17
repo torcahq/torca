@@ -16,7 +16,7 @@ from torca.contracts.parts import ItemRef
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import ItemState, Pause, PauseReason
 from torca.plugins import ClaimResult, TrackerUnavailable, WorkItem
-from torca.prefect_io import JOB_DEPLOYMENT, RunInfo
+from torca.prefect_io import JOB_DEPLOYMENT, RunInfo, StateType
 from torca.store import DB_NAME, Store
 from torca.testing import faults
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -413,3 +413,33 @@ def test_ticket_overlapping_an_inflight_one_waits(env: Env) -> None:
         by_touches: f"overlaps ticket {running.id}: src/app/x.py",
         by_changed: f"overlaps ticket {reviewed.id}: docs/*.md",
     }
+
+
+def test_fair_share_counts_unfinished_runs_per_project(env: Env) -> None:
+    env.config = TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": INSTALLATION},
+            "publishers": {"github": {"type": "github"}},
+            "projects": {
+                "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
+                "web": {
+                    "repo": "https://example.org/acme/web.git",
+                    "publisher": "github",
+                    "max_running": 1,
+                },
+            },
+        }
+    )
+    env.host(limit=5)
+    web_old = env.add(project="web")
+    assert [c.item.ref for c in intake_pass(env.deps()).selected] == [web_old]
+    run = env.prefect.run_by_key(f"torca:{INSTALLATION}:tickets:{web_old.id}:r1")
+    assert run is not None
+    env.prefect.set_run_state(run.id, StateType.RUNNING)
+
+    web_new = env.add(project="web")
+    api = env.add(project="api")
+    done = intake_pass(env.deps(), dry_run=True)
+
+    assert [c.item.ref for c in done.selected] == [api]
+    assert done.waiting[web_new] == "fair share: project web at max_running 1"
