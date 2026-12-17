@@ -156,7 +156,9 @@ and goes through these steps in order:
    infra failure) is queued again first, at most 3 times per branch and base commit.
 3. **Blocked.** After `max_rebuilds` rebuilds of the ticket (default 2; `0` never rebuilds), the
    next failed merge blocks it with the note `merge_conflict: <paths>`, a ticket comment and the
-   notice `blocked`; event `landing.blocked`.
+   notice `blocked`; event `landing.blocked`. Only rebuilds since the last block count: after
+   `torca ticket requeue`, the ticket's next conflict gets a merge run and up to `max_rebuilds`
+   rebuilds again, and the old block is not applied to the new run.
 
 The overrides of the merge run and the rebuild's text apply to that one run only: the ticket's own
 settings are not changed, and the run after it uses them again.
