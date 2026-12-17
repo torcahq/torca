@@ -1,0 +1,1 @@
+Merge gate core: `torca.core.gate.gate_step` waits for CI and merges the pull requests of a gated project one at a time, oldest promotion first, blocking a ticket on red checks, a CI timeout or a refused merge; new keys `[gate]` and `[projects.<p>.gate]` (see `docs/gate.md`). The reconcile step that runs it comes separately.
