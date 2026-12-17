@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from torca.contracts.jobspec import CleanupPolicy, ContextRepo, JobSpec
+from torca.contracts.jobspec import CleanupPolicy, ContextRepo, GitSpec, JobSpec
 from torca.host import workspace as workspace_mod
 from torca.host.process import ProcessHost, ProcessResult
 from torca.host.workspace import (
@@ -18,11 +18,14 @@ from torca.host.workspace import (
     DeniedFile,
     Fenced,
     GitError,
+    IdentityRefused,
     PushRefused,
     TransientGitError,
     Workspace,
     WorkspaceError,
     claude_project_slug,
+    email_allowed,
+    identity_env,
     job_dir_name,
     mirror_config_problem,
     mirror_git_dir,
@@ -122,6 +125,8 @@ def make_spec(url: str, **over: Any) -> JobSpec:
             "limits": {"timeout_s": 60, "max_turns": 5},
         },
         "publish": {"publisher": "github"},
+        # The identity the test-side git commits with, as torca's would for an agent.
+        "git": {"name": "test", "email": "test@example.org"},
     }
     data.update(over)
     return JobSpec.model_validate(data)
@@ -505,6 +510,152 @@ def test_deny_glob_blocks_push(new_ws, remote, git: Git):
     # A project that allows such files passes no globs.
     ws.push(BRANCH, None, **push_kwargs(), deny_globs=())
     assert remote_ref(git, remote, BRANCH) == ws.head()
+
+
+# ------------------------------------------------------------------------------- commit identity
+
+BOT = {"name": "example-bot", "email": "bot@example.org"}
+
+
+def commit_as(git: Git, cwd: Path, name: str, **identity: str) -> str:
+    """Commit ``name`` with the test-side git, overriding ``GIT_<AUTHOR|COMMITTER>_<NAME|EMAIL>``
+    with ``identity`` (``author_email="x@example.com"``)."""
+    (cwd / name).write_text(name + "\n")
+    env = {**git.env, **{f"GIT_{k.upper()}": v for k, v in identity.items()}}
+    for args in (("add", "--all"), ("commit", "-q", "-m", f"add {name}")):
+        done = subprocess.run(  # noqa: S603 - fixed program, test input only
+            [GIT, *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
+        assert done.returncode == 0, done.stderr
+    return git(cwd, "rev-parse", "HEAD")
+
+
+def idents(git: Git, cwd: Path, rev: str = "HEAD") -> str:
+    return git(cwd, "log", "-1", "--format=%an <%ae> / %cn <%ce>", rev)
+
+
+def test_clone_and_agent_commits_carry_the_identity(new_ws, remote, git: Git, tmp_path: Path):
+    ws = new_ws(git=BOT)
+    ws.clone(remote["url"], None, "main")
+    assert git(ws.repo, "config", "--local", "user.name") == "example-bot"
+    assert git(ws.repo, "config", "--local", "user.email") == "bot@example.org"
+
+    # A fake agent: no identity of its own beyond the job's environment and the clone's config.
+    (ws.repo / "agent.txt").write_text("agent\n")
+    agent_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(ws.home),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        **identity_env(ws.spec.git),
+    }
+    for args in (("add", "agent.txt"), ("commit", "-q", "-m", "agent work")):
+        subprocess.run([GIT, *args], cwd=ws.repo, env=agent_env, check=True)  # noqa: S603
+    expected = "example-bot <bot@example.org> / example-bot <bot@example.org>"
+    assert idents(git, ws.repo) == expected
+
+    # A tool that drops the environment still gets the clone's own config.
+    bare_env = {k: v for k, v in agent_env.items() if not k.startswith("GIT_AUTHOR")}
+    bare_env = {k: v for k, v in bare_env.items() if not k.startswith("GIT_COMMITTER")}
+    (ws.repo / "tool.txt").write_text("tool\n")
+    for args in (("add", "tool.txt"), ("commit", "-q", "-m", "tool work")):
+        subprocess.run([GIT, *args], cwd=ws.repo, env=bare_env, check=True)  # noqa: S603
+    assert idents(git, ws.repo) == expected
+
+    # torca's own commit of leftover changes.
+    (ws.repo / "left.txt").write_text("left\n")
+    assert ws.commit_leftovers()
+    assert idents(git, ws.repo) == expected
+    ws.push(BRANCH, None, **push_kwargs())
+    assert remote_ref(git, remote, BRANCH) == ws.head()
+
+
+def test_default_identity_without_config(ws: Workspace, remote, git: Git):
+    plain = ws.spec.model_copy(update={"git": GitSpec()})
+    ws.spec = plain
+    ws.clone(remote["url"], None, "main")
+    assert git(ws.repo, "config", "--local", "user.email") == workspace_mod.GIT_IDENTITY[1]
+    assert identity_env(plain.git)["GIT_COMMITTER_NAME"] == workspace_mod.GIT_IDENTITY[0]
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        {"author_email": "someone@example.com"},
+        {"committer_email": "someone@example.com"},
+        {"author_name": "Someone", "author_email": "", "committer_email": "someone@example.com"},
+    ],
+    ids=["author", "committer-only", "both"],
+)
+def test_foreign_identity_refused_before_push(new_ws, remote, git: Git, foreign: dict[str, str]):
+    ws = new_ws(git=BOT)
+    ws.clone(remote["url"], None, "main")
+    commit_as(
+        git, ws.repo, "ok.txt", author_email="bot@example.org", committer_email="bot@example.org"
+    )
+    commit_as(git, ws.repo, "foreign.txt", **foreign)
+    fenced: list[bool] = []
+
+    def fence() -> bool:
+        fenced.append(True)
+        return True
+
+    with pytest.raises(IdentityRefused) as err:
+        ws.push(BRANCH, None, **push_kwargs(fence=fence))
+    assert str(err.value) == "identity_refused: 1 commit(s)"
+    assert err.value.count == 1
+    assert isinstance(err.value, PushRefused)
+    assert "@" not in str(err.value)
+    assert remote_ref(git, remote, BRANCH) is None
+    assert fenced == []  # refused before the fencing check, so before the push
+    assert ws.repo.is_dir()
+
+
+def test_identity_refusal_counts_commits(new_ws, remote, git: Git):
+    ws = new_ws(git=BOT)
+    ws.clone(remote["url"], None, "main")
+    for n in range(2):
+        commit_as(git, ws.repo, f"f{n}.txt", author_email="someone@example.com")
+    with pytest.raises(IdentityRefused, match=r"^identity_refused: 2 commit\(s\)$"):
+        ws.check_identity()
+
+
+def test_allowed_globs_pass(new_ws, remote, git: Git):
+    ws = new_ws(git={**BOT, "allowed_emails": ["*@users.noreply.github.com"]})
+    ws.clone(remote["url"], None, "main")
+    commit_as(
+        git, ws.repo, "a.txt",
+        author_email="12345+Someone@Users.Noreply.GitHub.com",
+        committer_email="bot@example.org",
+    )  # fmt: skip
+    ws.push(BRANCH, None, **push_kwargs())
+    assert remote_ref(git, remote, BRANCH) == ws.head()
+
+
+def test_commits_already_on_the_remote_are_not_checked(new_ws, remote, git: Git):
+    # feature/x on the remote was made by test@example.org, which the job may not use; merging it
+    # publishes no new foreign commit.
+    ws = new_ws(git=BOT)
+    ws.clone(remote["url"], None, "main")
+    agent = {**identity_env(ws.spec.git)}
+    env = {**git.env, **agent}
+    subprocess.run(  # noqa: S603 - fixed program, test input only
+        [GIT, "merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature/x"],
+        cwd=ws.repo, env=env, check=True,
+    )  # fmt: skip
+    ws.push(BRANCH, None, **push_kwargs())
+    assert remote_ref(git, remote, BRANCH) == ws.head()
+
+
+def test_email_allowed():
+    spec = GitSpec(email="bot@example.org", allowed_emails=["*@example.com"])
+    assert email_allowed("BOT@example.org", spec)
+    assert email_allowed("a@example.com", spec)
+    assert not email_allowed("a@example.com.evil", spec)
+    assert not email_allowed("", spec)
+    # The default allows exactly the identity's e-mail.
+    default = GitSpec()
+    assert email_allowed("torca@localhost", default)
+    assert not email_allowed("user@host.localdomain", default)
 
 
 def test_check_deny_globs_only_added_files(ws: Workspace, remote, git: Git):

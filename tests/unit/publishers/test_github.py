@@ -101,6 +101,8 @@ def ws(tmp_path: Path) -> Workspace:
                 "limits": {"timeout_s": 60, "max_turns": 5},
             },
             "publish": {"publisher": "github"},
+            # The identity the test-side git commits with, as torca's would for an agent.
+            "git": {"name": "test", "email": "test@example.org"},
         }
     )
     w = Workspace.create(tmp_path / "scratch", spec, base_env=GIT_ENV)

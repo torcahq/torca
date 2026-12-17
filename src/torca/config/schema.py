@@ -199,6 +199,18 @@ class SizeConfig(_Table):
         return self
 
 
+class GitConfig(_Table):
+    """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
+
+    Each key unset in the project comes from ``[defaults.git]``; unset there too, ``name`` and
+    ``email`` are torca's own identity and ``allowed_emails`` is exactly ``email``.
+    """
+
+    name: Name | None = None
+    email: Name | None = None
+    allowed_emails: list[Name] | None = None
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -209,6 +221,7 @@ class DefaultsConfig(_Table):
     route: Name = "default"
     tier: Name | None = None
     size: Name | None = None
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class VerifyConfig(_Table):
@@ -279,6 +292,7 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
@@ -308,7 +322,33 @@ def _github_repo(value: str) -> str:
 
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GithubRepo = Annotated[str, AfterValidator(_github_repo)]
-_GITHUB_ISSUES_KEYS = ("repos", "ready_label", "allowed_actors", "token", "api_url")
+_GITHUB_ISSUES_KEYS = (
+    "repos",
+    "ready_label",
+    "allowed_actors",
+    "token",
+    "api_url",
+    "auth",
+    "app_id",
+    "private_key",
+)
+_APP_KEYS = ("app_id", "private_key")
+
+
+def _auth_problem(auth: str, fields: dict[str, object], token_keys: tuple[str, ...]) -> str | None:
+    """What is wrong with the GitHub credential keys of a table, or ``None``."""
+    if auth == "app":
+        missing = [key for key in _APP_KEYS if not fields[key]]
+        if missing:
+            return f'auth = "app" needs {" and ".join(missing)}'
+        extra = [key for key in token_keys if fields[key]]
+        if extra:
+            return f'auth = "app" takes no {", ".join(extra)}'
+        return None
+    extra = [key for key in _APP_KEYS if fields[key]]
+    if extra:
+        return f'{", ".join(extra)} need auth = "app"'
+    return None
 
 
 class TrackerConfig(_Table):
@@ -329,6 +369,12 @@ class TrackerConfig(_Table):
     token: SecretRef = ""
     #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
     api_url: Name | None = None
+    #: ``github_issues``: ``"token"`` uses ``token``; ``"app"`` the GitHub App ``app_id``.
+    auth: Literal["token", "app"] = "token"
+    #: ``github_issues`` with ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: ``github_issues`` with ``auth = "app"``: the app's private key, as a secret reference.
+    private_key: SecretRef = ""
 
     @model_validator(mode="after")
     def _keys_of_type(self) -> Self:
@@ -337,9 +383,13 @@ class TrackerConfig(_Table):
             if extra:
                 raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
         else:
-            missing = [key for key in ("repos", "token") if not getattr(self, key)]
+            needed = ("repos",) if self.auth == "app" else ("repos", "token")
+            missing = [key for key in needed if not getattr(self, key)]
             if missing:
                 raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
+            fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token")}
+            if problem := _auth_problem(self.auth, fields, ("token",)):
+                raise ValueError(problem)
         return self
 
 
@@ -359,13 +409,28 @@ class PublisherConfig(_Table):
     read_token: SecretRef = ""
     #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
     api_url: Name | None = None
+    #: ``"token"`` uses ``token`` and ``read_token``; ``"app"`` mints installation tokens of the
+    #: GitHub App ``app_id`` on the Bridge (``torca connect github --app``).
+    auth: Literal["token", "app"] = "token"
+    #: With ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: With ``auth = "app"``: the app's private key, as a secret reference (``file:``).
+    private_key: SecretRef = ""
 
     _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
-        if self.type == "repos" and (self.token or self.read_token):
-            raise ValueError('a "repos" publisher takes no token or read_token')
+        if self.type == "repos":
+            if self.token or self.read_token:
+                raise ValueError('a "repos" publisher takes no token or read_token')
+            app_keys = [k for k in ("auth", *_APP_KEYS) if k in self.model_fields_set]
+            if app_keys:
+                raise ValueError(f'a "repos" publisher takes no {", ".join(app_keys)}')
+            return self
+        fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token", "read_token")}
+        if problem := _auth_problem(self.auth, fields, ("token", "read_token")):
+            raise ValueError(problem)
         return self
 
     @model_validator(mode="after")
@@ -423,6 +488,43 @@ class NotifyConfig(_Table):
 
     cooldown: Duration = 1800
     channels: dict[Name, ChannelConfig] = {}
+
+
+def _webhook_url(value: str) -> str:
+    # The message must not repeat the value: webhook addresses often hold a secret.
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("expected an http or https URL without a user name or password")
+    return value
+
+
+class SinkConfig(_Table):
+    """One ``[[events.sinks]]``: where lifecycle events are forwarded (:mod:`torca.sinks`)."""
+
+    #: Names the cursor file, so it is limited to characters that are safe in a file name.
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    type: Literal["webhook"]
+    url: Annotated[str, AfterValidator(_webhook_url)]
+    #: Sent as ``Authorization: Bearer <token>``; ``""`` sends no such header.
+    token: SecretRef = ""
+    #: Globs over event types, for example ``"job.*"``.
+    kinds: Annotated[list[Name], Field(min_length=1)] = ["*"]
+    batch_max: PositiveInt = 100
+    #: A new sink starts with the oldest stored event instead of the current end.
+    from_start: bool = False
+
+
+def _unique_names(sinks: list[SinkConfig]) -> list[SinkConfig]:
+    # Case-folded: two names that differ only in case share a cursor file on some file systems.
+    if len({sink.name.casefold() for sink in sinks}) != len(sinks):
+        raise ValueError("sink names must be unique")
+    return sinks
+
+
+class EventsConfig(_Table):
+    """``[events]``."""
+
+    sinks: Annotated[list[SinkConfig], AfterValidator(_unique_names)] = []
 
 
 class QuotaConfig(_Table):
@@ -534,6 +636,7 @@ class TorcaConfig(_Table):
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -623,6 +726,15 @@ class TorcaConfig(_Table):
                     ("promote_via", f'publisher "{via}" must have type = "github" or "gitlab"')
                 )
         own = self.publishers.get(project.publisher)
+        if own is not None and own.auth == "app":
+            # Workers hold no app key: an app publisher is only used on the Bridge.
+            problems.append(
+                (
+                    "publisher",
+                    'a publisher with auth = "app" is used on the Bridge only; '
+                    'set it as promote_via with a "repos" publisher',
+                )
+            )
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"
         promotes = project.promote == "on_pass" or via is not None

@@ -18,6 +18,7 @@ from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
     ContextRepo,
+    GitSpec,
     JobItem,
     JobSpec,
     PublishSpec,
@@ -241,6 +242,24 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
     return proj, chosen
 
 
+def resolve_git(project: str, cfg: TorcaConfig) -> GitSpec:
+    """The commit identity of ``project``'s jobs: each key of ``[projects.<p>.git]`` beats the
+    one of ``[defaults.git]``; with neither, torca's own identity, and ``allowed_emails`` is exactly
+    ``email``."""
+    proj = cfg.projects.get(project)
+    if proj is None:
+        raise ResolveError(f"unknown project {project!r}")
+    base, own = cfg.defaults.git, proj.git
+    default = GitSpec()
+    email = own.email or base.email or default.email
+    allowed = own.allowed_emails if own.allowed_emails is not None else base.allowed_emails
+    return GitSpec(
+        name=own.name or base.name or default.name,
+        email=email,
+        allowed_emails=list(allowed) if allowed is not None else [email],
+    )
+
+
 def resolved_choice(item: WorkItem, project: str, cfg: TorcaConfig) -> dict[str, Any]:
     """What ``item`` would run with in ``project``, and which layer set each value.
 
@@ -348,4 +367,5 @@ def resolve_job(
         after_job=list(proj.after_job),
         context_repos=[ContextRepo(url=c.url, dest=c.dest) for c in proj.context_repos],
         mirror_path=proj.mirror_path,
+        git=resolve_git(project, cfg),
     )
