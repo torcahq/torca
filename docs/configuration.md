@@ -227,6 +227,34 @@ promote = "on_pass"
 promote_via = "github"
 ```
 
+## Commit identity
+
+Every commit a job makes, by the agent, its tools or torca itself, carries the project's commit identity: torca
+sets `user.name` and `user.email` in the clone's own git config and gives the agent `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` in its environment. Before any push (a new result branch or a push onto an existing branch), the
+author and committer e-mails of the commits being published (those not yet on the remote) must match
+`allowed_emails`; otherwise nothing is pushed and the job ends `task_failed` with the detail
+`identity_refused: <n> commit(s)`. The workspace is kept, and the addresses are never printed.
+
+| Table | Key | Default | Meaning |
+|---|---|---|---|
+| `[defaults.git]`, `[projects.<name>.git]` | `name` | `torca` | author and committer name |
+| `[defaults.git]`, `[projects.<name>.git]` | `email` | `torca@localhost` | author and committer e-mail; always allowed |
+| `[defaults.git]`, `[projects.<name>.git]` | `allowed_emails` | exactly `email` | globs of the e-mails a published commit may carry, e.g. `"*@example.org"` |
+
+Each key the project leaves unset comes from `[defaults.git]`. For a public repository, use an address you want in
+its public history, such as a GitHub no-reply address; `torca doctor` warns about a public GitHub repository
+whose project sets no identity.
+
+```toml
+[defaults.git]
+name = "example-bot"
+email = "<an address you are happy to publish>"
+
+[projects.web.git]
+allowed_emails = ["*@example.org"]
+```
+
 ## Quota reserve
 
 torca's jobs and your own Claude work share one subscription. Set `[quota] reserve` to keep part of each usage

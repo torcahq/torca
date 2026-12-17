@@ -8,7 +8,7 @@ checked by ``torca worker check``.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -112,18 +112,30 @@ def check_pool(config: TorcaConfig, prefect: Any) -> CheckResult:  # noqa: ANN40
 
 def _github_get(
     client: httpx.Client, path: str, token: SecretValue, params: dict[str, str] | None = None
-) -> int:
+) -> httpx.Response:
     headers = {
         "Authorization": f"Bearer {token.get_secret_value()}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": API_VERSION,
         "User-Agent": "torca",
     }
-    return client.get(DEFAULT_API_URL + path, headers=headers, params=params).status_code
+    return client.get(DEFAULT_API_URL + path, headers=headers, params=params)
 
 
-def _check_repo(client: httpx.Client, url: str, token: SecretValue) -> CheckResult:
-    """Read the repository and list its pull requests. Says only the repository and the status."""
+def _is_public(resp: httpx.Response) -> bool:
+    try:
+        data = resp.json()
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("private") is False
+
+
+def _check_repo(
+    client: httpx.Client, url: str, token: SecretValue, public: dict[str, bool] | None = None
+) -> CheckResult:
+    """Read the repository and list its pull requests. Says only the repository and the status.
+
+    When the repository could be read, ``public[url]`` records whether GitHub calls it public."""
     try:
         owner, name = GithubPublisher._owner_repo(RepoRef(url=url, base_branch="main"))
     except PublisherError:
@@ -131,10 +143,13 @@ def _check_repo(client: httpx.Client, url: str, token: SecretValue) -> CheckResu
     repo = f"{owner}/{name}"
     path = f"/repos/{repo}"
     try:
-        status = _github_get(client, path, token)
+        resp = _github_get(client, path, token)
+        status = resp.status_code
         if status != 200:
             return CheckResult(ok=False, detail=f"{repo}: HTTP {status}")
-        status = _github_get(client, f"{path}/pulls", token, {"per_page": "1"})
+        if public is not None:
+            public[url] = _is_public(resp)
+        status = _github_get(client, f"{path}/pulls", token, {"per_page": "1"}).status_code
         if status != 200:
             return CheckResult(ok=False, detail=f"{repo} pulls: HTTP {status}")
     # ValueError: a token that cannot be sent in a header. Its message is not repeated.
@@ -143,10 +158,13 @@ def _check_repo(client: httpx.Client, url: str, token: SecretValue) -> CheckResu
     return CheckResult(ok=True, detail=f"{repo}: HTTP {status}")
 
 
-def check_publisher(publisher: PublisherConfig, repos: list[str]) -> CheckResult:
+def check_publisher(
+    publisher: PublisherConfig, repos: list[str], public: dict[str, bool] | None = None
+) -> CheckResult:
     """The publisher's read token can read every repository in ``repos``.
 
-    As on the Bridge, an unset ``read_token`` falls back to ``token``.
+    As on the Bridge, an unset ``read_token`` falls back to ``token``. ``public`` collects, for
+    each repository that could be read, whether it is public.
     """
     ref = publisher.read_token or publisher.token
     if not ref:
@@ -156,7 +174,7 @@ def check_publisher(publisher: PublisherConfig, repos: list[str]) -> CheckResult
     except SecretError as exc:
         return CheckResult(ok=False, detail=f"cannot resolve read_token: {exc}")
     with httpx.Client(timeout=TIMEOUT_S) as client:
-        results = [_check_repo(client, url, token) for url in repos]
+        results = [_check_repo(client, url, token, public) for url in repos]
     return CheckResult(ok=all(r.ok for r in results), detail="; ".join(r.detail for r in results))
 
 
@@ -188,6 +206,25 @@ def check_projects(config: TorcaConfig) -> CheckResult:
     return CheckResult(ok=True, detail=f"{len(config.projects)} project(s)")
 
 
+def check_identity(config: TorcaConfig, public: Mapping[str, bool]) -> CheckResult:
+    """No project whose repository is public (as ``public`` says) leaves its commit identity to
+    the default: without ``[git] email`` its jobs commit as ``torca@localhost``."""
+    if config.defaults.git.email is not None:
+        return CheckResult(ok=True, detail="[defaults.git] sets the identity")
+    exposed = sorted(
+        name
+        for name, project in config.projects.items()
+        if project.git.email is None and public.get(project.repo, False)
+    )
+    if exposed:
+        return CheckResult(
+            ok=False,
+            detail=f"no [git] identity for public repositories: {', '.join(exposed)}; "
+            "set [defaults.git] or [projects.<name>.git]",
+        )
+    return CheckResult(ok=True, detail="no public repository uses the default identity")
+
+
 def _age(age: timedelta) -> str:
     seconds = int(age.total_seconds())
     if seconds < 3600:
@@ -215,13 +252,13 @@ def check_backup(data_dir: Path, now: datetime) -> CheckResult:
 # ------------------------------------------------------------------------------------ running
 
 
-def _publisher_rows(config: TorcaConfig) -> list[DoctorRow]:
+def _publisher_rows(config: TorcaConfig, public: dict[str, bool]) -> list[DoctorRow]:
     repos: dict[str, list[str]] = {}
     for _name, project in sorted(config.projects.items()):
         repos.setdefault(project.publisher, []).append(project.repo)
     # A publisher without a table is "fake" (nothing to check) or unknown (see `projects`).
     return [
-        _row(f"publisher:{name}", check_publisher(config.publishers[name], urls))
+        _row(f"publisher:{name}", check_publisher(config.publishers[name], urls, public))
         for name, urls in sorted(repos.items())
         if name in config.publishers
     ]
@@ -268,12 +305,14 @@ def diagnose(
     prefect = pauses.connect(config) if health.ok else None
 
     rows.append(_row("pool", check_pool(config, prefect)) if prefect else _skipped("pool"))
-    rows += _publisher_rows(config)
+    public: dict[str, bool] = {}
+    rows += _publisher_rows(config, public)
     if prefect:
         rows += _host_rows(config, prefect, clock)
     else:
         rows += [_skipped(f"hosts:{route}", hard=False) for route in _used_routes(config)]
     rows.append(_row("projects", check_projects(config)))
+    rows.append(_row("identity", check_identity(config, public), hard=False))
     backup = check_backup(paths.data_dir(config.bridge.data_dir), clock())
     rows.append(_row("backup", backup, hard=False))
 

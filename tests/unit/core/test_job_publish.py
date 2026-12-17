@@ -14,7 +14,13 @@ import pytest
 from torca.config.schema import HostConfig
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
-from torca.core.job import JobFenced, pr_body, run_job
+from torca.core.job import (
+    JobFenced,
+    RunnerSetup,
+    default_runner_factory,
+    pr_body,
+    run_job,
+)
 from torca.core.verify_pause import signature
 from torca.host.guards import GuardResult, auth_failed_at
 from torca.host.workspace import job_dir_name
@@ -353,6 +359,68 @@ def test_deny_glob_task_failed(
     assert remote_ref(publisher, BRANCH) is None
     assert publisher.pull_requests() == []
     assert ports.fence_calls == 0
+
+
+BOT = {"name": "example-bot", "email": "bot@example.org"}
+
+
+def test_agent_gets_identity_and_publishes_with_it(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    seen: list[RunnerSetup] = []
+
+    def factory(setup: RunnerSetup) -> object:
+        seen.append(setup)
+        return default_runner_factory(setup)
+
+    spec = make_spec(publisher, git=BOT)
+    result = run(spec, Ports(), publisher, tmp_path, env, runner_factory=factory)
+
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    identity = {
+        "GIT_AUTHOR_NAME": "example-bot",
+        "GIT_AUTHOR_EMAIL": "bot@example.org",
+        "GIT_COMMITTER_NAME": "example-bot",
+        "GIT_COMMITTER_EMAIL": "bot@example.org",
+    }
+    (setup,) = seen
+    assert {k: setup.environ[k] for k in identity} == identity
+    assert set(identity) <= set(setup.pass_env)
+    pushed = _git(
+        publisher.remote_path(SLUG), "log", "-1", "--format=%an <%ae> / %cn <%ce>", BRANCH
+    )
+    assert pushed == "example-bot <bot@example.org> / example-bot <bot@example.org>"
+
+
+def test_foreign_author_is_task_failed_and_not_pushed(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(publisher, "success(author=Someone <someone@example.com>)", git=BOT)
+    result = run(spec, ports, publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.TASK_FAILED
+    assert result.detail == "identity_refused: 1 commit(s)"
+    assert "someone" not in result.model_dump_json()
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []
+    assert ports.fence_calls == 0
+    assert result.verify.ran is False
+    assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()  # the workspace is kept
+
+
+def test_allowed_glob_publishes_foreign_author(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    spec = make_spec(
+        publisher,
+        "success(author=Someone <1+someone@users.noreply.github.com>)",
+        git={**BOT, "allowed_emails": ["*@users.noreply.github.com"]},
+    )
+    result = run(spec, Ports(), publisher, tmp_path, env)
+
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert remote_ref(publisher, BRANCH) == result.commit
 
 
 def test_fenced_before_pr_pushes_but_reports_nothing(
