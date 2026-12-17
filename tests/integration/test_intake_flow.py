@@ -106,7 +106,7 @@ def test_intake_flow_submits_job_run(bridge: Store) -> None:
     assert summary["submitted"] == [key]
     (run,) = prefect_io.find_runs([f"torca-key:{key}"])
     assert run.idempotency_key == key
-    assert run.work_queue_name == ROUTE
+    assert run.work_queue_name == f"{ROUTE}@claude"
     assert run.state is not None
     assert run.state.type is StateType.SCHEDULED
     assert run.name == f"api:{ticket.id}:r1"
