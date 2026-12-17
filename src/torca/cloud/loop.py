@@ -127,9 +127,9 @@ def backoff_delay(failures: int, rng: random.Random) -> float:
 
 
 EventFilter = Callable[[EventRow], EventRow]
-"""Decides what of an event leaves the Bridge. The allow-list of fields per event type
-(R3-ONE-COLLECT) plugs in here. It reduces an event but never drops it: the service's position
-moves only with the events it receives."""
+"""Decides what of an event leaves the Bridge. ``torca cloud run`` passes the allow-list of
+fields per event type (:func:`torca.cloud.allowlist.reduce_event_row`). It reduces an event but
+never drops it: the service's position moves only with the events it receives."""
 
 
 def reduce_event(row: EventRow) -> EventRow:

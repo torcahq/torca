@@ -525,3 +525,31 @@ def test_run_command_needs_a_cloud_table(tmp_path: Path, monkeypatch: pytest.Mon
     result = CliRunner().invoke(app, ["cloud", "run"])
     assert result.exit_code != 0
     assert "torca cloud connect" in result.output
+
+
+def test_run_command_uses_the_event_allowlist(
+    connected: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``torca cloud run`` filters events through the allow-list, not the bare default."""
+    import functools
+
+    from torca.cloud import allowlist
+
+    seen: dict[str, object] = {}
+
+    class Stub:
+        def __init__(self, *_: object, **kwargs: object) -> None:
+            seen.update(kwargs)
+
+        def stop(self) -> None: ...
+
+        def run(self) -> loop.Outcome:
+            return loop.Outcome(0, "stopped", "")
+
+    monkeypatch.setattr(loop, "Connector", Stub)
+    result = CliRunner().invoke(app, ["cloud", "run"])
+    assert result.exit_code == 0, result.output
+    chosen = seen["event_filter"]
+    assert isinstance(chosen, functools.partial)
+    assert chosen.func is allowlist.reduce_event_row
+    assert "state" in chosen.keywords["shared"]

@@ -1,5 +1,6 @@
 """``torca cloud``: connect this Bridge to torca Cloud and decide what the service may do."""
 
+import functools
 import os
 import signal
 import sys
@@ -10,7 +11,7 @@ import httpx
 import typer
 
 from torca.cli.common import CliOptions, emit_json, options
-from torca.cloud import loop
+from torca.cloud import allowlist, loop
 from torca.cloud.client import CloudClient
 from torca.config.load import load_config
 from torca.config.schema import CLOUD_SCOPES, CLOUD_SHARES
@@ -284,6 +285,10 @@ def run(ctx: typer.Context) -> None:
                     client=client,
                     store=Store.in_data_dir(prepared.data_dir),
                     state_path=loop.state_path(prepared.state_dir),
+                    event_filter=functools.partial(
+                        allowlist.reduce_event_row,
+                        shared=frozenset({"state", *prepared.settings.share}),
+                    ),
                 )
 
                 def on_signal(_signum: int, _frame: FrameType | None) -> None:
