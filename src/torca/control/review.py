@@ -13,7 +13,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from torca import paths
 from torca.codestore import CodeStore, CodeStoreError
@@ -25,8 +25,7 @@ from torca.control import NotFound, PolicyRefused, ViewModel
 from torca.model import ItemState
 from torca.plugins import ItemRef, PublisherError, TrackerError, TrackerUnavailable
 from torca.promote import last_finished
-from torca.publishers.github import GithubPublisher
-from torca.publishers.github_app import app_kwargs
+from torca.publishers.github import origin_auth
 from torca.redact import redact_model
 from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -256,22 +255,9 @@ def _ref(ctx: _Context, ticket: Ticket) -> ItemRef:
 
 
 def _base_token(ctx: _Context, project: ProjectConfig) -> SecretValue | None:
-    """The token of the ``promote_via`` publisher for fetching the base, if it has one.
-
-    Its read token is preferred. Without one, git uses the Bridge user's own set-up.
-    """
+    """The token of the ``promote_via`` publisher for fetching the base (:func:`origin_auth`)."""
     publisher = ctx.config.publishers.get(project.promote_via or "")
-    repo = RepoRef(url=project.repo, base_branch=project.base_branch)
-    if publisher is not None and publisher.auth == "app":
-        return GithubPublisher(**app_kwargs(publisher), **_api(publisher.api_url)).git_auth(repo)
-    secret = (publisher.read_token or publisher.token) if publisher else ""
-    if not secret:
-        return None
-    return GithubPublisher(token=secret).git_auth(repo)
-
-
-def _api(api_url: str | None) -> dict[str, Any]:
-    return {} if api_url is None else {"api_url": api_url}
+    return origin_auth(publisher, RepoRef(url=project.repo, base_branch=project.base_branch))
 
 
 def mark_merged(

@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -17,12 +17,16 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from pydantic import ValidationError
 
 from tests.support.github_api import GithubEmulator, github_api
+from torca.codestore import CodeStore
 from torca.config.schema import PublisherConfig, TorcaConfig, TrackerConfig
+from torca.config.secrets import SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.control.promote import promote_target
+from torca.control.repos import _token as repos_token
+from torca.core.code_refresh import BaseRefresher
 from torca.doctor import check_app
 from torca.plugins import PublisherAuthError, PublishRequest, TrackerError
-from torca.publishers.github import GithubPublisher
+from torca.publishers.github import GithubPublisher, origin_auth
 from torca.publishers.github_app import (
     APP_PERMISSIONS,
     JWT_LIFETIME_S,
@@ -383,3 +387,78 @@ def test_doctor_names_repos_without_the_app(emulator: GithubEmulator, key_file: 
     assert "app not installed on other-org/app" in result.detail
     assert "https://github.com/apps/torca-gh/installations/new" in result.detail
     assert check_app(cfg, urls[:1], app=make_app(key_file)).ok
+
+
+def _app_promote_config(key_file: Path, tmp_path: Path) -> TorcaConfig:
+    return TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": "a1b2c3d4", "data_dir": str(tmp_path / "data")},
+            "repos": {"path": str(tmp_path / "repos")},
+            "publishers": {
+                "repos": {"type": "repos"},
+                "gh": {
+                    "type": "github",
+                    "auth": "app",
+                    "app_id": APP_ID,
+                    "private_key": f"file:{key_file}",
+                },
+            },
+            "projects": {
+                "app": {
+                    "repo": "https://github.com/example-org/app",
+                    "publisher": "repos",
+                    "promote_via": "gh",
+                }
+            },
+        }
+    )
+
+
+class _FetchStore:
+    """A code store that records the token each base fetch gets."""
+
+    def __init__(self) -> None:
+        self.tokens: list[SecretValue | None] = []
+
+    def ensure_entry(self, *_: Any, **__: Any) -> None:
+        pass
+
+    def refresh_base(self, _name: str, _base: str, token: SecretValue | None = None) -> str:
+        self.tokens.append(token)
+        return "0" * 40
+
+
+def test_base_refresh_with_app_promote_via_uses_installation_token(
+    emulator: GithubEmulator, key_file: Path, tmp_path: Path
+) -> None:
+    config = _app_promote_config(key_file, tmp_path)
+    store = _FetchStore()
+    result = BaseRefresher(config, cast("CodeStore", store)).refresh("app")
+    assert result.ok, result.reason
+    [token] = store.tokens
+    assert token is not None
+    assert token.get_secret_value() in emulator.minted
+
+
+def test_repos_fetch_token_with_app_promote_via(
+    emulator: GithubEmulator, key_file: Path, tmp_path: Path
+) -> None:
+    config = _app_promote_config(key_file, tmp_path)
+    token = repos_token(config, config.projects["app"])
+    assert token is not None
+    assert token.get_secret_value() in emulator.minted
+
+
+def test_origin_auth_without_app() -> None:
+    repo = RepoRef(url="https://github.com/example-org/app", base_branch="main")
+    assert origin_auth(None, repo) is None
+    assert origin_auth(_publisher(), repo) is None
+    tokens = {"token": "env:GH_W", "read_token": "env:GH_R"}
+    token = origin_auth(_publisher(**tokens), repo, _Env())
+    assert token is not None
+    assert token.get_secret_value() == "read"
+
+
+class _Env(SecretResolver):
+    def resolve(self, ref: str) -> SecretValue:
+        return SecretValue({"env:GH_R": "read", "env:GH_W": "write"}[ref], ref)
