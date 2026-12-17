@@ -184,7 +184,9 @@ size = "M"          # optional
 | Table | Key | Meaning |
 |---|---|---|
 | `[tiers.<name>]` | `describe` | **required**: what belongs in this tier |
-| `[tiers.<name>]` | `chain` | **required**: exactly one `{ runner, model }` step (multi-step chains are Release 2); `runner` is a `[runners.<name>]` |
+| `[tiers.<name>]` | `chain` | **required**: 1 to 5 `{ runner, model }` steps, each runner at most once; `runner` is a `[runners.<name>]`; see [Tier chains](tiers.md) |
+| `[tiers.<name>]` | `allow_downgrade`, `retry_on_next` | `false`; after the chain, the steps of the tiers below follow; `retry_on_next` is reserved, see [Tier chains](tiers.md) |
+| `[tiers.<name>]` chain step | `budget_factor` | `1.0`: the step's budget is the size's `budget_usd` times this |
 | `[sizes.<name>]` | `timeout_s`, `max_turns`, `budget_usd` | limits of a job; each is optional, at least one is set |
 | `[defaults]`, `[projects.<name>]` | `tier`, `size` | optional; must name a `[tiers.<name>]` or `[sizes.<name>]` table |
 

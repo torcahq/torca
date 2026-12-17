@@ -57,7 +57,10 @@ def test_guide_json_shape(config_folder: Path) -> None:
     assert data["required_sections"] == ["Why", "What to build", "Tests"]
     assert data["body_template"].startswith("## Why\n")
     assert data["tiers"] == {
-        "high": {"describe": "Hard work", "chain": [{"runner": "claude", "model": "opus"}]}
+        "high": {
+            "describe": "Hard work",
+            "chain": [{"runner": "claude", "model": "opus", "budget_factor": 1.0}],
+        }
     }
     assert data["sizes"] == {"M": {"timeout_s": 5400, "max_turns": None, "budget_usd": None}}
     assert data["projects"] == {
