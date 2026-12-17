@@ -571,6 +571,18 @@ To roll back, install the previous `<ref>` the same way and, if the newer versio
 backup with `torca restore` (see [Restore](#restore)) while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
 (`>=3.9.8,<3.10`).
 
+### Minimum worker version
+
+`torca bridge apply` publishes the oldest torca a worker may run (`min_worker_version` in the Prefect variable
+`torca_install`). It follows from the features the configuration uses: a project with a `type = "repos"` publisher
+needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
+
+A worker checks it at `worker join`, at `worker check` and, from the Release 2 Watchkeeper on, once a minute while it
+runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and reports the failed host
+check `version` with the reason in its host report. Jobs already running carry on. Upgrade the worker as above; it
+starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers
+older than this check never stop by themselves; drain and upgrade them by hand.
+
 ## Security limits
 
 Release 1 has **no sandbox** (it is planned for Release 2). Know what that means:
