@@ -108,12 +108,15 @@ class ReposPublisher:
     def git_env(self) -> dict[str, str]:
         """``GIT_SSH_COMMAND`` for pushes and ``ls-remote`` (non-interactive SSH); with a gateway
         token also the ``Authorization`` header as git config in ``GIT_CONFIG_COUNT``,
-        ``GIT_CONFIG_KEY_0`` and ``GIT_CONFIG_VALUE_0`` (so it is on no command line)."""
+        ``GIT_CONFIG_KEY_0`` and ``GIT_CONFIG_VALUE_0`` (so it is on no command line).
+
+        The header is scoped to the gateway (``http.<gateway>/.extraHeader``): the workspace's
+        other git commands, such as context-repo clones from another host, never send it."""
         env = {"GIT_SSH_COMMAND": self._ssh()}
         if self._gateway is not None:
             env.update(
                 GIT_CONFIG_COUNT="1",
-                GIT_CONFIG_KEY_0="http.extraHeader",
+                GIT_CONFIG_KEY_0=f"http.{self._gateway[0]}/.extraHeader",
                 GIT_CONFIG_VALUE_0=f"Authorization: Bearer {self._gateway[1]}",
             )
         return env
