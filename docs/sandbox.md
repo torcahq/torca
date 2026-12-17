@@ -76,11 +76,14 @@ tasks_max = 512
 ```
 
 With a mode other than `none`, every agent process and every `verify` command of a job runs wrapped, each in its own
-scope. Git (clone, commit, push) runs outside the sandbox. Writable inside the sandbox are:
+scope. Git (clone, commit, push) runs outside the sandbox. With a systemd mode, `systemd-run` gets the worker's
+`XDG_RUNTIME_DIR` (or `/run/user/<uid>`) to reach the user manager; the command inside the scope does not, unless
+`pass_env` lists it. Writable inside the sandbox are:
 
 - the workspace (`repo/`) and the job tmp (`tmp/`);
 - the job's `logs/`, where runners write their result files;
-- the job's `home/`, unless the runner uses the service user's own home (`keep_home`, a host login);
+- the job's `home/`, which is `HOME` for `verify` commands (and for the agent unless the runner uses the service user's
+  own home, `keep_home`, a host login);
 - the runner's credential folders (`CredentialPlan.binds`, for example `~/.codex`) that it marks writable. `~` is the
   service user's home. Folders it does not mark writable are read-only; a folder that does not exist is skipped.
 
@@ -92,7 +95,8 @@ A plan that would undo the sandbox (a writable `/` or `$HOME`) fails the job as 
 The worker probes the mode when it starts (`bwrap_works()`, `systemd_user_works()`):
 
 - If it works, the host publishes the capability `sandbox:<mode>`; `bwrap+systemd` also publishes `sandbox:bwrap` and
-  `sandbox:systemd`. Mode `none` publishes nothing.
+  `sandbox:systemd`. Mode `none` publishes nothing. A `sandbox:…` written by hand into `capabilities` in `host.toml`
+  is dropped, so only a working probe publishes one.
 - The host check `sandbox` repeats the probe every check interval and before each job. When it fails, the check is a
   hard failure: the host stops taking work and declines jobs. It never falls back to `none`.
 

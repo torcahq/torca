@@ -702,6 +702,26 @@ def run_job(
     return job.run(spec)
 
 
+_RUNTIME_DIR = "XDG_RUNTIME_DIR"
+
+
+def _user_runtime_dir(environ: Mapping[str, str]) -> str:
+    """The worker's ``XDG_RUNTIME_DIR``, or ``/run/user/<uid>`` when it is unset."""
+    return environ.get(_RUNTIME_DIR) or f"/run/user/{os.getuid()}"
+
+
+def with_user_runtime_dir(argv: list[str], runtime_dir: str, *, keep: bool = False) -> list[str]:
+    """``argv`` (a ``systemd-run … -- cmd`` line) with ``XDG_RUNTIME_DIR`` set for systemd-run only.
+
+    ``systemd-run --user`` finds the user manager through ``XDG_RUNTIME_DIR``, which the scrubbed
+    job environment does not carry. It is set in front of ``systemd-run`` and, unless ``keep``
+    (the host passes it on through ``pass_env``), unset again inside the scope.
+    """
+    cut = argv.index("--") + 1
+    inner = argv[cut:] if keep else ["env", "-u", _RUNTIME_DIR, *argv[cut:]]
+    return ["env", f"{_RUNTIME_DIR}={runtime_dir}", *argv[:cut], *inner]
+
+
 @dataclass
 class _Job:
     ports: JobPorts
@@ -929,17 +949,15 @@ class _Job:
         "none"``.
 
         Writable: the workspace, the job tmp, the job's ``logs/`` (runners write their result
-        files there) and, unless the runner keeps the real ``HOME``, the job's ``home/``. The
-        runner's ``CredentialPlan.binds`` are added with ``~`` expanded, read-only unless
-        ``writable``; a bind that does not exist is skipped. Raises
+        files there) and the job's ``home/`` (verify's ``HOME`` even when the runner keeps the real
+        one; it is job-private). The runner's ``CredentialPlan.binds`` are added with ``~``
+        expanded, read-only unless ``writable``; a bind that does not exist is skipped. Raises
         :class:`torca.host.sandbox.SandboxError` for a plan that would undo the sandbox.
         """
         cfg = self.host_cfg.sandbox
         if cfg.mode == "none":
             return None
-        binds = [Bind(ws.logs, writable=True)]
-        if not self.keep_home:
-            binds.append(Bind(ws.home, writable=True))
+        binds = [Bind(ws.logs, writable=True), Bind(ws.home, writable=True)]
         home = Path(self.environ.get("HOME") or Path.home())
         for hb in creds.binds if creds is not None else []:
             raw = hb.path
@@ -958,10 +976,15 @@ class _Job:
         )
         mode = cfg.mode
         unit = "torca-job-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", spec.job_key)[:100]
+        runtime_dir = _user_runtime_dir(self.environ)
+        keep_runtime_dir = _RUNTIME_DIR in self.host_cfg.pass_env
 
         def wrap_argv(argv: list[str]) -> list[str]:
             # A unit name per process: a transient scope's name must be unique while it runs.
-            return wrap(mode, plan, argv, unit_name=f"{unit}-{uuid.uuid4().hex[:8]}")
+            out = wrap(mode, plan, argv, unit_name=f"{unit}-{uuid.uuid4().hex[:8]}")
+            if mode in ("systemd", "bwrap+systemd"):
+                out = with_user_runtime_dir(out, runtime_dir, keep=keep_runtime_dir)
+            return out
 
         return wrap_argv
 

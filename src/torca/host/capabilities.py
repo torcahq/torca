@@ -103,9 +103,11 @@ def capabilities_of(host: HostConfig, source: FactSource | None = None) -> set[s
     """Detected plus declared capabilities of ``host``, with ``sandbox:<mode>`` when it works.
 
     The sandbox probes run only for a mode other than ``none``
-    (:func:`torca.host.guards_sandbox.sandbox_capabilities`).
+    (:func:`torca.host.guards_sandbox.sandbox_capabilities`). A ``sandbox:…`` declared by hand in
+    ``capabilities`` is dropped: only a working probe may publish one.
     """
-    return detect(source) | set(host.capabilities) | sandbox_capabilities(host.sandbox.mode)
+    declared = {c for c in host.capabilities if not c.startswith("sandbox:")}
+    return detect(source) | declared | sandbox_capabilities(host.sandbox.mode)
 
 
 def missing(requires: Iterable[str], caps: Collection[str]) -> list[str]:
