@@ -8,6 +8,9 @@ from packaging.version import Version
 from torca import compat, prefect_io
 from torca.compat import features_in_use, required_worker_version
 from torca.config.schema import TorcaConfig
+from torca.contracts.base import CONTRACT_MAJOR
+from torca.control import PolicyRefused
+from torca.control.worker import check_compatibility
 
 REPO = "https://github.com/example-org/app.git"
 
@@ -34,17 +37,35 @@ def test_runner_queues_always_in_use() -> None:
     assert features_in_use(make()) == {"runner_queues", "account_scope"}
 
 
-def test_runner_queues_need_1_0_0() -> None:
+def test_runner_queues_minimum() -> None:
     wanted = Version(required_worker_version(make(app="github")))
-    assert wanted == Version("1.0.0")
-    assert Version("0.2.0") < wanted
+    assert wanted == Version("0.2.1.dev0")
+    assert Version("0.2.0") < wanted <= Version("1.0.0rc0")
 
 
-def test_account_scope_needs_1_0_0() -> None:
+def test_account_scope_minimum() -> None:
     # 0.2.0 workers cannot parse ``account:`` scopes and must not take such jobs.
     wanted = Version(compat.FEATURE_MIN_VERSION["account_scope"])
-    assert wanted == Version("1.0.0")
-    assert Version("0.2.0") < wanted
+    assert wanted == Version("0.2.1.dev0")
+    assert Version("0.2.0") < wanted <= Version("1.0.0rc0")
+
+
+def published() -> dict[str, Any]:
+    """What ``bridge apply`` publishes for a config that uses the always-on features."""
+    return {
+        "contract_major": CONTRACT_MAJOR,
+        "min_worker_version": required_worker_version(make(app="github")),
+    }
+
+
+@pytest.mark.parametrize("own", ["0.2.1.dev3+gabc1234", "1.0.0rc0", "1.0.0rc1", "1.0.0"])
+def test_release_candidates_and_branch_builds_pass(own: str) -> None:
+    check_compatibility(published(), own_version=own)
+
+
+def test_0_2_0_worker_is_refused() -> None:
+    with pytest.raises(PolicyRefused, match="version skew"):
+        check_compatibility(published(), own_version="0.2.0")
 
 
 def test_repos_project_uses_repos_publisher() -> None:
