@@ -117,6 +117,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
 | torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
 | torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
+| torca `[gateway]` | `listen` | `127.0.0.1:4220` | `HOST:PORT` that `torca gateway run` listens on, plain HTTP; see [Gateway](gateway.md#proxy) |
+| torca `[gateway]` | `prefect_url` | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
