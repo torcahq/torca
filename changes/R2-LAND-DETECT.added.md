@@ -1,0 +1,1 @@
+The reconcile pass now notices when a result waiting in review stops merging into its moved base branch: it records `landing.conflict`, comments `CONFLICT: <paths>` on the ticket and sends a `merge_conflict` notice, once per base commit (`docs/landing.md`).
