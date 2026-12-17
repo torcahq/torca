@@ -140,6 +140,23 @@ if cancelled:
 - **The agent's process group survives a cancel** unless the flow kills it (V16, case `slow`).
 - **Variable names** may only hold lowercase letters, digits, `-` and `_` (V6).
 
+## The embedded server (`torca.prefect_server`)
+
+`torca.prefect_server` starts, checks and stops a Prefect server that belongs to torca, for the coming `torca up`
+(V14 is not measured yet; the external server unit stays the documented set-up until then). It runs
+`prefect server start` from torca's own environment as a child in a new session, with:
+
+- `PREFECT_HOME` = `<data dir>/prefect` (SQLite `prefect.db`, `server.log`, `server.pid` in it);
+- every inherited `PREFECT_*` variable removed, then torca's own set, so the user's profile or `PREFECT_API_URL`
+  never reaches it;
+- analytics off, host and port from `--bind` (default `127.0.0.1:4210`) and `PREFECT_UI_API_URL` from
+  `[prefect].ui_url` plus `/api` (default `http://<bind>/api`).
+
+Start refuses a busy port and waits up to 60 s for `GET /api/health`. Stop sends SIGTERM to the server's process group,
+then SIGKILL after 20 s. A pid file whose process is gone, is not `prefect server start` or has another
+`PREFECT_HOME` is removed and that process is never signalled. A bind address that is not loopback logs a warning:
+the API has no authentication (V13).
+
 ## Not in Release 1
 
 | Row | Why not |

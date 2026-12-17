@@ -1,0 +1,448 @@
+"""Start, check and stop torca's own embedded Prefect server (SPEC §8, R6, R23).
+
+The server is ``prefect server start`` from the current interpreter's environment, run as a child
+process in its own session with SQLite and analytics off. Its environment comes from
+:func:`torca.prefect_io.isolated_env`, so no ``PREFECT_*`` variable of the caller (a planted API
+URL, the user's profile) reaches it. Its files live in the spec's ``home`` (by default
+``<data dir>/prefect``, see :func:`default_home`):
+
+- ``prefect.db``: the SQLite database;
+- ``server.log``: the server's standard output and error;
+- ``server.pid``: the pid of the server process, which leads its own process group.
+
+This module never imports ``prefect``; health is checked with ``GET /api/health`` over HTTP.
+:func:`stop` only signals a process that is still a Prefect server with this ``home``; a stale
+pid file is removed and its pid left alone.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import ipaddress
+import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
+import sysconfig
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from torca import paths
+from torca.prefect_io import isolated_env
+
+__all__ = [
+    "DEFAULT_BIND",
+    "STARTUP_TIMEOUT_S",
+    "ServerError",
+    "ServerHandle",
+    "ServerSpec",
+    "ServerStatus",
+    "default_home",
+    "port_free",
+    "prefect_command",
+    "start",
+    "status",
+    "stop",
+]
+
+log = logging.getLogger(__name__)
+
+DEFAULT_BIND = "127.0.0.1:4210"
+"""torca's own port, apart from Prefect's default 4200 so the user's server is never in the way."""
+
+STARTUP_TIMEOUT_S = 60.0
+"""How long :func:`start` waits for ``/api/health`` before it stops the server and raises."""
+
+LOG_NAME = "server.log"
+PID_NAME = "server.pid"
+
+
+class ServerError(RuntimeError):
+    """The server could not be started (busy port, already running, not healthy in time)."""
+
+
+def default_home(data: Path | None = None) -> Path:
+    """``<data dir>/prefect``: torca's ``PREFECT_HOME`` (``data`` defaults to
+    :func:`torca.paths.data_dir`)."""
+    return (data if data is not None else paths.data_dir()) / "prefect"
+
+
+def _split_bind(bind: str) -> tuple[str, int]:
+    """``"127.0.0.1:4210"`` or ``"[::1]:4210"`` → ``(host, port)``."""
+    host, sep, port_text = bind.rpartition(":")
+    if not sep or not host or not port_text.isdigit():
+        raise ValueError(f"bind must be HOST:PORT, got {bind!r}")
+    port = int(port_text)
+    if not 0 < port < 65536:
+        raise ValueError(f"port out of range in bind {bind!r}")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    return host, port
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@dataclass(frozen=True)
+class ServerSpec:
+    """Where and how torca's Prefect server runs.
+
+    ``home`` is the server's ``PREFECT_HOME`` (see :func:`default_home`); ``bind`` is
+    ``HOST:PORT``; ``ui_url`` is the address the Prefect UI is opened at (``[prefect].ui_url``),
+    when the browser reaches it at another address than ``bind``.
+    """
+
+    home: Path
+    bind: str = DEFAULT_BIND
+    ui_url: str | None = None
+
+    def __post_init__(self) -> None:
+        _split_bind(self.bind)
+
+    @property
+    def host(self) -> str:
+        return _split_bind(self.bind)[0]
+
+    @property
+    def port(self) -> int:
+        return _split_bind(self.bind)[1]
+
+    @property
+    def api_url(self) -> str:
+        """``http://<bind>/api``."""
+        return f"http://{_url_host(self.host)}:{self.port}/api"
+
+    @property
+    def ui_api_url(self) -> str:
+        """``PREFECT_UI_API_URL``: the API under ``ui_url`` when set, else :attr:`api_url`."""
+        if self.ui_url:
+            return f"{self.ui_url.rstrip('/')}/api"
+        return self.api_url
+
+    @property
+    def health_url(self) -> str:
+        """The health endpoint, asked on loopback when the server binds every address."""
+        host = self.host
+        if host in ("0.0.0.0", ""):  # noqa: S104 - only rewritten to loopback here
+            host = "127.0.0.1"
+        elif host == "::":
+            host = "::1"
+        return f"http://{_url_host(host)}:{self.port}/api/health"
+
+    @property
+    def log_path(self) -> Path:
+        return self.home / LOG_NAME
+
+    @property
+    def pid_path(self) -> Path:
+        return self.home / PID_NAME
+
+    def env(self, parent: dict[str, str] | None = None) -> dict[str, str]:
+        """The server's environment: every inherited ``PREFECT_*`` removed, then torca's own."""
+        env = isolated_env(self.api_url, self.home, parent)
+        env.update(
+            {
+                "PREFECT_SERVER_API_HOST": self.host,
+                "PREFECT_SERVER_API_PORT": str(self.port),
+                "PREFECT_API_DATABASE_CONNECTION_URL": (
+                    f"sqlite+aiosqlite:///{self.home / 'prefect.db'}"
+                ),
+                "PREFECT_SERVER_ANALYTICS_ENABLED": "false",
+                "PREFECT_UI_API_URL": self.ui_api_url,
+                "PYTHONUNBUFFERED": "1",
+            }
+        )
+        return env
+
+
+@dataclass
+class ServerHandle:
+    """A server :func:`start` launched. ``popen`` is only usable in the process that started it."""
+
+    pid: int
+    api_url: str
+    log_path: Path
+    popen: subprocess.Popen[bytes]
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the server to exit (for ``foreground=True``) and return its exit code."""
+        return self.popen.wait(timeout=timeout)
+
+
+@dataclass(frozen=True)
+class ServerStatus:
+    running: bool
+    pid: int | None
+    healthy: bool
+    api_url: str
+
+
+# --------------------------------------------------------------------------------- the command
+
+
+def prefect_command() -> list[str]:
+    """``prefect`` from this interpreter's environment (its scripts folder), never from ``PATH``."""
+    for folder in (sysconfig.get_path("scripts"), str(Path(sys.executable).parent)):
+        exe = Path(folder) / ("prefect.exe" if os.name == "nt" else "prefect")
+        if exe.is_file() and os.access(exe, os.X_OK):
+            return [str(exe)]
+    return [sys.executable, "-m", "prefect"]
+
+
+# ----------------------------------------------------------------------------------- the port
+
+
+def port_free(bind: str) -> bool:
+    """True if ``bind`` (``HOST:PORT``) can be bound now."""
+    host, port = _split_bind(bind)
+    try:
+        infos = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return False
+    family, _, _, _, addr = infos[0]
+    with socket.socket(family, socket.SOCK_STREAM) as s:
+        # As the server will: a port in TIME_WAIT is free, a listening one is not.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(addr)
+        except OSError:
+            return False
+    return True
+
+
+# ------------------------------------------------------------------------------- the processes
+
+
+def _read_pid(pid_path: Path) -> int | None:
+    try:
+        text = pid_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() and int(text) > 0 else None
+
+
+def _alive(pid: int) -> bool:
+    """True if ``pid`` is a live process (a zombie counts as dead)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    with contextlib.suppress(OSError, IndexError):
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        if stat.rsplit(")", 1)[1].split()[0] == "Z":
+            return False
+    return True
+
+
+def _cmdline(pid: int) -> list[str] | None:
+    proc = Path(f"/proc/{pid}/cmdline")
+    if Path("/proc/self").exists():
+        try:
+            raw = proc.read_bytes()
+        except OSError:
+            return None
+        return [a for a in raw.decode(errors="replace").split("\0") if a]
+    out = subprocess.run(  # noqa: S603
+        ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return out.split() if out else None
+
+
+def _prefect_home_of(pid: int) -> str | None:
+    """``PREFECT_HOME`` of ``pid`` (Linux only; ``None`` where it cannot be read)."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    for item in raw.split(b"\0"):
+        if item.startswith(b"PREFECT_HOME="):
+            return item.split(b"=", 1)[1].decode(errors="replace")
+    return ""
+
+
+def _is_our_server(pid: int, spec: ServerSpec) -> bool:
+    """True if ``pid`` is alive, is ``prefect server start`` and (where readable) has our home."""
+    if not _alive(pid):
+        return False
+    args = _cmdline(pid)
+    if not args or "server" not in args or "start" not in args:
+        return False
+    if not any("prefect" in Path(a).name for a in args):
+        return False
+    if Path("/proc/self/environ").exists():
+        home = _prefect_home_of(pid)
+        if home is None or Path(home).resolve() != spec.home.resolve():
+            return False
+    return True
+
+
+def _healthy(spec: ServerSpec, timeout: float = 2.0) -> bool:
+    try:
+        return httpx.get(spec.health_url, timeout=timeout).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _set_pdeathsig() -> None:
+    """In a foreground child: get SIGTERM when the parent dies."""
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
+
+def _log_tail(spec: ServerSpec, limit: int = 3000) -> str:
+    try:
+        return spec.log_path.read_text(errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+def _kill_group(pid: int, timeout_s: float, popen: subprocess.Popen[Any] | None = None) -> None:
+    """SIGTERM the process group led by ``pid``, wait up to ``timeout_s``, then SIGKILL it.
+
+    (Only ``pid`` itself if it does not lead its own group.)
+    """
+    try:
+        leads_group = os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return
+    for sig, wait_s in ((signal.SIGTERM, timeout_s), (signal.SIGKILL, 5.0)):
+        # SIGKILL goes to the group even when the leader is gone: a child may have outlived it.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if leads_group:
+                os.killpg(pid, sig)
+            elif sig == signal.SIGTERM or _alive(pid):
+                os.kill(pid, sig)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if popen is not None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    popen.wait(timeout=0.1)
+            if not _alive(pid):
+                break
+            time.sleep(0.1)
+
+
+# ------------------------------------------------------------------------------------ the API
+
+
+def start(
+    spec: ServerSpec, *, foreground: bool = False, timeout_s: float = STARTUP_TIMEOUT_S
+) -> ServerHandle:
+    """Start the server and wait until ``/api/health`` answers.
+
+    The server runs in a new session (its own process group), logs to ``<home>/server.log`` and
+    writes ``<home>/server.pid``. With ``foreground=False`` it outlives this process; with
+    ``foreground=True`` it gets SIGTERM when this process dies, and the caller waits on
+    :meth:`ServerHandle.wait`. Raises :class:`ServerError` if a server already runs for this home,
+    if the port is busy, or if the server is not healthy within ``timeout_s`` (it is stopped
+    first).
+    """
+    current = status(spec)
+    if current.running:
+        raise ServerError(f"torca's Prefect server is already running (pid {current.pid})")
+    if not port_free(spec.bind):
+        raise ServerError(
+            f"{spec.bind} is already in use; stop what listens there or choose another --bind"
+        )
+    if not _is_loopback(spec.host):
+        log.warning(
+            "the Prefect server listens on %s, which is not loopback; its API has no "
+            "authentication, so anyone who can reach it can submit jobs to your workers",
+            spec.bind,
+        )
+    spec.home.mkdir(parents=True, exist_ok=True)
+    args = [
+        *prefect_command(),
+        *("server", "start", "--host", spec.host, "--port", str(spec.port)),
+    ]
+    with spec.log_path.open("ab") as log_file:
+        popen = subprocess.Popen(  # noqa: S603
+            args,
+            env=spec.env(),
+            cwd=spec.home,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            preexec_fn=_set_pdeathsig if foreground else None,
+        )
+    tmp = spec.pid_path.with_suffix(".pid.tmp")
+    tmp.write_text(f"{popen.pid}\n", encoding="utf-8")
+    tmp.replace(spec.pid_path)
+    handle = ServerHandle(pid=popen.pid, api_url=spec.api_url, log_path=spec.log_path, popen=popen)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        code = popen.poll()
+        if code is not None:
+            spec.pid_path.unlink(missing_ok=True)
+            raise ServerError(
+                f"the Prefect server exited with code {code} before it was healthy; "
+                f"see {spec.log_path}:\n{_log_tail(spec)}"
+            )
+        if _healthy(spec):
+            log.info("Prefect server running at %s (pid %d)", spec.api_url, popen.pid)
+            return handle
+        if time.monotonic() >= deadline:
+            _kill_group(popen.pid, 10.0, popen)
+            spec.pid_path.unlink(missing_ok=True)
+            raise ServerError(
+                f"the Prefect server was not healthy within {timeout_s:g} s and was stopped; "
+                f"see {spec.log_path}:\n{_log_tail(spec)}"
+            )
+        time.sleep(0.25)
+
+
+def status(spec: ServerSpec) -> ServerStatus:
+    """Whether the server from the pid file runs, and whether ``/api/health`` answers.
+
+    A stale pid file (no such process, or a process that is not this home's Prefect server) is
+    removed.
+    """
+    pid = _read_pid(spec.pid_path)
+    if pid is None or not _is_our_server(pid, spec):
+        if spec.pid_path.exists():
+            log.info("removing stale pid file %s", spec.pid_path)
+            spec.pid_path.unlink(missing_ok=True)
+        return ServerStatus(running=False, pid=None, healthy=False, api_url=spec.api_url)
+    return ServerStatus(running=True, pid=pid, healthy=_healthy(spec), api_url=spec.api_url)
+
+
+def stop(spec: ServerSpec, timeout_s: float = 20.0) -> bool:
+    """Stop the server from the pid file: SIGTERM its process group, wait, then SIGKILL.
+
+    Returns ``True`` if a server was stopped. A stale pid file is removed and its pid never
+    signalled.
+    """
+    pid = _read_pid(spec.pid_path)
+    if pid is None or not _is_our_server(pid, spec):
+        if spec.pid_path.exists():
+            log.info("removing stale pid file %s", spec.pid_path)
+            spec.pid_path.unlink(missing_ok=True)
+        return False
+    _kill_group(pid, timeout_s)
+    spec.pid_path.unlink(missing_ok=True)
+    return True
