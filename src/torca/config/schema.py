@@ -425,6 +425,43 @@ class NotifyConfig(_Table):
     channels: dict[Name, ChannelConfig] = {}
 
 
+def _webhook_url(value: str) -> str:
+    # The message must not repeat the value: webhook addresses often hold a secret.
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("expected an http or https URL without a user name or password")
+    return value
+
+
+class SinkConfig(_Table):
+    """One ``[[events.sinks]]``: where lifecycle events are forwarded (:mod:`torca.sinks`)."""
+
+    #: Names the cursor file, so it is limited to characters that are safe in a file name.
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    type: Literal["webhook"]
+    url: Annotated[str, AfterValidator(_webhook_url)]
+    #: Sent as ``Authorization: Bearer <token>``; ``""`` sends no such header.
+    token: SecretRef = ""
+    #: Globs over event types, for example ``"job.*"``.
+    kinds: Annotated[list[Name], Field(min_length=1)] = ["*"]
+    batch_max: PositiveInt = 100
+    #: A new sink starts with the oldest stored event instead of the current end.
+    from_start: bool = False
+
+
+def _unique_names(sinks: list[SinkConfig]) -> list[SinkConfig]:
+    # Case-folded: two names that differ only in case share a cursor file on some file systems.
+    if len({sink.name.casefold() for sink in sinks}) != len(sinks):
+        raise ValueError("sink names must be unique")
+    return sinks
+
+
+class EventsConfig(_Table):
+    """``[events]``."""
+
+    sinks: Annotated[list[SinkConfig], AfterValidator(_unique_names)] = []
+
+
 class QuotaConfig(_Table):
     """``[quota]``."""
 
@@ -534,6 +571,7 @@ class TorcaConfig(_Table):
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
 
     @model_validator(mode="before")
     @classmethod
