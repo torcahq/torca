@@ -22,7 +22,7 @@ from torca.redact import redact
 __all__ = ["NOTICE_KINDS", "Dedup", "UnknownNoticeKind", "build_notifiers", "notify"]
 
 NOTICE_KINDS: tuple[str, ...] = get_args(Notification.model_fields["kind"].annotation)
-"""The fixed list of notices of Release 1: the values of ``Notification.kind`` (one source)."""
+"""The fixed list of notices: the values of ``Notification.kind`` (one source)."""
 
 _log = logging.getLogger(__name__)
 
@@ -40,11 +40,16 @@ class Dedup(Protocol):
 
 
 def build_notifiers(cfg: NotifyConfig) -> dict[str, Notifier]:
-    """One notifier per ``[notify.channels.<name>]``."""
+    """One notifier per ``[notify.channels.<name>]``.
+
+    A plug-in with a ``Config`` model gets its validated table as ``config=``; others get no
+    argument.
+    """
     out: dict[str, Notifier] = {}
     for name, ch in cfg.channels.items():
         cls = plugins.load("notifier", ch.type)
-        out[name] = cls(argv=ch.argv) if ch.type == "command" else cls()  # type: ignore[assignment]
+        config = ch.plugin_config
+        out[name] = cls(config=config) if config is not None else cls()  # type: ignore[assignment]
     return out
 
 

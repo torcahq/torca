@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainValidator,
+    PrivateAttr,
     ValidationError,
     model_validator,
 )
@@ -198,6 +199,18 @@ class SizeConfig(_Table):
         return self
 
 
+class GitConfig(_Table):
+    """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
+
+    Each key unset in the project comes from ``[defaults.git]``; unset there too, ``name`` and
+    ``email`` are torca's own identity and ``allowed_emails`` is exactly ``email``.
+    """
+
+    name: Name | None = None
+    email: Name | None = None
+    allowed_emails: list[Name] | None = None
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -208,6 +221,7 @@ class DefaultsConfig(_Table):
     route: Name = "default"
     tier: Name | None = None
     size: Name | None = None
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class VerifyConfig(_Table):
@@ -278,6 +292,7 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
@@ -345,22 +360,39 @@ class TrackerConfig(_Table):
 class PublisherConfig(_Table):
     """``[publishers.<p>]``.
 
-    ``"github"`` opens the pull request from the worker; ``"repos"`` pushes to the Bridge's
-    torca repos entry, which needs no token on the worker.
+    ``type`` is a publisher plug-in (:func:`torca.plugins.available`). ``"github"`` opens the pull
+    request from the worker; ``"repos"`` pushes to the Bridge's torca repos entry, which needs no
+    token on the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
     """
 
-    type: Literal["github", "repos"]
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
     #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
     api_url: Name | None = None
 
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
+
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
         if self.type == "repos" and (self.token or self.read_token):
             raise ValueError('a "repos" publisher takes no token or read_token')
         return self
+
+    @model_validator(mode="after")
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        self._plugin_config = plugins.validate_config("publisher", self.type, self.model_extra)
+        return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class RouteConfig(_Table):
@@ -371,18 +403,33 @@ class RouteConfig(_Table):
 
 
 class ChannelConfig(_Table):
-    """``[notify.channels.<c>]``."""
+    """``[notify.channels.<c>]``.
 
-    type: Literal["stdout", "command"]
-    argv: list[str] = []
+    ``type`` is a notifier plug-in (:func:`torca.plugins.available`); every other key goes to the
+    plug-in's ``Config`` model (``argv`` for ``"command"``).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _argv_matches_type(self) -> Self:
-        if self.type == "command" and not (self.argv and self.argv[0]):
-            raise ValueError('a "command" channel needs argv')
-        if self.type == "stdout" and self.argv:
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        extra = self.model_extra or {}
+        if "argv" in extra and self.type != "command":
+            # The message of Release 1, kept for the most common mistake.
             raise ValueError('argv is only for a "command" channel')
+        self._plugin_config = plugins.validate_config("notifier", self.type, extra)
         return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class NotifyConfig(_Table):
@@ -390,6 +437,43 @@ class NotifyConfig(_Table):
 
     cooldown: Duration = 1800
     channels: dict[Name, ChannelConfig] = {}
+
+
+def _webhook_url(value: str) -> str:
+    # The message must not repeat the value: webhook addresses often hold a secret.
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("expected an http or https URL without a user name or password")
+    return value
+
+
+class SinkConfig(_Table):
+    """One ``[[events.sinks]]``: where lifecycle events are forwarded (:mod:`torca.sinks`)."""
+
+    #: Names the cursor file, so it is limited to characters that are safe in a file name.
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    type: Literal["webhook"]
+    url: Annotated[str, AfterValidator(_webhook_url)]
+    #: Sent as ``Authorization: Bearer <token>``; ``""`` sends no such header.
+    token: SecretRef = ""
+    #: Globs over event types, for example ``"job.*"``.
+    kinds: Annotated[list[Name], Field(min_length=1)] = ["*"]
+    batch_max: PositiveInt = 100
+    #: A new sink starts with the oldest stored event instead of the current end.
+    from_start: bool = False
+
+
+def _unique_names(sinks: list[SinkConfig]) -> list[SinkConfig]:
+    # Case-folded: two names that differ only in case share a cursor file on some file systems.
+    if len({sink.name.casefold() for sink in sinks}) != len(sinks):
+        raise ValueError("sink names must be unique")
+    return sinks
+
+
+class EventsConfig(_Table):
+    """``[events]``."""
+
+    sinks: Annotated[list[SinkConfig], AfterValidator(_unique_names)] = []
 
 
 class QuotaConfig(_Table):
@@ -501,6 +585,7 @@ class TorcaConfig(_Table):
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
 
     @model_validator(mode="before")
     @classmethod

@@ -134,3 +134,42 @@ def test_notify_with_the_bridge_store(tmp_path: Path) -> None:
     assert notify(n, cfg, store, T0 + timedelta(seconds=30), notifiers={"c": ch}) == {}
     assert notify(n, cfg, store, T0 + timedelta(seconds=61), notifiers={"c": ch}) == {"c": True}
     assert [x.kind for x in ch.got] == ["blocked", "blocked"]
+
+
+def test_build_notifiers_passes_config() -> None:
+    from torca.notifiers.command import CommandNotifier
+    from torca.notifiers.stdout import StdoutNotifier
+    from torca.notify import build_notifiers
+
+    cfg = NotifyConfig.model_validate(
+        {
+            "channels": {
+                "ops": {"type": "command", "argv": ["notify-send", "{title}"]},
+                "out": {"type": "stdout"},
+            }
+        }
+    )
+    built = build_notifiers(cfg)
+    assert isinstance(built["out"], StdoutNotifier)
+    ops = built["ops"]
+    assert isinstance(ops, CommandNotifier)
+    assert ops._expand(mk()) == ["notify-send", "t"]
+    # The keyword of Release 1 still works.
+    assert CommandNotifier(argv=["x"])._argv == ["x"]
+
+
+def test_new_notice_kinds_known() -> None:
+    release_2 = {
+        "budget_reached",
+        "gate_failed",
+        "forge_down",
+        "feeder_down",
+        "disk_pressure",
+        "host_forgotten",
+        "version_skew",
+        "merge_conflict",
+        "merge_rebuilt",
+    }
+    assert release_2 <= set(NOTICE_KINDS)
+    for kind in release_2:
+        assert notify(mk(kind=kind), CFG, MemDedup(), T0, notifiers={"a": Chan()}) == {"a": True}
