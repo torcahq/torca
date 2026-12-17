@@ -118,17 +118,21 @@ repo: …`: SSH, the key, `known_hosts` and the forced command all worked. Any o
 (publickey)`, `Host key verification failed`, a timeout) must be fixed first; the line says what to check. Run it again
 after step 10: it then says `ok`.
 
-## 8. Give the Bridge its GitHub token: `torca connect github`
+## 8. Connect the Bridge to GitHub: `torca connect github --app`
 
 On the Bridge:
 
 ```sh
-torca connect github --repo example-org/web
+torca connect github --app
 ```
 
-It checks the token, stores it in the Bridge's secrets folder and adds `[publishers.gh]` (`type = "github"`) to
-`torca.toml`. The token needs **Contents: read and write** and **Pull requests: read and write** on the repository, and
-no admin rights. See [connect-github.md](connect-github.md).
+It creates a private GitHub App for torca with one click on GitHub, stores the app's key in the Bridge's secrets
+folder and adds `[publishers.gh]` (`type = "github"`, `auth = "app"`) to `torca.toml`. Then install the app on
+`example-org` and tick `web`: the command prints the link. No token to renew, on any machine. See
+[github-app.md](github-app.md).
+
+A personal token still works: `torca connect github --repo example-org/web` (see
+[connect-github.md](connect-github.md)).
 
 ## 9. Switch the project: `publisher`, `promote`, `promote_via`
 

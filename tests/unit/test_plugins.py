@@ -25,12 +25,15 @@ def test_builtin_table_lists_types() -> None:
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
-    assert available("publisher") == ["fake", "gitea", "github", "repos"]
-    assert available("notifier") == ["command", "fake", "stdout"]
+    assert available("publisher") == ["fake", "github", "repos"]
+    # Inclusive: each notifier plug-in adds itself (its own tests check that); listing them all
+    # here made every new notifier conflict with every other.
+    assert {"command", "fake", "smtp", "stdout", "webhook"} <= set(available("notifier"))
+    assert available("notifier") == sorted(available("notifier"))
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
-    assert set(PUBLISHERS) == {"gitea", "github", "repos", "fake"}
-    assert set(NOTIFIERS) == {"stdout", "command", "fake"}
+    assert set(PUBLISHERS) == {"github", "repos", "fake"}
+    assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)
 
 
 def test_tables_filled_at_import() -> None:
@@ -40,7 +43,7 @@ def test_tables_filled_at_import() -> None:
         "from torca.plugins import NOTIFIERS, PUBLISHERS, RUNNERS\n"
         "ok = {'claude_agent', 'fake'} <= set(RUNNERS)"
         " and {'github', 'repos', 'fake'} <= set(PUBLISHERS)"
-        " and {'stdout', 'command', 'fake'} <= set(NOTIFIERS)\n"
+        " and {'stdout', 'command', 'smtp', 'fake'} <= set(NOTIFIERS)\n"
         "bad = [m for m in sys.modules if m.startswith(('torca.runners.',"
         " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
         "sys.exit(0 if ok and not bad else 1)\n"
@@ -107,12 +110,16 @@ def test_missing_class_is_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_plugins_discovered() -> None:
     """The tables come from ``PLUGIN_NAME`` in the plug-in packages, plus the explicit fakes."""
-    assert plugins._discover("torca.notifiers") == {
-        "command": "torca.notifiers.command.CommandNotifier",
-        "stdout": "torca.notifiers.stdout.StdoutNotifier",
-    }
+    assert (
+        plugins._discover("torca.notifiers").items()
+        >= {
+            "command": "torca.notifiers.command.CommandNotifier",
+            "smtp": "torca.notifiers.smtp.SmtpNotifier",
+            "stdout": "torca.notifiers.stdout.StdoutNotifier",
+            "webhook": "torca.notifiers.webhook.WebhookNotifier",
+        }.items()
+    )
     assert plugins._discover("torca.publishers") == {
-        "gitea": "torca.publishers.gitea.GiteaPublisher",
         "github": "torca.publishers.github.GithubPublisher",
         "repos": "torca.publishers.repos.ReposPublisher",
     }
