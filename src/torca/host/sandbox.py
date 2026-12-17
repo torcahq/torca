@@ -72,12 +72,25 @@ def _is_within(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _is_inside_mount(path: Path, root: Path) -> bool:
+    """:func:`_is_within` for the paths as written and with symlinks and ``..`` resolved."""
+    return _is_within(path, root) or _is_within(path.resolve(), root.resolve())
+
+
+def _refuse_broad_writable(path: Path, what: str) -> None:
+    """A writable ``/``, ``$HOME`` or parent of ``$HOME`` would undo the sandbox."""
+    resolved, home = path.resolve(), Path.home().resolve()
+    if resolved == Path("/") or _is_within(home, resolved):
+        raise SandboxError(f"{what} {path} is writable and holds / or the home directory")
+
+
 @dataclass(frozen=True)
 class SandboxPlan:
     """What one job's sandbox looks like. Checked on construction; see :class:`SandboxError`.
 
     ``workspace`` and ``job_tmp`` are always writable. ``binds`` are extra paths (the job's
-    ``home/``, a runner's login directory, …). ``None`` limits are left out of the systemd argv.
+    ``home/``, a runner's login directory, …). No writable path, these two included, may be ``/``,
+    ``$HOME`` or a parent of ``$HOME``. ``None`` limits are left out of the systemd argv.
     """
 
     workspace: Path
@@ -90,11 +103,15 @@ class SandboxPlan:
     def __post_init__(self) -> None:
         _absolute_existing(self.workspace, "workspace")
         _absolute_existing(self.job_tmp, "job tmp")
+        _refuse_broad_writable(self.workspace, "workspace")
+        _refuse_broad_writable(self.job_tmp, "job tmp")
         for bind in self.binds:
             _absolute_existing(bind.path, "bind")
+            if bind.writable:
+                _refuse_broad_writable(bind.path, "bind")
             # A bind at or under the workspace would shadow (part of) it with another mount.
             for root, what in ((self.workspace, "workspace"), (self.job_tmp, "job tmp")):
-                if _is_within(bind.path, root):
+                if _is_inside_mount(bind.path, root):
                     raise SandboxError(f"bind {bind.path} is inside the {what} {root}")
         if self.memory_max is not None and not _MEMORY.match(self.memory_max):
             raise SandboxError(f"memory_max is not a systemd size: {self.memory_max!r}")
