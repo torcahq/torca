@@ -493,7 +493,13 @@ def say_hello(
     get_redactor().register(token)
     url = check_url(url)
     config = load_config(config_path)
-    return service_factory(url, token).hello(_hello(config))
+    service = service_factory(url, token)
+    answer = service.hello(_hello(config))
+    # The check's hello registers a throwaway instance; say bye at once, so `torca cloud run`
+    # started right after is not refused as "another connector" until that instance times out.
+    with contextlib.suppress(ControlError):
+        service.bye(Bye(reason="connect check", clock=datetime.now(UTC)))
+    return answer
 
 
 def connect_cloud(
