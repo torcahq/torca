@@ -20,6 +20,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 
 | File and table | Key | Default | Meaning |
 |---|---|---|---|
+| torca and host, top level | `version` | `1` | format of the file; see [config-migrate.md](config-migrate.md) |
 | torca `[bridge]` | `installation` | generated | id that is part of every job key; do not change it later |
 | torca `[bridge]` | `data_dir` | `~/.local/share/torca` | holds `torca.db` |
 | torca `[bridge]` | `state_dir` | `~/.local/state/torca` | lock and state files |

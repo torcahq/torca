@@ -439,6 +439,8 @@ _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
 class TorcaConfig(_Table):
     """``torca.toml``. An empty file is a valid configuration."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
     prefect: PrefectConfig = Field(default_factory=PrefectConfig)
     defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
@@ -580,6 +582,8 @@ class HostReposConfig(_Table):
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: HostBridge = Field(default_factory=HostBridge)
     name: Name = Field(default_factory=_default_host_name)
     #: Unset means ``<data>/work``.
