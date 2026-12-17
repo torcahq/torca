@@ -1,0 +1,21 @@
+# host.toml of the macOS worker, in ~/.config/torca/ on that machine. `torca worker join` writes
+# the first keys; add allowed_repos and [guards] yourself.
+
+name          = "host-c"
+scratch       = "~/torca-jobs"              # job folders; not in Desktop, Documents or Downloads
+limit         = 2                              # jobs at once
+capabilities  = []
+routes        = "auto"
+# The repositories this worker may clone: the gateway's URLs of the torca repos entries.
+allowed_repos = [
+  "https://bridge.example.org/git/app.git",
+  "https://bridge.example.org/git/site.git",
+]
+
+[bridge]
+api_url = "https://bridge.example.org/api"  # the gateway's public (TLS) address
+token   = "file:~/.config/torca/host-token" # from `torca hosts token add host-c`
+
+[guards]
+min_free_disk_gb = 30
+min_free_ram_gb  = 4
