@@ -1,6 +1,8 @@
 """Entry point of the ``torca`` command: global options, command groups and exit codes."""
 
+import importlib
 import logging
+import pkgutil
 import sys
 from enum import IntEnum
 from pathlib import Path
@@ -9,28 +11,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
-from torca.cli import (
-    backup,
-    bridge,
-    config,
-    connect,
-    dev,
-    doctor,
-    down,
-    intake,
-    pause,
-    promote,
-    remote,
-    repos,
-    restore,
-    resume,
-    review,
-    status,
-    ticket,
-    ticket_guide,  # noqa: F401 - adds "ticket guide"
-    up,
-    worker,
-)
+from torca.cli import remote
 from torca.cli.common import CliOptions
 from torca.config.load import ConfigError
 from torca.control import (
@@ -140,24 +121,26 @@ def main(
     _configure_logging(min(verbose, 2), quiet)
 
 
-for _name, _module in {
-    "bridge": bridge,
-    "worker": worker,
-    "ticket": ticket,
-    "pause": pause,
-    "resume": resume,
-    "status": status,
-    "intake": intake,
-    "dev": dev,
-    "config": config,
-    "doctor": doctor,
-    "backup": backup,
-    "restore": restore,
-    "connect": connect,
-    "repos": repos,
-    "up": up,
-    "down": down,
-    "review": review,
-    "promote": promote,
-}.items():
+def command_modules() -> dict[str, Any]:
+    """Every module of :mod:`torca.cli` that defines ``app`` is a top-level command of that name.
+
+    A new command is a new module: no list here to edit, so parallel changes do not collide.
+    Helpers without ``app`` (``common``) and this module are skipped, and so is a module whose
+    ``app`` is another command's (``ticket_guide`` imports ``ticket.app`` to add ``ticket guide``;
+    importing it is enough).
+    """
+    import torca.cli as package
+
+    found: dict[str, Any] = {}
+    for info in sorted(pkgutil.iter_modules(package.__path__), key=lambda i: i.name):
+        if info.name in ("main",) or info.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"torca.cli.{info.name}")
+        command = getattr(module, "app", None)
+        if isinstance(command, typer.Typer) and all(m.app is not command for m in found.values()):
+            found[info.name.replace("_", "-")] = module
+    return found
+
+
+for _name, _module in command_modules().items():
     app.add_typer(_module.app, name=_name)
