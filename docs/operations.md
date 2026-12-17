@@ -1,9 +1,12 @@
-# Operating torca (Release 1)
+# Operating torca
 
 How to set up a **Bridge** (the always-on machine that holds the queue), a **Linux worker** and a **WSL2 worker**,
 and how to run them. Every configuration key is listed in [configuration.md](configuration.md).
 
-Read [Security limits](#security-limits) before you add a worker.
+Read [security.md](security.md) before you add a worker.
+
+Day to day: [Runbook](#runbook), [Merge gate](#merge-gate-day-to-day), [Monitoring](#monitoring),
+[Upgrade](#upgrade), [Backup](#backup) and [Restore](#restore).
 
 Placeholders used below:
 
@@ -137,6 +140,33 @@ torca status
 torca ticket show 1
 ```
 
+### The gateway
+
+Worker hosts outside the Bridge machine should reach it through `torca gateway run`: Prefect then stays on
+loopback, each host has its own token, and TLS ends in a reverse proxy or tunnel you put in front. See
+[gateway.md](gateway.md) for the `[gateway]` table and the limits. `torca up` starts it when `[gateway] enabled`
+is true. With the systemd units, write `~/.config/systemd/user/torca-gateway.service`:
+
+```ini
+[Unit]
+Description=torca gateway
+After=torca-prefect.service
+
+[Service]
+ExecStart=%h/.local/bin/torca gateway run
+Restart=always
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now torca-gateway.service
+torca hosts token add host-a       # printed once; copy it to the worker
+torca hosts token list
+```
+
 ### Backup
 
 `torca backup` writes one backup of the Bridge's data. It is safe while the Bridge runs.
@@ -165,6 +195,10 @@ For every [torca repos](repos.md) entry in `<data dir>/repos` that has result br
 files. Entries without result branches are skipped, and a bundle that cannot be written fails the whole backup.
 `torca restore` does not unpack bundles; after restoring, it prints one `git fetch` command per bundle, to run in a
 fresh entry.
+
+Secrets kept in the OS keyring (`keyring:` references) and secret files outside the config folder are not
+included either; note where they come from. The store holds gateway tokens only as hashes.
+`torca bridge upgrade` also writes a backup, to `<data dir>/backups/`.
 
 The Prefect server's own database is **not** included. It holds run history only; torca's tickets do not depend on
 it.
@@ -220,7 +254,8 @@ Do not run other `torca` commands that change tickets meanwhile. The old store i
 
 ## Linux worker
 
-The worker runs the agent with no sandbox, so **its Linux user is the only boundary**. Give it a dedicated user
+By default the worker runs the agent with no sandbox, so **its Linux user is the only boundary**
+([sandbox modes](security.md#sandbox-modes) narrow what a job can write). Give it a dedicated user
 without sudo, whose home holds only torca, the Claude login, the worker's token and the job folders.
 
 ### Create the user
@@ -261,7 +296,18 @@ torca worker join http://<private-address>:4210 --no-service --name host-a \
   --scratch ~/torca-jobs --limit 2
 ```
 
-Add the worker's token (see [Tokens](#tokens)) and your limits to `host.toml`:
+Through the [gateway](gateway.md#joining-through-the-gateway), join with the public address and the host's
+token instead. `--token -` reads the token from standard input, so it stays out of the shell history:
+
+```sh
+torca worker join https://bridge.example.org/api --token - --no-service --name host-a \
+  --scratch ~/torca-jobs --limit 2
+```
+
+A project on [torca repos](repos.md) needs no forge token on the worker: skip the `[secrets]` below. Through the
+gateway it needs no SSH key either; without the gateway, set up [Git over SSH](repos-ssh.md).
+
+For a project that publishes to the forge itself, add the worker's token (see [Tokens](#tokens)) to `host.toml`:
 
 ```toml
 [secrets]
@@ -289,33 +335,30 @@ checked. It tests read access only, not a push. See [Git over SSH for torca repo
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
 
-### The user unit
+### The worker service
+
+Still as `torca`, let torca write, enable and start the systemd user unit (linger is already on):
 
 ```sh
-mkdir -p ~/.config/systemd/user
-curl -fsSL -o ~/.config/systemd/user/torca-worker.service \
-  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-worker.service
-exit
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+torca worker service install --dry-run
+torca worker service install
 ```
 
-Back as the administrator (linger is already on):
+The unit keeps the `PATH` of the shell you run this in, so first put the tools your verify commands need (uv, bun
+and so on) on it. See [The worker as a service](worker-service.md), also for macOS and for removing a worker.
+[`torca worker upgrade`](worker-upgrade.md) needs this service. A [sandbox](sandbox.md#configuring-a-host) and the
+[janitor](janitor.md) are set in `host.toml`.
 
-```sh
-sudo -iu torca env XDG_RUNTIME_DIR=/run/user/$(id -u torca) systemctl --user daemon-reload
-sudo -iu torca env XDG_RUNTIME_DIR=/run/user/$(id -u torca) systemctl --user enable --now torca-worker.service
-```
-
-A systemd user service has a short `PATH`. If your verify commands need tools in the user's home (uv, bun and so
-on), add `Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin` under `[Service]`.
-
-`torca status` on the Bridge should now list the host as accepting.
+`torca status` on the Bridge should now list the host as accepting. Platform notes:
+[macOS](platforms/macos.md), [WSL2](platforms/wsl2.md).
 
 ## WSL2 worker
 
 A WSL2 worker is set up like a Linux worker, inside the distribution, with the differences below. It needs no
 systemd unit: a Windows scheduled task keeps it running.
 
-Create the `torca` user, install, log in and join as for a Linux worker (skip the linger and unit steps). Then:
+Create the `torca` user, install, log in and join as for a Linux worker (skip the linger and service steps). Then:
 
 - `--limit` is **required** on WSL2: a default based on the core count can exhaust the distribution's memory.
 - Keep job folders on the Linux file system (`--scratch ~/torca-jobs`), not under `/mnt/c`.
@@ -394,8 +437,8 @@ the Bridge notices the lost host and runs them again from the start; see [Upgrad
 
 ## Tokens
 
-Secrets are never written into a configuration file, only references to them: `file:PATH` or `env:NAME`. Prefer
-`file:`, because services do not inherit your shell's variables. A secret file must be owned by the user that reads
+Secrets are never written into a configuration file, only references to them: `file:PATH`, `env:NAME` or
+`keyring:SERVICE/NAME` (see [File or keyring](connect-github.md#file-or-keyring)). Prefer `file:` for services, because services do not inherit your shell's variables. A secret file must be owned by the user that reads
 it and have mode 0600 (or 0400), or torca refuses it.
 
 ```sh
@@ -404,6 +447,9 @@ mkdir -p ~/.config/torca/secrets && chmod 700 ~/.config/torca/secrets
 ```
 
 On the Bridge, do the same with the file name `github_read_token`.
+
+These are for a project that publishes to GitHub from its workers. For torca repos, the other forges and the
+GitHub App, see [the forge token on the Bridge](security.md#the-forge-token-on-the-bridge).
 
 | Token | Where | GitHub fine-grained permissions |
 |---|---|---|
@@ -457,16 +503,19 @@ including an invalid configuration. To check a worker host, run `torca worker ch
 
 ## Runbook
 
-Run these on the Bridge unless said otherwise.
+Run these on the Bridge unless said otherwise. From a workstation, put `--on <host>` before the command
+([remote CLI](remote-cli.md); `worker …` commands do not run remotely).
 
 | Command | What it does |
 |---|---|
 | `torca status` | pauses, queues, every unfinished job and the hosts |
+| `torca status --budgets` | [budget](budgets.md) use and when a reached cap resets |
 | `torca pause` | stop new work; running jobs finish |
 | `torca resume all` | lift the pause made by `torca pause` |
 | `torca intake --dry-run` | why each waiting ticket is not starting |
 | `torca intake --now` | run a dispatcher pass now |
 | `torca ticket list --attention` | blocked tickets and tickets with flags |
+| `torca jobs list` | the [job runs](jobs.md), newest first |
 
 ```sh
 torca status
@@ -477,20 +526,56 @@ torca resume all
 torca intake --dry-run
 ```
 
-`torca resume` with no scope lifts **every** pause, including quota pauses that would otherwise lift themselves.
+`torca resume` with no scope (or `--all`) lifts every pause, including quota and budget pauses that would
+otherwise lift themselves.
 
-**Nothing starts.** Look at `torca status` (pauses; is a host accepting; is its report fresh), then
-`torca intake --dry-run`. A route with no matching host online simply waits. On a worker, `torca worker check` shows
-which check fails; its log is `journalctl --user -u torca-worker`.
+### R1: Host offline
 
-**Paused while a run was waiting.** A worker declines that run because of the pause. This counts as no attempt,
-decline or infrastructure failure: the ticket goes back to `ready`, `torca ticket show` says why it is waiting
-(for example `waiting: project paused`), and it starts when the pause is lifted.
+`torca status` shows the host's report as stale, or a `host_offline` notice arrives.
 
-**Quota pause.** A `runner:claude` pause appears and lifts itself at the reset. No action needed.
+1. Nothing has to be done for its jobs: after `lease_timeout_s` (5 minutes by default) they are retried elsewhere,
+   if another host serves the route. Otherwise they wait.
+2. On the host, as the worker's user, find the cause:
 
-**Expired Claude login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue
-and that worker takes no more jobs for the runner. On the worker, as `torca`:
+   ```sh
+   torca worker check
+   journalctl --user -u torca-worker
+   ```
+
+   Through the gateway, a failing `gateway` row means a refused token or a wrong address. Disk, load and clock
+   guards are described in [Worker hosts](hosts.md); a full disk also sends `disk_pressure`
+   ([janitor](janitor.md#archive-and-low-disk-space)). A host left draining shows `draining`; end that with
+   `torca worker drain --undrain`.
+3. For planned maintenance, [drain](drain.md) first with `torca worker drain --wait`.
+4. A host that is gone for good: revoke its tokens, then forget it (it is also forgotten on its own after
+   `host_forget_after_s`, 7 days by default; forgetting does not revoke):
+
+   ```sh
+   torca hosts token revoke host-a
+   torca hosts forget host-a
+   ```
+
+   Also remove its SSH key from `authorized_keys` on the Bridge ([repos over SSH](repos-ssh.md)) and revoke any
+   forge token and agent login it held.
+
+### R2: Quota
+
+A pause of `account:<provider>/<label>` or `runner:<name>` appears and lifts itself at the reset. No action is
+needed; other runners and accounts carry on. `torca status` shows the pause and its end.
+
+A **budget** pause (`reason` `budget`, notice `budget_reached`) is different: it is your own cap. It ends with the
+day or month. To let more work through, raise the cap in `torca.toml`, then lift the pause:
+
+```sh
+torca status --budgets
+torca resume project:app
+```
+
+### R3: Auth expired
+
+**Agent login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue and that
+worker takes no more jobs for the runner. On the worker, as `torca`, log in again with the agent's own command (for
+[Codex](runner-codex.md) and [Gemini](runner-gemini.md), see their pages). For Claude:
 
 ```sh
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
@@ -499,18 +584,111 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
+**Worker's forge token** (`auth_expired` and a `project:<name>` pause that never lifts itself). Replace the token
+file on the worker, then `torca resume project:<name>` on the Bridge.
+
+**Bridge's forge token** (`torca promote` exits 4, `gate_failed`, or `torca doctor` fails a `publisher:` check).
+Replace it with [`torca connect github --force`](connect-github.md) (the same `--name`), or edit the secret file.
+A [GitHub App](github-app.md) has no token to renew; check its installation and key.
+
+**Gateway token** (the worker's `gateway` check fails). Add a new token on the Bridge. On the worker, drain it,
+join again with `--force` and the new token (this rewrites `host.toml`, so copy your own keys first), restart the
+worker service and undrain. Then revoke the old token by its prefix.
+
+### R4: Stuck ticket
+
+1. `torca ticket show <id>` gives the state, the reason and the run's URL.
+2. **It waits in `ready`.** `torca intake --dry-run` names why: a pause, a budget, no host online for its route or
+   [sandbox](sandbox.md#requiring-a-sandbox), [overlap with a ticket in flight](landing.md#holding-tickets-that-change-the-same-files),
+   or `code store: …` ([torca repos](repos.md#refreshing-before-intake-submits)). A `held` ticket needs
+   [approval](#held-tickets).
+3. **It is `claimed` or `running` too long.** Find the run, read its logs, and stop it if needed. `--release` queues
+   the ticket again:
+
+   ```sh
+   torca jobs list --state running
+   torca jobs logs <job key>
+   torca jobs cancel <job key> --release
+   ```
+
+4. **It is `blocked`.** Fix the cause, then `torca ticket requeue <id>` (add `--reset` to clear the failure
+   counts).
+5. **It is `in_review`.** It waits for a person, [promote](promote.md) or the [merge gate](#merge-gate-day-to-day).
+   `torca review` lists what is waiting on torca repos.
+
+**Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
+`torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
+
+**Paused while a run was waiting.** A worker declines that run because of the pause. This counts as no attempt,
+decline or infrastructure failure: the ticket goes back to `ready`, and starts when the pause is lifted.
+
 **Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
-tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project:
-the base is the problem, not the tickets. The tickets themselves are handled as usual. Fix the base branch, then
-`torca resume project:<name>`. Only each ticket's newest run counts, so requeue the affected tickets after the fix.
+tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
+Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets.
 
-**Rejected GitHub token** (`auth_expired` notice and a `project:<name>` pause that never lifts itself). Replace the
-token file on the worker, then `torca resume project:<name>` on the Bridge.
+**The forge is down** (`feeder_down`, `forge_down`): [nothing is lost or paused](outages.md).
 
-**A blocked ticket.** `torca ticket show <id>` gives the reason and the run's URL. Fix it, then
-`torca ticket requeue <id>` (add `--reset` to clear the failure counts).
+### R5: Restore the Bridge
 
-**A worker is gone.** Nothing to do: after `lease_timeout_s` (5 minutes by default) its jobs are retried elsewhere.
+For a lost disk or a damaged store:
+
+1. Install the same `<ref>` as the backup's, and put the config folder back from `config.tar.gz` (see
+   [Restore](#restore)). Re-create keyring entries and secret files kept elsewhere.
+2. Stop `bridge run` and the gateway, restore, run `torca bridge apply`, and start them again.
+3. **A restored store is older than the world.** Tokens revoked after the backup are valid again: run
+   `torca hosts token list` and revoke them again. Tokens added after it are gone: add new ones. Tickets added later
+   are missing, and finished ones may show as unfinished.
+4. For torca repos, fetch the result branches from the `repos/<entry>.bundle` files with the commands that
+   `torca restore` prints.
+5. Check with `torca doctor` and `torca status` before you lift any pause.
+
+## Merge gate day to day
+
+The [merge gate](gate.md) merges a gated project's pull requests one at a time, or as a
+[batch train](gate.md#batch-train), from the reconcile pass. It needs torca repos and `promote_via`; results get
+their pull request from [`torca promote`](promote.md) or `promote = "on_pass"`.
+
+```sh
+torca ticket list --attention       # blocked by the gate, among others
+torca ticket show 12                # the reason, the comment and the pull request
+torca ticket requeue 12             # after the cause is fixed
+torca review                        # what waits on torca repos
+torca promote --all --dry-run       # results without a pull request
+```
+
+- A `gate_failed` notice names a blocked or refused merge. Red or late checks block the ticket (`ci_timeout_s`); a
+  token that may not merge changes nothing and is tried again.
+- A conflict with the moved base is [acted on](landing.md#acting-on-a-conflict) by itself: a merge run, then a
+  rebuild, then `blocked`.
+- In batch mode only **approved** results land: the ticket has the label `approved` (`torca ticket add --label
+  approved`), or a forge plug-in reports approval; the built-in forges do not.
+- **`torca pause` does not stop the gate.** It stops new jobs; the gate keeps merging what already waits. To stop
+  merging, set `enabled = false` under `[projects.<name>.gate]`; the next reconcile pass reads it.
+- Merging a pull request by hand is fine: the ticket becomes `done` and the gate takes the next one.
+- Old result branches are pruned by themselves after `[repos] keep_days`;
+  `torca repos prune --dry-run` shows what would go ([pruning](repos.md#pruning-old-result-branches)).
+
+## Monitoring
+
+Pick one way to collect [`torca metrics`](metrics.md):
+
+- the node_exporter **textfile collector**: a timer runs `torca metrics --textfile <file>`
+  ([units](metrics.md#systemd-timer-for-the-textfile-collector)). Alert on the file's age;
+- the gateway's **`/metrics`**, with a scraper token and TLS in front
+  ([scraping](metrics.md#scraping-the-gateway)).
+
+Alert on `torca_up` being 0, `torca_hosts{state="stale"}`, blocked tickets in `torca_tickets` and, if a route must
+stay served, `torca_host_free_slots`. Turn on a notification channel
+([webhook](notify-webhook.md), [ntfy](notify-ntfy.md), [Slack](notify-slack.md), [email](notify-smtp.md)), and run
+`torca doctor` after every change.
+
+For other tools and audits, [event sinks](event-sinks.md) push events as they happen, and
+[`torca events export`](upgrade.md#exporting-the-history) prints the history:
+
+```sh
+torca metrics
+torca events export --since 7d
+```
 
 ## Held tickets
 
@@ -539,40 +717,65 @@ ends with `…`.
 
 ## Upgrade
 
-What a restart does to a running job:
+Upgrade the **Bridge first, then the workers one at a time**. What a restart does to a running job:
 
 - **Restarting `bridge run` is safe.** Running jobs carry on and their results are recorded once it is back.
-- **Restarting a worker (its Watchkeeper) loses its running jobs.** Under systemd they stop with the unit. Started
-  in the foreground (the WSL2 task), they are killed when the new Watchkeeper starts. Either way the Bridge records
-  `infra_failure` after about two minutes and retries after a back-off (1, 5, then 15 minutes). Each loss counts
-  towards the ticket's limit, so a ticket can end `blocked`.
+- **Restarting a worker (its Watchkeeper) loses its running jobs.** So drain a worker before you touch it. A lost
+  run is recorded as `infra_failure` and retried after a back-off; it counts towards the ticket's limit.
 
-On a host with a worker service, `torca worker upgrade` does step 2 for you and rolls back by itself if the new
-version fails its checks; see [Upgrading a worker](worker-upgrade.md).
+### 1. The Bridge
 
-So drain first:
+[`torca bridge upgrade`](upgrade.md) takes a backup, migrates the store and runs `torca bridge apply`; note the
+backup path it prints. It refuses to run while `bridge run` holds its lock. Stop the gateway too (leave out its
+lines if you run none), and keep the Prefect server running:
 
-1. On the Bridge: `torca pause --reason upgrade`, then wait until `torca status` shows no running job.
-2. On each worker, as `torca`:
+```sh
+systemctl --user stop torca-bridge.service torca-gateway.service
+uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+torca bridge upgrade --dry-run
+torca bridge upgrade
+systemctl --user start torca-bridge.service torca-gateway.service
+torca status
+```
 
-   ```sh
-   uv tool install --force --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
-   ```
+If you started with `torca up`, `torca down` also stops the worker on that machine, so drain it first
+(`torca worker drain --wait`), and `torca up` again afterwards (then `torca worker drain --undrain`).
 
-   Linux: restart the unit (`systemctl --user restart torca-worker.service`, with `XDG_RUNTIME_DIR` as above).
-   WSL2: `pkill -f 'torca worker run'`; the scheduled task starts it again within five minutes.
-3. On the Bridge, run `torca backup` (see [Backup](#backup)), then:
+Upgrade the Prefect server only within the range torca supports (`>=3.9.8,<3.10`). Coming from a release with one
+queue per route, read [queues](queues.md#upgrading-from-a-release-with-bare-route-queues).
 
-   ```sh
-   uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
-   systemctl --user restart torca-bridge.service
-   torca resume all
-   torca status
-   ```
+### 2. The workers, one at a time
 
-To roll back, install the previous `<ref>` the same way and, if the newer version changed `torca.db`, restore the
-backup with `torca restore` (see [Restore](#restore)) while `bridge run` is stopped. Upgrade the Prefect server only within the range torca supports
-(`>=3.9.8,<3.10`).
+On a host with the [worker service](worker-service.md), as the worker's user (on Linux with `XDG_RUNTIME_DIR` set
+as for the install):
+
+```sh
+torca worker upgrade --version <version>
+```
+
+It drains, installs, checks and restarts, and **rolls back by itself** if the new version fails its checks
+([worker-upgrade.md](worker-upgrade.md)). Without the service (the WSL2 scheduled task, tmux), do it by hand:
+
+```sh
+torca worker drain --wait
+uv tool install --force --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+torca worker check
+pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
+torca worker drain --undrain
+```
+
+Check `torca status` on the Bridge before you start the next host.
+
+### Roll back
+
+Keep the same order: the Bridge first, because its `min_worker_version` must drop before
+`torca worker upgrade` accepts the older version.
+
+1. Stop `bridge run` and the gateway, and install the previous `<ref>`.
+2. If the newer version changed `torca.db`, [restore](#restore) the backup taken by the upgrade (read
+   [R5](#r5-restore-the-bridge) for what a restore undoes).
+3. Run `torca bridge apply` with the old version, then start the services.
+4. Take the workers back one at a time, as above, with the previous version.
 
 ### Minimum worker version
 
@@ -586,33 +789,18 @@ check `version` with the reason in its host report. Jobs already running carry o
 starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers
 older than this check never stop by themselves; drain and upgrade them by hand.
 
+So after a Bridge upgrade that raises the minimum, old workers take no new jobs until you upgrade them.
+
 ## Security limits
 
-Release 1 has **no sandbox** (it is planned for Release 2). Know what that means:
+The [security guide](security.md) has the trust boundaries, secrets, sandbox modes, forge token scopes and the
+handling of untrusted text. The limits to know before you add a worker:
 
-- The runner's `permission_mode` defaults to `bypassPermissions`: the agent can run **any command as the worker's
-  user** without asking.
-- With `credentials = "host_login"` (the default) the agent runs with that user's real home. It can read everything
-  there, **including the Claude login and the worker's GitHub token file**. torca keeps tokens out of the agent's
-  environment, but not out of its reach.
-- Ticket text and repository content can contain instructions that steer the agent. Only let people you trust add
-  tickets, and only build repositories you trust.
-- Without a configured identity git invents one from the user and host name, and an agent may copy an address it
-  finds in the repository's history; merge commits keep every agent commit in the public history. So torca sets the
-  [commit identity](configuration.md#commit-identity) in every clone and refuses to push commits by any other
-  e-mail. Set `[defaults.git]` to an address you are happy to publish.
-
-To restrict the agent, set the mode per runner in the **Bridge's** `torca.toml`:
-
-```toml
-[runners.claude]
-permission_mode = "acceptEdits"    # passed to the Claude Agent SDK
-```
-
-Nobody is there to answer a permission prompt, so a stricter mode makes the agent's denied tool calls fail; jobs
-that need to run commands may then not finish. It limits the agent's tools, not the verify commands, and it is not a
-sandbox.
-
-What helps in Release 1: the dedicated user without sudo, a fine-grained token limited to the repositories of that
-worker, `allowed_repos`, branch protection, a private network for the Prefect server, and no other secrets on the
-worker.
+- The agent can run **any command as the worker's user**, and can read what that user can read, including its agent
+  login and its torca or forge tokens. A sandbox limits writing, not reading or the network.
+- Only let people you trust add tickets, and only build repositories you trust.
+- Give each worker its own user without sudo, its own tokens and `allowed_repos`; protect base branches on the
+  forge; never expose the Prefect server.
+- Without a configured identity git invents one from the user and host name, so set `[defaults.git]` to an address
+  you are happy to publish ([commit identity](configuration.md#commit-identity)). torca refuses to push commits by
+  any other e-mail.
