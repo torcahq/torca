@@ -511,7 +511,7 @@ Run these on the Bridge unless said otherwise. From a workstation, put `--on <ho
 | `torca status` | pauses, queues, every unfinished job and the hosts |
 | `torca status --budgets` | [budget](budgets.md) use and when a reached cap resets |
 | `torca pause` | stop new work; running jobs finish |
-| `torca resume all` | lift **every** pause |
+| `torca resume all` | lift the pause made by `torca pause` |
 | `torca intake --dry-run` | why each waiting ticket is not starting |
 | `torca intake --now` | run a dispatcher pass now |
 | `torca ticket list --attention` | blocked tickets and tickets with flags |
@@ -526,7 +526,7 @@ torca resume all
 torca intake --dry-run
 ```
 
-`torca resume` with no scope, or with `all`, lifts every pause, including quota and budget pauses that would
+`torca resume` with no scope (or `--all`) lifts every pause, including quota and budget pauses that would
 otherwise lift themselves.
 
 ### R1: Host offline

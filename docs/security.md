@@ -51,7 +51,8 @@ tokens revoked since then valid again ([R5](operations.md#r5-restore-the-bridge)
 
 - it opens the whole Prefect API through the gateway, which includes submitting runs that other workers execute;
 - it can fetch from and push result branches to **every** torca repos entry ([git over the gateway](gateway-git.md));
-- it reads `/metrics`, including a token you made for a scraper.
+- it reads `/metrics`. There is no separate scraper token: one you made for a scraper is a full host token,
+  which can also submit runs and push to repos.
 
 torca keeps it out of the environment of agent and verify processes, but it is a file the worker's user owns, so a
 job can read it. Treat a compromised worker as access to the Bridge's queue: revoke the token and check for runs
