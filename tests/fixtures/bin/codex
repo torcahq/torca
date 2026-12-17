@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""A stub ``codex``: replays the fixture named by ``TORCA_TEST_CODEX_FIXTURE``.
+
+A ``<name>.rollout.jsonl`` next to the fixture is written as the session's rollout file.
+``TORCA_TEST_CODEX_RECORD`` names a file that receives the argv, stdin and environment.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli " + os.environ.get("TORCA_TEST_CODEX_VERSION", "0.178.0"))
+    sys.exit(0)
+
+prompt = sys.stdin.read()
+record = os.environ.get("TORCA_TEST_CODEX_RECORD")
+if record:
+    seen = {"argv": sys.argv[1:], "stdin": prompt, "env": dict(os.environ)}
+    Path(record).write_text(json.dumps(seen), encoding="utf-8")
+
+fixture = Path(os.environ["TORCA_TEST_CODEX_FIXTURE"])
+text = fixture.read_text(encoding="utf-8")
+rollout = fixture.with_suffix(".rollout.jsonl")
+if rollout.exists():
+    thread = json.loads(text.splitlines()[0])["thread_id"]
+    folder = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "17"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"rollout-2026-12-17T00-00-00-{thread}.jsonl"
+    (folder / name).write_bytes(rollout.read_bytes())
+# A real Codex might echo its key in an error; the tests check that it never reaches a log.
+key = os.environ.get("CODEX_API_KEY")
+if key:
+    print(json.dumps({"type": "error", "message": f"debug {key}"}), flush=True)
+    print(f"debug {key}", file=sys.stderr, flush=True)
+sys.stdout.write(text)
+sys.exit(1 if '"turn.failed"' in text else 0)
