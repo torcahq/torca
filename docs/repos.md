@@ -48,7 +48,8 @@ followed; a branch deleted on the forge stays in the entry.
 Each intake pass refreshes the base branch of every project whose publisher has `type = "repos"` and that has a
 ticket about to start, at most once per project and pass. It creates the entry if it is missing, then fetches the
 base branch as described above. The fetch uses the `read_token` (else `token`) of the project's `promote_via`
-publisher, or the Bridge user's own git set-up when there is none.
+publisher, or with `auth = "app"` a GitHub App installation token for the repository
+([github-app.md](github-app.md)), or the Bridge user's own git set-up when there is none.
 
 If the fetch fails but the entry already has the base branch, intake logs a warning and the jobs start from that
 older base. If the entry has no base branch, the project's tickets stay `ready` with the reason `code store: …` and
@@ -107,7 +108,8 @@ torca repos url PROJECT        # the clone URL workers get; --local prints the p
 
 - **Waiting** results in `list` are result branches whose ticket is `in_review` without a pull request.
 - Run `fetch` once to create a new project's entry. It reads origin with the `read_token` (else `token`) of the
-  project's `promote_via` publisher; without one, git uses the Bridge user's own set-up.
+  project's `promote_via` publisher, or its app installation token with `auth = "app"`; without one, git uses the
+  Bridge user's own set-up.
 - Put the URL that `url` prints in a worker's `allowed_repos`. It needs `[repos] ssh_host` (exit 2 without it,
   unless `--local` is given).
 - All three take `--json`. An unknown project, or one without a `repos` publisher, is exit 6. `list` and `fetch`
@@ -130,7 +132,7 @@ and how many commits the base has that the branch does not. That count uses the 
 listing and showing do not fetch. The summary is written by the agent: treat it as untrusted.
 
 With `--commit`, the base branch is first fetched into the entry (with the `read_token` or `token` of the
-`promote_via` publisher, else your own git set-up). The commit must be on the base branch and contain the result
+`promote_via` publisher, its app installation token with `auth = "app"`, else your own git set-up). The commit must be on the base branch and contain the result
 branch: its tip, or an equivalent change for each of its commits (`git cherry`). A squash merge of a branch with
 several commits matches neither, so mark it with `--merged` alone.
 

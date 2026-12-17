@@ -32,7 +32,8 @@ One pass makes these repairs, in this order:
     event passed verify (or whose project has no verify commands) is promoted with
     :func:`torca.promote.promote`: its branch is pushed to GitHub and its pull request opened. At
     most :data:`PROMOTE_LIMIT` per pass. A rejected forge token is logged at ERROR once per pass
-    and stops that project's promotions for the pass. The ticket stays ``in_review``.
+    and stops that project's promotions for the pass. The ticket stays ``in_review``. Each pass is
+    recorded per forge publisher for :mod:`torca.core.outage`.
 (f) **Pull requests** (F15, T9): an ``in_review`` ticket with a pull request becomes ``done`` when
     the forge reports the pull request merged (by any merge method), and ``blocked`` (with a
     comment) when it was closed without a merge. ``open`` and ``none`` change nothing. For a
@@ -84,7 +85,7 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
-from torca.core import reconcile_steps
+from torca.core import outage, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.report import parse_job_key
@@ -124,6 +125,7 @@ from torca.promote import (
     promote,
     verify_ok,
 )
+from torca.publishers.github_app import app_kwargs
 from torca.redact import redact
 from torca.store import Event, Store, StoreError
 
@@ -222,7 +224,7 @@ def bridge_publisher(config: TorcaConfig, name: str) -> Publisher | None:
         return None
     cls = plugins.load("publisher", cfg.type)
     api = {} if cfg.api_url is None else {"api_url": cfg.api_url}
-    return cast("Publisher", cls(token=cfg.token, read_token=cfg.read_token, **api))
+    return cast("Publisher", cls(**app_kwargs(cfg), **api))
 
 
 def _utc_now() -> datetime:
@@ -882,6 +884,7 @@ class _Pass:
         targets: dict[str, PromoteTarget | None] = {}
         rejected: set[str] = set()  # projects whose forge token was rejected in this pass
         tried = 0
+        reached: dict[str, str] = {}  # forge publisher -> the outage error, "" if it worked
         for ticket in waiting:
             if ticket.project in rejected:
                 continue
@@ -903,8 +906,9 @@ class _Pass:
                 continue
             if tried >= PROMOTE_LIMIT:
                 _log.info("reconcile: %d promotions this pass; the rest wait", PROMOTE_LIMIT)
-                return
+                break
             tried += 1
+            via = str(self.deps.config.projects[ticket.project].promote_via)
             try:
                 result = promote(
                     ticket,
@@ -930,9 +934,12 @@ class _Pass:
                 sqlite3.Error,
             ) as exc:
                 self._skip(f"promote of ticket {ticket.id}", exc)
+                if outage.is_outage(exc):
+                    reached[via] = redact(str(exc))
                 continue
             if result.skipped_reason is not None or result.pr_url is None:
                 continue
+            reached.setdefault(via, "")
             self._repair(
                 RepairKind.PROMOTED,
                 f"{self.deps.tracker.name}:{ticket.id}",
@@ -945,6 +952,17 @@ class _Pass:
                     "commit": result.pushed_commit,
                 },
             )
+        self._record_forges(reached)
+
+    def _record_forges(self, reached: Mapping[str, str]) -> None:
+        for via, error in reached.items():
+            try:
+                notice = outage.record(self.deps.store, f"forge:{via}", not error, self.now, error)
+            except (StoreError, sqlite3.Error) as exc:
+                self._skip(f"outage state of {via}", exc)
+                continue
+            if notice is not None:
+                self._notice(notice)
 
     def _token_rejected(self, project: str, exc: PublisherAuthError, *, first: bool) -> None:
         """A rejected forge token: no notice kind of its own (yet), one ERROR line per pass."""

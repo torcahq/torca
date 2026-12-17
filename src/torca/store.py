@@ -37,6 +37,7 @@ __all__ = [
     "MIGRATIONS",
     "DependencyCycle",
     "Event",
+    "HostToken",
     "QuotaWindowRow",
     "Store",
     "StoreError",
@@ -162,6 +163,28 @@ class QuotaWindowRow:
     utilization: float
     resets_at: datetime | None
     seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class HostToken:
+    """One row of ``host_tokens``: never the token itself, only its prefix and salted hash."""
+
+    id: int
+    host: str
+    prefix: str
+    hash: str
+    created_at: datetime | None
+    created_by: str | None
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+
+def _host_token(row: sqlite3.Row) -> HostToken:
+    values = dict(row)
+    for name in ("created_at", "last_used_at", "revoked_at"):
+        if values[name] is not None:
+            values[name] = datetime.fromisoformat(values[name])
+    return HostToken(**values)
 
 
 def _utc_now() -> datetime:
@@ -713,3 +736,69 @@ class Store:
                 " SET last_sent_at = excluded.last_sent_at, count = count + 1",
                 (key, _stamp(now)),
             )
+
+    # ------------------------------------------------------------------------------- host tokens
+
+    def add_host_token(self, host: str, prefix: str, hash: str, created_by: str) -> HostToken:
+        """Store a new token of ``host``.
+
+        Raises :class:`sqlite3.IntegrityError` if ``prefix`` is taken.
+        """
+        with self.transaction() as db:
+            cursor = db.execute(
+                "INSERT INTO host_tokens (host, prefix, hash, created_at, created_by)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (host, prefix, hash, _stamp(self.clock()), created_by),
+            )
+            row = db.execute("SELECT * FROM host_tokens WHERE id = ?", (cursor.lastrowid,))
+            return _host_token(row.fetchone())
+
+    def find_host_token(self, prefix: str) -> HostToken | None:
+        """The token with this prefix, revoked or not."""
+        with self.read() as db:
+            row = db.execute("SELECT * FROM host_tokens WHERE prefix = ?", (prefix,)).fetchone()
+        return None if row is None else _host_token(row)
+
+    def list_host_tokens(self) -> list[HostToken]:
+        """Every token, revoked ones included, by host and creation."""
+        with self.read() as db:
+            rows = db.execute("SELECT * FROM host_tokens ORDER BY host, id").fetchall()
+        return [_host_token(r) for r in rows]
+
+    def revoke_host_tokens(
+        self, *, host: str | None = None, prefix: str | None = None
+    ) -> list[HostToken]:
+        """Revoke the tokens of ``host``, or the one with ``prefix``, that are not revoked yet.
+
+        Returns the tokens it revoked (none if nothing matched).
+        """
+        if (host is None) == (prefix is None):
+            raise ValueError("give exactly one of host and prefix")
+        select = (
+            "SELECT id FROM host_tokens WHERE host = ? AND revoked_at IS NULL ORDER BY id"
+            if host is not None
+            else "SELECT id FROM host_tokens WHERE prefix = ? AND revoked_at IS NULL ORDER BY id"
+        )
+        now = _stamp(self.clock())
+        with self.transaction() as db:
+            ids = [r["id"] for r in db.execute(select, (host if host is not None else prefix,))]
+            db.executemany(
+                "UPDATE host_tokens SET revoked_at = ? WHERE id = ?", [(now, i) for i in ids]
+            )
+            rows = [
+                db.execute("SELECT * FROM host_tokens WHERE id = ?", (i,)).fetchone() for i in ids
+            ]
+        return [_host_token(r) for r in rows]
+
+    def touch_host_token(self, token_id: int, now: datetime, interval: timedelta) -> bool:
+        """Set ``last_used_at`` to ``now`` unless it is already later than ``now - interval``.
+
+        Returns True if it wrote.
+        """
+        with self.transaction() as db:
+            cursor = db.execute(
+                "UPDATE host_tokens SET last_used_at = ?"
+                " WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+                (_stamp(now), token_id, _stamp(now - interval)),
+            )
+            return cursor.rowcount > 0
