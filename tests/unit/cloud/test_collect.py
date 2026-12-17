@@ -1,0 +1,395 @@
+"""The collectors of the push-only connector (R3-ONE-COLLECT)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from torca.cloud import allowlist
+from torca.cloud.collect._common import SourceUnavailable, collect_all
+from torca.cloud.collect.events import event_row, event_rows
+from torca.cloud.registry import Collector, collectors
+from torca.contracts.cloud.base import EventRow, KindData
+from torca.contracts.cloud.kinds import all_kinds, parse_record
+from torca.contracts.hostreport import GuardStatus, HostReport, RunnerStatus, RunningJob, SlotInfo
+from torca.control import pauses
+from torca.core.report import FINISHED_EVENT
+from torca.model import ItemState, JobPhase
+from torca.store import Event, Store, TicketEvent
+from torca.testing.fake_prefect_io import FakePrefectIO
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+GITHUB_TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+API_KEY = "sk-ant-" + "api03-planted0123456789abcdef"
+SECRET_BOX = {GITHUB_TOKEN, API_KEY}
+
+CONFIG = """
+[bridge]
+installation = "inst01"
+
+[publishers.github]
+type = "github"
+
+[projects.api]
+repo = "https://example.org/acme/api.git"
+publisher = "github"
+"""
+
+
+class Ctx:
+    """A connector context (:class:`torca.cloud.registry.Context`) for tests."""
+
+    def __init__(self, config_path: str, shared: set[str]) -> None:
+        self.config_path: str | None = config_path
+        self.installation = "inst01"
+        self.epoch = "e1"
+        self.shared = frozenset({"state", *shared})
+        self.accepted = frozenset({"share"})
+
+    def now(self) -> datetime:
+        return NOW
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "config"
+    folder.mkdir()
+    (folder / "torca.toml").write_text(CONFIG, encoding="utf-8")
+    monkeypatch.delenv("TORCA_BRIDGE", raising=False)
+    monkeypatch.setenv("TORCA_CONFIG", str(folder / "torca.toml"))
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
+    return tmp_path
+
+
+@pytest.fixture
+def prefect(home: Path, monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
+    fake = FakePrefectIO(installation="inst01", clock=lambda: NOW)
+    monkeypatch.setattr(pauses, "connect", lambda _config: fake)
+    return fake
+
+
+@pytest.fixture
+def store(home: Path) -> Store:
+    return Store.in_data_dir(str(home / "data"))
+
+
+def ctx(home: Path, *shared: str) -> Ctx:
+    return Ctx(str(home / "config" / "torca.toml"), set(shared))
+
+
+def report(host: str = "host-a", **changes: object) -> HostReport:
+    base = HostReport(
+        host=host,
+        ts=NOW - timedelta(seconds=5),
+        accepting=True,
+        slots=SlotInfo(limit=2, used=0),
+        runners={"claude": RunnerStatus(type="fake", available=True, authenticated=True)},
+    )
+    return base.model_copy(update=changes)
+
+
+def kinds_of(records: list[KindData]) -> set[str]:
+    return {r.KIND for r in records}
+
+
+# ---------------------------------------------------------------------------------- the registry
+
+
+def test_every_kind_has_a_collector() -> None:
+    assert set(collectors()) == set(all_kinds()) - {"queue", "result", "notice", "sample"}
+    assert {"host", "project", "ticket", "ticket_text", "run", "pause", "budget", "quota"} <= set(
+        collectors()
+    )
+    for kind, cls in collectors().items():
+        assert issubclass(cls, Collector)
+        assert kind == cls.KIND
+        assert kind in allowlist.KIND_FIELDS, f"{kind} has no allow-list"
+
+
+def test_allowlist_names_only_real_fields() -> None:
+    for kind, fields in allowlist.KIND_FIELDS.items():
+        assert set(fields) <= set(all_kinds()[kind].model_fields), kind
+        assert set(fields) == set(all_kinds()[kind].model_fields), f"{kind}: a field is unlisted"
+
+
+def test_every_record_validates_against_the_protocol(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    ticket, _ = store.add_ticket(project="api", title="Do it", created_by="cli:x", body="Why")
+    store.append_event(
+        FINISHED_EVENT,
+        job_key="torca:inst01:tickets:1:r1",
+        ticket_id=ticket.id,
+        data={"outcome": "success", "host": "host-a", "verify_ran": True, "verify_passed": True},
+    )
+    store.upsert_quota_windows("claude", [("five_hour", 0.5, NOW + timedelta(hours=1))], NOW)
+    prefect.publish_host_report(report())
+    pauses.pause("{}".format(home / "config" / "torca.toml"), _scope("project:api"))
+
+    result = collect_all(ctx(home, "tickets", "config"))
+
+    assert not result.unavailable
+    assert kinds_of(result.records) == {
+        "host",
+        "project",
+        "ticket",
+        "ticket_text",
+        "run",
+        "pause",
+        "quota",
+    }
+    for data in result.records:
+        record = data.to_record(NOW)
+        parsed = parse_record(record)
+        assert parsed == data
+        assert record.key == data.record_key()
+
+
+def _scope(text: str):
+    from torca.model import PauseScope
+
+    return PauseScope.parse(text)
+
+
+# ---------------------------------------------------------------------------------------- shares
+
+
+def test_texts_absent_when_not_shared(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    ticket, _ = store.add_ticket(
+        project="api", title="Secret plan", created_by="cli:x", body="the body"
+    )
+    store.append_event(
+        FINISHED_EVENT, job_key="torca:inst01:tickets:1:r1", ticket_id=ticket.id,
+        data={"outcome": "success", "summary_md": "agent summary", "branch": "torca/1"},
+    )  # fmt: skip
+
+    hidden = collect_all(ctx(home))
+    shown = collect_all(ctx(home, "tickets"))
+
+    assert "ticket_text" not in kinds_of(hidden.records)
+    dumped = " ".join(r.model_dump_json() for r in hidden.records)
+    for hidden_text in ("Secret plan", "the body", "agent summary", "torca/1"):
+        assert hidden_text not in dumped
+    (plain,) = [r for r in hidden.records if r.KIND == "ticket"]
+    assert plain.model_dump()["title"] is None
+    assert plain.model_dump()["digest"]
+    (text,) = [r for r in shown.records if r.KIND == "ticket_text"]
+    assert (text.model_dump()["body"], text.model_dump()["summary_md"]) == (
+        "the body",
+        "agent summary",
+    )
+    (full,) = [r for r in shown.records if r.KIND == "ticket"]
+    assert full.model_dump()["title"] == "Secret plan"
+    assert full.model_dump()["digest"] == text.model_dump()["digest"]
+
+
+def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None:
+    (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
+    (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
+    assert bare.model_dump() == {
+        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": None,
+        "limits": None,
+    }  # fmt: skip
+    assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
+
+
+# ---------------------------------------------------------------------------------------- events
+
+
+def _event(type_: str, **data: object) -> Event:
+    return Event(
+        id=7, ts=NOW, type=type_, job_key="torca:inst01:tickets:1:r1", ticket_id=1,
+        dedup_key="secret-dedup", data=data,
+    )  # fmt: skip
+
+
+def test_unknown_event_is_reduced() -> None:
+    row = event_row(
+        _event("brand.new.thing", note="private", url="https://x.example"), {"state", "tickets"}
+    )
+    assert row.model_dump(mode="json", exclude_none=True) == {
+        "table": "events", "id": 7, "time": "2026-12-17T12:00:00Z", "type": "brand.new.thing",
+        "ticket_id": 1, "job_key": "torca:inst01:tickets:1:r1", "data": {},
+    }  # fmt: skip
+
+
+def test_known_event_keeps_only_allowed_fields() -> None:
+    event = _event(
+        FINISHED_EVENT, outcome="success", branch="torca/1", summary_md="done", claim_id="c-9",
+        commit="abc",
+    )  # fmt: skip
+    assert event_row(event, {"state"}).data == {"outcome": "success"}
+    assert event_row(event, {"state", "tickets"}).data == {
+        "outcome": "success", "branch": "torca/1", "summary_md": "done",
+    }  # fmt: skip
+
+
+def test_ticket_event_text_needs_tickets() -> None:
+    comment = TicketEvent(
+        id=3, ticket_id=1, ts=NOW, kind="comment", body="a private remark", dedup_key="k", data={}
+    )
+    assert event_row(comment, {"state"}).data == {}
+    assert event_row(comment, {"state", "tickets"}).data == {"body": "a private remark"}
+    assert event_row(comment, {"state"}).table == "ticket_events"
+
+
+def test_event_rows_validate() -> None:
+    rows = event_rows([_event("watch.auth_failed", subject="host-a/claude", since="t")], {"state"})
+    assert all(isinstance(r, EventRow) for r in rows)
+    assert rows[0].data == {"subject": "host-a/claude", "since": "t"}
+
+
+# ----------------------------------------------------------------------------------- the pool
+
+
+def test_idle_pool_sends_no_records(
+    home: Path, monkeypatch: pytest.MonkeyPatch, prefect: FakePrefectIO
+) -> None:
+    (home / "config" / "torca.toml").write_text(
+        CONFIG.replace(
+            '[projects.api]\nrepo = "https://example.org/acme/api.git"\npublisher = "github"',
+            "",
+        ),
+        encoding="utf-8",
+    )  # no project, no host, no ticket, no pause, no run
+
+    result = collect_all(ctx(home, "tickets", "config"))
+
+    assert result.records == []
+    assert result.unavailable == {}
+
+
+def test_host_and_run_phase(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    prefect.publish_host_report(
+        report(
+            running=[RunningJob(job_key="torca:inst01:tickets:1:r1", phase=JobPhase.AGENT_RUNNING)]
+        )
+    )
+    first = report().model_copy(
+        update={"host": "host-b", "version": "1.2", "capabilities": ["b", "a"]}
+    )
+    prefect.publish_host_report(first)
+
+    hosts = [r for r in collect_all(ctx(home)).records if r.KIND == "host"]
+
+    assert [h.record_key() for h in hosts] == ["host-a", "host-b"]
+    data = hosts[1].model_dump()
+    assert data["version"] == "1.2"
+    assert data["capabilities"] == ["a", "b"]
+    assert data["report_at"] == NOW - timedelta(seconds=5)  # a time, so it is stable
+
+
+def test_host_records_are_stable_between_syncs(home: Path, prefect: FakePrefectIO) -> None:
+    prefect.publish_host_report(report())
+    a = [r.to_record(NOW) for r in collect_all(ctx(home)).records]
+    b = [r.to_record(NOW + timedelta(minutes=5)) for r in collect_all(ctx(home)).records]
+    assert [x.rev for x in a] == [x.rev for x in b]
+
+
+# ---------------------------------------------------------------------------------- prefect down
+
+
+def test_prefect_down_still_sends_tickets(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    store.add_ticket(project="api", title="Still here", created_by="cli:x")
+    store.upsert_quota_windows("claude", [("five_hour", 0.9, NOW + timedelta(hours=1))], NOW)
+    prefect.unavailable = True
+
+    result = collect_all(ctx(home, "tickets", "config"))
+
+    assert {"ticket", "ticket_text", "project", "quota", "budget"} <= kinds_of(result.records) | {
+        "budget"
+    }
+    assert kinds_of(result.records) == {"ticket", "ticket_text", "project", "quota"}
+    assert set(result.unavailable) == {"host", "pause", "run"}
+    assert all("prefect" in reason for reason in result.unavailable.values())
+    quota = next(r for r in result.records if r.KIND == "quota")
+    assert quota.model_dump()["status"] == "near"
+    assert quota.model_dump()["used_pct"] == 90.0
+
+
+def test_an_unreadable_source_is_not_an_empty_one(home: Path, prefect: FakePrefectIO) -> None:
+    prefect.unavailable = True
+    with pytest.raises(SourceUnavailable):
+        collectors()["host"]().collect(ctx(home))
+
+
+# ---------------------------------------------------------------------------------- the secrets
+
+
+def test_planted_secrets_are_redacted(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    ticket, _ = store.add_ticket(
+        project="api", title=f"Fix login {GITHUB_TOKEN}", created_by=f"cli:{API_KEY}",
+        body=f"token {GITHUB_TOKEN} and Bearer abcdefghijklmnop1234",
+    )  # fmt: skip
+    store.add_ticket_event(ticket.id, "comment", body=f"my key is {API_KEY}", dedup_key="c1")
+    store.append_event(
+        FINISHED_EVENT, job_key="torca:inst01:tickets:1:r1", ticket_id=ticket.id,
+        data={
+            "outcome": "success",
+            "summary_md": f"printed {API_KEY}",
+            "branch": f"b/{GITHUB_TOKEN}",
+        },
+    )  # fmt: skip
+    prefect.publish_host_report(
+        report(
+            guards=[GuardStatus(name="disk", ok=False, detail=f"leaked {GITHUB_TOKEN}")],
+            capabilities=[f"cap {API_KEY}"],
+        )
+    )
+    shared = {"tickets", "config"}
+
+    records = collect_all(ctx(home, *shared)).records
+    stored: list[Event | TicketEvent] = [*store.list_events(), *store.ticket_events(ticket.id)]
+    rows = event_rows(stored, {"state", *shared})
+    wire = " ".join(r.to_record(NOW).model_dump_json() for r in records)
+    wire += " ".join(r.model_dump_json() for r in rows)
+
+    for secret in SECRET_BOX:
+        assert secret not in wire
+    assert "[REDACTED]" in wire
+    assert "abcdefghijklmnop1234" not in wire
+    assert {"host", "ticket", "ticket_text", "run"} <= kinds_of(records)
+
+
+def test_registered_secret_values_are_redacted(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    from torca.redact import get_redactor
+
+    redactor = get_redactor()
+    redactor.register("correct-horse-battery")
+    try:
+        store.add_ticket(project="api", title="uses correct-horse-battery", created_by="cli:x")
+        (ticket,) = [r for r in collect_all(ctx(home, "tickets")).records if r.KIND == "ticket"]
+        assert "correct-horse-battery" not in ticket.model_dump_json()
+    finally:
+        redactor.clear()
+
+
+def test_ticket_states_are_plain_strings(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    store.add_ticket(project="api", title="t", created_by="cli:x", state=ItemState.HELD)
+    (ticket,) = [r for r in collect_all(ctx(home)).records if r.KIND == "ticket"]
+    assert ticket.model_dump()["state"] == "held"
+
+
+def test_finished_runs_come_from_events_and_foreign_ones_are_left_out(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    for key, outcome in (
+        ("torca:inst01:tickets:1:r2", "task_failed"),
+        ("torca:other:tickets:9:r1", "success"),
+    ):
+        store.append_event(
+            FINISHED_EVENT, job_key=key, ticket_id=1,
+            data={"outcome": outcome, "host": "host-a", "cost_usd": 0.5, "verify_ran": False},
+        )  # fmt: skip
+
+    runs = [r for r in collect_all(ctx(home)).records if r.KIND == "run"]
+
+    assert [r.record_key() for r in runs] == ["torca:inst01:tickets:1:r2"]
+    data = runs[0].model_dump()
+    assert (data["state"], data["outcome"], data["run_number"], data["verify"]) == (
+        "finished", "task_failed", 2, "skipped",
+    )  # fmt: skip

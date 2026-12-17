@@ -324,8 +324,10 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     for kind, model in registry.kinds().items():
         assert model.__module__ == f"torca.contracts.cloud.kinds.{kind}"
 
-    # The shipped seam packages exist and are empty in R3-PROTO.
-    assert registry.collectors() == {}
+    # The shipped collectors are one per state kind (R3-ONE-COLLECT); the other seams are empty.
+    assert set(registry.collectors()) == {
+        "budget", "host", "pause", "project", "quota", "run", "ticket", "ticket_text",
+    }  # fmt: skip
     assert registry.handlers() == {}
     assert registry.topic_sources() == {}
     # A package that does not exist (yet) is an empty seam, not an error.
