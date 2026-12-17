@@ -1,0 +1,40 @@
+# Output patterns of the `shell` runner (torca.runners.cli). They are tried, in the order
+# auth > quota > infra, only when the agent command failed and wrote no result file. Every id needs
+# a sample output in tests/fixtures/runner_output/shell/<id>.txt.
+version = 1
+
+[[auth]]
+id = "not_logged_in"
+regex = '\b(not logged in|please (log|sign) ?in|login required)\b'
+
+[[auth]]
+id = "invalid_api_key"
+regex = '\b(invalid|incorrect|missing) (api[ _-]?key|token|credentials)\b'
+
+[[auth]]
+id = "http_401"
+regex = '\b(401 unauthorized|status(?: code)?:? 401|authentication failed|unauthenticated)\b'
+
+[[quota]]
+id = "rate_limited"
+regex = '\b(rate[ _-]?limit(ed)?|429 too many requests|too many requests|status(?: code)?:? 429)\b'
+
+[[quota]]
+id = "usage_limit"
+regex = '\b(usage limit|quota (exceeded|exhausted)|insufficient[ _]quota|credit balance is too low)\b'
+
+[[infra]]
+id = "network"
+regex = '\b(connection (refused|reset|timed out)|name or service not known|temporary failure in name resolution|network is unreachable)\b'
+
+[[infra]]
+id = "server_error"
+regex = '\b(50[0234] (internal server error|bad gateway|service unavailable|gateway timeout)|overloaded)\b'
+
+[[infra]]
+id = "out_of_resources"
+regex = '\b(no space left on device|out of memory|cannot allocate memory)\b'
+
+[[infra]]
+id = "command_not_found"
+regex = '(command not found|no such file or directory: )'
