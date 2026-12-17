@@ -27,7 +27,9 @@ from torca.paths import INSTALLATION_ID_PATTERN
 
 _DURATION = re.compile(r"(\d+)([smhd])")
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-_SECRET_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+")
+_SECRET_REF = re.compile(
+    r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+|keyring:[^/\x00\r\n]+/[^\x00\r\n]+"
+)
 
 
 def parse_duration(value: object) -> int:
@@ -47,13 +49,18 @@ def _is_secret_ref(value: str) -> bool:
 def _secret_ref(value: str) -> str:
     # The message must not repeat the value: it may be a secret pasted by mistake.
     if value and not _is_secret_ref(value):
-        raise ValueError('expected a secret reference "env:NAME" or "file:PATH", or ""')
+        raise ValueError(
+            'expected a secret reference "env:NAME", "file:PATH" or "keyring:SERVICE/NAME", or ""'
+        )
     return value
 
 
 def _credentials(value: str) -> str:
     if value != "host_login" and not _is_secret_ref(value):
-        raise ValueError('expected "host_login" or a secret reference "env:NAME" or "file:PATH"')
+        raise ValueError(
+            'expected "host_login" or a secret reference '
+            '"env:NAME", "file:PATH" or "keyring:SERVICE/NAME"'
+        )
     return value
 
 
@@ -102,7 +109,7 @@ def _default_limit() -> int:
     return max(1, (os.cpu_count() or 1) // 6)
 
 
-#: A reference to a secret (``env:NAME`` or ``file:PATH``), or ``""``. Never the secret itself.
+#: A secret reference (``env:``, ``file:`` or ``keyring:``), or ``""``. Never the secret itself.
 SecretRef = Annotated[str, AfterValidator(_secret_ref)]
 #: Seconds; written as an integer or as ``"45s"``, ``"30m"``, ``"6h"`` or ``"2d"``.
 Duration = Annotated[int, BeforeValidator(parse_duration)]
