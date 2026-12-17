@@ -12,12 +12,17 @@ bare entry:
 * the merge commits are made as ``torca <torca@localhost>``; the Bridge user's global git
   configuration is not read (``GIT_CONFIG_GLOBAL=/dev/null``).
 
+The batch train (``docs/gate.md``) also reads the commit identities of a result
+(:func:`commit_emails`) and lands a tested candidate with :func:`push_base`: a fast-forward push of
+the base branch to the forge, never forced.
+
 This module reads no torca configuration: the caller passes the entry, the base branch, the batch
 name and the ``(ticket id, result branch)`` pairs.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import tempfile
@@ -25,11 +30,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from torca.codestore import LOCAL_TIMEOUT_S, CodeStore, CodeStoreError
+from torca.codestore import LOCAL_TIMEOUT_S, CodeStore, CodeStoreError, _has_credential
+from torca.config.secrets import SecretValue
 from torca.host.process import ProcessResult
 from torca.redact import get_redactor
 
-__all__ = ["BATCH_NAME", "TMP_DIR_NAME", "BatchResult", "batch_branch", "build_batch"]
+__all__ = [
+    "BATCH_NAME",
+    "TMP_DIR_NAME",
+    "BatchResult",
+    "batch_branch",
+    "build_batch",
+    "commit_emails",
+    "push_base",
+]
 
 BATCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 """What a batch name may look like."""
@@ -203,3 +217,67 @@ def build_batch(
     # Compare-and-swap: an empty old value means "the ref must not exist yet".
     git.run("update-ref", "-m", f"torca: batch {name}", target_ref, new, old or "")
     return BatchResult(ok=True, branch=target, commit=new, changed=True)
+
+
+def commit_emails(entry: Path, head: str, base: str) -> list[tuple[str, str, str]]:
+    """``(sha, author e-mail, committer e-mail)`` of each commit of ``head`` that ``base`` does not
+    have (``.mailmap`` ignored), as the batch train's identity guard reads them."""
+    git = _Git(entry)
+    for rev in (head, base):
+        if git.commit(rev) is None:
+            raise _error(f"{rev!r} is not a commit in entry {git.name!r}")
+    tmp_root = git.entry / TMP_DIR_NAME
+    tmp_root.mkdir(mode=0o700, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="idents-", dir=tmp_root)
+    os.close(fd)
+    try:
+        git.run(
+            "log", "--no-mailmap", "-z", "--format=%H%x00%ae%x00%ce", f"--output={name}",
+            head, "--not", base,
+        )  # fmt: skip
+        fields = Path(name).read_bytes().decode("utf-8", "replace").split("\0")
+    finally:
+        Path(name).unlink(missing_ok=True)
+    fields = [f.strip() for f in fields]
+    return [
+        (sha, author, committer)
+        for sha, author, committer in zip(fields[0::3], fields[1::3], fields[2::3], strict=False)
+        if sha
+    ]
+
+
+_NOT_FAST_FORWARD = ("non-fast-forward", "fetch first", "[rejected]", "stale info")
+
+
+def push_base(
+    entry: Path, url: str, base: str, commit: str, token: SecretValue | None = None
+) -> bool:
+    """Fast-forward the branch ``base`` at ``url`` to ``commit`` of ``entry`` (never force), then
+    point the entry's own ``base`` at it.
+
+    Returns False when the forge refused the push because it is not a fast-forward (the base
+    moved). Raises :class:`CodeStoreError` for any other failure, a URL that carries a credential,
+    a base inside the entry's result prefix, or a commit the entry does not have.
+    """
+    git = _Git(entry)
+    prefix = git.prefix()
+    base_ref = CodeStore._full_ref(base)
+    if base_ref.startswith(f"refs/heads/{prefix}/"):
+        raise _error(f"base branch {base!r} is inside the result prefix {prefix!r}")
+    if _has_credential(url):
+        raise _error("the push URL carries a credential; pass the token instead")
+    sha = git.commit(commit)
+    if sha is None:
+        raise _error(f"{commit!r} is not a commit in entry {git.name!r}")
+    result = git.store._git(
+        git.name, "push", "--porcelain", "--no-follow-tags", "--no-verify", url,
+        f"{sha}:{base_ref}", token=token, network=True, check=False,
+    )  # fmt: skip
+    if result.exit_code != 0:
+        text = f"{result.stdout_tail}\n{result.stderr_tail}"
+        if any(mark in text for mark in _NOT_FAST_FORWARD):
+            return False
+        raise git.failed("git push of the base", result)
+    old = git.commit(base_ref)
+    git.run("update-ref", "-m", "torca: batch landed", base_ref, sha, old or "", check=False)
+    return True
