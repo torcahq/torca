@@ -252,6 +252,13 @@ def test_start_ref_push_to_from_ticket():
     assert plain.publish.open_pr is True
 
 
+def test_resolve_passes_workflow_push():
+    assert spec().publish.workflow_push is False
+    cfg = make_cfg()
+    cfg.projects["api"] = cfg.projects["api"].model_copy(update={"workflow_push": True})
+    assert spec(make_item(), cfg).publish.workflow_push is True
+
+
 # ----------------------------------------------------------------------------------- budget
 
 
