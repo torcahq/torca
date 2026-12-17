@@ -79,6 +79,9 @@ _PROC = Path("/proc")
 """Where process state is read on Linux; elsewhere (macOS) it does not exist and ``ps`` is
 used."""
 
+_PS_TIMEOUT_S = 2.0
+"""Longest wait for one ``ps`` call (where there is no ``/proc``)."""
+
 _children: weakref.WeakValueDictionary[int, subprocess.Popen[Any]] = weakref.WeakValueDictionary()
 """The servers this process started, by pid: :func:`stop` reaps them through their ``Popen``."""
 
@@ -367,16 +370,28 @@ def _alive(pid: int, popen: subprocess.Popen[Any] | None = None) -> bool:
             if stat.rsplit(")", 1)[1].split()[0] == "Z":
                 return False
         return True
-    with contextlib.suppress(OSError):
-        state = subprocess.run(  # noqa: S603
-            ["ps", "-o", "stat=", "-p", str(pid)],  # noqa: S607
+    state = _ps(pid, "stat=")
+    return state is None or not state.startswith("Z")  # no answer from ps: assume alive
+
+
+def _ps(pid: int, field: str) -> str | None:
+    """``ps -ww -o <field> -p <pid>``, stripped; ``None`` if ``ps`` failed or took too long.
+
+    ``-ww``: without it ``ps`` cuts the line to the terminal width (``COLUMNS``, or 79/80 columns
+    where there is no terminal, as on CI), which loses the end of a long command line. The
+    timeout bounds every caller, including the polling loop of :func:`_kill_group`.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["ps", "-ww", "-o", field, "-p", str(pid)],  # noqa: S607
             capture_output=True,
             text=True,
             check=False,
-        ).stdout.strip()
-        if state.startswith("Z"):
-            return False
-    return True
+            timeout=_PS_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip()
 
 
 def _cmdline(pid: int) -> list[str] | None:
@@ -387,12 +402,7 @@ def _cmdline(pid: int) -> list[str] | None:
         except OSError:
             return None
         return [a for a in raw.decode(errors="replace").split("\0") if a]
-    out = subprocess.run(  # noqa: S603
-        ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
+    out = _ps(pid, "command=")
     return out.split() if out else None
 
 
