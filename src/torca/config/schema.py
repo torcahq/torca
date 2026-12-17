@@ -17,8 +17,10 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainValidator,
+    ValidationError,
     model_validator,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from torca.model import Outcome
 from torca.paths import INSTALLATION_ID_PATTERN
@@ -215,6 +217,10 @@ class ProjectConfig(_Table):
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
+    promote: Literal["manual", "on_pass"] = "manual"
+    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    promote_via: Name | None = None
 
 
 class RunnerConfig(_Table):
@@ -238,12 +244,22 @@ class TrackerConfig(_Table):
 
 
 class PublisherConfig(_Table):
-    """``[publishers.<p>]``."""
+    """``[publishers.<p>]``.
 
-    type: Literal["github"]
+    ``"github"`` opens the pull request from the worker; ``"repos"`` pushes to the Bridge's
+    torca repos entry, which needs no token on the worker.
+    """
+
+    type: Literal["github", "repos"]
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
+
+    @model_validator(mode="after")
+    def _repos_has_no_tokens(self) -> Self:
+        if self.type == "repos" and (self.token or self.read_token):
+            raise ValueError('a "repos" publisher takes no token or read_token')
+        return self
 
 
 class RouteConfig(_Table):
@@ -314,6 +330,18 @@ class ReconcileConfig(_Table):
     api_grace_s: Duration = 600
 
 
+class ReposConfig(_Table):
+    """``[repos]``: the Bridge's torca repos store.
+
+    ``ssh_host`` is how workers reach the Bridge over SSH (``host`` or ``user@host``); unset
+    means only a worker on the Bridge machine can use it. ``path`` unset means
+    ``<data dir>/repos``.
+    """
+
+    ssh_host: Name | None = None
+    path: Name | None = None
+
+
 #: Entries that exist even when the file does not mention them.
 _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
     "trackers": {"tickets": {"type": "tickets"}},
@@ -338,6 +366,7 @@ class TorcaConfig(_Table):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
+    repos: ReposConfig = Field(default_factory=ReposConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -356,6 +385,47 @@ class TorcaConfig(_Table):
                     result[name] = {**builtin, **result[name]}
             merged[section] = result
         return merged
+
+    @model_validator(mode="after")
+    def _promote_settings(self) -> Self:
+        problems = [
+            InitErrorDetails(
+                type=PydanticCustomError("value_error", "{message}", {"message": message}),
+                loc=("projects", name, key),
+                input=None,
+            )
+            for name, project in self.projects.items()
+            for key, message in self._promote_problems(project)
+        ]
+        if problems:
+            raise ValidationError.from_exception_data(type(self).__name__, problems)
+        return self
+
+    def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
+        """``(key, message)`` for each problem of one project's ``promote``/``promote_via``."""
+        problems = []
+        via = project.promote_via
+        if via is not None:
+            target = self.publishers.get(via)
+            if target is None:
+                problems.append(
+                    (
+                        "promote_via",
+                        f'unknown publisher "{via}": there is no [publishers.{via}] table',
+                    )
+                )
+            elif target.type != "github":
+                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+        own = self.publishers.get(project.publisher)
+        # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
+        known = own is not None or project.publisher == "fake"
+        promotes = project.promote == "on_pass" or via is not None
+        if promotes and known and (own is None or own.type != "repos"):
+            key = "promote" if project.promote == "on_pass" else "promote_via"
+            problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
+        if project.promote == "on_pass" and via is None:
+            problems.append(("promote_via", 'required when promote = "on_pass"'))
+        return problems
 
 
 # --------------------------------------------------------------------------- host.toml
@@ -376,6 +446,15 @@ class GuardsConfig(_Table):
     probe_ttl_s: Duration = 600
 
 
+class HostReposConfig(_Table):
+    """``[repos]`` in ``host.toml``: how this worker reaches the Bridge's torca repos over SSH."""
+
+    #: The private key file; unset means ssh's own choice.
+    ssh_key: Name | None = None
+    #: A full ssh command for git (as in ``GIT_SSH_COMMAND``); unset means plain ``ssh``.
+    ssh_command: str | None = None
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
@@ -392,3 +471,4 @@ class HostConfig(_Table):
     pass_env: list[Name] = []
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
+    repos: HostReposConfig = Field(default_factory=HostReposConfig)

@@ -34,6 +34,12 @@ def _relative_dest(dest: str) -> str:
     return dest
 
 
+def _absolute_path(path: str) -> str:
+    if not PurePosixPath(path).is_absolute():
+        raise ValueError(f"local_path must be an absolute path, got {path!r}")
+    return path
+
+
 CleanUrl = Annotated[str, Field(min_length=1), AfterValidator(_no_credentials)]
 """A repository URL without credentials."""
 
@@ -53,13 +59,16 @@ class RepoRef(WireModel):
     """Where the job's code comes from.
 
     ``url`` is the clone URL without credentials. ``start_ref`` (R31, F4) is checked out instead of
-    the tip of ``base_branch``, for fix and sync jobs on an existing branch.
+    the tip of ``base_branch``, for fix and sync jobs on an existing branch. ``local_path`` is
+    the path of the project's torca repos entry on the Bridge (absolute), set only for a project
+    whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL.
     """
 
     url: CleanUrl
     base_branch: str = Field(min_length=1)
     start_ref: str | None = None
     slug: str = ""
+    local_path: Annotated[str, AfterValidator(_absolute_path)] | None = None
 
 
 class RunnerSpec(WireModel):
@@ -88,10 +97,12 @@ class PublishSpec(WireModel):
     """How the result is published (SPEC §4.2 ``publish``).
 
     ``push_to`` (R31, F4) pushes onto this existing branch (fast-forward only, never force) and
-    opens no new pull request.
+    opens no new pull request. ``type`` is the publisher's ``type`` (``"github"``, ``"repos"``),
+    or ``None`` for a publisher without a ``[publishers.<name>]`` table such as ``fake``.
     """
 
     publisher: str = Field(min_length=1)
+    type: str | None = None
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
