@@ -228,6 +228,9 @@ _CLAUDE_SLUG_UNSAFE = re.compile(r"[^A-Za-z0-9]")
 class WorkspaceError(Exception):
     """Base of every error raised by :class:`Workspace`."""
 
+    remote_status: str = ""
+    """The failed refs of a ``git push --porcelain``, with the remote's reason for each."""
+
 
 class GitError(WorkspaceError):
     """A git command failed for a reason that retrying will not fix."""
@@ -578,11 +581,17 @@ class Workspace:
         detail = result.stderr_tail.strip()[-2000:]
         if result.timed_out:
             raise TransientGitError(f"{what} timed out after {timeout_s:g} s")
+        error: GitError | PushRefused
         if network and _REJECTED_PATTERNS.search(detail):
-            raise PushRefused(f"{what} was rejected by the remote: {detail}")
-        if network and _TRANSIENT_PATTERNS.search(detail):
-            raise TransientGitError(f"{what} failed (network): {detail}")
-        raise GitError(f"{what} failed (exit {result.exit_code}): {detail}")
+            error = PushRefused(f"{what} was rejected by the remote: {detail}")
+        elif network and _TRANSIENT_PATTERNS.search(detail):
+            error = TransientGitError(f"{what} failed (network): {detail}")
+        else:
+            error = GitError(f"{what} failed (exit {result.exit_code}): {detail}")
+        # `push --porcelain` gives the remote's reason per ref on stdout, not on stderr.
+        refs = [line for line in result.stdout_tail.splitlines() if line.startswith("!")]
+        error.remote_status = "\n".join(refs)[-2000:]
+        raise error
 
     def _rev(self, rev: str, *, cwd: Path | None = None) -> str | None:
         result = self._git(

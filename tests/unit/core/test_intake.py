@@ -16,7 +16,7 @@ from torca.contracts.parts import ItemRef
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import ItemState, Pause, PauseReason
 from torca.plugins import ClaimResult, TrackerUnavailable, WorkItem
-from torca.prefect_io import JOB_DEPLOYMENT, RunInfo
+from torca.prefect_io import JOB_DEPLOYMENT, RunInfo, StateType
 from torca.store import DB_NAME, Store
 from torca.testing import faults
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -171,7 +171,7 @@ def test_claim_confirm_submit_order(env: Env) -> None:
     assert item.runs == 1
     run = env.prefect.run_by_key(key)
     assert run is not None
-    assert run.work_queue_name == "default"
+    assert run.work_queue_name == "default@claude"
     events = env.store.list_events(int(ref.id))
     assert [e.type for e in events] == ["item.claimed", "job.submitted"]
     assert all(e.job_key == key for e in events)
@@ -371,7 +371,7 @@ def test_dry_run_shows_quota_reserve_reason(env: Env) -> None:
     env.host()
     ref = env.add("near the limit")
     resets = NOW + timedelta(hours=2)
-    env.store.upsert_quota_windows("claude", [("five_hour", 0.85, resets)], seen_at=NOW)
+    env.store.upsert_quota_windows("anthropic/main", [("five_hour", 0.85, resets)], seen_at=NOW)
 
     # Off by default: the stored window changes nothing.
     assert [c.item.ref for c in intake_pass(env.deps(), dry_run=True).selected] == [ref]
@@ -382,5 +382,64 @@ def test_dry_run_shows_quota_reserve_reason(env: Env) -> None:
     done = intake_pass(env.deps(), dry_run=True)
     assert done.selected == []
     assert done.waiting[ref] == (
-        f"quota reserve: claude five_hour 85% >= 80% until {resets.isoformat()}"
+        f"quota reserve: anthropic/main five_hour 85% >= 80% until {resets.isoformat()}"
     )
+
+
+def test_ticket_overlapping_an_inflight_one_waits(env: Env) -> None:
+    env.host(limit=3)
+    running = env.add("running", touches=["src/app/"])
+    assert env.tracker.claim(env.item(running), "c1", 1).ok
+    reviewed = env.add("in review")
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ? WHERE id = ?", (ItemState.IN_REVIEW.value, reviewed.id)
+        )
+    env.store.append_event(
+        "job.finished",
+        job_key=f"torca:{INSTALLATION}:tickets:{reviewed.id}:r1",
+        ticket_id=int(reviewed.id),
+        data={"changed_files": ["docs/guide.md"]},
+    )
+    by_touches = env.add("by touches", touches=["src/app/x.py"])
+    by_changed = env.add("by changed files", touches=["docs/*.md"])
+    free = env.add("free", touches=["src/lib/y.py"])
+    untouched = env.add("no touches")
+
+    done = intake_pass(env.deps(), dry_run=True)
+
+    assert [c.item.ref for c in done.selected] == [free, untouched]
+    assert done.waiting == {
+        by_touches: f"overlaps ticket {running.id}: src/app/x.py",
+        by_changed: f"overlaps ticket {reviewed.id}: docs/*.md",
+    }
+
+
+def test_fair_share_counts_unfinished_runs_per_project(env: Env) -> None:
+    env.config = TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": INSTALLATION},
+            "publishers": {"github": {"type": "github"}},
+            "projects": {
+                "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
+                "web": {
+                    "repo": "https://example.org/acme/web.git",
+                    "publisher": "github",
+                    "max_running": 1,
+                },
+            },
+        }
+    )
+    env.host(limit=5)
+    web_old = env.add(project="web")
+    assert [c.item.ref for c in intake_pass(env.deps()).selected] == [web_old]
+    run = env.prefect.run_by_key(f"torca:{INSTALLATION}:tickets:{web_old.id}:r1")
+    assert run is not None
+    env.prefect.set_run_state(run.id, StateType.RUNNING)
+
+    web_new = env.add(project="web")
+    api = env.add(project="api")
+    done = intake_pass(env.deps(), dry_run=True)
+
+    assert [c.item.ref for c in done.selected] == [api]
+    assert done.waiting[web_new] == "fair share: project web at max_running 1"

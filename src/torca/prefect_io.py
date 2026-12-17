@@ -33,11 +33,12 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from urllib.parse import quote
 
 from torca import paths
 from torca.contracts.base import CONTRACT_MAJOR, ContractSizeError
@@ -108,6 +109,7 @@ __all__ = [
     "cancel_run",
     "configure",
     "delete_variable",
+    "delete_worker",
     "find_runs",
     "get_run",
     "get_run_history",
@@ -116,6 +118,7 @@ __all__ = [
     "key_tag",
     "list_workers",
     "outcome_for_run",
+    "parse_queue",
     "publish_host_report",
     "queue_for",
     "read_host_reports",
@@ -199,6 +202,8 @@ FENCING_TIMEOUT_S = 60.0
 
 API_URL_VAR = "TORCA_PREFECT_API_URL"
 HOME_VAR = "TORCA_PREFECT_HOME"
+API_KEY_VAR = "PREFECT_API_KEY"
+"""The host's gateway token (``host.toml [bridge] token``); Prefect sends it as a bearer token."""
 
 type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
 """A JSON value, as stored in a Prefect variable."""
@@ -335,7 +340,14 @@ class ChangeAction(StrEnum):
     UPDATE = "update"
     UNCHANGED = "unchanged"
     REMOVED = "removed"
-    """A route queue whose route is no longer configured. Reported, never deleted."""
+    """A route queue whose route or runner is no longer configured. Reported, never deleted."""
+    KEPT = "kept"
+    """A bare ``<route>`` queue (Release 1) that still has Scheduled or Pending runs: old workers
+    still take them. Retired by a later apply once it is empty."""
+    RETIRE = "retire"
+    """A bare ``<route>`` queue (Release 1) of a configured route with no Scheduled or Pending
+    runs left: its ``torca_route`` description is cleared, so it is no longer a route queue.
+    It is never deleted: a worker polling a missing queue silently takes no run at all."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,11 +362,14 @@ class Change:
 
 @dataclass(frozen=True, slots=True)
 class RouteInfo:
-    """A route as written to its work queue by :func:`apply`."""
+    """A route as written to its work queues by :func:`apply`."""
 
     name: str
     requires: tuple[str, ...]
     priority: int | None = None
+    queues: tuple[str, ...] = ()
+    """The route's work queues in the pool (``<route>@<runner>``, and the bare ``<route>``
+    while :func:`apply` keeps it)."""
 
 
 class TerminalState(NamedTuple):
@@ -433,10 +448,28 @@ def outcome_for_run(state: StateInfo | None, history: Sequence[StateInfo] = ()) 
     }[state.type]
 
 
+QUEUE_RUNNER_SEP = "@"
+"""Separates the route from the runner in a work queue name: ``<route>@<runner>``."""
+
+
 def queue_for(route: str, runner_name: str) -> str:
-    """The work queue of a route and runner. Release 1 has one queue per route (R31)."""
-    del runner_name  # The seam for `<route>@<runner>` queues (Release 1.1).
-    return route
+    """The work queue of a route and runner: ``<route>@<runner>`` (docs/queues.md).
+
+    Only workers that have ``runner_name`` poll it, so a job never reaches a machine without its
+    runner. Release 1 used the bare ``<route>``; :func:`parse_queue` reads both.
+    """
+    if QUEUE_RUNNER_SEP in route:
+        raise ValueError(f"route names cannot contain {QUEUE_RUNNER_SEP!r}: {route!r}")
+    return f"{route}{QUEUE_RUNNER_SEP}{runner_name}"
+
+
+def parse_queue(name: str) -> tuple[str, str | None]:
+    """``(route, runner)`` of a work queue name; ``runner`` is ``None`` for a bare (Release 1)
+    ``<route>`` queue."""
+    route, sep, runner = name.partition(QUEUE_RUNNER_SEP)
+    if not sep:
+        return name, None
+    return route, runner
 
 
 def report_key(job_key: str) -> str:
@@ -518,6 +551,7 @@ class _Target:
     timeout_s: float
     state_dir: Path | None
     installation: str | None
+    api_key: str | None = field(default=None, repr=False)
 
 
 _target_cache: _Target | None = None
@@ -525,7 +559,11 @@ _saved_env: dict[str, str] | None = None
 
 
 def isolated_env(
-    api_url: str, home: Path | str, parent: Mapping[str, str] | None = None
+    api_url: str,
+    home: Path | str,
+    parent: Mapping[str, str] | None = None,
+    *,
+    api_key: str | None = None,
 ) -> dict[str, str]:
     """The environment of a torca process or a Prefect worker child (SPEC §8.5, R23).
 
@@ -533,6 +571,12 @@ def isolated_env(
     ``PREFECT_API_URL``, ``PREFECT_HOME`` and ``PREFECT_PROFILES_PATH`` (a file in torca's home,
     never the user's) are set, together with ``TORCA_PREFECT_API_URL`` and ``TORCA_PREFECT_HOME``
     so that a flow-run process can configure :mod:`torca.prefect_io` by itself.
+
+    With ``api_key`` (the host's gateway token), ``PREFECT_API_KEY`` is set (Prefect's HTTP client
+    sends it as ``Authorization: Bearer``) and so is ``PREFECT_CLIENT_CUSTOM_HEADERS`` with the same
+    header, because Prefect's events and logs websockets send only custom headers
+    (``docs/gateway.md``). Both are ``PREFECT_*`` names, which no agent or verify command gets
+    (:func:`torca.host.process.scrub_env`).
     """
     source = os.environ if parent is None else parent
     home_path = Path(home)
@@ -546,6 +590,9 @@ def isolated_env(
             HOME_VAR: str(home_path),
         }
     )
+    if api_key:
+        env[API_KEY_VAR] = api_key
+        env["PREFECT_CLIENT_CUSTOM_HEADERS"] = json.dumps({"Authorization": f"Bearer {api_key}"})
     return env
 
 
@@ -556,13 +603,16 @@ def configure(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     state_dir: Path | str | None = None,
     installation: str | None = None,
+    api_key: str | None = None,
 ) -> None:
     """Point this process at torca's Prefect server, isolated from the user's own Prefect set-up.
 
     Removes every ``PREFECT_*`` variable from ``os.environ``, sets torca's own (see
     :func:`isolated_env`) and reloads Prefect's global settings from them. ``state_dir`` holds the
     pauses lock (default :func:`torca.paths.state_dir`); ``installation`` is used to create an empty
-    pauses envelope when ``torca_pauses`` does not exist yet.
+    pauses envelope when ``torca_pauses`` does not exist yet. ``api_key`` is the host's gateway
+    token, sent on torca's own Prefect calls and set in the environment as :func:`isolated_env`
+    does.
     """
     global _target_cache, _saved_env
     if timeout_s <= 0:
@@ -571,7 +621,7 @@ def configure(
     home_path.mkdir(parents=True, exist_ok=True)
     if _saved_env is None:
         _saved_env = dict(os.environ)
-    new_env = isolated_env(api_url, home_path)
+    new_env = isolated_env(api_url, home_path, api_key=api_key)
     for key in [k for k in os.environ if k.startswith("PREFECT_") and k not in new_env]:
         del os.environ[key]
     os.environ.update(new_env)
@@ -584,6 +634,7 @@ def configure(
         timeout_s=timeout_s,
         state_dir=Path(state_dir) if state_dir is not None else None,
         installation=installation,
+        api_key=api_key or None,
     )
 
 
@@ -622,6 +673,7 @@ def _target() -> _Target:
             timeout_s=DEFAULT_TIMEOUT_S,
             state_dir=None,
             installation=None,
+            api_key=os.environ.get(API_KEY_VAR) or None,
         )
     return _target_cache
 
@@ -648,7 +700,7 @@ def _client(target: _Target, timeout_s: float) -> Iterator[SyncPrefectClient]:
     with temporary_settings(updates=updates):
         client = SyncPrefectClient(
             target.api_url,
-            api_key=None,
+            api_key=target.api_key,
             auth_string=None,
             httpx_settings={"timeout": httpx.Timeout(timeout_s)},
         )
@@ -835,8 +887,10 @@ def find_runs(
     *,
     limit: int = _FIND_LIMIT,
     newest_first: bool = False,
+    queues: Iterable[str] | None = None,
 ) -> list[RunInfo]:
-    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states``.
+    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states`` and
+    in one of the work queues ``queues``.
 
     Sorted by expected start time, oldest first unless ``newest_first``; ``limit`` cuts the end.
     """
@@ -845,6 +899,7 @@ def find_runs(
         FlowRunFilterState,
         FlowRunFilterStateType,
         FlowRunFilterTags,
+        FlowRunFilterWorkQueueName,
     )
     from prefect.client.schemas.objects import StateType as PrefectStateType
     from prefect.client.schemas.sorting import FlowRunSort
@@ -855,6 +910,9 @@ def find_runs(
         flt.state = FlowRunFilterState(
             type=FlowRunFilterStateType(any_=[PrefectStateType(s.value) for s in states])
         )
+
+    if queues is not None:
+        flt.work_queue_name = FlowRunFilterWorkQueueName(any_=sorted(set(queues)))
 
     order = (
         FlowRunSort.EXPECTED_START_TIME_DESC
@@ -1162,6 +1220,24 @@ def list_workers(pool: str) -> list[WorkerInfo]:
         raise PrefectError(f"work pool {pool!r} does not exist") from exc
 
 
+def delete_worker(pool: str, name: str) -> bool:
+    """Delete the record of worker ``name`` in ``pool``; False if there was none."""
+    import httpx
+
+    path = f"/work_pools/{quote(pool, safe='')}/workers/{quote(name, safe='')}"
+
+    def delete(client: SyncPrefectClient) -> bool:
+        try:
+            client._client.delete(path)  # the client has no method for this route
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return False
+            raise
+        return True
+
+    return _call(f"delete_worker {name}", delete)
+
+
 # ----------------------------------------------------------------------------------- bridge apply
 
 
@@ -1189,14 +1265,32 @@ def _route_info(queue: WorkQueue) -> RouteInfo | None:
     requires = parse_route_description(queue.description)
     if requires is None:
         return None
-    return RouteInfo(name=queue.name, requires=requires, priority=queue.priority)
+    route, _ = parse_queue(queue.name)
+    return RouteInfo(name=route, requires=requires, priority=queue.priority, queues=(queue.name,))
+
+
+def _merge_routes(infos: Iterable[RouteInfo]) -> dict[str, RouteInfo]:
+    """One :class:`RouteInfo` per route from the infos of its queues. ``requires`` and
+    ``priority`` come from a runner queue when there is one (the bare queue may be stale)."""
+    by_route: dict[str, RouteInfo] = {}
+    for info in sorted(infos, key=lambda i: (parse_queue(i.queues[0])[1] is None, i.queues)):
+        have = by_route.get(info.name)
+        if have is None:
+            by_route[info.name] = info
+        else:
+            by_route[info.name] = replace(have, queues=(*have.queues, *info.queues))
+    merged = sorted(
+        by_route.values(), key=lambda i: (i.priority if i.priority is not None else 0, i.name)
+    )
+    return {i.name: i for i in merged}
 
 
 def read_routes(pool: str = POOL) -> dict[str, RouteInfo]:
-    """The routes of ``pool``, read from its queues' descriptions (SPEC §11.2 step 4).
+    """The routes of ``pool``, read from its queues' names and descriptions (SPEC §11.2 step 4).
 
-    Queues without a ``torca_route`` description are skipped. Ordered by priority, then name. A
-    pool that does not exist has no routes.
+    The queues ``<route>@<runner>`` (and a bare ``<route>``) make one route; ``queues`` lists
+    them. Queues without a ``torca_route`` description are skipped. Ordered by priority, then
+    name. A pool that does not exist has no routes.
     """
     from prefect.exceptions import ObjectNotFound
 
@@ -1207,8 +1301,7 @@ def read_routes(pool: str = POOL) -> dict[str, RouteInfo]:
             return []
 
     infos = [i for q in _call(f"read_routes {pool}", read) if (i := _route_info(q)) is not None]
-    infos.sort(key=lambda i: (i.priority if i.priority is not None else 0, i.name))
-    return {i.name: i for i in infos}
+    return _merge_routes(infos)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1249,6 +1342,8 @@ class _Current:
     pool_type: str | None
     queues: Mapping[str, WorkQueue]
     deployment: Mapping[str, Any] | None
+    waiting: Mapping[str, int]
+    """Scheduled and Pending runs of each bare ``<route>`` queue (Release 1)."""
     pauses_exists: bool
     install: JsonValue
 
@@ -1276,19 +1371,62 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
     }
     check_variable(PAUSES_VARIABLE, pauses)
     check_variable(INSTALL_VARIABLE, install)
+    if bad := sorted(name for name in cfg.routes if QUEUE_RUNNER_SEP in name):
+        raise ValueError(f"route names cannot contain {QUEUE_RUNNER_SEP!r}: {', '.join(bad)}")
     queues = tuple(
         _QueueSpec(
-            name=name, priority=route.priority, description=route_description(route.requires)
+            name=queue_for(name, runner),
+            priority=route.priority,
+            description=route_description(route.requires),
         )
         for name, route in sorted(cfg.routes.items())
+        for runner in sorted(cfg.runners)
     )
     deployment = _DeploymentSpec(
         work_pool_name=cfg.prefect.pool,
-        work_queue_name=cfg.defaults.route,
+        # Every job run names its queue; this one only serves runs created without one.
+        work_queue_name=queue_for(cfg.defaults.route, cfg.defaults.runner),
         entrypoint=JOB_ENTRYPOINT,
         parameter_openapi_schema=_job_parameter_schema(),
     )
     return _Desired(cfg.prefect.pool, queues, deployment, pauses, install)
+
+
+_WAITING_STATES = (StateType.SCHEDULED, StateType.PENDING)
+_POOL_DEFAULT_QUEUE_DESCRIPTION = "The work pool's default queue."
+"""What Prefect writes on the ``default`` queue it creates with every pool."""
+_RETIRED_QUEUE_DESCRIPTION = "A retired torca route queue (Release 1); no runs are sent here."
+"""What :func:`apply` writes on a bare ``<route>`` queue it retires (not a route description)."""
+
+
+def _count_waiting(client: SyncPrefectClient, pool: str, queue: str) -> int:
+    """Scheduled and Pending runs of ``queue`` in ``pool``."""
+    from prefect.client.schemas.filters import (
+        FlowRunFilter,
+        FlowRunFilterState,
+        FlowRunFilterStateType,
+        FlowRunFilterWorkQueueName,
+        WorkPoolFilter,
+        WorkPoolFilterName,
+    )
+    from prefect.client.schemas.objects import StateType as PrefectStateType
+
+    return client.count_flow_runs(
+        flow_run_filter=FlowRunFilter(
+            work_queue_name=FlowRunFilterWorkQueueName(any_=[queue]),
+            state=FlowRunFilterState(
+                type=FlowRunFilterStateType(
+                    any_=[PrefectStateType(s.value) for s in _WAITING_STATES]
+                )
+            ),
+        ),
+        work_pool_filter=WorkPoolFilter(name=WorkPoolFilterName(any_=[pool])),
+    )
+
+
+def _is_bare_route_queue(queue: WorkQueue) -> bool:
+    """A Release 1 ``<route>`` queue written by :func:`apply` (no ``@<runner>``)."""
+    return parse_queue(queue.name)[1] is None and _route_info(queue) is not None
 
 
 def _read_current(pool: str) -> _Current:
@@ -1300,6 +1438,11 @@ def _read_current(pool: str) -> _Current:
             queues = {q.name: q for q in client.read_work_queues(work_pool_name=pool)}
         except ObjectNotFound:
             pool_type, queues = None, {}
+        waiting = {
+            name: _count_waiting(client, pool, name)
+            for name, q in queues.items()
+            if _is_bare_route_queue(q)
+        }
         try:
             dep = client.read_deployment_by_name(JOB_DEPLOYMENT)
             deployment: dict[str, Any] | None = {
@@ -1317,6 +1460,7 @@ def _read_current(pool: str) -> _Current:
             pool_type=pool_type,
             queues=queues,
             deployment=deployment,
+            waiting=waiting,
             pauses_exists=pauses is not None,
             install=None if install is None else cast("JsonValue", install.value),
         )
@@ -1355,14 +1499,37 @@ def _plan(desired: _Desired, current: _Current) -> list[Change]:
             action, detail = ChangeAction.UNCHANGED, ""
         changes.append(Change(ObjectKind.WORK_QUEUE, want.name, action, detail))
     configured = {q.name for q in desired.queues}
+    routes = {parse_queue(q.name)[0] for q in desired.queues}
     for name in sorted(current.queues):
-        if name not in configured and _route_info(current.queues[name]) is not None:
+        if name in current.waiting and name in routes:
+            # A Release 1 queue: old workers still poll it and upgraded ones too (docs/queues.md).
+            left = current.waiting[name]
+            if left:
+                changes.append(
+                    Change(
+                        ObjectKind.WORK_QUEUE,
+                        name,
+                        ChangeAction.KEPT,
+                        f"queue {name} kept: {left} runs left (old workers)",
+                    )
+                )
+            else:
+                changes.append(
+                    Change(
+                        ObjectKind.WORK_QUEUE,
+                        name,
+                        ChangeAction.RETIRE,
+                        "no runs left; no longer a route queue (not deleted)",
+                    )
+                )
+        elif name not in configured and _route_info(current.queues[name]) is not None:
             changes.append(
                 Change(
                     ObjectKind.WORK_QUEUE,
                     name,
                     ChangeAction.REMOVED,
-                    "route no longer configured; the queue is kept (delete it by hand once empty)",
+                    "route or runner no longer configured; the queue is kept "
+                    "(delete it by hand once empty)",
                 )
             )
 
@@ -1440,6 +1607,38 @@ def _ensure_queues(pool: str, queues: Sequence[_QueueSpec]) -> None:
     _call(f"apply: work queues of {pool}", converge)
 
 
+def _retire_empty_queues(pool: str, names: Iterable[str]) -> list[str]:
+    """Retire each queue of ``names`` that has no Scheduled or Pending run; returns the ones kept.
+
+    A retired queue keeps existing but loses its ``torca_route`` description, so
+    :func:`read_routes` no longer lists it and workers stop polling it at their next start. It is
+    not deleted: Prefect answers 404 to a worker's whole poll when one of its queues is missing,
+    and a worker started while the queue existed would then silently take no run at all. Counted
+    again right before retiring: a queue with runs stays a route queue. The pool's default queue
+    (named ``default``, so it was the ``default`` route of Release 1) gets Prefect's original
+    description back."""
+    from prefect.exceptions import ObjectNotFound
+
+    def retire(client: SyncPrefectClient) -> list[str]:
+        kept: list[str] = []
+        default_id = client.read_work_pool(pool).default_queue_id
+        for name in names:
+            if _count_waiting(client, pool, name):
+                kept.append(name)
+                continue
+            with contextlib.suppress(ObjectNotFound):
+                queue = client.read_work_queue_by_name(name, work_pool_name=pool)
+                description = (
+                    _POOL_DEFAULT_QUEUE_DESCRIPTION
+                    if queue.id == default_id
+                    else _RETIRED_QUEUE_DESCRIPTION
+                )
+                client.update_work_queue(queue.id, description=description)
+        return kept
+
+    return _call(f"apply: old queues of {pool}", retire)
+
+
 def _ensure_deployment(spec: _DeploymentSpec) -> None:
     flow_name, name = JOB_DEPLOYMENT.split("/", 1)
 
@@ -1468,17 +1667,20 @@ def apply(
     """Create or update every Prefect object a worker needs (SPEC §8.1, R31); idempotent.
 
     - the work pool ``[prefect] pool`` (type ``process``);
-    - one work queue per route, with the route's ``priority`` and the description
-      ``{"torca_route": {"requires": [...]}}`` (read back by :func:`read_routes`);
+    - one work queue ``<route>@<runner>`` per route and configured runner (:func:`queue_for`),
+      with the route's ``priority`` and the description ``{"torca_route": {"requires": [...]}}``
+      (read back by :func:`read_routes`);
     - the ``job/pool`` deployment: module entrypoint :data:`JOB_ENTRYPOINT`, no pull steps, no
-      schedule, default queue ``[defaults] route``;
+      schedule, default queue ``[defaults] route`` @ ``[defaults] runner``;
     - the variable ``torca_pauses`` (an empty envelope; created if missing, never overwritten);
     - the variable ``torca_install`` (``{installation, contract_major, min_worker_version}``).
 
     The control flows are not on the pool: ``torca bridge run`` serves them (O5). A queue whose
-    route is no longer configured is reported as ``removed`` and kept. With ``dry_run`` nothing is
-    written and the changes that would be made are returned. ``installation`` defaults to
-    ``[bridge] installation``, else this machine's generated id
+    route or runner is no longer configured is reported as ``removed`` and kept. A bare
+    ``<route>`` queue of Release 1 is ``kept`` while it has Scheduled or Pending runs and retired
+    (its route description cleared, never deleted) once it has none (docs/queues.md). With
+    ``dry_run`` nothing is written and the changes that would be made are returned.
+    ``installation`` defaults to ``[bridge] installation``, else this machine's generated id
     (:func:`torca.paths.installation_id`).
     """
     desired = _desired(cfg, installation)
@@ -1494,6 +1696,14 @@ def apply(
         _ensure_queues(desired.pool, desired.queues)
     if (ObjectKind.DEPLOYMENT, JOB_DEPLOYMENT) in todo:
         _ensure_deployment(desired.deployment)
+    if old := [c.name for c in changes if c.action is ChangeAction.RETIRE]:
+        kept = set(_retire_empty_queues(desired.pool, old))
+        changes = [
+            Change(c.kind, c.name, ChangeAction.KEPT, f"queue {c.name} kept: runs arrived")
+            if c.action is ChangeAction.RETIRE and c.name in kept
+            else c
+            for c in changes
+        ]
     if (ObjectKind.VARIABLE, PAUSES_VARIABLE) in todo:
         _create_variable_if_missing(PAUSES_VARIABLE, desired.pauses)
     if (ObjectKind.VARIABLE, INSTALL_VARIABLE) in todo:

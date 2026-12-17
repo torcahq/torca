@@ -8,18 +8,22 @@ login. Neither starts a Watchkeeper, takes its lock or touches a running job.
 
 from __future__ import annotations
 
+import getpass
 import inspect
 import logging
 import os
 import re
 import shlex
 import shutil
+import time
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 import tomli_w
 from packaging.version import InvalidVersion, Version
 from pydantic import Field
@@ -33,6 +37,7 @@ from torca.config.load import (
     load_host_config,
 )
 from torca.config.schema import HostConfig, RunnerConfig
+from torca.config.secrets import SecretError, SecretResolver
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.contracts.hostreport import host_variable_name
 from torca.control import (
@@ -45,7 +50,7 @@ from torca.control import (
 from torca.control.up import WATCHKEEPER_LOCK, lock_held
 from torca.host import capabilities, service
 from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
-from torca.host.watchkeeper import clear_auth_flag
+from torca.host.watchkeeper import DRAIN_FILE, clear_auth_flag, read_jobs
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
 from torca.redact import redact
@@ -55,6 +60,7 @@ log = logging.getLogger(__name__)
 __all__ = [
     "CheckRow",
     "CheckView",
+    "DrainView",
     "JoinView",
     "ProbeRow",
     "PurgePlan",
@@ -62,6 +68,7 @@ __all__ = [
     "check",
     "check_compatibility",
     "connect",
+    "drain",
     "failed",
     "join",
     "make_runner",
@@ -119,10 +126,61 @@ class JoinView(ViewModel):
 # ------------------------------------------------------------------------------------ helpers
 
 
-def connect(api_url: str) -> Any:  # noqa: ANN401 - the Prefect module, or a fake in tests
-    """Point torca's Prefect calls at ``api_url`` with the worker's own Prefect home."""
-    prefect_io.configure(api_url, paths.data_dir() / "prefect", state_dir=paths.state_dir())
+def connect(api_url: str, api_key: str | None = None) -> Any:  # noqa: ANN401 - or a fake
+    """Point torca's Prefect calls at ``api_url`` with the worker's own Prefect home.
+
+    ``api_key`` is the host's gateway token (:func:`host_token`), sent on every call.
+    """
+    prefect_io.configure(
+        api_url, paths.data_dir() / "prefect", state_dir=paths.state_dir(), api_key=api_key
+    )
     return prefect_io
+
+
+def host_token(host: HostConfig, resolver: SecretResolver | None = None) -> str | None:
+    """The resolved ``host.toml [bridge] token`` (registered with the redactor), or None if unset.
+
+    Raises :class:`ConfigError` when the reference cannot be resolved.
+    """
+    ref = host.bridge.token
+    if not ref:
+        return None
+    try:
+        return (resolver or SecretResolver()).resolve(ref).get_secret_value()
+    except SecretError as error:
+        raise ConfigError(Path("host.toml"), [("bridge.token", str(error))]) from None
+
+
+GATEWAY_TIMEOUT_S = 10.0
+
+
+def gateway_check(
+    api_url: str, token: str, *, transport: httpx.BaseTransport | None = None
+) -> HostCheck:
+    """Soft check: ``<api_url>/health`` answers 401 without the token and 200 with it.
+
+    The detail never holds the token.
+    """
+
+    def result(ok: bool, detail: str) -> HostCheck:
+        return HostCheck(name="gateway", ok=ok, detail=detail, hard=False)
+
+    url = api_url.rstrip("/") + "/health"
+    try:
+        with httpx.Client(timeout=GATEWAY_TIMEOUT_S, transport=transport) as client:
+            anonymous = client.get(url).status_code
+            with_token = client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code
+    except httpx.HTTPError as error:
+        return result(False, redact(f"{url} cannot be reached: {type(error).__name__}"))
+    if with_token == 401:
+        return result(False, "the gateway refuses this host's token (401); is it revoked?")
+    if with_token != 200:
+        return result(False, f"{url} answered {with_token} with the token")
+    if anonymous == 200:
+        return result(False, "answers without a token: [bridge] api_url is not the gateway")
+    if anonymous != 401:
+        return result(False, f"{url} answered {anonymous} without a token, expected 401")
+    return result(True, "ok")
 
 
 def make_runner(name: str, cfg: RunnerConfig, state_dir: Path) -> Any:  # noqa: ANN401
@@ -413,7 +471,8 @@ def check(
     host = load_host_config(host_config_path)
     runners = load_config(config_path).runners
     state_dir = paths.state_dir()
-    io = connect(host.bridge.api_url)
+    token = host_token(host)
+    io = connect(host.bridge.api_url, token) if token else connect(host.bridge.api_url)
 
     probes: list[ProbeRow] = []
     if probe:
@@ -428,6 +487,8 @@ def check(
     results = _checks(host, runners, io, state_dir)
     # Not in host_checks(): the Watchkeeper's guard loop must not call GitHub on every pass.
     results.append(forge_tokens(host))
+    if token is not None:
+        results.append(gateway_check(host.bridge.api_url, token))
     return CheckView(
         host=host.name,
         accepting=accepting(results),
@@ -465,6 +526,8 @@ class PurgePlan(ViewModel):
     state_dir: str
     variable: str
     api_url: str
+    # The host's gateway token, for deleting the host report; never shown or serialised.
+    token: str | None = Field(default=None, repr=False, exclude=True)
 
 
 def _absolute(path: Path | str | None) -> Path | None:
@@ -540,6 +603,7 @@ def purge_plan(
         state_dir=str(state),
         variable=host_variable_name(host.name),
         api_url=host.bridge.api_url,
+        token=host_token(host),
     )
 
 
@@ -567,7 +631,7 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
         # After the stop: a stopping worker publishes a last report. Before the state folder goes,
         # because the Prefect client may write there.
         try:
-            if connect(purge.api_url).delete_variable(purge.variable):
+            if connect(purge.api_url, purge.token).delete_variable(purge.variable):
                 purged.append(f"variable {purge.variable}")
         except prefect_io.PrefectError as exc:
             problem = str(exc)
@@ -585,3 +649,68 @@ def service_uninstall(*, system: service.System, purge: PurgePlan | None = None)
             f"variable {purge.variable}; delete it on the Bridge ({purge.api_url}): {problem}"
         )
     return ServiceView(path=str(result.path), removed=result.removed, purged=purged)
+
+
+# ------------------------------------------------------------------------------------ drain
+
+DRAIN_POLL_S = 2.0
+"""How often ``drain --wait`` looks at the job folders."""
+
+
+class DrainView(ViewModel):
+    """The result of ``worker drain``."""
+
+    host: str
+    draining: bool
+    running: list[str] = Field(default_factory=list)
+    """Keys of the unfinished jobs."""
+
+
+def drain(
+    *,
+    host_config_path: Path | None = None,
+    wait: bool = False,
+    timeout_s: float = 7200,
+    undrain: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> DrainView:
+    """Write (or, with ``undrain``, remove) the stop file the Watchkeeper honours (SPEC §11.3).
+
+    Only local files are touched, so it works without the Bridge. With ``wait`` it returns once
+    no job is unfinished, and raises :class:`PartialSuccess` after ``timeout_s``; the drain stays.
+    """
+    host = load_host_config(host_config_path)
+    stop_file = paths.state_dir() / DRAIN_FILE
+    scratch = Path(host.scratch) if host.scratch else paths.data_dir() / "work"
+
+    def running() -> list[str]:
+        return [job.job_key for job in read_jobs(scratch) if job.active]
+
+    if undrain:
+        stop_file.unlink(missing_ok=True)
+        return DrainView(host=host.name, draining=False, running=running())
+    if not stop_file.exists():  # a repeated drain keeps who started it, and when
+        stop_file.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
+        stop_file.write_text(f"by {_user()} at {stamp}\n", encoding="utf-8")
+    left = running()
+    if wait:
+        deadline = clock() + timeout_s
+        while left:
+            if not stop_file.exists():
+                raise PolicyRefused("the drain was undone while waiting")
+            if clock() >= deadline:
+                raise PartialSuccess(
+                    f"{host.name} is still draining; unfinished job(s): {', '.join(left)}"
+                )
+            sleep(DRAIN_POLL_S)
+            left = running()
+    return DrainView(host=host.name, draining=True, running=left)
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):  # no name for this uid (a container)
+        return f"uid {os.getuid()}"

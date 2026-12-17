@@ -142,7 +142,7 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
             raise PublisherError(f"unknown publish.type {kind!r} for publisher {name!r}")
         token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
         cls = load("publisher", "github")
-        return cls(token=token)  # type: ignore[return-value]
+        return cls(token=token, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
 
     return build
 

@@ -75,7 +75,9 @@ class RunnerSpec(WireModel):
     """Which runner runs the agent and how (SPEC §4.2 ``runner``).
 
     ``name`` is the ``[runners.<name>]`` table; ``model`` is opaque to the core; ``options`` is
-    checked by the runner's own options model.
+    checked by the runner's own options model. ``provider`` (the runner class's ``provider``) and
+    ``account`` (``[runners.<name>] account``) form the quota account key; both are ``None`` in
+    specs written before they existed.
     """
 
     name: str = Field(min_length=1)
@@ -83,6 +85,15 @@ class RunnerSpec(WireModel):
     model: str | None = None
     limits: Limits
     options: dict[str, Any] = Field(default_factory=dict)
+    provider: str | None = None
+    account: str | None = None
+
+    @property
+    def account_key(self) -> str | None:
+        """``<provider>/<account>``, the quota account; ``None`` without a provider."""
+        if self.provider is None:
+            return None
+        return f"{self.provider}/{self.account or 'main'}"
 
 
 class VerifySpec(WireModel):
@@ -107,6 +118,8 @@ class PublishSpec(WireModel):
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
     push_to: str | None = None
+    workflow_push: bool = False
+    """The worker's token may change CI workflow files; added within major 1."""
 
 
 class CleanupPolicy(WireModel):

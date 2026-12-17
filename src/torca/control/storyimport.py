@@ -173,6 +173,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 title=ticket.title,
                 body=story.body,
                 labels=story.labels,
+                touches=story.touches,
                 priority=50 if story.priority is None else story.priority,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
                 overrides=TicketOverrides(tier=story.tier, size=story.size),

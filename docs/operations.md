@@ -547,6 +547,9 @@ What a restart does to a running job:
   `infra_failure` after about two minutes and retries after a back-off (1, 5, then 15 minutes). Each loss counts
   towards the ticket's limit, so a ticket can end `blocked`.
 
+On a host with a worker service, `torca worker upgrade` does step 2 for you and rolls back by itself if the new
+version fails its checks; see [Upgrading a worker](worker-upgrade.md).
+
 So drain first:
 
 1. On the Bridge: `torca pause --reason upgrade`, then wait until `torca status` shows no running job.

@@ -48,13 +48,22 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `open_pr` | `true` | open a pull request |
 | torca `[projects.<name>]` | `draft` | `false` | open it as a draft |
 | torca `[projects.<name>]` | `pr_labels` | `["agent"]` | labels of the pull request |
+| torca `[projects.<name>]` | `workflow_push` | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | torca `[projects.<name>]` | `after_job` | `[]` | shell commands run on the worker after every job, 60 s each |
 | torca `[projects.<name>]` | `mirror_path` | none | local mirror on the worker that speeds up clones |
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
 | torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
+| torca `[projects.<name>.budget]` | `day`, `month` | none | this project's caps per day or month, `{ max_jobs = …, max_usd = … }`; see [budgets](budgets.md) |
+| torca `[projects.<name>]` | `weight` | `1` | the project's share of the workers against other projects; see [Fair share](#fair-share) |
+| torca `[projects.<name>]` | `max_running` | unset (no cap) | most jobs of the project queued or running at once |
 | torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
 | torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
+| torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
+| torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
+| torca `[projects.<name>.landing]` | `hold_on_overlap` | `true` | hold a ticket whose `touches` overlap an in-flight ticket of the same repository ([landing](landing.md)) |
+| torca `[projects.<name>.landing]` | `shared` | `[]` | globs of files many tickets append to (changelogs, registries); they never cause a hold |
+| torca `[projects.<name>.landing]` | `max_rebuilds`, `keep_both` | `2`, `[]` | read by later landing steps |
 | torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
 | torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
 | torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
@@ -69,6 +78,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
 | torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
 | torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
+| torca `[runners.<name>]` | `account` | `main` | the quota account label; runners of one provider with the same label share quota pauses and windows (`account:<provider>/<label>`, see [accounts](accounts.md)) |
+| torca `[runners.<name>]` | `max_concurrent` | none | at most this many unfinished runs of all runners on the account; the lowest value on an account counts |
 | torca `[trackers.<name>]` | `type` | **required** | `tickets` (the queue; `[trackers.tickets]` is built in) or `github_issues` (imports labelled issues as tickets, see [Importing issues](github-issues.md#importing-issues)). The keys below are only for `github_issues` |
 | torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
 | torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
@@ -93,6 +104,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[quota]` | `default_pause` | `30m` | pause when a quota limit gives no reset time |
 | torca `[quota]` | `inline_wait_s` | `120` | accepted, not used in Release 1 |
 | torca `[quota]` | `reserve` | unset (off) | a fraction 0..1: start no job on a runner while one of its Claude usage windows is used this much, until that window resets; see below |
+| torca `[budget]` | `window_tz` | `UTC` | the time zone whose midnight starts a budget day or month ([budgets](budgets.md)) |
+| torca `[budget]` | `assumed_cost_usd` | `0.0` | what a run that reported no cost (a subscription login) counts toward `max_usd` |
+| torca `[budget]` | `day`, `month` | none | caps of all projects together, `{ max_jobs = …, max_usd = … }`; a reached cap pauses `all` until the window ends |
 | torca `[retry]` | `task_attempts` | `1` | runs allowed for a task failure before the ticket is blocked |
 | torca `[retry]` | `infra_backoff` | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
 | torca `[retry]` | `max_declines` | `5` | declined runs before one counts as an infrastructure failure |
@@ -101,27 +115,39 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[intake]` | `lookahead` | `2` | jobs queued ahead of free slots |
 | torca `[intake]` | `max_claims_per_pass` | `10` | most tickets claimed in one pass |
 | torca `[intake]` | `max_body_bytes` | `49152` | longer ticket texts are cut |
+| torca `[intake]` | `max_running_total` | unset (no cap) | most jobs queued or running at once over all projects |
+| torca `[intake]` | `urgent_priority` | `100` | tickets with this `priority` or higher go before the fair share |
 | torca `[reconcile]` | `interval_s` | `60` | time between repair passes |
 | torca `[reconcile]` | `lease_timeout_s` | `5m` | silence after which a host's jobs count as lost |
 | torca `[reconcile]` | `report_grace_s` | `120` | wait for a finished run's report |
 | torca `[reconcile]` | `claim_grace_s` | `120` | wait before a claim without a run is repaired |
 | torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
 | torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
+| torca `[reconcile]` | `host_forget_after_s` | `7d` | a host silent this long is [forgotten](hosts.md) |
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
 | torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
+| torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
+| torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
+| torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
+| torca `[gateway]` | `enabled` | `false` | `torca up` starts `torca gateway run` and keeps Prefect on loopback; see [Gateway](gateway.md#torca-up-with-the-gateway) |
+| torca `[gateway]` | `listen` | `127.0.0.1:4220` | `HOST:PORT` that `torca gateway run` listens on, plain HTTP; see [Gateway](gateway.md#proxy) |
+| torca `[gateway]` | `prefect_url` | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
-| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl` |
+| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored (see `[sandbox]`) |
 | host (top level) | `routes` | `"auto"` | serve every route this host satisfies, or a list of route names |
 | host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
 | host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
 | host `[bridge]` | `api_url` | `http://127.0.0.1:4210/api` | the Bridge's Prefect server, as this host reaches it |
+| host `[bridge]` | `token` | none | this host's [gateway](gateway.md#torca-up-with-the-gateway) token, a secret ref such as `file:~/.config/torca/host-token` |
 | host `[guards]` | `min_free_disk_gb` | `20` | free space needed to take a job |
 | host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
 | host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
+| host `[guards]` | `max_load_per_cpu` | `2.0` | highest 5-minute load average per CPU to take a job; `"off"` turns the check off |
+| host `[guards]` | `max_clock_skew_s` | `120` | largest clock difference to the Prefect server to take a job |
 | host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
 | host `[guards]` | `max_workspace_gb` | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure` (`workspace over <n> GB`), without publishing; measured every 30 s |
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
@@ -129,6 +155,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
 | host `[janitor]` | `job_keep_days` | `14` | days a finished job's folder is kept; see [The host janitor](janitor.md) |
 | host `[janitor]` | `interval_s` | `3600` | how often the worker looks for folders to delete |
+| host `[sandbox]` | `mode` | `"none"` | `none`, `bwrap`, `systemd` or `bwrap+systemd`; see [Sandboxing jobs](sandbox.md) |
+| host `[sandbox]` | `memory_max`, `cpu_quota`, `tasks_max` | unset | limits of the `systemd` modes, for example `"4G"`, `"200%"`, `512` |
 
 ## Tiers and sizes
 
@@ -279,6 +307,35 @@ The numbers come from Claude's rate-limit events, which the `claude_agent` runne
 Bridge keeps per runner. So the reserve only knows what the last finished jobs saw: use outside torca since then is
 not counted, and nothing is known until a job has run. The account is the runner name, so runners that share one
 Claude login are tracked apart.
+
+## Fair share
+
+When several projects have ready tickets, the Bridge shares the workers between them by `weight` instead of
+taking the tickets strictly by priority and age:
+
+```toml
+[projects.web]
+weight = 2
+
+[projects.api]
+weight = 1
+max_running = 3
+
+[intake]
+max_running_total = 8
+urgent_priority = 90
+```
+
+Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
+age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
+lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes by priority and age.
+Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
+
+Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the
+unfinished jobs of one project and `max_running_total` those of all projects together; urgent tickets respect both
+caps. `torca intake --dry-run` shows why a ticket waits, for example `fair share: project api at max_running 3`,
+`pool at max_running_total 8` or, for a ticket passed over because another project had fewer jobs,
+`fair share: project api is behind`.
 
 ## Event sinks
 

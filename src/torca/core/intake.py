@@ -1,12 +1,12 @@
 """One intake pass: claim ready tickets and submit their job runs (SPEC §3.3, §8.3, §8.4).
 
 A pass reads the ready tickets, resolves each into a ``JobSpec`` (run number = the ticket's
-``runs`` + 1), reads pauses, host reports and unstarted runs per route, and lets :func:`plan`
-choose. Before it claims anything, it refreshes the base branch of every chosen project whose
-publisher has ``type = "repos"`` in torca repos (once per project, ``IntakeDeps.refresh``): when
-the fetch fails and the entry has no base branch, that project's tickets wait with the reason
-``code store: …``; when the entry still has an older base, a warning is logged and its jobs start
-from it. For every chosen ticket it then:
+``runs`` + 1), reads pauses, host reports, unstarted runs per route and unfinished runs per
+project (for the fair share), and lets :func:`plan` choose. Before it claims anything, it
+refreshes the base branch of every chosen project whose publisher has ``type = "repos"`` in torca
+repos (once per project, ``IntakeDeps.refresh``): when the fetch fails and the entry has no base
+branch, that project's tickets wait with the reason ``code store: …``; when the entry still has an
+older base, a warning is logged and its jobs start from it. For every chosen ticket it then:
 
 1. claims it with a fresh claim id and reads the claim back (``confirm_claim``); a loser logs
    ``lost claim`` and skips the ticket (SPEC §3.6);
@@ -21,6 +21,14 @@ example a missing deployment) releases the ticket to ``ready`` without counting 
 Prefect cannot be reached the claim is kept and the pass stops: the reconciler or the next pass
 repairs it. :class:`~torca.plugins.TrackerUnavailable` from ``list_ready`` skips the whole pass.
 
+Budgets (SPEC §4.8, ``docs/budgets.md``): before planning, every ``[budget]`` and
+``[projects.<p>.budget]`` cap is counted from the store's ``job.finished`` events. A reached cap
+becomes an ordinary pause of its scope (``all`` or ``project:<p>``, reason ``budget``) that ends
+with the window, so :func:`plan` holds the tickets back and the pause expires by itself. Each
+pause is recorded as a ``budget.paused`` event with the usage it was set at: a person who resumes
+the scope early is respected until the usage grows. One ``budget_reached`` notice is sent per
+scope and window.
+
 ``dry_run`` reads the same inputs, writes nothing and returns the plan with a reason per waiting
 ticket.
 """
@@ -29,28 +37,43 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from torca import paths
-from torca.config.resolve import project_for, resolve_job
-from torca.config.schema import TorcaConfig
+from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
+from torca.config.resolve import _repo_slug, account_key, project_for, resolve_job
+from torca.config.schema import ProjectBudgetConfig, TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.core.code_refresh import RefreshResult
+from torca.core.report import changed_files
+from torca.landing import InflightItem
+from torca.model import ItemState, Pause, PauseReason, PauseScope
+from torca.notify import notify
+from torca.pauses import add_pause
 from torca.plan import Candidate, Plan, PlanInputs, plan
-from torca.plugins import TrackerAdapter, TrackerError, TrackerUnavailable, WorkItem
+from torca.plugins import (
+    Notification,
+    Notifier,
+    TrackerAdapter,
+    TrackerError,
+    TrackerUnavailable,
+    WorkItem,
+)
 from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
-from torca.store import Store
+from torca.store import Event, Store
 from torca.testing import faults
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
     "AFTER_CLAIM",
+    "BUDGET_SET_BY",
+    "EVENT_BUDGET_PAUSED",
     "EVENT_CLAIMED",
     "EVENT_RELEASED",
     "EVENT_SUBMITTED",
@@ -58,6 +81,8 @@ __all__ = [
     "READY_LIMIT",
     "IntakeDeps",
     "PrefectPort",
+    "budget_limits",
+    "budget_usages",
     "default_deps",
     "intake_pass",
 ]
@@ -70,6 +95,11 @@ AFTER_CLAIM = "intake.after_claim"
 EVENT_CLAIMED = "item.claimed"
 EVENT_SUBMITTED = "job.submitted"
 EVENT_RELEASED = "item.released"
+EVENT_BUDGET_PAUSED = "budget.paused"
+"""A reached budget paused its scope; ``data`` holds the usage the pause was set at."""
+
+BUDGET_SET_BY = "budget"
+"""``Pause.set_by`` of the pauses a reached budget adds."""
 
 HOST_REPORT_INTERVAL_S = 30.0
 """How often a Watchkeeper publishes its host report (SPEC §4.4); freshness is three of these."""
@@ -78,7 +108,12 @@ READY_LIMIT = 500
 """Most ready tickets read per pass."""
 
 _UNSTARTED = (StateType.SCHEDULED, StateType.PENDING)
+_STARTED = (StateType.RUNNING, StateType.PAUSED, StateType.CANCELLING)
+"""Unfinished runs that are not counted as unstarted; with ``_UNSTARTED`` they make a project's
+running jobs for the fair share."""
 _ROUTE_TAG = "torca-route:"
+_PROJECT_TAG = "torca-project:"
+_RUNNER_TAG = "torca-runner:"
 
 
 class PrefectPort(Protocol):
@@ -95,6 +130,8 @@ class PrefectPort(Protocol):
     ) -> list[RunInfo]: ...
 
     def read_pauses(self) -> PausesEnvelope: ...
+
+    def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
 
     def read_host_reports(self) -> dict[str, HostReport]: ...
 
@@ -117,6 +154,8 @@ class IntakeDeps:
     refresh: Callable[[str], RefreshResult] | None = None
     """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted
     (SPEC R16, §8.2a); None when no project uses a ``repos`` publisher."""
+    notifiers: Mapping[str, Notifier] | None = None
+    """Replaces the channels built from ``[notify]`` for the ``budget_reached`` notice (tests)."""
 
     def installation_id(self) -> str:
         if self.installation:
@@ -157,6 +196,28 @@ def _unstarted_by_route(runs: Sequence[RunInfo]) -> dict[str, int]:
     return counts
 
 
+def _running_by_project(runs: Sequence[RunInfo]) -> dict[str, int]:
+    """Unfinished job runs per project, from the ``torca-project:<p>`` tag (``job_tags``)."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        for tag in run.tags:
+            if tag.startswith(_PROJECT_TAG):
+                project = tag.removeprefix(_PROJECT_TAG)
+                counts[project] = counts.get(project, 0) + 1
+    return counts
+
+
+def _running_by_runner(runs: Sequence[RunInfo]) -> dict[str, int]:
+    """Unfinished job runs per runner name, from the ``torca-runner:<r>`` tag (``job_tags``)."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        for tag in run.tags:
+            if tag.startswith(_RUNNER_TAG):
+                runner = tag.removeprefix(_RUNNER_TAG)
+                counts[runner] = counts.get(runner, 0) + 1
+    return counts
+
+
 def _candidates(
     items: Sequence[WorkItem], cfg: TorcaConfig, installation: str
 ) -> tuple[list[Candidate], list[WorkItem], dict[ItemRef, str]]:
@@ -176,6 +237,24 @@ def _candidates(
             continue
         candidates.append(Candidate(item, spec))
     return candidates, unmatched, failed
+
+
+_INFLIGHT = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW, ItemState.RETRY)
+
+
+def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
+    """Tickets whose results are not merged yet, each with its repository and with ``touches``
+    plus the files its latest run changed (``docs/landing.md``)."""
+    items: list[InflightItem] = []
+    for t in store.list_tickets(_INFLIGHT):
+        proj = cfg.projects.get(t.project)
+        repo = t.repo or (proj.repo if proj is not None else None)
+        if not repo:
+            continue
+        paths = tuple(dict.fromkeys([*t.touches, *changed_files(store, t.id)]))
+        if paths:
+            items.append(InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths))
+    return items
 
 
 # ---------------------------------------------------------------------------------- writing
@@ -292,6 +371,190 @@ def _refresh_bases(deps: IntakeDeps, selected: Sequence[Candidate]) -> dict[str,
     return blocked
 
 
+# ---------------------------------------------------------------------------------- budgets
+
+_WINDOWS: tuple[Window, ...] = ("day", "month")
+
+
+def budget_limits(cfg: TorcaConfig) -> list[BudgetLimit]:
+    """Every configured cap: ``[budget]`` (scope ``all``), then each project's, day before month."""
+    tables: list[tuple[str, ProjectBudgetConfig]] = [("all", cfg.budget)]
+    tables += [(f"project:{name}", proj.budget) for name, proj in cfg.projects.items()]
+    limits: list[BudgetLimit] = []
+    for scope, table in tables:
+        for window in _WINDOWS:
+            cap = getattr(table, window)
+            if cap is not None and (cap.max_jobs is not None or cap.max_usd is not None):
+                limits.append(BudgetLimit(scope, window, cap.max_jobs, cap.max_usd))
+    return limits
+
+
+def budget_usages(cfg: TorcaConfig, events: Sequence[Event], now: datetime) -> list[BudgetUsage]:
+    """The usage of every configured cap in the window holding ``now``."""
+    tz, assumed = cfg.budget.window_tz, cfg.budget.assumed_cost_usd
+    return [usage(events, limit, now, tz, assumed) for limit in budget_limits(cfg)]
+
+
+def _window_key(used: BudgetUsage) -> str:
+    """``budget:<scope>:<window>:<window start>``: one per scope and window."""
+    limit = used.limit
+    return f"budget:{limit.scope}:{limit.window}:{used.window_start.isoformat()}"
+
+
+def _paused_at(events: Iterable[Event]) -> dict[str, int]:
+    """The jobs counted when each scope and window was last paused (``budget.paused``)."""
+    seen: dict[str, int] = {}
+    for event in events:
+        if event.type == EVENT_BUDGET_PAUSED:
+            key, jobs = event.data.get("window_key"), event.data.get("jobs")
+            if isinstance(key, str) and isinstance(jobs, int):
+                seen[key] = max(seen.get(key, 0), jobs)
+    return seen
+
+
+class _Once:
+    """Dedup that sends a key once, whatever the cooldown."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def should_notify(self, dedup_key: str, cooldown: timedelta, now: datetime) -> bool:
+        del cooldown
+        return self._store.should_notify(dedup_key, timedelta.max, now)
+
+    def mark_notified(self, dedup_key: str, now: datetime) -> None:
+        self._store.mark_notified(dedup_key, now)
+
+
+def _budget_pause(used: BudgetUsage, reason: str, now: datetime) -> Pause:
+    return Pause(
+        scope=PauseScope.parse(used.limit.scope),
+        reason=PauseReason.BUDGET,
+        since=now,
+        until=used.window_end.astimezone(UTC),
+        set_by=BUDGET_SET_BY,
+        auto_resume=True,
+        note=f"{reason}; set at {used.jobs} jobs, {used.usd:.2f} usd",
+    )
+
+
+def _covers_window(existing: Pause, pause: Pause) -> bool:
+    return existing.until is not None and pause.until is not None and existing.until >= pause.until
+
+
+def _record(deps: IntakeDeps, used: BudgetUsage, pause: Pause, reason: str) -> None:
+    """Store the usage the pause holds at and send the one notice of its scope and window."""
+    key = _window_key(used)
+    deps.store.append_event(
+        EVENT_BUDGET_PAUSED,
+        dedup_key=f"intake.{key}:{used.jobs}",
+        data={
+            "window_key": key,
+            "scope": str(pause.scope),
+            "window": used.limit.window,
+            "jobs": used.jobs,
+            "usd": round(used.usd, 6),
+            "until": pause.until.isoformat() if pause.until else None,
+            "reason": reason,
+        },
+    )
+    until = pause.until.isoformat() if pause.until else "resumed"
+    n = Notification(
+        kind="budget_reached",
+        severity="warning",
+        title=f"{pause.scope} paused: {reason}",
+        body_md=(
+            f"{reason}. No new job of `{pause.scope}` starts until {until}, when the window ends. "
+            f"Run `torca resume {pause.scope}` to start jobs before that."
+        ),
+        dedup_key=key,
+        facts={
+            "scope": str(pause.scope),
+            "window": used.limit.window,
+            "jobs": str(used.jobs),
+            "usd": f"{used.usd:.2f}",
+            "until": until,
+        },
+    )
+    try:
+        notify(n, deps.config.notify, _Once(deps.store), deps.clock(), notifiers=deps.notifiers)
+    except Exception as exc:  # a notice never stops the pass
+        _log.warning("budget_reached notice for %s failed: %s", pause.scope, exc)
+
+
+def _enforce_budgets(deps: IntakeDeps, now: datetime, dry_run: bool) -> list[Pause]:
+    """Pause every scope whose budget is reached; return the pauses a dry run would add.
+
+    A scope is left alone while any pause of it holds. A scope already paused in this window and
+    resumed by a person is not paused again until its usage grows past the recorded one.
+    """
+    if not budget_limits(deps.config):
+        return []
+    events = deps.store.list_events()
+    paused_at = _paused_at(events)
+    held = list(deps.prefect.read_pauses().pauses)
+    todo: list[tuple[BudgetUsage, Pause, str]] = []
+    new: list[Pause] = []
+    for used in budget_usages(deps.config, events, now):
+        reason = reached(used)
+        if reason is None:
+            continue
+        pause = _budget_pause(used, reason, now)
+        existing = next((p for p in held if p.scope == pause.scope), None)
+        if existing is not None and existing.active_at(now):
+            if existing.set_by != BUDGET_SET_BY:
+                continue  # someone else's pause holds the scope
+            if _covers_window(existing, pause):
+                # Ours: record the usage it holds at (a job that was running may have finished).
+                todo.append((used, existing, reason))
+                continue
+            # Ours, but a shorter window (the day) than this one (the month): extend it.
+        resumed_at = paused_at.get(_window_key(used))
+        if resumed_at is not None and used.jobs <= resumed_at:
+            continue  # resumed by a person in this window, and no job finished since
+        held = add_pause([p for p in held if p.scope != pause.scope], pause)
+        todo.append((used, pause, reason))
+        new.append(pause)
+    if dry_run:
+        return new
+    if new:
+
+        def _add(env: PausesEnvelope) -> PausesEnvelope:
+            pauses = list(env.pauses)
+            for pause in new:
+                current = next((p for p in pauses if p.scope == pause.scope), None)
+                if current is not None and current.active_at(now):
+                    if current.set_by == BUDGET_SET_BY:
+                        pauses = add_pause(pauses, pause)  # the later window end wins
+                    continue
+                pauses = add_pause([p for p in pauses if p.scope != pause.scope], pause)
+            return env.model_copy(update={"pauses": pauses})
+
+        held = deps.prefect.update_pauses(_add).pauses
+    for used, pause, reason in todo:
+        current = next((p for p in held if p.scope == pause.scope), None)
+        if current is None or current.set_by != BUDGET_SET_BY:
+            continue  # someone else's pause won the race; it holds the scope anyway
+        if pause in new:
+            _log.info("%s paused until %s: %s", pause.scope, pause.until, reason)
+        _record(deps, used, pause, reason)
+    return []
+
+
+def _budget_reasons(waiting: dict[ItemRef, str], pauses: Iterable[Pause]) -> None:
+    """Prefix the wait reason of a ticket held by a budget pause with the budget's reason."""
+    texts = {
+        f"paused: {p.scope} until": p.note.split(";")[0]
+        for p in pauses
+        if p.reason is PauseReason.BUDGET
+    }
+    for ref, why in waiting.items():
+        for prefix, text in texts.items():
+            if why.startswith(prefix):
+                waiting[ref] = f"{text}; {why}"
+                break
+
+
 # ------------------------------------------------------------------------------------- pass
 
 
@@ -311,9 +574,20 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         return Plan()
 
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id())
-    pauses = deps.prefect.read_pauses().pauses
+    now = deps.clock()
+    would_pause = _enforce_budgets(deps, now, dry_run)
+    pauses = [*deps.prefect.read_pauses().pauses, *would_pause]
     reports = list(deps.prefect.read_host_reports().values())
-    unstarted = _unstarted_by_route(deps.prefect.find_runs(["torca"], _UNSTARTED))
+    unstarted_runs = deps.prefect.find_runs(["torca"], _UNSTARTED)
+    unstarted = _unstarted_by_route(unstarted_runs)
+    started_runs = deps.prefect.find_runs(["torca"], _STARTED)
+    running = _running_by_project([*unstarted_runs, *started_runs])
+    accounts = {name: account_key(cfg, name) for name in cfg.runners}
+    caps: dict[str, int] = {}
+    for name, runner_cfg in cfg.runners.items():
+        if runner_cfg.max_concurrent is not None:
+            key = accounts[name]
+            caps[key] = min(caps.get(key, runner_cfg.max_concurrent), runner_cfg.max_concurrent)
     decided = plan(
         PlanInputs(
             candidates=candidates,
@@ -321,15 +595,26 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             pauses=pauses,
             unstarted_by_route=unstarted,
             host_reports=reports,
-            now=deps.clock(),
+            now=now,
             lookahead=cfg.intake.lookahead,
             max_claims_per_pass=cfg.intake.max_claims_per_pass,
             report_interval_s=HOST_REPORT_INTERVAL_S,
             quota_reserve=cfg.quota.reserve,
             quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
+            inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
+            landing={name: proj.landing for name, proj in cfg.projects.items()},
+            running_by_project=running,
+            weights={name: proj.weight for name, proj in cfg.projects.items()},
+            max_running={name: proj.max_running for name, proj in cfg.projects.items()},
+            max_running_total=cfg.intake.max_running_total,
+            urgent_priority=cfg.intake.urgent_priority,
+            accounts=accounts,
+            running_by_runner=_running_by_runner([*unstarted_runs, *started_runs]) if caps else {},
+            max_concurrent=caps,
         )
     )
     waiting = {**failed, **decided.waiting}
+    _budget_reasons(waiting, pauses)
     if dry_run:
         return Plan(selected=list(decided.selected), waiting=waiting)
 
