@@ -35,6 +35,24 @@ torca promote --all --project app    # only project app
 `--all` takes every `in_review` ticket with a result branch and no pull request. `--project` limits it (or a list of
 ids) to one project; a project that does not promote is refused.
 
+## Automatic promote: `promote = "on_pass"`
+
+With `promote = "on_pass"` the Bridge's reconcile pass (every `[reconcile] interval_s`) promotes for you: every waiting
+`in_review` ticket of the project whose last run passed verify (or whose project has no verify commands) is pushed and
+gets its pull request, as with `torca promote`; its source is `bridge` and its mode `on_pass`. A result that failed
+verify waits for a manual `torca promote`. At most 10 tickets are promoted per pass; the rest follow in the next ones.
+A GitHub error leaves the ticket for the next pass, and a rejected token is logged at ERROR once per pass.
+
+## When the ticket is done
+
+The reconcile pass also closes the loop, for `manual` and `on_pass` projects alike:
+
+- a promoted ticket becomes `done` when its pull request is merged (merge, squash or rebase), and `blocked` with a
+  comment when the pull request is closed without a merge;
+- a ticket without a pull request becomes `done` (note: "result merged into <base>") when its result branch was merged
+  into `base_branch` some other way. Each pass fetches the base branch into the project's entry once; a rebase merge,
+  or a squash merge of a one-commit result, counts too. When the fetch fails the check waits for the next pass.
+
 ## Dry run
 
 ```sh
