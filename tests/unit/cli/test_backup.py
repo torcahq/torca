@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import stat
+import subprocess
 import tarfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from typer.testing import CliRunner, Result
 from torca import __version__
 from torca.backup import create_backup, last_backup_at
 from torca.cli.main import app
+from torca.codestore import CodeStore
 from torca.store import MIGRATIONS, Store
 
 FAKE_TOKEN = "FAKE-backup-token"  # noqa: S105 - not a secret
@@ -180,3 +182,98 @@ def test_failed_backup_leaves_nothing(data: Path) -> None:
     assert list((data / "backups").iterdir()) == []
     assert not (data / "torca.db").exists()
     assert last_backup_at(data) is None
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    identity = ["-c", "user.name=octo-maintainer", "-c", "user.email=octo@example.org"]
+    done = subprocess.run(  # noqa: S603 - fixed test commands, no shell
+        ["git", *identity, *args],  # noqa: S607 - git from PATH
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout
+
+
+def make_entry(data: Path, name: str, *, results: bool = True, root: Path | None = None) -> Path:
+    """A torca repos entry with a base branch and, if ``results``, one result branch."""
+    repos = CodeStore(root or data / "repos", installation="test-install")
+    entry = repos.ensure_entry(name, f"https://github.com/example-org/{name}.git")
+    work = data.parent / f"work-{name}"
+    git("init", "--quiet", "--initial-branch=trunk", str(work))
+    git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=work)
+    # The base branch arrives by fetch, as in refresh_base: a push of it is refused.
+    git(f"--git-dir={entry}", "fetch", "--quiet", str(work), "trunk:trunk")
+    git(f"--git-dir={entry}", "symbolic-ref", "HEAD", "refs/heads/trunk")
+    if results:
+        git("commit", "--quiet", "--allow-empty", "-m", "result", cwd=work)
+        git("push", "--quiet", str(entry), "HEAD:refs/heads/torca/1-first/r1", cwd=work)
+    return entry
+
+
+def test_backup_bundles_result_branches(data: Path, store: Store) -> None:
+    make_entry(data, "app")
+
+    folder = backup()
+
+    bundle = folder / "repos" / "app.bundle"
+    fresh = data.parent / "fresh.git"
+    git("init", "--quiet", "--bare", str(fresh))
+    git(f"--git-dir={fresh}", "bundle", "verify", str(bundle))
+    heads = git("bundle", "list-heads", str(bundle))
+    assert sorted(line.split()[1] for line in heads.splitlines()) == [
+        "refs/heads/torca/1-first/r1",
+        "refs/heads/trunk",
+    ]
+    assert stat.S_IMODE(bundle.stat().st_mode) == 0o600
+
+
+def test_entry_without_results_skipped(data: Path, store: Store) -> None:
+    make_entry(data, "app")
+    make_entry(data, "idle", results=False)
+
+    folder = backup()
+
+    assert [p.name for p in (folder / "repos").iterdir()] == ["app.bundle"]
+
+
+def test_bundle_in_manifest_checksummed(data: Path, store: Store) -> None:
+    make_entry(data, "app")
+
+    folder = backup()
+
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    content = (folder / "repos" / "app.bundle").read_bytes()
+    assert manifest["format"] == 1
+    assert manifest["files"]["repos/app.bundle"] == {
+        "size": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
+
+
+def test_failed_bundle_fails_the_backup(data: Path, store: Store) -> None:
+    entry = make_entry(data, "app")
+    tip = git(f"--git-dir={entry}", "rev-parse", "refs/heads/torca/1-first/r1").strip()
+    (entry / "objects" / tip[:2] / tip[2:]).unlink()
+
+    result = run("backup")
+
+    assert result.exit_code == 1
+    assert "backup failed" in result.stderr
+    assert list((data / "backups").iterdir()) == []
+    assert last_backup_at(data) is None
+
+
+def test_backup_reads_configured_repos_path(
+    data: Path, config_folder: Path, store: Store, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    (config_folder / "torca.toml").write_text(
+        f"[prefect]\npool = 'torca'\n\n[repos]\npath = '{elsewhere}'\n", encoding="utf-8"
+    )
+    make_entry(data, "app", root=elsewhere)
+
+    folder = backup()
+
+    assert (folder / "repos" / "app.bundle").is_file()

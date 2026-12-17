@@ -227,3 +227,28 @@ def test_restores_real_torca_backup_output(store: Store, data: Path, tmp_path: P
     assert titles(data / DB_NAME) == ["before"]
     with tarfile.open(folder / "config.tar.gz") as archive:
         assert sorted(archive.getnames()) == ["secrets", "secrets/token", "torca.toml"]
+
+
+def test_restore_prints_bundle_fetch_hint(store: Store, backup: Path) -> None:
+    (backup / "repos").mkdir()
+    bundle = backup / "repos" / "app.bundle"
+    bundle.write_bytes(b"not unpacked by restore")
+    manifest = json.loads((backup / "manifest.json").read_text())
+    manifest["files"]["repos/app.bundle"] = {
+        "size": bundle.stat().st_size,
+        "sha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+    }
+    (backup / "manifest.json").write_text(json.dumps(manifest))
+
+    result = run(str(backup), "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert f"git fetch {bundle} 'refs/heads/*:refs/heads/*'" in result.stdout
+
+
+@pytest.mark.parametrize("name", ["repos/../store.sqlite3", "other/app.bundle", "../app.bundle"])
+def test_restore_refuses_path_outside_the_backup(backup: Path, data: Path, name: str) -> None:
+    manifest = json.loads((backup / "manifest.json").read_text())
+    manifest["files"][name] = {"size": 0, "sha256": ""}
+    (backup / "manifest.json").write_text(json.dumps(manifest))
+    refused(backup, data, "outside the backup folder")

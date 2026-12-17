@@ -24,6 +24,7 @@ class RestoreView(ViewModel):
     previous_store: str | None
     config_archive: str
     config_command: str
+    bundle_commands: list[str]
 
 
 @app.callback(invoke_without_command=True, context_settings=CONTEXT, subcommand_metavar="")
@@ -60,6 +61,10 @@ def restore(
         previous_store=None if previous is None else str(previous),
         config_archive=str(plan.config_archive),
         config_command=command,
+        bundle_commands=[
+            shlex.join(["git", "fetch", str(bundle), "refs/heads/*:refs/heads/*"])
+            for bundle in plan.bundles
+        ],
     )
     if json_output or chosen.json_output:
         emit_json(view)
@@ -72,3 +77,7 @@ def restore(
     typer.echo(
         f"the config was not restored; it is in {view.config_archive}\nto restore it: {command}"
     )
+    if view.bundle_commands:
+        typer.echo("result branches were not restored; run each command in a fresh entry:")
+        for fetch in view.bundle_commands:
+            typer.echo(fetch)
