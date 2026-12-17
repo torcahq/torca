@@ -282,7 +282,7 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``type = "github"`` or ``"gitea"`` publisher that promotes from the Bridge's repos entry.
     promote_via: Name | None = None
 
 
@@ -357,7 +357,8 @@ class PublisherConfig(_Table):
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
-    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    #: API address of a GitHub Enterprise server (unset means github.com) or of a Gitea server,
+    #: used by the Bridge.
     api_url: Name | None = None
 
     _plugin_config: BaseModel | None = PrivateAttr(default=None)
@@ -372,7 +373,15 @@ class PublisherConfig(_Table):
     def _plugin_keys(self) -> Self:
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
-        self._plugin_config = plugins.validate_config("publisher", self.type, self.model_extra)
+        keys = dict(self.model_extra or {})
+        # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
+        try:
+            model = plugins.config_model("publisher", self.type)
+        except plugins.PluginLoadError:
+            model = None  # validate_config reports it
+        if self.api_url is not None and model is not None and "api_url" in model.model_fields:
+            keys["api_url"] = self.api_url
+        self._plugin_config = plugins.validate_config("publisher", self.type, keys)
         return self
 
     @property
@@ -618,8 +627,9 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type != "github":
-                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+            elif target.type not in ("github", "gitea"):
+                message = f'publisher "{via}" must have type = "github" or "gitea"'
+                problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"

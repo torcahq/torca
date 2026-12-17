@@ -25,11 +25,11 @@ def test_builtin_table_lists_types() -> None:
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
-    assert available("publisher") == ["fake", "github", "repos"]
+    assert available("publisher") == ["fake", "gitea", "github", "repos"]
     assert available("notifier") == ["command", "fake", "stdout"]
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
-    assert set(PUBLISHERS) == {"github", "repos", "fake"}
+    assert set(PUBLISHERS) == {"gitea", "github", "repos", "fake"}
     assert set(NOTIFIERS) == {"stdout", "command", "fake"}
 
 
@@ -112,6 +112,7 @@ def test_plugins_discovered() -> None:
         "stdout": "torca.notifiers.stdout.StdoutNotifier",
     }
     assert plugins._discover("torca.publishers") == {
+        "gitea": "torca.publishers.gitea.GiteaPublisher",
         "github": "torca.publishers.github.GithubPublisher",
         "repos": "torca.publishers.repos.ReposPublisher",
     }
