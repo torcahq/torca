@@ -233,6 +233,46 @@ is found by scanning its package (no list to edit):
 `Executor` is the protocol of the one component that runs a request through the checks, in order
 (R3-CMDCORE). Module names starting with `_` are helpers and are not scanned.
 
+## Writing another receiver
+
+`torca.testing.fake_cloud.FakeCloud` is a complete receiver in one file, kept in memory for the
+connector's tests. Read it as a template for another one (the service, a proxy, a recorder):
+
+1. **One `POST` route per call**, `/connect/v1/<call>`. Read the body (unpack `gzip`), refuse it
+   with `too_large` over `limits.max_body_bytes`, and parse it with `loads_strict`.
+2. **Version first.** A `schema` of another major is `426 upgrade_required` with your `protocols`,
+   not a validation error; so is a `hello` whose `protocols` share none with yours.
+3. **Then the token**: unknown, revoked or expired is `401`; a token of another installation or
+   in use by another `instance_id` is `409`.
+4. **Then the schema.** Check that `message` fits the path, validate against the definition of
+   that message in `cloud-1.json` (`#/$defs/<Model>`) and each record's `data` against its kind in
+   `x-torca-kinds`. Do not add `additionalProperties: false`: unknown members and kinds are kept.
+   Any failure is `400 bad_request`.
+5. **Store idempotently.** Records replace on `(kind, key)`, events are unique on
+   `(epoch, table, id)`, results on the request id. The connector repeats a call whose answer it
+   did not get, so the same call twice must leave the same state and give the same answer.
+6. **Answer** with the message's `_answer`, or a `refusal` with the status from the table above
+   and `Retry-After` for `429`.
+7. **Send requests as signed.** Keep each request as the JSON object you signed and put that
+   object in `sync_answer.requests`; never rebuild it from a model, which drops members.
+
+Using the fake in a test:
+
+```python
+from torca.testing.fake_cloud import FakeCloud
+
+fake = FakeCloud()  # signs with the FAKE test key
+token = fake.add_token(scopes=("tickets",))  # a fake torca_c_FAKE… token
+fake.request(token.token, "ticket.cancel", {"ticket_id": 42}, scope="tickets")
+fake.watch(token.token, "log:run-1")
+fake.fail(429, retry_after_s=7, call="sync")  # also 401, 409, 426, 500
+fake.slow(20, call="sync")  # awaited with FakeCloud(sleep=...)
+fake.drop_answer(call="sync")  # stored, then httpx.ReadError
+with fake.client(token.token) as http:  # an httpx.Client, in memory
+    ...
+bridge = fake.bridge(token.token)  # records, events, results, logs
+```
+
 ## Regenerating the schema
 
 ```sh

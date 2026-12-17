@@ -7,6 +7,7 @@ service's own tests; the keys in ``signing.json`` are fake and public.
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 import textwrap
@@ -271,6 +272,8 @@ def _package(root: Path, name: str, modules: dict[str, str]) -> str:
     (package / "__init__.py").write_text("", encoding="utf-8")
     for module, source in modules.items():
         (package / f"{module}.py").write_text(textwrap.dedent(source), encoding="utf-8")
+    # The finder caches directory listings; on coarse mtimes it would not see the new package.
+    importlib.invalidate_caches()
     return name
 
 
