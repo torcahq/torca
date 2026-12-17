@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+from torca import paths
 from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
@@ -146,6 +147,27 @@ def _budget_allowed(runner: RunnerConfig) -> bool:
     return runner.enforce_budget is True
 
 
+def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfig) -> RepoRef:
+    """Where the worker clones from: the project's repository, or for a project whose publisher
+    has ``type = "repos"`` its torca repos entry on the Bridge (over SSH when ``[repos].ssh_host``
+    is set, else a local path). ``slug`` stays the repository's ``owner/name`` either way."""
+    slug = _repo_slug(item.repo or proj.repo)
+    publisher = cfg.publishers.get(proj.publisher)
+    if publisher is None or publisher.type != "repos":
+        return RepoRef(
+            url=proj.repo, base_branch=proj.base_branch, start_ref=item.start_ref, slug=slug
+        )
+    entry = paths.repos_entry(cfg.bridge.data_dir, cfg.repos.path, project).as_posix()
+    host = cfg.repos.ssh_host
+    return RepoRef(
+        url=f"ssh://{host}{entry}" if host else f"file://{entry}",
+        base_branch=proj.base_branch,
+        start_ref=item.start_ref,
+        slug=slug,
+        local_path=entry,
+    )
+
+
 def resolve_job(
     item: WorkItem,
     project: str,
@@ -207,12 +229,7 @@ def resolve_job(
         body=_truncate(item.body, max_body),
         url=item.url,
     )
-    repo = RepoRef(
-        url=proj.repo,
-        base_branch=proj.base_branch,
-        start_ref=item.start_ref,
-        slug=_repo_slug(item.repo or proj.repo),
-    )
+    repo = _repo_ref(item, project, proj, cfg)
     branch = branch_name(proj.branch_prefix, item.ref.id, item.title, run)
     # ``job_item.body`` is already cut, so the renderer does not cut (or mark) it a second time.
     prompt = render_prompt(proj.prompt.template, job_item, repo, branch, append=proj.prompt.append)
@@ -235,6 +252,7 @@ def resolve_job(
         ),
         publish=PublishSpec(
             publisher=proj.publisher,
+            type=publisher.type if (publisher := cfg.publishers.get(proj.publisher)) else None,
             # A push onto an existing branch opens no new pull request (R31, F4).
             open_pr=proj.open_pr and item.push_to is None,
             draft=proj.draft,

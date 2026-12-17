@@ -49,6 +49,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
 | torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
+| torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
+| torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
 | torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
 | torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
 | torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
@@ -64,9 +66,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
 | torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
 | torca `[trackers.<name>]` | `type` | **required** | only `tickets`, which is built in |
-| torca `[publishers.<name>]` | `type` | **required** | only `github` |
-| torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]` |
-| torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state |
+| torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
+| torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
+| torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
 | torca `[publishers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server; the Bridge uses it, workers do not yet |
 | torca `[routes.<name>]` | `requires` | `[]` | capabilities a worker must have; `[routes.default]` is built in |
 | torca `[routes.<name>]` | `priority` | `10` | lower numbers are served first |
@@ -91,6 +93,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
 | torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
 | torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
+| torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
+| torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
@@ -104,6 +108,50 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
 | host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
 | host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
+| host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
+| host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
+
+## torca repos and promote
+
+A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
+
+- `type = "github"` (the Release 1 path): the worker clones the project's `repo`, pushes the result branch to GitHub and
+  opens the pull request. The worker needs a GitHub token in `host.toml` `[secrets]`.
+- `type = "repos"` (torca repos): the worker clones from and pushes to the project's entry on the Bridge,
+  `<[repos] path>/<project>.git`. The Bridge then promotes the result to GitHub with the publisher named in
+  `promote_via`: by hand (`promote = "manual"`), or as soon as the job passes (`promote = "on_pass"`). **A worker needs no
+  GitHub token for a `repos` project**, and a `repos` publisher takes no `token` or `read_token`.
+
+The worker's clone URL comes from the Bridge: `ssh://<ssh_host><entry path>` when `[repos] ssh_host` is set, else
+`file://<entry path>`, which only a worker on the Bridge machine can open. Tickets still name the project's GitHub
+repository (`repo`), so nothing changes for whoever files them.
+
+`torca config validate` refuses: `promote_via` that is not a `type = "github"` publisher; `promote = "on_pass"` or
+`promote_via` on a project whose publisher is not `type = "repos"`; and `promote = "on_pass"` without `promote_via`.
+
+```toml
+[publishers.github]
+type = "github"
+token = "env:GITHUB_TOKEN"
+
+[publishers.repos]
+type = "repos"
+
+[repos]
+ssh_host = "bridge.example.org"
+
+# The Release 1 path: the worker opens the pull request.
+[projects.api]
+repo = "https://github.com/example-org/api.git"
+publisher = "github"
+
+# torca repos: the worker pushes to the Bridge, which promotes passing results.
+[projects.web]
+repo = "https://github.com/example-org/web.git"
+publisher = "repos"
+promote = "on_pass"
+promote_via = "github"
+```
 
 ## Quota reserve
 
