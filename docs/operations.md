@@ -160,6 +160,12 @@ oldest backup folders beyond `--keep` in the target folder, and nothing else the
 Only the config folder is archived. A `torca.toml` named with `--config` or `TORCA_CONFIG`, and secret files outside
 the config folder, are not in the backup.
 
+For every [torca repos](repos.md) entry in `<data dir>/repos` that has result branches, the backup also holds
+`repos/<entry>.bundle`: a git bundle of those branches and the base branch, listed in `manifest.json` like the other
+files. Entries without result branches are skipped, and a bundle that cannot be written fails the whole backup.
+`torca restore` does not unpack bundles; after restoring, it prints one `git fetch` command per bundle, to run in a
+fresh entry.
+
 The Prefect server's own database is **not** included. It holds run history only; torca's tickets do not depend on
 it.
 
@@ -273,6 +279,12 @@ torca worker check --probe
 `worker check` also warns (`forge_tokens`) when no `[secrets]` token can read a GitHub repository in `allowed_repos`;
 it sends the `[secrets]` whose names start with `github` (`github_token`, or named like a `github` publisher) to
 the GitHub API to find out, never other secrets, and does not check write access.
+
+`worker join` and `worker check` also warn (`code_store`) when this host cannot reach torca repos on the Bridge: they
+run `git ls-remote` over SSH (with `host.toml` `[repos]`, 10 s timeout) on every `allowed_repos` entry that is an
+`ssh://` URL with `/repos/` in its path and `.git` at the end. Other forms, such as `host:repos/app.git`, are not
+checked. It tests read access only, not a push. See [Git over SSH for torca repos](repos-ssh.md) for the key and
+`known_hosts`.
 
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
@@ -437,6 +449,7 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |
 | `hosts:<route>` | a host with a fresh report is accepting work of the route | warning |
 | `projects` | each project's route and publisher exist | fail |
+| `backup` | the last successful `torca backup` is at most 2 days old | warning |
 
 Exit code 0 means no check failed (warnings are allowed), 3 that Prefect is unreachable, 4 any other failure,
 including an invalid configuration. To check a worker host, run `torca worker check` on it.
