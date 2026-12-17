@@ -54,6 +54,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
 | torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
+| torca `[projects.<name>]` | `weight` | `1` | the project's share of the workers against other projects; see [Fair share](#fair-share) |
+| torca `[projects.<name>]` | `max_running` | unset (no cap) | most jobs of the project queued or running at once |
 | torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
 | torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
 | torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
@@ -107,6 +109,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[intake]` | `lookahead` | `2` | jobs queued ahead of free slots |
 | torca `[intake]` | `max_claims_per_pass` | `10` | most tickets claimed in one pass |
 | torca `[intake]` | `max_body_bytes` | `49152` | longer ticket texts are cut |
+| torca `[intake]` | `max_running_total` | unset (no cap) | most jobs queued or running at once over all projects |
+| torca `[intake]` | `urgent_priority` | `100` | tickets with this `priority` or higher go before the fair share |
 | torca `[reconcile]` | `interval_s` | `60` | time between repair passes |
 | torca `[reconcile]` | `lease_timeout_s` | `5m` | silence after which a host's jobs count as lost |
 | torca `[reconcile]` | `report_grace_s` | `120` | wait for a finished run's report |
@@ -295,6 +299,35 @@ The numbers come from Claude's rate-limit events, which the `claude_agent` runne
 Bridge keeps per runner. So the reserve only knows what the last finished jobs saw: use outside torca since then is
 not counted, and nothing is known until a job has run. The account is the runner name, so runners that share one
 Claude login are tracked apart.
+
+## Fair share
+
+When several projects have ready tickets, the Bridge shares the workers between them by `weight` instead of
+taking the tickets strictly by priority and age:
+
+```toml
+[projects.web]
+weight = 2
+
+[projects.api]
+weight = 1
+max_running = 3
+
+[intake]
+max_running_total = 8
+urgent_priority = 90
+```
+
+Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
+age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
+lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes by priority and age.
+Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
+
+Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the
+unfinished jobs of one project and `max_running_total` those of all projects together; urgent tickets respect both
+caps. `torca intake --dry-run` shows why a ticket waits, for example `fair share: project api at max_running 3`,
+`pool at max_running_total 8` or, for a ticket passed over because another project had fewer jobs,
+`fair share: project api is behind`.
 
 ## Event sinks
 
