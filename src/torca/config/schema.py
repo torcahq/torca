@@ -784,6 +784,23 @@ class HostJanitorConfig(_Table):
     interval_s: PositiveDuration = 3600
 
 
+class HostSandboxConfig(_Table):
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+
+    See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
+    """
+
+    mode: Literal["none", "bwrap", "systemd", "bwrap+systemd"] = "none"
+    #: A systemd size such as ``4G`` or ``50%``; unset means no limit.
+    memory_max: (
+        Annotated[str, Field(pattern=r"^(?:\d+[KMGT]?|\d+(?:\.\d+)?%|infinity)$")] | None
+    ) = None
+    #: A percentage of one CPU such as ``200%``; unset means no limit.
+    cpu_quota: Annotated[str, Field(pattern=r"^\d+(?:\.\d+)?%$")] | None = None
+    #: Most processes and threads at once; unset means no limit.
+    tasks_max: PositiveInt | None = None
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
@@ -804,3 +821,4 @@ class HostConfig(_Table):
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
     janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
+    sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)
