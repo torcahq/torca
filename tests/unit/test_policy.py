@@ -11,7 +11,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
 from torca.model import ITEM_TRANSITIONS, Counted, ItemState, Outcome, PauseReason, WorkItem
@@ -21,6 +21,7 @@ from torca.policy import (
     DECLINE_JITTER,
     HOST_LOST_DETAIL,
     PUBLISHER_AUTH_DETAIL,
+    WORKFLOW_PUSH_DETAIL,
     Decision,
     decide,
     decline_backoff,
@@ -527,6 +528,17 @@ def test_budget_stop_branch() -> None:
     assert d.target is S.BLOCKED
 
 
+def test_paused_decline_never_counts_or_blocks() -> None:
+    paused = _result(O.DECLINED, decline_reason=DECLINE_PAUSED)
+    for declines in range(20):
+        decision = _decide(paused, _item(attempts=99, infra=99), declines=declines)
+        assert (decision.outcome, decision.target) == (O.DECLINED, S.READY)
+        assert (decision.counted, decision.requeue) == (Counted.NONE, False)
+        assert decision.notify_kinds == ()
+    disk = _result(O.DECLINED, detail="guard failed: disk_free: 2 GB free")
+    assert _decide(disk, declines=4).outcome is O.INFRA_FAILURE
+
+
 def test_decline_backoff_is_jittered_and_stable() -> None:
     delay = RetryConfig().decline_delay_s
     low, high = delay * (1 - DECLINE_JITTER), delay * (1 + DECLINE_JITTER)
@@ -601,3 +613,12 @@ def test_repos_result_waits_in_review() -> None:
     assert pushed.transition.dst is S.DONE
     # A github result without a pull request is unchanged.
     assert _decide(_result(O.SUCCESS, **branch)).transition.dst is S.DONE  # type: ignore[union-attr]
+
+
+def test_workflow_push_refused_blocks_at_once() -> None:
+    detail = f"{WORKFLOW_PUSH_DETAIL} .github/workflows/ci.yml"
+    decision = _decide(_result(O.TASK_FAILED, detail=detail), _item(attempts=0))
+    assert decision.target is S.BLOCKED
+    assert not decision.requeue
+    assert decision.counted is Counted.ATTEMPT  # never an infra failure
+    assert decision.notify_kinds == ("blocked",)

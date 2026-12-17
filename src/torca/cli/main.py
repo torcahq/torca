@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
+from torca import __version__
 from torca.cli import remote
 from torca.cli.common import CliOptions
 from torca.config.load import ConfigError
@@ -84,6 +85,12 @@ app = typer.Typer(
 )
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"torca {__version__}")
+        raise typer.Exit()
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -111,6 +118,12 @@ def main(
         str | None,
         typer.Option("--on", metavar="HOST", help="Run the command on the Bridge over SSH."),
     ] = None,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_print_version, is_eager=True, help="Print the version and exit."
+        ),
+    ] = False,
 ) -> None:
     """Ticket orchestration for AI coding agents."""
     if verbose and quiet:

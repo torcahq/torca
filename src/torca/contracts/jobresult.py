@@ -25,6 +25,10 @@ MAX_RESULT_EVENTS = 50
 """A result carries at most this many host-side events; older ones are dropped."""
 
 
+DECLINE_PAUSED = "paused"
+"""``decline_reason`` of a run declined because an active pause covers it: it counts nowhere."""
+
+
 def _tail(text: str) -> str:
     return truncate_utf8_tail(text, VERIFY_TAIL_MAX_BYTES)
 
@@ -45,9 +49,9 @@ class JobResult(Contract):
     """How one job run ended (``torca.jobresult/1``; same major as the JobSpec).
 
     An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
-    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows`` and
-    ``base_commit`` were added within major 1: an older Bridge ignores them, and a result without
-    them reads as empty.
+    ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows``,
+    ``base_commit``, ``decline_reason`` and ``changed_files`` were added within major 1: an older
+    Bridge ignores them, and a result without them reads as empty.
     """
 
     contract_name: ClassVar[str] = "jobresult"
@@ -57,6 +61,8 @@ class JobResult(Contract):
     run_ref: str = ""
     outcome: Outcome
     detail: Detail = ""
+    decline_reason: str | None = None
+    """Why a run was declined, where that changes the counting: :data:`DECLINE_PAUSED`."""
     summary_md: SummaryMd = ""
     host: str = ""
     worker_version: str = ""
@@ -66,6 +72,9 @@ class JobResult(Contract):
     commit: str | None = None
     base_commit: str | None = None
     """The commit the job's clone started from; ``None`` from older workers or before the clone."""
+    changed_files: list[str] = Field(default_factory=list)
+    """Files ``commit`` changed since it left ``base_commit``, sorted; empty without a commit. A
+    list cut by the worker ends with ``"…"``."""
     pr_url: str | None = None
     verify: VerifyResult = Field(default_factory=VerifyResult)
     usage: Usage = Field(default_factory=Usage)

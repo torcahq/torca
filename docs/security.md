@@ -1,0 +1,167 @@
+# Security guide
+
+torca runs AI agents and project commands on your machines. This page says what protects what, and where the
+protection ends. Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).
+
+**In short:** treat every worker user, and everything it can read, as exposed to whoever can put text in front of
+the agent. Limit what that user holds.
+
+## Trust boundaries
+
+| Part | Trusted with |
+|---|---|
+| Bridge | everything: the store, the configuration, the Bridge's forge tokens, submitting jobs |
+| Prefect server | submitting jobs, so running commands on workers. **It has no authentication** |
+| Gateway | the only inbound service; it lets a host token through to Prefect and torca repos |
+| Worker | running jobs: what its user can read and write |
+| Agent and verify commands | nothing by intent; in practice, what the worker's user can read |
+
+### Networking is pull-only
+
+The Bridge never connects to a worker. Workers connect out to the Bridge: to the [gateway](gateway.md) over HTTPS,
+or, without it, to the Prefect API on a private network and to torca repos over [SSH](repos-ssh.md). Open no
+inbound port on a worker.
+
+The [remote CLI](remote-cli.md) and the [MCP server](mcp.md) reach the Bridge over your own SSH login.
+
+### The gateway and TLS
+
+- Keep the Prefect server on loopback and expose only the gateway. Without the gateway, anyone who reaches the
+  Prefect port can run commands on your workers: use a private network or VPN, never a public or shared one.
+- The gateway speaks plain HTTP. **Put TLS in front of it** (a reverse proxy or a tunnel) and keep `listen` on
+  loopback unless that proxy runs on another machine. A token sent over plain HTTP can be read on the way.
+- `/healthz` answers without a token; everything else needs one.
+
+### Host tokens and revocation
+
+One token per worker host ([tokens](gateway.md#tokens)). The store keeps a prefix and a salted hash; the token is
+shown once.
+
+```sh
+torca hosts token add host-a
+torca hosts token list
+torca hosts token revoke host-a      # every token of the host, or give one prefix
+```
+
+A revoked token is refused within 10 seconds. A job already running carries on on its host: stop it with
+`torca jobs cancel` or stop the worker. `torca hosts forget` does not revoke. A restore of an older backup makes
+tokens revoked since then valid again ([R5](operations.md#r5-restore-the-bridge)).
+
+**A host token is powerful.** It is not limited to its host:
+
+- it opens the whole Prefect API through the gateway, which includes submitting runs that other workers execute;
+- it can fetch from and push result branches to **every** torca repos entry ([git over the gateway](gateway-git.md));
+- it reads `/metrics`. There is no separate scraper token: one you made for a scraper is a full host token,
+  which can also submit runs and push to repos.
+
+torca keeps it out of the environment of agent and verify processes, but it is a file the worker's user owns, so a
+job can read it. Treat a compromised worker as access to the Bridge's queue: revoke the token and check for runs
+and result branches you did not expect. With SSH instead of the gateway, limit each key to its repositories with
+`torca repos authorize --allow`.
+
+A worker on the Bridge machine reaches Prefect directly, without a token. If it runs as the Bridge's user, its
+jobs can also read the store and the Bridge's secrets. Keep agent jobs off the Bridge machine, or run that worker
+as a separate user and accept that it can still reach the loopback API.
+
+## Secrets
+
+Configuration files hold references, never secrets:
+
+| Reference | Read from | Notes |
+|---|---|---|
+| `env:NAME` | an environment variable | services do not inherit your shell's variables |
+| `file:PATH` | a file | must be owned by the reader, mode 0600 or 0400, else refused |
+| `keyring:SERVICE/NAME` | the OS keyring | needs `torca[keyring]` and an unlocked keyring; not in `torca backup` |
+
+- Each reference is read on the machine that uses it. torca redacts the values it resolves from logs and reports;
+  that does not help against a job that reads a file and encodes it.
+- **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
+  in the worker user's home. An API key you choose to use is again only a reference.
+- **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the
+  forge ([promote](promote.md)). A worker needs a forge token only for a project whose own publisher is the forge.
+- `torca backup` archives the config folder, **including secret files in clear text**. It is not encrypted.
+- The environment of agent and verify processes is an allow list: `PATH`, `LANG`, `TERM`, a job `TMPDIR` and
+  `HOME`, and what the runner or project passes on purpose.
+
+## Sandbox modes
+
+Set per host in `host.toml` `[sandbox] mode`; details in [sandbox.md](sandbox.md).
+
+| Mode | Adds |
+|---|---|
+| `none` (default) | nothing: the worker's user is the boundary |
+| `bwrap` | read-only file system except the workspace, job folders and writable credential folders; own PID namespace |
+| `systemd` | memory, CPU and task limits |
+| `bwrap+systemd` | both |
+
+A host whose sandbox probe fails takes no work; it never falls back to `none`. A project that needs a sandbox uses
+a [route that requires it](sandbox.md#requiring-a-sandbox). Linux only.
+
+Limits:
+
+- **Reading is not restricted.** The file system (except `/tmp`) is visible read-only, including token files and, with a host
+  login, the agent's login.
+- **The network is shared.** A job can send what it reads anywhere the host can reach.
+- git (clone, commit, push) runs outside the sandbox.
+- `systemd` alone restricts no file access.
+- A member of the `docker` group can become root, which removes the user boundary.
+
+The runner's `permission_mode` defaults to `bypassPermissions`. A stricter mode limits the agent's tools, not the
+verify commands, and is not a sandbox. Verify commands run code from the repository, including code the agent just
+wrote.
+
+## The forge token on the Bridge
+
+The Bridge's token pushes result branches and opens pull requests; the [merge gate](gate.md) merges with it. Give
+it only the repositories it needs, no admin rights, and no right to change CI workflows.
+
+| Forge | Use | Scopes |
+|---|---|---|
+| GitHub App (recommended) | short-lived tokens, one repository each | Contents and Pull requests: read and write; Issues: read and write; Metadata: read ([permissions](github-app.md#permissions-and-why)) |
+| GitHub fine-grained token | `token` of the `promote_via` publisher | Contents and Pull requests: read and write ([connect](connect-github.md)) |
+| GitHub `read_token` | reading pull requests, fetching the base | Contents and Pull requests: read |
+| GitHub, merge gate | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
+| GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](github-issues.md)) |
+| GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](forge-gitlab.md#token)) |
+| Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](forge-gitea.md)) |
+
+- The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the merge gate's check
+  reading with `auth = "app"`.
+- Never give a worker's token the Workflows permission, and leave `workflow_push` off
+  ([why](connect-github.md#workflow-files)).
+- Protect base branches on the forge and require your checks there. Whoever holds a token that can merge is bound
+  by that protection, not by torca.
+- The GitHub App's private key is a file in the Bridge's secrets folder, and therefore in every backup.
+
+## `repo_settings`
+
+A repository can carry agent settings: instructions, hooks, MCP servers, skills. `repo_settings` (a runner key,
+overridden per project) says what is loaded:
+
+| Value | Loaded from the repository |
+|---|---|
+| `ignore` (default) | none of its agent settings |
+| `instructions_only` | its instruction files (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, by runner) |
+| `allow` | its settings, which can run commands: **only for repositories you trust** |
+
+What each runner does in detail: [Codex](runner-codex.md#repo_settings), [Gemini](runner-gemini.md). The Claude
+runner option `setting_sources` wins over `repo_settings`. A `shell` runner runs your own command, which decides
+for itself. `ignore` does not stop the agent from reading any file of the checkout.
+
+## Untrusted text
+
+Ticket text, issue text, comments, repository files and tool output can all carry instructions that steer an
+agent. torca cannot tell them apart from your own; the limits above are what contain the result.
+
+- **GitHub issues feeder.** A label alone runs nothing: the person who applied the ready label must have write
+  access or be in `allowed_actors`, and an issue edited afterwards is not imported
+  ([who may trigger work](github-issues.md#who-may-trigger-work)). Read the whole issue before you label it.
+- **Other feeders and scripts.** Add their tickets with `--held` (or `"held": true`) and read them before
+  `torca ticket approve` ([held tickets](operations.md#held-tickets)).
+- **MCP.** `torca mcp` only adds held tickets and quotes ticket text as untrusted data
+  ([MCP](mcp.md#untrusted-text)). A planning agent with a shell could still approve them: apply the
+  [deny rules](mcp.md#deny-rules-for-the-planning-agents-shell).
+- **Results.** The agent's summary, flags and commits are untrusted too. The summary goes into the pull request
+  body, so it is as public as the repository. Review the diff before it is merged; with the merge gate in serial
+  mode, a promoted pull request with green checks is merged without an approval from torca's side, so require
+  reviews or keep the gate off where a person must look.

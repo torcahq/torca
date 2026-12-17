@@ -12,16 +12,23 @@ stored as fixed-width UTC strings, so that text order is time order.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
+import pkgutil
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal
 
-from torca.model import ItemState, TicketOverrides, check_item_transition
+from pydantic import TypeAdapter
+
+from torca import store_migrations
+from torca.model import ItemState, TicketOverrides, Touches, check_item_transition
 from torca.paths import data_dir
 from torca.redact import redact
 
@@ -30,6 +37,7 @@ __all__ = [
     "MIGRATIONS",
     "DependencyCycle",
     "Event",
+    "HostToken",
     "QuotaWindowRow",
     "Store",
     "StoreError",
@@ -41,83 +49,38 @@ __all__ = [
 
 DB_NAME = "torca.db"
 BUSY_TIMEOUT_MS = 5000
+_TOUCHES: TypeAdapter[list[str]] = TypeAdapter(Touches)
 
 TicketEventKind = Literal["comment", "claim", "release", "state", "link", "reset", "flag"]
 
+
+def _load_migrations(package: ModuleType) -> tuple[tuple[str, ...], ...]:
+    """The ``STATEMENTS`` of the modules of ``package``, in the order of their numbers.
+
+    Raises :class:`ImportError` unless every module is named ``m<NNNN>_<name>`` and the numbers are
+    1..N with no gap and no repeat.
+    """
+    numbered: list[tuple[int, str]] = []
+    for module in pkgutil.iter_modules(package.__path__):
+        match = re.fullmatch(r"m([0-9]{4})_\w+", module.name)
+        if match is None:
+            raise ImportError(f"{package.__name__}.{module.name}: not named m<NNNN>_<name>")
+        numbered.append((int(match[1]), module.name))
+    numbered.sort()
+    if [number for number, _ in numbered] != list(range(1, len(numbered) + 1)):
+        names = ", ".join(name for _, name in numbered)
+        raise ImportError(
+            f"{package.__name__}: migration numbers must be 1..N with no gap and no repeat, "
+            f"found {names}"
+        )
+    return tuple(
+        importlib.import_module(f"{package.__name__}.{name}").STATEMENTS for _, name in numbered
+    )
+
+
 #: Forward migrations: entry ``n`` (from 0) takes the schema from version ``n`` to ``n + 1``.
-#: Only ever append; a released entry is never edited.
-MIGRATIONS: tuple[tuple[str, ...], ...] = (
-    (
-        """CREATE TABLE tickets (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project TEXT NOT NULL,
-            repo TEXT,
-            title TEXT NOT NULL,
-            body TEXT NOT NULL,
-            labels_json TEXT NOT NULL,
-            priority INTEGER NOT NULL CHECK (priority BETWEEN 0 AND 100),
-            state TEXT NOT NULL,
-            runs INTEGER NOT NULL DEFAULT 0,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            infra_failures INTEGER NOT NULL DEFAULT 0,
-            claim_id TEXT,
-            external_ref TEXT UNIQUE,
-            start_ref TEXT,
-            push_to TEXT,
-            branch TEXT,
-            pr_url TEXT,
-            cost_usd REAL,
-            created_by TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )""",
-        """CREATE TABLE ticket_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ticket_id INTEGER NOT NULL REFERENCES tickets (id),
-            ts TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK (
-                kind IN ('comment', 'claim', 'release', 'state', 'link', 'reset', 'flag')
-            ),
-            body TEXT NOT NULL,
-            dedup_key TEXT UNIQUE,
-            data_json TEXT NOT NULL
-        )""",
-        """CREATE TABLE events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            type TEXT NOT NULL,
-            job_key TEXT,
-            ticket_id INTEGER,
-            dedup_key TEXT UNIQUE,
-            data_json TEXT NOT NULL
-        )""",
-        """CREATE TABLE notifications (
-            dedup_key TEXT PRIMARY KEY,
-            last_sent_at TEXT NOT NULL,
-            count INTEGER NOT NULL
-        )""",
-    ),
-    (
-        "CREATE INDEX tickets_state ON tickets (state, priority)",
-        "CREATE INDEX tickets_updated_at ON tickets (updated_at)",
-        "CREATE INDEX ticket_events_ticket ON ticket_events (ticket_id, kind)",
-    ),
-    (
-        "ALTER TABLE tickets ADD COLUMN after_json TEXT NOT NULL DEFAULT '[]'",
-        "ALTER TABLE tickets ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '{}'",
-    ),
-    (
-        """CREATE TABLE quota_windows (
-            account TEXT NOT NULL,
-            window TEXT NOT NULL,
-            utilization REAL NOT NULL,
-            resets_at TEXT,
-            seen_at TEXT NOT NULL,
-            PRIMARY KEY (account, window)
-        )""",
-    ),
-    ("ALTER TABLE tickets ADD COLUMN batch TEXT",),
-)
+#: Each is a module of :mod:`torca.store_migrations`; a released one is never edited.
+MIGRATIONS: tuple[tuple[str, ...], ...] = _load_migrations(store_migrations)
 
 
 class StoreError(Exception):
@@ -161,6 +124,8 @@ class Ticket:
     overrides: TicketOverrides
     #: The id shared by the tickets of one story file import.
     batch: str | None = None
+    #: The files, folders and globs the ticket says it will change.
+    touches: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +165,28 @@ class QuotaWindowRow:
     seen_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class HostToken:
+    """One row of ``host_tokens``: never the token itself, only its prefix and salted hash."""
+
+    id: int
+    host: str
+    prefix: str
+    hash: str
+    created_at: datetime | None
+    created_by: str | None
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+
+def _host_token(row: sqlite3.Row) -> HostToken:
+    values = dict(row)
+    for name in ("created_at", "last_used_at", "revoked_at"):
+        if values[name] is not None:
+            values[name] = datetime.fromisoformat(values[name])
+    return HostToken(**values)
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -225,6 +212,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
     values["after"] = tuple(json.loads(values.pop("after_json")))
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
+    values["touches"] = tuple(json.loads(values.pop("touches_json") or "[]"))
     values["state"] = ItemState(values["state"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
@@ -415,6 +403,7 @@ class Store:
         overrides: TicketOverrides | Mapping[str, Any] | None = None,
         state: ItemState = ItemState.READY,
         batch: str | None = None,
+        touches: Sequence[str] = (),
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -430,6 +419,8 @@ class Store:
         :class:`DependencyCycle`; neither adds anything. ``overrides`` holds the fields of
         :class:`~torca.model.TicketOverrides`.
 
+        ``touches`` is checked and normalised as :data:`~torca.model.Touches`.
+
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
         """
@@ -443,6 +434,9 @@ class Store:
         if isinstance(after, str):
             raise ValueError("after must be a list of prerequisites, not one string")
         own = _overrides(overrides)
+        if isinstance(touches, str):
+            raise ValueError("touches must be a list of paths, not one string")
+        paths = _TOUCHES.validate_python(list(touches))
         if state not in (ItemState.READY, ItemState.HELD):
             raise ValueError(f"a new ticket is ready or held, not {state!r}")
         with self.transaction() if db is None else contextlib.nullcontext(db) as db:
@@ -457,8 +451,8 @@ class Store:
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
-                " after_json, overrides_json, batch)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " after_json, overrides_json, batch, touches_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -476,6 +470,7 @@ class Store:
                     json.dumps(prerequisites),
                     own.model_dump_json(exclude_none=True),
                     batch,
+                    json.dumps(paths) if paths else None,
                 ),
             )
             if state is ItemState.HELD:
@@ -760,3 +755,69 @@ class Store:
                 " SET last_sent_at = excluded.last_sent_at, count = count + 1",
                 (key, _stamp(now)),
             )
+
+    # ------------------------------------------------------------------------------- host tokens
+
+    def add_host_token(self, host: str, prefix: str, hash: str, created_by: str) -> HostToken:
+        """Store a new token of ``host``.
+
+        Raises :class:`sqlite3.IntegrityError` if ``prefix`` is taken.
+        """
+        with self.transaction() as db:
+            cursor = db.execute(
+                "INSERT INTO host_tokens (host, prefix, hash, created_at, created_by)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (host, prefix, hash, _stamp(self.clock()), created_by),
+            )
+            row = db.execute("SELECT * FROM host_tokens WHERE id = ?", (cursor.lastrowid,))
+            return _host_token(row.fetchone())
+
+    def find_host_token(self, prefix: str) -> HostToken | None:
+        """The token with this prefix, revoked or not."""
+        with self.read() as db:
+            row = db.execute("SELECT * FROM host_tokens WHERE prefix = ?", (prefix,)).fetchone()
+        return None if row is None else _host_token(row)
+
+    def list_host_tokens(self) -> list[HostToken]:
+        """Every token, revoked ones included, by host and creation."""
+        with self.read() as db:
+            rows = db.execute("SELECT * FROM host_tokens ORDER BY host, id").fetchall()
+        return [_host_token(r) for r in rows]
+
+    def revoke_host_tokens(
+        self, *, host: str | None = None, prefix: str | None = None
+    ) -> list[HostToken]:
+        """Revoke the tokens of ``host``, or the one with ``prefix``, that are not revoked yet.
+
+        Returns the tokens it revoked (none if nothing matched).
+        """
+        if (host is None) == (prefix is None):
+            raise ValueError("give exactly one of host and prefix")
+        select = (
+            "SELECT id FROM host_tokens WHERE host = ? AND revoked_at IS NULL ORDER BY id"
+            if host is not None
+            else "SELECT id FROM host_tokens WHERE prefix = ? AND revoked_at IS NULL ORDER BY id"
+        )
+        now = _stamp(self.clock())
+        with self.transaction() as db:
+            ids = [r["id"] for r in db.execute(select, (host if host is not None else prefix,))]
+            db.executemany(
+                "UPDATE host_tokens SET revoked_at = ? WHERE id = ?", [(now, i) for i in ids]
+            )
+            rows = [
+                db.execute("SELECT * FROM host_tokens WHERE id = ?", (i,)).fetchone() for i in ids
+            ]
+        return [_host_token(r) for r in rows]
+
+    def touch_host_token(self, token_id: int, now: datetime, interval: timedelta) -> bool:
+        """Set ``last_used_at`` to ``now`` unless it is already later than ``now - interval``.
+
+        Returns True if it wrote.
+        """
+        with self.transaction() as db:
+            cursor = db.execute(
+                "UPDATE host_tokens SET last_used_at = ?"
+                " WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+                (_stamp(now), token_id, _stamp(now - interval)),
+            )
+            return cursor.rowcount > 0

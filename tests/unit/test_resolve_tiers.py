@@ -140,6 +140,15 @@ def test_resolved_choice_layers():
             "max_turns": "ticket",
             "budget_usd": "defaults.size",
         },
+        "steps": [
+            {
+                "tier": "standard",
+                "runner": "claude",
+                "model": "s-model",
+                "limits": {"timeout_s": 3600, "max_turns": 8, "budget_usd": 6},
+                "downgrade": False,
+            }
+        ],
     }
     plain = resolved_choice(make_item(), "app", make_cfg(tables=False))
     assert (plain["tier"], plain["size"], plain["limits"]["budget_usd"]) == (None, None, None)

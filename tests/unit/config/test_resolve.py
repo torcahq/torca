@@ -9,6 +9,7 @@ from torca.config.resolve import (
     effective_priority,
     project_for,
     render_prompt,
+    resolve_git,
     resolve_job,
 )
 from torca.config.schema import PromptConfig, TorcaConfig
@@ -116,6 +117,47 @@ def test_project_fills_the_rest():
     assert result.repo.slug == "example-org/api"
 
 
+# ---------------------------------------------------------------------------- commit identity
+
+
+def test_git_identity_default_without_config():
+    git = spec().git
+    assert (git.name, git.email) == ("torca", "torca@localhost")
+    assert git.allowed_emails == ["torca@localhost"]
+
+
+def test_git_identity_defaults_then_project_key_by_key():
+    cfg = make_cfg(
+        defaults={"git": {"name": "example-bot", "email": "bot@example.org"}},
+        projects__api={"git": {"email": "api-bot@example.org"}},
+    )
+    api = resolve_git("api", cfg)
+    assert (api.name, api.email) == ("example-bot", "api-bot@example.org")
+    # allowed_emails defaults to exactly the resolved email.
+    assert api.allowed_emails == ["api-bot@example.org"]
+    web = spec(make_item(project="web", repo="example-org/web"), cfg, "web").git
+    assert (web.name, web.email, web.allowed_emails) == (
+        "example-bot",
+        "bot@example.org",
+        ["bot@example.org"],
+    )
+
+
+def test_git_allowed_emails_project_beats_defaults():
+    globs = ["*@users.noreply.github.com"]
+    cfg = make_cfg(
+        defaults={"git": {"email": "bot@example.org", "allowed_emails": ["*@example.org"]}},
+        projects__api={"git": {"allowed_emails": globs}},
+    )
+    assert resolve_git("api", cfg).allowed_emails == globs
+    assert resolve_git("web", cfg).allowed_emails == ["*@example.org"]
+
+
+def test_git_unknown_key_is_an_error():
+    with pytest.raises(ValueError, match="mail"):
+        make_cfg(defaults={"git": {"mail": "bot@example.org"}})
+
+
 def test_requires_from_route():
     assert spec(make_item(overrides={"route": "big"})).requires == ["gpu"]
 
@@ -208,6 +250,13 @@ def test_start_ref_push_to_from_ticket():
     assert plain.repo.start_ref is None
     assert plain.publish.push_to is None
     assert plain.publish.open_pr is True
+
+
+def test_resolve_passes_workflow_push():
+    assert spec().publish.workflow_push is False
+    cfg = make_cfg()
+    cfg.projects["api"] = cfg.projects["api"].model_copy(update={"workflow_push": True})
+    assert spec(make_item(), cfg).publish.workflow_push is True
 
 
 # ----------------------------------------------------------------------------------- budget

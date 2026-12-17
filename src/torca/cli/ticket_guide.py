@@ -27,6 +27,11 @@ class SizeGuide(ViewModel):
     budget_usd: float | None
 
 
+class KindGuide(ViewModel):
+    tier: str
+    describe: str
+
+
 class ProjectGuide(ViewModel):
     repo: str
     base_branch: str
@@ -43,6 +48,9 @@ class GuideView(ViewModel):
     tiers: dict[str, TierGuide]
     sizes: dict[str, SizeGuide]
     projects: dict[str, ProjectGuide]
+    #: A label ``<kind_label_prefix><kind>`` gives a ticket the kind's default tier.
+    kind_label_prefix: str
+    kinds: dict[str, KindGuide]
     #: A story file, with the key names the file uses.
     example: dict[str, Any]
 
@@ -88,6 +96,11 @@ def guide(config: TorcaConfig) -> GuideView:
             name: ProjectGuide(repo=project.repo, base_branch=project.base_branch)
             for name, project in sorted(config.projects.items())
         },
+        kind_label_prefix=config.tickets.label_prefix.kind,
+        kinds={
+            name: KindGuide(**kind.model_dump())
+            for name, kind in sorted(config.tickets.kinds.items())
+        },
         example=_example(config),
     )
 
@@ -117,6 +130,7 @@ def _text(view: GuideView) -> str:
         "Each ticket names one project (or its repo). tier, size, after, priority and labels are "
         "optional.",
         "after lists refs of tickets in the file, or ids of existing tickets.",
+        "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",
         "",
@@ -132,6 +146,13 @@ def _text(view: GuideView) -> str:
     for name, size in view.sizes.items():
         limits = ", ".join(f"{k}={v}" for k, v in size.model_dump(exclude_none=True).items())
         lines.append(f"  {name}: {limits}")
+    if view.kinds:
+        lines += ["", f"Kinds (label {view.kind_label_prefix}<name>, sets the default tier):"]
+    else:
+        lines += ["", f"Kinds: none configured; add no {view.kind_label_prefix} label."]
+    for name, kind in view.kinds.items():
+        about = f": {kind.describe}" if kind.describe else ""
+        lines.append(f"  {name} (tier {kind.tier}){about}")
     lines += ["", "Projects:" if view.projects else "Projects: none configured."]
     for name, project in view.projects.items():
         lines.append(f"  {name}: {project.repo} (base branch {project.base_branch})")

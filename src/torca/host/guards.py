@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -21,8 +24,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.schema import HostConfig
 from torca.contracts.base import CONTRACT_MAJOR, ContractVersionError, check_schema
+from torca.contracts.jobresult import DECLINE_PAUSED
 from torca.contracts.jobspec import JobSpec
 from torca.model import Pause
+from torca.pauses import covers
 from torca.plugins import RunnerProbe
 
 __all__ = [
@@ -68,6 +73,8 @@ class GuardResult(BaseModel):
     ok: bool
     detail: str = ""
     hard: bool = True
+    code: str | None = None
+    """A machine-readable cause of a failure, for ``JobResult.decline_reason``."""
 
 
 @runtime_checkable
@@ -133,22 +140,56 @@ def mem_available_gb(meminfo: str) -> float | None:
     return None
 
 
+def vm_stat_available_gb(vm_stat: str) -> float | None:
+    """Free plus inactive pages of a macOS ``vm_stat`` output in GiB, or ``None`` if the text
+    lacks the page size or either count."""
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    free = re.search(r"^Pages free:\s+(\d+)\.", vm_stat, re.MULTILINE)
+    inactive = re.search(r"^Pages inactive:\s+(\d+)\.", vm_stat, re.MULTILINE)
+    if size is None or free is None or inactive is None:
+        return None
+    return (int(free.group(1)) + int(inactive.group(1))) * int(size.group(1)) / _GB
+
+
+def _run_vm_stat() -> str:
+    return subprocess.run(
+        ["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=1, check=True
+    ).stdout
+
+
 class MemoryFreeGuard:
-    """``MemAvailable`` must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7)."""
+    """Available memory must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7).
+
+    Linux reads ``MemAvailable``; macOS counts the free and inactive pages of ``vm_stat``.
+    Passing ``meminfo`` or ``vm_stat`` picks that reader; with neither, the platform does.
+    """
 
     name = "memory_free"
 
-    def __init__(self, meminfo: Callable[[], str] | None = None) -> None:
+    def __init__(
+        self,
+        meminfo: Callable[[], str] | None = None,
+        *,
+        vm_stat: Callable[[], str] | None = None,
+    ) -> None:
+        if meminfo is None and vm_stat is None and sys.platform == "darwin":
+            vm_stat = _run_vm_stat
+        self._vm_stat = vm_stat
         self._meminfo = meminfo or (lambda: Path("/proc/meminfo").read_text(encoding="utf-8"))
 
     def check(self, ctx: GuardContext) -> GuardResult:
         limit = ctx.host.guards.min_free_ram_gb
+        source = "/proc/meminfo" if self._vm_stat is None else "vm_stat"
         try:
-            available = mem_available_gb(self._meminfo())
-        except OSError as exc:
-            return _result(self.name, False, f"cannot read /proc/meminfo: {exc}")
+            if self._vm_stat is None:
+                available = mem_available_gb(self._meminfo())
+            else:
+                available = vm_stat_available_gb(self._vm_stat())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return _result(self.name, False, f"cannot read {source}: {exc}")
         if available is None:
-            return _result(self.name, False, "MemAvailable not found in /proc/meminfo")
+            missing = "MemAvailable" if self._vm_stat is None else "free and inactive pages"
+            return _result(self.name, False, f"{missing} not found in {source}")
         if available < limit:
             return _result(self.name, False, f"{available:.1f} GB available, need {limit:g}")
         return _result(self.name, True, f"{available:.1f} GB available, need {limit:g}")
@@ -279,8 +320,9 @@ class RunnerAuthGuard:
 class PauseGuard:
     """No active pause may cover this host, one of its runners, or the job's project.
 
-    Scopes: ``all``; ``host:<this host's name>``; ``runner:<r>`` for a runner of the job (or, in
-    the periodic check, any of ``runners``); ``project:<p>`` for the job's project.
+    With a job, :func:`torca.pauses.covers` decides (``all``, ``host:<this host's name>``,
+    ``runner:<r>``, ``project:<p>``, ``account:<provider>/<label>``). In the periodic check
+    without a job: ``all``, this host, or ``runner:<r>`` for any of ``runners``.
     """
 
     name = "pause"
@@ -299,14 +341,25 @@ class PauseGuard:
             if not pause.active_at(now):
                 continue
             scope = pause.scope
-            hit = (
-                scope.kind == "all"
-                or (scope.kind == "host" and scope.value == ctx.host.name)
-                or (scope.kind == "runner" and scope.value in runners)
-                or (scope.kind == "project" and job is not None and scope.value == job.project)
-            )
+            if job is not None:
+                hit = covers(pause, job, ctx.host.name)
+            else:
+                hit = (
+                    scope.kind == "all"
+                    or (scope.kind == "host" and scope.value == ctx.host.name)
+                    or (scope.kind == "runner" and scope.value in runners)
+                )
             if hit:
-                return _result(self.name, False, f"paused ({scope}): {pause.reason}")
+                return GuardResult(
+                    name=self.name,
+                    ok=False,
+                    detail=f"paused ({scope}): {pause.reason}",
+                    # Intake skips paused projects, runners and `all`, so such a run is not
+                    # offered again and its decline must not count. Intake does not check host
+                    # pauses: a host-pause decline keeps today's counting and backoff, or the
+                    # run would loop unbounded.
+                    code=DECLINE_PAUSED if scope.kind != "host" else None,
+                )
         return _result(self.name, True, "no active pause applies")
 
 
@@ -336,14 +389,21 @@ class SchemaGuard:
 def default_guards(
     state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
 ) -> list[Guard]:
-    """The Release 1 guards, in report order."""
+    """The guards of a job pre-flight, in report order."""
+    # here: those modules import this one
+    from torca.host.guards_extra import ClockGuard, LoadGuard
+    from torca.host.guards_sandbox import SandboxGuard
+
     probes = probes or {}
     return [
         DiskFreeGuard(),
         MemoryFreeGuard(),
+        LoadGuard(),
+        ClockGuard(state_dir),
         RunnerAuthGuard(state_dir, probes),
         PauseGuard(probes),
         SchemaGuard(),
+        SandboxGuard(),
     ]
 
 

@@ -1,36 +1,49 @@
 """``torca connect``: store a credential for the Bridge and add its connection to ``torca.toml``."""
 
 import contextlib
+import http.server
 import os
 import re
+import secrets
 import stat
 import tempfile
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import tomli_w
 
 from torca import paths
 from torca.config.load import CONFIG_VAR, ConfigError, load_config
 from torca.config.schema import PublisherConfig
-from torca.config.secrets import SecretResolver
+from torca.config.secrets import SecretError, SecretResolver, import_keyring
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
+from torca.plugins import PublisherError
 from torca.publishers.github import DEFAULT_API_URL, GithubPublisher
+from torca.publishers.github_app import (
+    app_manifest,
+    convert_manifest_code,
+    manifest_form,
+    new_app_url,
+)
 
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _REPO = re.compile(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
 _TOKEN = re.compile(r"[!-~]+")  # printable ASCII without spaces: it goes into an HTTP header
 _TOKEN_VAR = "TORCA_CONNECT_TOKEN"  # noqa: S105 - a variable name in an in-memory environment
 _WARNING = "warning: "
+_KEYRING_SERVICE = "torca"
+_KEYRING_HINT = "run without --keyring to store the token in a file (the default)"
 
 
 class ConnectView(ViewModel):
     """The result of ``connect github``. It never holds the token."""
 
     name: str
-    secret_path: str
+    secret_path: str  # with --keyring, the "keyring:torca/<name>" reference
     checked_repos: list[str]
     warnings: list[str]
 
@@ -79,6 +92,47 @@ def _check_token(token: str, api_url: str | None, repos: Sequence[str]) -> list[
     return warnings
 
 
+def _keyring_failed(reason: str) -> ChecksFailed:
+    return ChecksFailed(f"cannot use the OS keyring: {reason}; {_KEYRING_HINT}")
+
+
+def _keyring_read(name: str) -> str | None:
+    """The stored token, or ``None``. Also the check that a keyring backend can be used."""
+    try:
+        value: str | None = import_keyring().get_password(_KEYRING_SERVICE, name)
+    except SecretError as error:
+        raise _keyring_failed(str(error)) from None
+    except Exception as error:  # backends raise their own errors besides KeyringError
+        # Only the type: the message of a backend is not under our control.
+        raise _keyring_failed(type(error).__name__) from None
+    return value
+
+
+def _keyring_store(name: str, token: str) -> None:
+    try:
+        import_keyring().set_password(_KEYRING_SERVICE, name, token)
+    except Exception as error:  # the message of a backend could quote the token
+        raise _keyring_failed(type(error).__name__) from None
+    if _keyring_read(name) != token:  # e.g. the "null" backend drops what it is given
+        raise _keyring_failed("the backend did not keep the token")
+
+
+def _keyring_restore(name: str, previous: str | None) -> None:
+    """Undo :func:`_keyring_store`, as far as the backend allows."""
+    keyring = import_keyring()
+    with contextlib.suppress(Exception):
+        if previous is None:
+            keyring.delete_password(_KEYRING_SERVICE, name)
+        else:
+            keyring.set_password(_KEYRING_SERVICE, name, previous)
+
+
+def _write_config(source: Path, data: bytes) -> None:
+    target = source.resolve()  # a symlinked torca.toml stays a link
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+    _write_atomic(target, data, mode)
+
+
 def _write_atomic(path: Path, data: bytes, mode: int) -> None:
     """Replace ``path`` with ``data``; the file never exists with more rights than ``mode``."""
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mode 0600
@@ -94,7 +148,7 @@ def _write_atomic(path: Path, data: bytes, mode: int) -> None:
             os.unlink(temporary)
 
 
-def _with_table(source: Path, name: str, table: dict[str, str]) -> bytes:
+def _with_table(source: Path, name: str, table: Mapping[str, str | int]) -> bytes:
     """``source`` with ``[publishers.<name>]`` appended, checked by the config loader.
 
     The text is appended, so comments and layout are kept.
@@ -114,12 +168,14 @@ def _with_table(source: Path, name: str, table: dict[str, str]) -> bytes:
     return new
 
 
-def _table_warnings(table: PublisherConfig, reference: str, api_url: str | None) -> list[str]:
+def _table_warnings(
+    table: PublisherConfig, reference: str, api_url: str | None, stored: str
+) -> list[str]:
     """What ``--force`` leaves undone in a table that already exists."""
     warnings = []
     if table.token != reference:
         warnings.append(
-            f'the existing table does not use the new secret file; set token = "{reference}" in it'
+            f'the existing table does not use the new {stored}; set token = "{reference}" in it'
         )
     if api_url is not None and table.api_url != api_url:
         warnings.append("--api-url was not written; the existing table is left as it is")
@@ -134,13 +190,15 @@ def connect_github(
     api_url: str | None = None,
     repos: Sequence[str] = (),
     force: bool = False,
+    keyring: bool = False,
 ) -> ConnectView:
     """Check ``token`` with GitHub, store it and add ``[publishers.<name>]`` to ``torca.toml``.
 
-    Nothing is written unless every check passes. With ``force`` an existing secret file is
-    replaced; an existing table is never changed. Raises :class:`InvalidInput`,
-    :class:`~torca.control.PolicyRefused` (something exists and ``force`` is not set),
-    :class:`~torca.control.ChecksFailed` and :class:`~torca.config.load.ConfigError`.
+    The token goes to a secret file, or with ``keyring`` to the OS keyring. Nothing is written
+    unless every check passes. With ``force`` an existing secret is replaced; an existing table is
+    never changed. Raises :class:`InvalidInput`, :class:`~torca.control.PolicyRefused` (something
+    exists and ``force`` is not set), :class:`~torca.control.ChecksFailed` and
+    :class:`~torca.config.load.ConfigError`.
     """
     token = token.strip()
     _check_input(token, name, api_url, repos)
@@ -149,16 +207,20 @@ def connect_github(
     named = config_path or os.environ.get(CONFIG_VAR)
     source = Path(named).expanduser() if named else paths.config_dir() / "torca.toml"
     secret = (paths.config_dir() / "secrets" / f"github-{name}.token").absolute()
-    reference = f"file:{secret}"
+    reference = f"keyring:{_KEYRING_SERVICE}/{name}" if keyring else f"file:{secret}"
+    location = reference if keyring else str(secret)
     existing = config.publishers.get(name)
     if not force:
         if existing is not None:
             raise PolicyRefused(
-                f"[publishers.{name}] already exists in {source}; "
-                "--force replaces only its secret file"
+                f"[publishers.{name}] already exists in {source}; --force replaces only its secret"
             )
-        if os.path.lexists(secret):
+        if not keyring and os.path.lexists(secret):
             raise PolicyRefused(f"{secret} already exists; --force replaces it")
+    # Read before GitHub is asked, so that a machine without a keyring fails at once.
+    previous = _keyring_read(name) if keyring else None
+    if not force and previous is not None:
+        raise PolicyRefused(f"{reference} already exists; --force replaces it")
 
     warnings = _check_token(token, api_url, repos)
 
@@ -170,7 +232,20 @@ def connect_github(
         source.parent.mkdir(parents=True, exist_ok=True)
         new_config = _with_table(source, name, table)
     else:
-        warnings += _table_warnings(existing, reference, api_url)
+        stored = "keyring entry" if keyring else "secret file"
+        warnings += _table_warnings(existing, reference, api_url, stored)
+
+    if keyring:
+        try:
+            _keyring_store(name, token)
+            if new_config is not None:
+                _write_config(source, new_config)
+        except BaseException:
+            _keyring_restore(name, previous)
+            raise
+        return ConnectView(
+            name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+        )
 
     secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     secret.parent.chmod(0o700)
@@ -178,14 +253,190 @@ def connect_github(
     _write_atomic(secret, f"{token}\n".encode(), 0o600)
     if new_config is not None:
         try:
-            target = source.resolve()  # a symlinked torca.toml stays a link
-            mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
-            _write_atomic(target, new_config, mode)
+            _write_config(source, new_config)
         except BaseException:
             if not had_secret:
                 secret.unlink(missing_ok=True)
             raise
 
     return ConnectView(
-        name=name, secret_path=str(secret), checked_repos=list(repos), warnings=warnings
+        name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
     )
+
+
+# ------------------------------------------------------------------------------- GitHub App
+
+
+class ConnectAppView(ViewModel):
+    """The result of ``connect github --app``. It never holds the private key."""
+
+    name: str
+    app_id: int
+    slug: str
+    secret_path: str
+    install_url: str
+    warnings: list[str]
+
+
+def _check_app_input(name: str, api_url: str | None) -> None:
+    # The token checks of the token form do not apply; reuse the name and URL checks.
+    _check_input("x", name, api_url, ())
+
+
+def connect_github_app(
+    receive_code: Callable[[], str],
+    *,
+    config_path: str | os.PathLike[str] | None = None,
+    name: str = "gh",
+    api_url: str | None = None,
+    force: bool = False,
+    client: httpx.Client | None = None,
+) -> ConnectAppView:
+    """Create a GitHub App with the manifest flow and add ``[publishers.<name>]`` with it.
+
+    ``receive_code`` runs the browser part of the flow (or asks for the code) and returns the
+    code GitHub hands back. The private key goes to a 0600 secret file. Everything that can be
+    checked is checked before ``receive_code`` is called, so a refused run creates no app. Raises
+    like :func:`connect_github`.
+    """
+    _check_app_input(name, api_url)
+    config = load_config(config_path)
+    named = config_path or os.environ.get(CONFIG_VAR)
+    source = Path(named).expanduser() if named else paths.config_dir() / "torca.toml"
+    secret = (paths.config_dir() / "secrets" / f"github-app-{name}.pem").absolute()
+    reference = f"file:{secret}"
+    existing = config.publishers.get(name)
+    if not force:
+        if existing is not None:
+            raise PolicyRefused(
+                f"[publishers.{name}] already exists in {source}; --force replaces only its key"
+            )
+        if os.path.lexists(secret):
+            raise PolicyRefused(f"{secret} already exists; --force replaces it")
+    if existing is None:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        # Checked now with a placeholder id, so that a broken torca.toml fails before GitHub.
+        _with_table(source, name, _app_table(1, reference, api_url))
+
+    code = receive_code().strip()
+    try:
+        app = convert_manifest_code(code, api_url=api_url or DEFAULT_API_URL, client=client)
+    except PublisherError as error:
+        raise ChecksFailed(f"cannot create the GitHub App: {error}") from None
+
+    warnings = []
+    new_config = None
+    if existing is None:
+        new_config = _with_table(source, name, _app_table(app.app_id, reference, api_url))
+    elif (
+        existing.auth != "app" or existing.app_id != app.app_id or existing.private_key != reference
+    ):
+        warnings.append(
+            "the existing table was left as it is; set in it: "
+            f'auth = "app", app_id = {app.app_id}, private_key = "{reference}"'
+        )
+
+    secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    secret.parent.chmod(0o700)
+    had_secret = os.path.lexists(secret)
+    _write_atomic(secret, f"{app.private_key.get_secret_value().strip()}\n".encode(), 0o600)
+    if new_config is not None:
+        try:
+            _write_config(source, new_config)
+        except BaseException:
+            if not had_secret:
+                secret.unlink(missing_ok=True)
+            raise
+    return ConnectAppView(
+        name=name,
+        app_id=app.app_id,
+        slug=app.slug,
+        secret_path=str(secret),
+        install_url=app.install_url,
+        warnings=warnings,
+    )
+
+
+def _app_table(app_id: int, reference: str, api_url: str | None) -> dict[str, str | int]:
+    table: dict[str, str | int] = {
+        "type": "github",
+        "auth": "app",
+        "app_id": app_id,
+        "private_key": reference,
+    }
+    if api_url is not None:
+        table["api_url"] = api_url
+    return table
+
+
+class ManifestCallback:
+    """A one-shot HTTP server on ``127.0.0.1`` for the app manifest flow.
+
+    ``GET /`` serves the form that posts the manifest to GitHub; GitHub then sends the browser to
+    ``GET /callback?code=…&state=…``. :meth:`wait` returns the code once the state matches.
+    """
+
+    def __init__(
+        self,
+        app_name: str,
+        *,
+        api_url: str | None = None,
+        org: str | None = None,
+        port: int = 0,
+    ) -> None:
+        self.state = secrets.token_urlsafe(24)
+        self.code: str | None = None
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                parts = urlsplit(self.path)
+                if parts.path == "/":
+                    self._send(200, owner.form)
+                elif parts.path == "/callback":
+                    query = parse_qs(parts.query)
+                    state = query.get("state", [""])[0]
+                    code = query.get("code", [""])[0]
+                    if code and secrets.compare_digest(state, owner.state):
+                        owner.code = code
+                        self._send(200, "<p>Done: the app is created. Back to the terminal.</p>")
+                    else:
+                        self._send(400, "<p>This answer does not belong to this run.</p>")
+                else:
+                    self._send(404, "<p>Not found.</p>")
+
+            def _send(self, status: int, body: str) -> None:
+                data = body.encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass  # the request line holds the code
+
+        self._server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+        self.port = int(self._server.server_address[1])
+        self.url = f"http://127.0.0.1:{self.port}/"
+        manifest = app_manifest(app_name, redirect_url=f"{self.url}callback")
+        self.manifest = manifest
+        self.form = manifest_form(
+            new_app_url(api_url or DEFAULT_API_URL, self.state, org), manifest
+        )
+
+    def wait(self, timeout_s: float = 600.0) -> str:
+        """Serve until GitHub's callback brings the code; :class:`ChecksFailed` on timeout."""
+        deadline = time.monotonic() + timeout_s
+        try:
+            while self.code is None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise ChecksFailed(
+                        "no answer from GitHub in time; run again, or pass the code with --code"
+                    )
+                self._server.timeout = min(left, 1.0)
+                self._server.handle_request()
+        finally:
+            self._server.server_close()
+        return self.code

@@ -1,12 +1,12 @@
 """Start, check and stop torca's own embedded Prefect server (SPEC §8, R6, R23).
 
 The server is ``prefect server start`` from the current interpreter's environment, run as a child
-process in its own session with SQLite and analytics off. Its environment comes from
-:func:`torca.prefect_io.isolated_env`, so no ``PREFECT_*`` variable of the caller (a planted API
-URL, the user's profile) reaches it. Its files live in the spec's ``home`` (by default
-``<data dir>/prefect``, see :func:`default_home`):
+process in its own session with analytics off and SQLite, or the PostgreSQL the spec names. Its
+environment comes from :func:`torca.prefect_io.isolated_env`, so no ``PREFECT_*`` variable of the
+caller (a planted API URL, the user's profile) reaches it. Its files live in the spec's ``home``
+(by default ``<data dir>/prefect``, see :func:`default_home`):
 
-- ``prefect.db``: the SQLite database;
+- ``prefect.db``: the SQLite database (unless the spec names a PostgreSQL one);
 - ``server.log``: the server's standard output and error;
 - ``server.pid``: the pid of the server process, which leads its own process group.
 
@@ -28,28 +28,36 @@ import subprocess
 import sys
 import sysconfig
 import time
-from dataclasses import dataclass
+import weakref
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
 from torca import paths
 from torca.prefect_io import isolated_env
+from torca.redact import redact
 
 __all__ = [
+    "DATABASE_STARTUP_TIMEOUT_S",
     "DEFAULT_BIND",
     "STARTUP_TIMEOUT_S",
+    "DatabaseUrl",
     "ServerError",
     "ServerHandle",
     "ServerSpec",
     "ServerStatus",
+    "database_secrets",
     "default_home",
+    "parse_database_url",
     "port_free",
     "prefect_command",
     "start",
     "status",
     "stop",
+    "wait_for_database",
 ]
 
 log = logging.getLogger(__name__)
@@ -60,8 +68,22 @@ DEFAULT_BIND = "127.0.0.1:4210"
 STARTUP_TIMEOUT_S = 60.0
 """How long :func:`start` waits for ``/api/health`` before it stops the server and raises."""
 
+DATABASE_STARTUP_TIMEOUT_S = 300.0
+"""As :data:`STARTUP_TIMEOUT_S` with PostgreSQL: the first start creates the schema over the
+network."""
+
 LOG_NAME = "server.log"
 PID_NAME = "server.pid"
+
+_PROC = Path("/proc")
+"""Where process state is read on Linux; elsewhere (macOS) it does not exist and ``ps`` is
+used."""
+
+_PS_TIMEOUT_S = 2.0
+"""Longest wait for one ``ps`` call (where there is no ``/proc``)."""
+
+_children: weakref.WeakValueDictionary[int, subprocess.Popen[Any]] = weakref.WeakValueDictionary()
+"""The servers this process started, by pid: :func:`stop` reaps them through their ``Popen``."""
 
 
 class ServerError(RuntimeError):
@@ -100,18 +122,100 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+# ------------------------------------------------------------------------------- the database
+
+
+@dataclass(frozen=True)
+class DatabaseUrl:
+    """A PostgreSQL URL as the server takes it. Only ``shown`` may be printed."""
+
+    url: str = field(repr=False)
+    """``postgresql+asyncpg://…`` without query parameters; holds the password."""
+    host: str
+    port: int
+    shown: str
+    """``postgresql+asyncpg://user:***@host:port/db``."""
+    tls: bool | None
+    """What ``sslmode`` asked for; ``None`` without one."""
+
+
+def parse_database_url(url: str) -> DatabaseUrl:
+    """Check ``url`` and rewrite it for asyncpg.
+
+    ``postgres://`` and ``postgresql://`` become ``postgresql+asyncpg://``. Every query parameter
+    is removed (asyncpg does not accept ``sslmode``); ``sslmode`` sets ``tls``. Raises
+    :class:`ValueError` for anything else; the message never repeats any part of the URL.
+    """
+    bad = (
+        "not a PostgreSQL URL; expected postgresql://USER:PASSWORD@HOST:PORT/DATABASE "
+        "(percent-encode special characters in the user name and password)"
+    )
+    try:
+        parts = urlsplit(url.strip())
+        host, port = parts.hostname, parts.port or 5432
+    except ValueError:
+        raise ValueError(bad) from None
+    if parts.scheme not in ("postgres", "postgresql", "postgresql+asyncpg") or not host:
+        raise ValueError(bad)
+    # An unencoded "/", "?" or "#" in the password would move part of it out of the netloc.
+    if parts.fragment or "@" in parts.path or "@" in parts.query:
+        raise ValueError(bad)
+    query = parse_qs(parts.query)
+    modes = query.get("sslmode") or query.get("ssl")
+    userinfo, at, _ = parts.netloc.rpartition("@")
+    user, colon, _ = userinfo.partition(":")
+    login = f"{user}{':***' if colon else ''}@" if at else ""
+    scheme = "postgresql+asyncpg"
+    return DatabaseUrl(
+        url=f"{scheme}://{parts.netloc}{parts.path}",
+        host=host,
+        port=port,
+        shown=f"{scheme}://{login}{_url_host(host)}:{port}{parts.path}",
+        tls=None if modes is None else modes[-1].lower() not in ("disable", "false"),
+    )
+
+
+def database_secrets(url: str) -> list[str]:
+    """What of a parsed URL the redactor must know: the URL and the password, both spellings."""
+    password = urlsplit(url).password
+    return [url, password, unquote(password)] if password else [url]
+
+
+def wait_for_database(host: str, port: int, timeout_s: float) -> None:
+    """Wait until a TCP connection to ``host:port`` opens; raise :class:`ServerError` if none
+    does within ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            with socket.create_connection((host, port), timeout=min(max(left, 1.0), 5.0)):
+                return
+        except OSError as error:
+            if time.monotonic() >= deadline:
+                raise ServerError(
+                    f"the database at {_url_host(host)}:{port} did not accept a connection "
+                    f"within {timeout_s:g} s ({error.strerror or error}); check [prefect] "
+                    "database_url, or raise [prefect] database_wait_s"
+                ) from None
+        time.sleep(1.0)
+
+
 @dataclass(frozen=True)
 class ServerSpec:
     """Where and how torca's Prefect server runs.
 
     ``home`` is the server's ``PREFECT_HOME`` (see :func:`default_home`); ``bind`` is
     ``HOST:PORT``; ``ui_url`` is the address the Prefect UI is opened at (``[prefect].ui_url``),
-    when the browser reaches it at another address than ``bind``.
+    when the browser reaches it at another address than ``bind``. ``database_url`` is a
+    :attr:`DatabaseUrl.url` (unset means SQLite in ``home``); ``database_tls`` unset means TLS
+    unless its host is loopback.
     """
 
     home: Path
     bind: str = DEFAULT_BIND
     ui_url: str | None = None
+    database_url: str | None = field(default=None, repr=False)
+    database_tls: bool | None = None
 
     def __post_init__(self) -> None:
         _split_bind(self.bind)
@@ -162,13 +266,18 @@ class ServerSpec:
                 "PREFECT_SERVER_API_HOST": self.host,
                 "PREFECT_SERVER_API_PORT": str(self.port),
                 "PREFECT_API_DATABASE_CONNECTION_URL": (
-                    f"sqlite+aiosqlite:///{self.home / 'prefect.db'}"
+                    self.database_url or f"sqlite+aiosqlite:///{self.home / 'prefect.db'}"
                 ),
                 "PREFECT_SERVER_ANALYTICS_ENABLED": "false",
                 "PREFECT_UI_API_URL": self.ui_api_url,
                 "PYTHONUNBUFFERED": "1",
             }
         )
+        if self.database_url:
+            tls = self.database_tls
+            if tls is None:
+                tls = not _is_loopback(urlsplit(self.database_url).hostname or "")
+            env["PREFECT_SERVER_DATABASE_SQLALCHEMY_CONNECT_ARGS_TLS_ENABLED"] = str(tls).lower()
         return env
 
 
@@ -238,42 +347,69 @@ def _read_pid(pid_path: Path) -> int | None:
     return int(text) if text.isdigit() and int(text) > 0 else None
 
 
-def _alive(pid: int) -> bool:
-    """True if ``pid`` is a live process (a zombie counts as dead)."""
+def _alive(pid: int, popen: subprocess.Popen[Any] | None = None) -> bool:
+    """True if ``pid`` is a live process (a zombie counts as dead).
+
+    A child of this process is reaped through its ``Popen`` (``popen``, or the one :func:`start`
+    kept), so its exit code stays readable there. Any other zombie is found in ``/proc`` or, where
+    there is no ``/proc`` (macOS), with ``ps``.
+    """
+    if popen is None:
+        popen = _children.get(pid)
+    if popen is not None and popen.pid == pid:
+        return popen.poll() is None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    with contextlib.suppress(OSError, IndexError):
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        if stat.rsplit(")", 1)[1].split()[0] == "Z":
-            return False
-    return True
+    if (_PROC / "self").exists():
+        with contextlib.suppress(OSError, IndexError):
+            stat = (_PROC / str(pid) / "stat").read_text()
+            if stat.rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+        return True
+    state = _ps(pid, "stat=")
+    return state is None or not state.startswith("Z")  # no answer from ps: assume alive
+
+
+def _ps(pid: int, field: str) -> str | None:
+    """``ps -ww -o <field> -p <pid>``, stripped; ``None`` if ``ps`` failed or took too long.
+
+    ``-ww``: without it ``ps`` cuts the line to the terminal width (``COLUMNS``, or 79/80 columns
+    where there is no terminal, as on CI), which loses the end of a long command line. The
+    timeout bounds every caller, including the polling loop of :func:`_kill_group`.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["ps", "-ww", "-o", field, "-p", str(pid)],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_PS_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip()
 
 
 def _cmdline(pid: int) -> list[str] | None:
-    proc = Path(f"/proc/{pid}/cmdline")
-    if Path("/proc/self").exists():
+    proc = _PROC / str(pid) / "cmdline"
+    if (_PROC / "self").exists():
         try:
             raw = proc.read_bytes()
         except OSError:
             return None
         return [a for a in raw.decode(errors="replace").split("\0") if a]
-    out = subprocess.run(  # noqa: S603
-        ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
+    out = _ps(pid, "command=")
     return out.split() if out else None
 
 
 def _prefect_home_of(pid: int) -> str | None:
     """``PREFECT_HOME`` of ``pid`` (Linux only; ``None`` where it cannot be read)."""
     try:
-        raw = Path(f"/proc/{pid}/environ").read_bytes()
+        raw = (_PROC / str(pid) / "environ").read_bytes()
     except OSError:
         return None
     for item in raw.split(b"\0"):
@@ -291,18 +427,30 @@ def _is_our_server(pid: int, spec: ServerSpec) -> bool:
         return False
     if not any("prefect" in Path(a).name for a in args):
         return False
-    if Path("/proc/self/environ").exists():
+    if (_PROC / "self" / "environ").exists():
         home = _prefect_home_of(pid)
         if home is None or Path(home).resolve() != spec.home.resolve():
             return False
     return True
 
 
-def _healthy(spec: ServerSpec, timeout: float = 2.0) -> bool:
+def _probe(spec: ServerSpec, timeout: float = 2.0) -> str | None:
+    """Ask ``/api/health`` once: ``None`` if healthy, else why not.
+
+    ``trust_env=False``: the health URL is the server's own address, so no proxy setting of the
+    environment may route it elsewhere.
+    """
     try:
-        return httpx.get(spec.health_url, timeout=timeout).status_code == 200
-    except httpx.HTTPError:
-        return False
+        response = httpx.get(spec.health_url, timeout=timeout, trust_env=False)
+    except httpx.HTTPError as error:
+        return f"{type(error).__name__}: {error}"
+    if response.status_code != 200:
+        return f"HTTP {response.status_code}"
+    return None
+
+
+def _healthy(spec: ServerSpec, timeout: float = 2.0) -> bool:
+    return _probe(spec, timeout) is None
 
 
 def _set_pdeathsig() -> None:
@@ -315,7 +463,8 @@ def _set_pdeathsig() -> None:
 
 def _log_tail(spec: ServerSpec, limit: int = 3000) -> str:
     try:
-        return spec.log_path.read_text(errors="replace")[-limit:]
+        # Redacted before the cut, so that a cut cannot leave part of a secret.
+        return redact(spec.log_path.read_text(errors="replace"))[-limit:]
     except OSError:
         return ""
 
@@ -334,14 +483,11 @@ def _kill_group(pid: int, timeout_s: float, popen: subprocess.Popen[Any] | None 
         with contextlib.suppress(ProcessLookupError, PermissionError):
             if leads_group:
                 os.killpg(pid, sig)
-            elif sig == signal.SIGTERM or _alive(pid):
+            elif sig == signal.SIGTERM or _alive(pid, popen):
                 os.kill(pid, sig)
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
-            if popen is not None:
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    popen.wait(timeout=0.1)
-            if not _alive(pid):
+            if not _alive(pid, popen):
                 break
             time.sleep(0.1)
 
@@ -390,11 +536,13 @@ def start(
             start_new_session=True,
             preexec_fn=_set_pdeathsig if foreground else None,
         )
+    _children[popen.pid] = popen
     tmp = spec.pid_path.with_suffix(".pid.tmp")
     tmp.write_text(f"{popen.pid}\n", encoding="utf-8")
     tmp.replace(spec.pid_path)
     handle = ServerHandle(pid=popen.pid, api_url=spec.api_url, log_path=spec.log_path, popen=popen)
     deadline = time.monotonic() + timeout_s
+    probe: str | None = "no health probe yet"
     while True:
         code = popen.poll()
         if code is not None:
@@ -403,14 +551,16 @@ def start(
                 f"the Prefect server exited with code {code} before it was healthy; "
                 f"see {spec.log_path}:\n{_log_tail(spec)}"
             )
-        if _healthy(spec):
+        probe = _probe(spec)
+        if probe is None:
             log.info("Prefect server running at %s (pid %d)", spec.api_url, popen.pid)
             return handle
         if time.monotonic() >= deadline:
             _kill_group(popen.pid, 10.0, popen)
             spec.pid_path.unlink(missing_ok=True)
             raise ServerError(
-                f"the Prefect server was not healthy within {timeout_s:g} s and was stopped; "
+                f"the Prefect server was not healthy within {timeout_s:g} s and was stopped "
+                f"(last probe of {spec.health_url}: {redact(probe)}); "
                 f"see {spec.log_path}:\n{_log_tail(spec)}"
             )
         time.sleep(0.25)

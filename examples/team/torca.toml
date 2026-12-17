@@ -1,0 +1,65 @@
+# torca.toml of a small team: the Bridge's configuration, in ~/.config/torca/.
+# See docs/quickstart-team.md. Every key is listed in docs/configuration.md.
+# Secrets are never written here, only references ("env:NAME" or "file:/path").
+
+[prefect]
+api_url = "http://127.0.0.1:4210/api"      # loopback only: workers come in through the gateway
+
+[gateway]
+enabled = true
+listen  = "127.0.0.1:4220"                 # plain HTTP; put TLS in front of it
+
+[defaults]
+tier = "standard"
+
+# The agents. Each worker also needs these [runners] tables in its own torca.toml.
+[runners.claude]
+type = "claude_agent"
+
+[runners.codex]
+type = "codex_cli"
+
+# A two-step chain: Claude takes a ticket, and Codex takes it when Claude is paused, busy or
+# has no free machine.
+[tiers.standard]
+describe = "Everyday changes"
+chain = [
+  { runner = "claude", model = "sonnet" },
+  { runner = "codex", model = "gpt-5" },
+]
+
+# torca repos: workers push results to the Bridge and hold no GitHub token.
+[publishers.store]
+type = "repos"
+
+# Used by the Bridge only, to push branches, open pull requests and merge them.
+[publishers.gh]
+type  = "github"
+token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca connect github`
+
+[projects.app]
+repo        = "https://github.com/example-org/app.git"
+publisher   = "store"
+promote     = "on_pass"                    # a result that passes verify becomes a pull request
+promote_via = "gh"
+weight      = 2                            # two jobs for every job of "site"
+
+[projects.app.verify]
+commands = ["make test"]
+
+[projects.app.gate]
+enabled = true                             # merge pull requests one at a time, when CI is green
+
+[projects.site]
+repo        = "https://github.com/example-org/site.git"
+publisher   = "store"
+promote_via = "gh"                         # promote by hand: torca promote <ticket>
+weight      = 1
+
+[projects.site.verify]
+commands = ["make test"]
+
+[budget]
+window_tz        = "UTC"
+assumed_cost_usd = 0.50                    # for runs that report no cost (subscription logins)
+day              = { max_jobs = 40, max_usd = 20 }

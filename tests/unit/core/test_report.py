@@ -12,7 +12,7 @@ import pytest
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import JobResult, VerifyResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult, VerifyResult
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
     FINISHED_EVENT,
@@ -20,6 +20,7 @@ from torca.core.report import (
     MAX_FLAGS,
     ReportDeps,
     ReportOutcome,
+    changed_files,
     extract_flags,
     parse_job_key,
     report_pass,
@@ -198,6 +199,15 @@ def test_finished_event_has_verify_and_summary(tmp_path: Path) -> None:
     )
 
 
+def test_changed_files_of_the_latest_run_are_stored(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    assert changed_files(env.store, 1) == []
+    env.report(_result(Outcome.INFRA_FAILURE, changed_files=["old.py"]))
+    assert changed_files(env.store, 1) == ["old.py"]
+    env.report(_result(Outcome.SUCCESS, run=2, pr_url=PR, changed_files=["a.py", "b.py"]))
+    assert changed_files(env.store, 1) == ["a.py", "b.py"]
+
+
 def test_no_changes_done_when_project_says_so(tmp_path: Path) -> None:
     cfg = _config(
         projects={
@@ -315,7 +325,7 @@ def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
     assert len(pauses) == 1
     pause = pauses[0]
     assert (str(pause.scope), pause.reason, pause.until) == (
-        "runner:claude",
+        "account:anthropic/main",
         PauseReason.QUOTA,
         NOW + timedelta(hours=2),
     )
@@ -330,7 +340,7 @@ def test_quota_adds_runner_pause_and_notifies_once(tmp_path: Path) -> None:
     assert len(env.io.read_pauses().pauses) == 1
     quota_notices = [n for n in env.notifier.sent() if n.kind == "quota_pause"]
     assert len(quota_notices) == 1
-    assert "runner:claude" in quota_notices[0].title
+    assert "account:anthropic/main" in quota_notices[0].title
     item = env.item()
     assert (item.state, item.attempts) == (ItemState.READY, 0)
 
@@ -441,6 +451,34 @@ def test_declines_become_infra_after_max(tmp_path: Path) -> None:
     item = env.item()
     # The second decline is the second in a row: treated as an infra failure.
     assert (item.state, item.runs, item.infra_failures) == (ItemState.CLAIMED, 3, 1)
+
+
+# ------------------------------------------------------------------------- declines for a pause
+
+
+def test_paused_declines_count_nothing_and_never_block(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    for run in range(1, 9):
+        if run > 1:
+            _start_run(env, run)
+        out = env.report(_result(Outcome.DECLINED, run=run, decline_reason=DECLINE_PAUSED))
+        item = env.item()
+        assert out.next_job_key is None
+        assert (item.state, item.attempts, item.infra_failures) == (ItemState.READY, 0, 0)
+
+    assert env.job_runs() == [_key(run) for run in range(1, 9)]  # nothing requeued here
+    assert env.intake_runs() == 0  # the next poll is soon enough
+    assert env.notifier.sent() == []
+
+
+def test_paused_decline_neither_adds_to_nor_ends_a_row_of_declines(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    env.report(_result(Outcome.DECLINED, detail="guard disk_free"))
+    env.report(_result(Outcome.DECLINED, run=2, decline_reason=DECLINE_PAUSED))
+    _start_run(env, 3)
+    env.report(_result(Outcome.DECLINED, run=3, detail="guard disk_free"))
+
+    assert env.item().infra_failures == 1
 
 
 # ------------------------------------------------------------------------------- criterion 5
@@ -578,7 +616,7 @@ def test_report_stores_windows(tmp_path: Path) -> None:
     )
     env.report(first)
     stored = {(w.account, w.window): w.utilization for w in env.store.list_quota_windows()}
-    assert stored == {("claude", "five_hour"): 0.5, ("claude", "seven_day"): 0.2}
+    assert stored == {("anthropic/main", "five_hour"): 0.5, ("anthropic/main", "seven_day"): 0.2}
 
     # A later run: the latest value wins, and a window it did not report is kept.
     _start_run(env, 2)
@@ -603,3 +641,15 @@ def test_report_without_windows_stores_none(tmp_path: Path) -> None:
     env = _env(tmp_path)
     env.report(_result(Outcome.SUCCESS))
     assert env.store.list_quota_windows() == []
+
+
+def test_workflow_push_refused_comment_gives_the_next_step(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    _start_run(env, 1)
+    detail = "workflow_push_refused: .github/workflows/ci.yml"
+    env.report(_result(Outcome.TASK_FAILED, detail=detail))
+
+    assert env.item().state is ItemState.BLOCKED
+    (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+    assert "a maintainer must publish it with a token that has the Workflows permission" in comment
+    assert detail in comment

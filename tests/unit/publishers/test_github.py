@@ -12,12 +12,13 @@ import respx
 
 from torca.config.secrets import SecretResolver
 from torca.contracts.jobspec import JobSpec, RepoRef
-from torca.host.workspace import PushRefused, Workspace
+from torca.host.workspace import GitError, PushRefused, Workspace
 from torca.plugins import (
     Publisher,
     PublisherAuthError,
     PublisherError,
     PublishRequest,
+    WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github import GithubPublisher
@@ -101,6 +102,8 @@ def ws(tmp_path: Path) -> Workspace:
                 "limits": {"timeout_s": 60, "max_turns": 5},
             },
             "publish": {"publisher": "github"},
+            # The identity the test-side git commits with, as torca's would for an agent.
+            "git": {"name": "test", "email": "test@example.org"},
         }
     )
     w = Workspace.create(tmp_path / "scratch", spec, base_env=GIT_ENV)
@@ -341,3 +344,97 @@ def test_token_not_written_to_disk(pub: GithubPublisher, ws: Workspace, tmp_path
     assert hits == []
     assert needle not in (Path(ws.spec.repo.url) / "config").read_bytes()
     assert SecretResolver().resolve(secret_file(tmp_path, "x", TOKEN)).get_secret_value() == TOKEN
+
+
+# ---------------------------------------------------------------------------- workflow files
+
+CI = ".github/workflows/ci.yml"
+# GitHub's wording, as the ref status line of `git push --porcelain`.
+REFUSED = (
+    "!\tabc123:refs/heads/torca/42-fix-login/r1\t[remote rejected] (refusing to allow a "
+    "Personal Access Token to create or update workflow `.github/workflows/ci.yml` without "
+    "`workflow` scope)"
+)
+
+
+def commit_file(ws: Workspace, name: str) -> None:
+    path = ws.repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("on: push\n")
+    env = {**GIT_ENV, "HOME": str(ws.home)}
+    for args in (("add", "-A"), ("commit", "-q", "-m", "ci")):
+        subprocess.run([GIT, *args], cwd=ws.repo, env=env, check=True)  # noqa: S603
+
+
+def failing_push(monkeypatch: pytest.MonkeyPatch, ws: Workspace, status: str) -> None:
+    def push(*args: Any, **kwargs: Any) -> str:
+        error = GitError("git push failed (exit 1): error: failed to push some refs")
+        error.remote_status = status
+        raise error
+
+    monkeypatch.setattr(ws, "push", push)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        REFUSED,
+        REFUSED.replace("a Personal Access Token", "a GitHub App").replace(
+            "`workflow` scope", "`workflows` permission"
+        ),
+    ],
+)
+def test_workflow_refusal_is_its_own_error(
+    tmp_path: Path, ws: Workspace, monkeypatch: pytest.MonkeyPatch, status: str
+):
+    commit_file(ws, CI)
+    failing_push(monkeypatch, ws, status)
+    allowed = GithubPublisher(token=secret_file(tmp_path, "t", TOKEN), workflow_push=True)
+    with pytest.raises(WorkflowPushRefused) as caught:
+        allowed.publish(request(), workspace=ws)
+    assert caught.value.paths == [CI]
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "!\ta:refs/heads/torca/1-workflow-scope/r1\t[remote rejected] (protected branch)",
+        "!\ta:refs/heads/x\t[remote rejected] (pre-receive hook declined)",
+    ],
+)
+def test_other_refusals_keep_their_error(
+    pub: GithubPublisher, ws: Workspace, monkeypatch: pytest.MonkeyPatch, status: str
+):
+    failing_push(monkeypatch, ws, status)
+    with pytest.raises(GitError, match="failed to push"):
+        pub.publish(request(), workspace=ws)
+
+
+def test_push_keeps_the_remote_reason(pub: GithubPublisher, ws: Workspace, tmp_path: Path):
+    hook = tmp_path / "remote.git" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises((GitError, PushRefused)) as caught:
+        pub.publish(request(), workspace=ws)
+    assert "pre-receive hook declined" in caught.value.remote_status
+
+
+@respx.mock
+def test_workflow_change_is_not_pushed_without_the_right(
+    pub: GithubPublisher, ws: Workspace, tmp_path: Path
+):
+    commit_file(ws, CI)
+    with pytest.raises(WorkflowPushRefused) as caught:
+        pub.publish(request(), workspace=ws)
+    assert caught.value.paths == [CI]
+    assert not respx.calls
+    assert git(tmp_path / "remote.git", "branch", "--list", BRANCH, home=ws.home) == ""
+
+
+@respx.mock
+def test_workflow_change_is_pushed_with_the_right(tmp_path: Path, ws: Workspace):
+    commit_file(ws, CI)
+    respx.get(PULLS).mock(return_value=httpx.Response(200, json=[]))
+    allowed = GithubPublisher(token=secret_file(tmp_path, "t", TOKEN), workflow_push=True)
+    result = allowed.publish(request(open_pr=False), workspace=ws)
+    assert git(tmp_path / "remote.git", "rev-parse", BRANCH, home=ws.home) == result.commit

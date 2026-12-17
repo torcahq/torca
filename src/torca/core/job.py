@@ -17,12 +17,16 @@ Steps:
    F8); none free is ``declined``. The lock is an ``flock``, so a crashed job frees its slot.
 3. Create the workspace and clone (three tries on :class:`TransientGitError`, with the local mirror
    and ``start_ref``), then the context repositories (J4).
-4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT`` and
-   ``TORCA_JOB_ID`` added to the environment it scrubs from; the agent's process group is recorded
-   in ``meta.json``.
+4. Load the runner from the built-in table and run it (J5) with ``TORCA_JOB_SLOT``,
+   ``TORCA_JOB_ID`` and the job's commit identity (``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``) added to
+   the environment it scrubs from; the agent's process group is recorded
+   in ``meta.json``. With ``[guards] max_workspace_gb`` a :class:`~torca.host.size_watch.SizeWatch`
+   measures the workspace meanwhile; once it is over the limit the runner is cancelled and the job
+   is ``infra_failure`` (``workspace over <n> GB``) whatever the runner returned, with no publish.
 5. Map exceptions to outcomes (J9): a credential in the workspace or a full disk is
    ``infra_failure``, a cancel is ``cancelled``, anything else unexpected is ``infra_failure``.
-6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs (a hit is ``task_failed``), the
+6. On ``success``, :func:`publish` (M1-E7-S5): the deny-globs and the commit identities (a hit
+   is ``task_failed``, ``identity_refused: <n> commit(s)`` for a foreign identity), the
    ``verify`` commands through ProcessHost (``on_fail`` = ``draft_pr`` | ``fail`` | ``ignore``),
    then ``ports.fence()`` right before the push and again before the pull request call (SPEC §9.2),
    and the push and pull request through the job's :class:`~torca.plugins.Publisher` (the run
@@ -46,6 +50,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -63,26 +68,31 @@ from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
 from torca.contracts.event import JobEvent
-from torca.contracts.jobresult import VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
+from torca.contracts.jobresult import DECLINE_PAUSED, VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
 from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
+from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
+from torca.host.size_watch import GB, SizeWatch
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     CredentialLeak,
     DeniedFile,
     Fenced,
+    IdentityRefused,
     PushRefused,
     TransientGitError,
     Workspace,
     WorkspaceError,
+    identity_env,
 )
 from torca.model import JobPhase, Outcome
 from torca.paths import data_dir
 from torca.paths import state_dir as default_state_dir
 from torca.plugins import (
+    CredentialPlan,
     PluginLoadError,
     Publisher,
     PublisherAuthError,
@@ -94,9 +104,10 @@ from torca.plugins import (
     RunnerRequest,
     RunnerResult,
     UnknownPluginError,
+    WorkflowPushRefused,
     load,
 )
-from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
 from torca.redact import get_redactor, redact_model
 from torca.testing import faults
 
@@ -136,6 +147,8 @@ DEFAULT_API_GRACE_S = 600.0
 REPORT_BACKOFF_S = 2.0
 REPORT_BACKOFF_MAX_S = 60.0
 MAX_EVENTS = 50
+SIZE_WATCH_S = 30.0
+"""How often the workspace is measured while the agent runs (``[guards] max_workspace_gb``)."""
 _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
 VERIFY_LOG = "verify.log"
@@ -271,9 +284,10 @@ class RunnerSetup:
     type: str
     state_dir: Path
     environ: Mapping[str, str]
-    """The environment the runner scrubs the agent's from; holds the ``TORCA_JOB_*`` variables."""
+    """The environment the runner scrubs the agent's from; holds the ``TORCA_JOB_*`` variables and
+    the job's ``GIT_AUTHOR_*``/``GIT_COMMITTER_*`` identity."""
     pass_env: tuple[str, ...]
-    """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` variables."""
+    """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` and identity variables."""
 
 
 RunnerFactory = Callable[[RunnerSetup], Runner]
@@ -304,8 +318,12 @@ def default_runner_factory(setup: RunnerSetup) -> Runner:
 class _AgentProcessHost(ProcessHost):
     """The ProcessHost a runner gets: it also records each started process group."""
 
-    def __init__(self, on_pgid: Callable[[int], None]) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        on_pgid: Callable[[int], None],
+        wrap: Callable[[list[str]], list[str]] | None = None,
+    ) -> None:
+        super().__init__(wrap=wrap)
         self._on_pgid = on_pgid
 
     def run(
@@ -381,6 +399,27 @@ def _no_space(exc: BaseException) -> bool:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+MAX_CHANGED_FILES = 500
+"""A result lists at most this many changed files, the ``"…"`` entry of a cut list included."""
+
+
+def _changed_files(ws: Workspace, commit: str) -> list[str]:
+    """The files ``commit`` changed since it left the job's base commit, sorted and capped.
+
+    A rename lists both paths. A git error leaves the list empty: the result is already pushed.
+    """
+    try:
+        found = ws._paths("--name-only", f"{ws.base_commit}...{commit}")
+    except WorkspaceError as exc:
+        log.warning("cannot list changed files: %s", get_redactor().redact(str(exc)))
+        return []
+    # A path that is not UTF-8 cannot go into JSON as it is.
+    paths = sorted(p.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for p in found)
+    if len(paths) > MAX_CHANGED_FILES:
+        paths = [*paths[: MAX_CHANGED_FILES - 1], "…"]
+    return paths
 
 
 # ---------------------------------------------------------------------------------------- publish
@@ -523,7 +562,8 @@ def publish(
 ) -> PublishOutcome:
     """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
 
-    1. An added file matching the deny-globs is ``task_failed`` (nothing is pushed).
+    1. An added file matching the deny-globs, or a commit whose author or committer e-mail is not
+       in ``spec.git.allowed_emails``, is ``task_failed`` (nothing is pushed).
     2. ``verify`` runs; on failure ``on_fail`` decides: ``fail`` → ``task_failed`` with no push,
        ``draft_pr`` → a draft pull request carrying the test output, ``ignore`` → as if it passed.
     3. ``ports.fence()`` right before the push, then the push through ``publisher`` (the run
@@ -531,6 +571,7 @@ def publish(
        ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
        fencing check raises :class:`_Fenced` (the caller sends no report).
 
+    A push refused for workflow files is ``task_failed`` with detail ``workflow_push_refused: …``.
     A rejected forge token is ``auth_expired`` with detail ``publisher auth: …``; any other
     publishing error is ``infra_failure``. With no ``publisher`` the commits stay in the workspace
     (``torca dev run-job``).
@@ -538,7 +579,8 @@ def publish(
     redact = get_redactor().redact
     try:
         ws.check_deny_globs(None, DEFAULT_DENY_GLOBS)
-    except DeniedFile as exc:
+        ws.check_identity()
+    except (DeniedFile, IdentityRefused) as exc:
         return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), VerifyResult())
 
     verify = run_verify(
@@ -605,8 +647,11 @@ def publish(
         if not text.startswith(PUBLISHER_AUTH_DETAIL):
             text = f"{PUBLISHER_AUTH_DETAIL} {text}"
         return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
-    except DeniedFile as exc:
+    except (DeniedFile, IdentityRefused) as exc:
         return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
+    except WorkflowPushRefused as exc:
+        text = f"{WORKFLOW_PUSH_DETAIL} {redact(', '.join(exc.paths))}"
+        return PublishOutcome(Outcome.TASK_FAILED, text, verify)
     except (PushRefused, WorkspaceError, PublisherError) as exc:
         return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify)
     return PublishOutcome(Outcome.SUCCESS, detail, verify, result)
@@ -662,6 +707,26 @@ def run_job(
     return job.run(spec)
 
 
+_RUNTIME_DIR = "XDG_RUNTIME_DIR"
+
+
+def _user_runtime_dir(environ: Mapping[str, str]) -> str:
+    """The worker's ``XDG_RUNTIME_DIR``, or ``/run/user/<uid>`` when it is unset."""
+    return environ.get(_RUNTIME_DIR) or f"/run/user/{os.getuid()}"
+
+
+def with_user_runtime_dir(argv: list[str], runtime_dir: str, *, keep: bool = False) -> list[str]:
+    """``argv`` (a ``systemd-run … -- cmd`` line) with ``XDG_RUNTIME_DIR`` set for systemd-run only.
+
+    ``systemd-run --user`` finds the user manager through ``XDG_RUNTIME_DIR``, which the scrubbed
+    job environment does not carry. It is set in front of ``systemd-run`` and, unless ``keep``
+    (the host passes it on through ``pass_env``), unset again inside the scope.
+    """
+    cut = argv.index("--") + 1
+    inner = argv[cut:] if keep else ["env", "-u", _RUNTIME_DIR, *argv[cut:]]
+    return ["env", f"{_RUNTIME_DIR}={runtime_dir}", *argv[:cut], *inner]
+
+
 @dataclass
 class _Job:
     ports: JobPorts
@@ -684,6 +749,7 @@ class _Job:
     keep_home: bool = False
     verify: VerifyResult = field(default_factory=VerifyResult)
     published: PublishResult | None = None
+    changed_files: list[str] = field(default_factory=list)
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
 
@@ -699,7 +765,7 @@ class _Job:
         self.spec = spec
 
         refused = disallowed(
-            spec.repo.url,
+            self._remote_url(spec),
             [c.url for c in spec.context_repos],
             spec.mirror_path,
             self.host_cfg.allowed_repos,
@@ -713,7 +779,10 @@ class _Job:
         bad = [r for r in results if not r.ok and r.hard]
         if bad:
             detail = "; ".join(f"{r.name}: {r.detail}" for r in bad)
-            return self._decline(spec.job_key, f"guard failed: {detail}")
+            paused = any(r.code == DECLINE_PAUSED for r in bad)
+            return self._decline(
+                spec.job_key, f"guard failed: {detail}", DECLINE_PAUSED if paused else None
+            )
 
         self.slot = acquire_slot(self.state_dir, self.host_cfg.limit, spec.job_key)
         if self.slot is None:
@@ -761,7 +830,19 @@ class _Job:
             raise ReportUndelivered(result)
         return result
 
-    def _decline(self, job_key: str, reason: str) -> JobResult:
+    def _remote_url(self, spec: JobSpec) -> str:
+        """The URL the clone and push use when not a local entry: the publisher's ``remote_url``
+        (the gateway for a repos job on a host with a gateway token), else ``repo.url``."""
+        if self.publisher_factory is None or not spec.repo.http_path:
+            return spec.repo.url
+        try:
+            publisher = self.publisher_factory(spec)
+        except Exception:  # _work builds it again and reports the error
+            return spec.repo.url
+        remote = getattr(publisher, "remote_url", None)
+        return str(remote(spec.repo)) if callable(remote) else spec.repo.url
+
+    def _decline(self, job_key: str, reason: str, code: str | None = None) -> JobResult:
         reason = get_redactor().redact(reason)
         log.warning("job %s declined: %s", job_key, reason)
         try:
@@ -769,6 +850,8 @@ class _Job:
         except Exception as exc:
             log.warning("ports.decline failed: %s", get_redactor().redact(str(exc)))
         result = self._result(job_key, Outcome.DECLINED, reason, None)
+        if code is not None:
+            result = result.model_copy(update={"decline_reason": code})
         if not self._report(result):
             raise ReportUndelivered(result)
         return result
@@ -792,21 +875,26 @@ class _Job:
         self._check_cancel()
 
         assert self.slot is not None  # noqa: S101 - taken before _work runs
+        identity = identity_env(spec.git)
         environ = {
             **self.environ,
             SLOT_ENV: str(self.slot.index),
             JOB_ID_ENV: spec.job_key,
+            **identity,
         }
         setup = RunnerSetup(
             name=spec.runner.name,
             type=spec.runner.type,
             state_dir=self.state_dir,
             environ=environ,
-            pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV),
+            pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV, *identity),
         )
         self.runner = runner = self.runner_factory(setup)
+        creds: CredentialPlan | None = None
         with contextlib.suppress(Exception):
-            self.keep_home = bool(runner.credentials().keep_home)
+            creds = runner.credentials()
+        self.keep_home = bool(creds is not None and creds.keep_home)
+        sandbox = self._sandbox_wrap(ws, spec, creds)
         req = RunnerRequest(
             job_key=spec.job_key,
             workspace=ws.repo,
@@ -816,14 +904,36 @@ class _Job:
             options=dict(spec.runner.options),
             log_dir=ws.logs,
         )
+        # SPEC §6.2 max_workspace_gb: a runaway workspace cancels the runner and fails the job.
+        max_gb = self.host_cfg.guards.max_workspace_gb
+        watch = None if max_gb is None else SizeWatch(ws.root, int(max_gb * GB), SIZE_WATCH_S)
+
+        def cancel_requested() -> bool:
+            return (watch is not None and watch.exceeded) or self.ports.cancel_requested()
+
         ctx = RunContext(
-            process=_AgentProcessHost(ws.record_pgid),
+            process=_AgentProcessHost(ws.record_pgid, sandbox),
             emit=self._emit,
-            cancel_requested=self.ports.cancel_requested,
+            cancel_requested=cancel_requested if watch is not None else self.ports.cancel_requested,
             log_dir=ws.logs,
         )
         self._phase(JobPhase.AGENT_RUNNING)
-        res = runner.run(req, ctx)
+        res: RunnerResult | None = None
+        try:
+            if watch is not None:
+                watch.start()
+            res = runner.run(req, ctx)
+        except Exception:
+            if watch is None or not watch.exceeded:
+                raise
+        finally:
+            if watch is not None:
+                watch.stop()
+        if watch is not None and watch.exceeded:
+            detail = f"workspace over {max_gb:g} GB"
+            log.warning("job %s stopped: %s", spec.job_key, detail)
+            return Outcome.INFRA_FAILURE, detail, res
+        assert res is not None  # noqa: S101 - runner.run returned or raised
         outcome, detail = res.outcome, res.detail
         if outcome is Outcome.SUCCESS:
             ws.commit_leftovers()
@@ -841,10 +951,59 @@ class _Job:
                 detail=detail,
                 environ=self.environ,
                 pass_env=self.host_cfg.pass_env,
+                process_host=ProcessHost(wrap=sandbox),
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
+            if self.published is not None and self.published.commit:
+                self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
+
+    def _sandbox_wrap(
+        self, ws: Workspace, spec: JobSpec, creds: CredentialPlan | None
+    ) -> Callable[[list[str]], list[str]] | None:
+        """The ``wrap`` for this job's agent and verify processes; None for ``[sandbox] mode =
+        "none"``.
+
+        Writable: the workspace, the job tmp, the job's ``logs/`` (runners write their result
+        files there) and the job's ``home/`` (verify's ``HOME`` even when the runner keeps the real
+        one; it is job-private). The runner's ``CredentialPlan.binds`` are added with ``~``
+        expanded, read-only unless ``writable``; a bind that does not exist is skipped. Raises
+        :class:`torca.host.sandbox.SandboxError` for a plan that would undo the sandbox.
+        """
+        cfg = self.host_cfg.sandbox
+        if cfg.mode == "none":
+            return None
+        binds = [Bind(ws.logs, writable=True), Bind(ws.home, writable=True)]
+        home = Path(self.environ.get("HOME") or Path.home())
+        for hb in creds.binds if creds is not None else []:
+            raw = hb.path
+            path = home / raw[2:] if raw.startswith("~/") else home if raw == "~" else Path(raw)
+            if not path.exists():
+                log.warning("job %s: sandbox bind %s does not exist; skipped", spec.job_key, path)
+                continue
+            binds.append(Bind(path, writable=hb.writable))
+        plan = SandboxPlan(
+            workspace=ws.repo,
+            job_tmp=ws.tmp,
+            binds=binds,
+            memory_max=cfg.memory_max,
+            cpu_quota=cfg.cpu_quota,
+            tasks_max=cfg.tasks_max,
+        )
+        mode = cfg.mode
+        unit = "torca-job-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", spec.job_key)[:100]
+        runtime_dir = _user_runtime_dir(self.environ)
+        keep_runtime_dir = _RUNTIME_DIR in self.host_cfg.pass_env
+
+        def wrap_argv(argv: list[str]) -> list[str]:
+            # A unit name per process: a transient scope's name must be unique while it runs.
+            out = wrap(mode, plan, argv, unit_name=f"{unit}-{uuid.uuid4().hex[:8]}")
+            if mode in ("systemd", "bwrap+systemd"):
+                out = with_user_runtime_dir(out, runtime_dir, keep=keep_runtime_dir)
+            return out
+
+        return wrap_argv
 
     def _clone(self, ws: Workspace, spec: JobSpec, publisher: Publisher | None = None) -> None:
         clone_source = getattr(publisher, "clone_source", None)
@@ -913,6 +1072,8 @@ class _Job:
             return Outcome.INFRA_FAILURE, f"disk full: {text}"
         if isinstance(exc, TransientGitError):
             return Outcome.INFRA_FAILURE, f"clone failed after {CLONE_TRIES} tries: {text}"
+        if isinstance(exc, SandboxError):
+            return Outcome.INFRA_FAILURE, f"sandbox: {text}"
         if isinstance(exc, WorkspaceError):
             return Outcome.INFRA_FAILURE, f"workspace: {text}"
         if isinstance(exc, UnknownPluginError | PluginLoadError):
@@ -986,6 +1147,7 @@ class _Job:
                 "branch": self.published.branch,
                 "commit": self.published.commit,
                 "pr_url": self.published.pr_url,
+                "changed_files": self.changed_files,
             }
         result = JobResult(
             job_key=job_key,

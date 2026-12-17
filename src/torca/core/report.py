@@ -36,10 +36,11 @@ from pydantic import ValidationError
 
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.core import verify_pause
+from torca.core.train import TRAIN_TRACKER, record_report
 from torca.model import (
     ITEM_TRANSITIONS,
     Counted,
@@ -52,7 +53,13 @@ from torca.model import (
 from torca.notify import notify
 from torca.pauses import add_pause
 from torca.plugins import ItemRef, Notification, Notifier, TrackerAdapter
-from torca.policy import CommentKind, NoticeKind, ReleaseTo, decide
+from torca.policy import (
+    WORKFLOW_PUSH_DETAIL,
+    CommentKind,
+    NoticeKind,
+    ReleaseTo,
+    decide,
+)
 from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
 from torca.redact import redact
 from torca.store import Event, Store
@@ -65,6 +72,7 @@ __all__ = [
     "PrefectPort",
     "ReportDeps",
     "ReportOutcome",
+    "changed_files",
     "extract_flags",
     "parse_job_key",
     "report_pass",
@@ -247,11 +255,15 @@ class _Plan:
     decided_at: datetime
     runner: str
     project: str
+    account: str = ""
+    """The runner's quota account key (``<provider>/<label>``); empty in a spec without one."""
 
     def to_data(self, result: JobResult) -> dict[str, Any]:
         return {
             "outcome": result.outcome.value,
+            "detail": result.detail,
             "decided": self.outcome.value,
+            "decline_reason": result.decline_reason,
             "target": None if self.target is None else self.target.value,
             "release_to": self.release_to,
             "counted": self.counted.value,
@@ -263,6 +275,7 @@ class _Plan:
             "decided_at": self.decided_at.isoformat(),
             "runner": self.runner,
             "project": self.project,
+            "account": self.account,
             "host": result.host,
             "cost_usd": result.usage.cost_usd,
             "pr_url": result.pr_url,
@@ -270,6 +283,7 @@ class _Plan:
             "verify_ran": result.verify.ran,
             "verify_passed": result.verify.passed,
             "base_commit": result.base_commit,
+            "changed_files": result.changed_files,
             "verify_signature": verify_pause.signature(result.verify),
             "summary_md": result.summary_md,
         }
@@ -292,6 +306,7 @@ class _Plan:
             decided_at=datetime.fromisoformat(data["decided_at"]),
             runner=str(data.get("runner") or ""),
             project=str(data.get("project") or ""),
+            account=str(data.get("account") or ""),
         )
 
 
@@ -299,11 +314,27 @@ def _recorded(events: list[Event], key: str) -> Event | None:
     return next((e for e in events if e.dedup_key == key), None)
 
 
+def changed_files(store: Store, ticket_id: int) -> list[str]:
+    """The files the ticket's latest reported run changed (``JobResult.changed_files``).
+
+    The latest run is the one with the highest run number, so a late report of an older run does
+    not replace it. Empty when no run was reported, or when the latest one pushed no commit.
+    """
+    finished = [e for e in store.list_events(ticket_id) if e.type == FINISHED_EVENT]
+    if not finished:
+        return []
+    latest = max(finished, key=lambda e: parse_job_key(e.job_key or "").run)
+    return list(latest.data.get("changed_files") or [])
+
+
 def _declines_before(events: list[Event], job_key: str) -> int:
-    """Declines of this ticket in a row just before ``job_key`` (for ``max_declines``)."""
+    """Declines of this ticket in a row just before ``job_key`` (for ``max_declines``).
+
+    Declines because of a pause are skipped: they neither add to the row nor end it.
+    """
     count = 0
     for event in reversed([e for e in events if e.type == FINISHED_EVENT]):
-        if event.job_key == job_key:
+        if event.job_key == job_key or event.data.get("decline_reason") == DECLINE_PAUSED:
             continue
         if event.data.get("outcome") != Outcome.DECLINED.value:
             break
@@ -332,12 +363,14 @@ def _current_spec(
 def _store_windows(plan: _Plan, result: JobResult, deps: ReportDeps) -> None:
     """Keep the usage windows the run saw, for ``[quota] reserve``; idempotent on replay.
 
-    The account is the runner's config name: host reports do not name the login behind it.
+    The account is the runner's account key (``<provider>/<label>``); a spec without one (written
+    before the key existed) keeps the runner's config name.
     """
-    if not result.windows or not plan.runner:
+    account = plan.account or plan.runner
+    if not result.windows or not account:
         return
     deps.store.upsert_quota_windows(
-        plan.runner,
+        account,
         [(w.window, w.utilization, w.resets_at) for w in result.windows],
         seen_at=result.ended_at or deps.clock(),
     )
@@ -353,6 +386,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     that the flow retries; nothing is half done in a way a retry cannot finish.
     """
     key = parse_job_key(result.job_key)
+    if key.tracker == TRAIN_TRACKER:
+        # A batch train's test job (docs/gate.md): its result belongs to a candidate, not a ticket.
+        record_report(deps.store, key.id, key.run, result)
+        return ReportOutcome(result.job_key, result.outcome, None)
     ref = ItemRef(tracker=key.tracker, id=key.id)
     item = deps.tracker.get(ref)
     if item is None:
@@ -400,6 +437,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             decided_at=now,
             runner=spec.runner.name,
             project=spec.project,
+            account=spec.runner.account_key or "",
         )
         if ticket_id is not None and not deps.store.append_event(
             FINISHED_EVENT,
@@ -471,8 +509,12 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     sent = _notices(plan, result, key, item, flags, deps)
 
     # 8. Freed slot: run intake now instead of at its next poll (best effort).
+    # Not after a decline for a pause: a host may not have reported its pause yet, and an
+    # immediate pass would offer the run to it again at once. The next poll is soon enough.
+    paused = plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED
     try:
-        deps.prefect.trigger(deps.intake_deployment)
+        if not paused:
+            deps.prefect.trigger(deps.intake_deployment)
     except PrefectError as exc:
         _log.warning("report %s: cannot trigger intake: %s", result.job_key, redact(str(exc)))
 
@@ -557,15 +599,49 @@ def _requeue(
         return None  # Not ours (cancelled, or claimed by someone else meanwhile).
     if project is None:
         raise ResolveError(f"ticket {ref} belongs to no configured project")
-    spec = resolve_job(item, project, deps.config, next_run, key.installation)
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
+    # Imported here: intake imports this module.
+    from torca.core.intake import downgrade_comment, first_step, step_specs
+
+    cfg = deps.config
+    first = resolve_job(item, project, cfg, next_run, key.installation)
+    specs, tiers, downgrade = step_specs(item, project, cfg, first)
     ticket_id = _ticket_id(ref)
+    events = deps.store.list_events(ticket_id) if ticket_id is not None else []
+    # retry_on_next (R29): after a counted failure the next run starts at the step after the one
+    # that failed, and that index is recorded for later runs. Infra failures, declines and quota
+    # keep the step order (and any step recorded before).
+    tier = cfg.tiers.get(tiers[0]) if tiers[0] is not None else None
+    failed: int | None = None
+    if plan.counted is Counted.ATTEMPT and tier is not None and tier.retry_on_next:
+        submitted = next(
+            (e for e in events if e.type == "job.submitted" and e.job_key == result.job_key),
+            None,
+        )
+        step = submitted.data.get("tier_step") if submitted is not None else None
+        failed = step if isinstance(step, int) and not isinstance(step, bool) else 0
+        index = failed + 1 if failed + 1 < len(specs) else 0
+    else:
+        index = first_step(events, len(specs))
+    spec = specs[index]
+    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
     _event(deps, ticket_id, "item.claimed", next_key, {"claim_id": claim_id, "run": next_run})
-    data = {
+    data: dict[str, Any] = {
         "run_id": run.id,
         "scheduled_at": None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),
+        "runner": spec.runner.name,
+        "tier": tiers[index],
+        "tier_step": index,
     }
+    if failed is not None:
+        data["failed_step"] = failed
     _event(deps, ticket_id, "job.submitted", next_key, data)
+    if downgrade[index]:  # R29: a downgrade is never silent, here as at intake.
+        why = (
+            f"run {key.run} failed on tier step {failed} and the tier has `retry_on_next`"
+            if failed is not None
+            else f"tier step {index} is next after an earlier failed step"
+        )
+        downgrade_comment(tracker, ref, spec, tiers[index], tiers[0], why)
     return next_key
 
 
@@ -602,6 +678,12 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished without changes."
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
+        case "blocked" if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+            head = (
+                f"Run {run}: this change edits CI workflows; a maintainer must publish it with a "
+                "token that has the Workflows permission. The ticket is blocked; the branch is in "
+                "the run's kept workspace on the worker."
+            )
         case "blocked":
             head = (
                 f"Run {run} ended with {outcome} and torca gave up: the ticket is blocked. "
@@ -624,6 +706,11 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = (
                 f"Run {run}: the publisher rejected its token. Project `{plan.project}` is paused "
                 f"until {pause_until}; the ticket is back in the queue."
+            )
+        case None if plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+            head = (
+                f"Run {run} was declined because of a pause; it does not count. The ticket "
+                "starts again when the pause is lifted."
             )
         case None if plan.outcome is Outcome.DECLINED:
             head = (

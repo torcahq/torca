@@ -1,1 +1,0 @@
-`torca.codestore` adds torca repos, the code store on the Bridge: bare entries that accept only new and fast-forward result branches, a base refresh that never prunes, and an exact-refspec push for promotion (see `docs/repos.md`).

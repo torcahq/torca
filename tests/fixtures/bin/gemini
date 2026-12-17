@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""A stub ``gemini`` binary: records how it was called and replays a ``stream-json`` fixture.
+
+``GEMINI_STUB_FIXTURE`` names the fixture: one event per line; a line ``{"_stub": {...}}`` sets the
+``exit`` code and a ``stderr`` text. With ``GEMINI_STUB_RECORD`` set, ``argv``, ``env``, the prompt
+read on standard input and the job's settings and policy files are written there.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        print("0.74.0")
+        return 0
+    prompt = sys.stdin.read()
+    record = os.environ.get("GEMINI_STUB_RECORD")
+    if record:
+        settings = Path(os.environ["GEMINI_CLI_SYSTEM_SETTINGS_PATH"])
+        policy = Path(sys.argv[sys.argv.index("--policy") + 1])
+        Path(record).write_text(
+            json.dumps(
+                {
+                    "argv": sys.argv[1:],
+                    "env": dict(os.environ),
+                    "stdin": prompt,
+                    "settings": json.loads(settings.read_text(encoding="utf-8")),
+                    "policy": policy.read_text(encoding="utf-8"),
+                }
+            ),
+            encoding="utf-8",
+        )
+    code = 0
+    for raw in Path(os.environ["GEMINI_STUB_FIXTURE"]).read_text(encoding="utf-8").splitlines():
+        step = json.loads(raw)
+        if "_stub" in step:
+            code = step["_stub"].get("exit", 0)
+            if "stderr" in step["_stub"]:
+                print(step["_stub"]["stderr"], file=sys.stderr, flush=True)
+        else:
+            print(raw, flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

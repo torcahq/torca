@@ -10,6 +10,7 @@ import re
 import socket
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
@@ -18,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainValidator,
+    PrivateAttr,
     ValidationError,
     model_validator,
 )
@@ -28,7 +30,9 @@ from torca.paths import INSTALLATION_ID_PATTERN
 
 _DURATION = re.compile(r"(\d+)([smhd])")
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-_SECRET_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+")
+_SECRET_REF = re.compile(
+    r"env:[A-Za-z_][A-Za-z0-9_]*|file:[^\x00\r\n]+|keyring:[^/\x00\r\n]+/[^\x00\r\n]+"
+)
 
 
 def parse_duration(value: object) -> int:
@@ -48,13 +52,29 @@ def _is_secret_ref(value: str) -> bool:
 def _secret_ref(value: str) -> str:
     # The message must not repeat the value: it may be a secret pasted by mistake.
     if value and not _is_secret_ref(value):
-        raise ValueError('expected a secret reference "env:NAME" or "file:PATH", or ""')
+        raise ValueError(
+            'expected a secret reference "env:NAME", "file:PATH" or "keyring:SERVICE/NAME", or ""'
+        )
+    return value
+
+
+def _database_url(value: str) -> str:
+    # Stricter than SecretRef: "" is refused, and the message shows both forms.
+    if not _is_secret_ref(value):
+        raise ValueError(
+            'expected a secret reference, "env:NAME" (for example '
+            '"env:TORCA_PREFECT_DATABASE_URL") or "file:PATH" (for example '
+            '"file:~/.config/torca/database-url"), never the URL itself: it holds a password'
+        )
     return value
 
 
 def _credentials(value: str) -> str:
     if value != "host_login" and not _is_secret_ref(value):
-        raise ValueError('expected "host_login" or a secret reference "env:NAME" or "file:PATH"')
+        raise ValueError(
+            'expected "host_login" or a secret reference '
+            '"env:NAME", "file:PATH" or "keyring:SERVICE/NAME"'
+        )
     return value
 
 
@@ -103,7 +123,7 @@ def _default_limit() -> int:
     return max(1, (os.cpu_count() or 1) // 6)
 
 
-#: A reference to a secret (``env:NAME`` or ``file:PATH``), or ``""``. Never the secret itself.
+#: A secret reference (``env:``, ``file:`` or ``keyring:``), or ``""``. Never the secret itself.
 SecretRef = Annotated[str, AfterValidator(_secret_ref)]
 #: Seconds; written as an integer or as ``"45s"``, ``"30m"``, ``"6h"`` or ``"2d"``.
 Duration = Annotated[int, BeforeValidator(parse_duration)]
@@ -134,11 +154,17 @@ class BridgeConfig(_Table):
 
 
 class PrefectConfig(_Table):
-    """``[prefect]``: an external Prefect server."""
+    """``[prefect]``: the Prefect server, and the database of the one ``torca up`` starts."""
 
     api_url: Name = "http://127.0.0.1:4210/api"
     ui_url: Name | None = None
     pool: Name = "torca"
+    #: A secret reference to a PostgreSQL URL; unset means SQLite.
+    database_url: Annotated[str, AfterValidator(_database_url)] | None = None
+    #: Unset means TLS unless the database host is loopback.
+    database_tls: bool | None = None
+    #: How long ``torca up`` waits for the database to accept a connection.
+    database_wait_s: Duration = 120
 
 
 class TierStep(_Table):
@@ -146,19 +172,33 @@ class TierStep(_Table):
 
     runner: Name
     model: Name
+    #: The step's budget is the size's ``budget_usd`` times this (R30).
+    budget_factor: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0
 
 
-def _one_step(chain: list[TierStep]) -> list[TierStep]:
-    if len(chain) != 1:
-        raise ValueError("a chain has exactly one step; multi-step chains are Release 2")
+MAX_CHAIN_STEPS = 5
+
+
+def _chain(chain: list[TierStep]) -> list[TierStep]:
+    if not 1 <= len(chain) <= MAX_CHAIN_STEPS:
+        raise ValueError(f"a chain has 1 to {MAX_CHAIN_STEPS} steps")
+    runners = [step.runner for step in chain]
+    if twice := sorted({r for r in runners if runners.count(r) > 1}):
+        raise ValueError(f'runner "{twice[0]}" is in the chain twice')
     return chain
 
 
 class TierConfig(_Table):
-    """``[tiers.<t>]``: how hard a ticket is, as the runner and model that take it."""
+    """``[tiers.<t>]``: how hard a ticket is, as the runners and models that take it, in order.
+
+    The order of the ``[tiers]`` tables is the order of strength (first = strongest); with
+    ``allow_downgrade`` the steps of the tiers below follow this tier's own.
+    """
 
     describe: Name
-    chain: Annotated[list[TierStep], AfterValidator(_one_step)]
+    chain: Annotated[list[TierStep], AfterValidator(_chain)]
+    allow_downgrade: bool = False
+    retry_on_next: bool = False
 
 
 class SizeConfig(_Table):
@@ -175,6 +215,18 @@ class SizeConfig(_Table):
         return self
 
 
+class GitConfig(_Table):
+    """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
+
+    Each key unset in the project comes from ``[defaults.git]``; unset there too, ``name`` and
+    ``email`` are torca's own identity and ``allowed_emails`` is exactly ``email``.
+    """
+
+    name: Name | None = None
+    email: Name | None = None
+    allowed_emails: list[Name] | None = None
+
+
 class DefaultsConfig(_Table):
     """``[defaults]``: what a job gets when its project and ticket say nothing."""
 
@@ -185,6 +237,7 @@ class DefaultsConfig(_Table):
     route: Name = "default"
     tier: Name | None = None
     size: Name | None = None
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class VerifyConfig(_Table):
@@ -229,6 +282,79 @@ class CleanupConfig(_Table):
     keep_failed_h: NonNegativeInt = 48
 
 
+class GateConfig(_Table):
+    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
+
+    #: How long a pull request's checks may stay pending before its ticket is blocked.
+    ci_timeout_s: PositiveDuration = 3600
+    method: Literal["merge", "squash", "rebase"] = "squash"
+    #: Checks whose failure blocks; unset means every check the forge reports.
+    required_checks: list[Name] | None = None
+
+
+class ProjectGateConfig(_Table):
+    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
+    ``[gate]``."""
+
+    enabled: bool = False
+    ci_timeout_s: PositiveDuration | None = None
+    method: Literal["merge", "squash", "rebase"] | None = None
+    required_checks: list[Name] | None = None
+    #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
+    #: batch train (``docs/gate.md``; torca repos projects only).
+    mode: Literal["serial", "batch"] = "serial"
+    #: At most this many results in one batch candidate.
+    max_batch: PositiveInt = 12
+    #: The commands the batch train runs on a candidate; unset: the project's verify commands.
+    test: list[Name] | None = None
+
+
+class LandingConfig(_Table):
+    """``[projects.<p>.landing]``: how results of the project's repository land (docs/landing.md).
+
+    ``shared`` globs (append-only files such as changelogs) never count as overlap;
+    ``max_rebuilds`` and ``keep_both`` are read by later landing steps; ``auto_resolve`` false
+    leaves a detected conflict alone (no merge run, no rebuild).
+    """
+
+    hold_on_overlap: bool = True
+    shared: list[Name] = []
+    max_rebuilds: Annotated[int, Field(ge=0)] = 2
+    keep_both: list[Name] = []
+    auto_resolve: bool = True
+
+
+def _time_zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"unknown time zone {value!r}") from exc
+    return value
+
+
+class BudgetLimitConfig(_Table):
+    """``day = {...}`` or ``month = {...}`` of a ``[budget]`` table; unset keys mean no cap."""
+
+    max_jobs: PositiveInt | None = None
+    max_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+
+class ProjectBudgetConfig(_Table):
+    """``[projects.<p>.budget]``: the caps of one project (``docs/budgets.md``)."""
+
+    day: BudgetLimitConfig | None = None
+    month: BudgetLimitConfig | None = None
+
+
+class BudgetConfig(ProjectBudgetConfig):
+    """``[budget]``: the caps of all projects together, and how windows and costs are counted."""
+
+    #: The time zone whose midnight starts a day or month window.
+    window_tz: Annotated[str, AfterValidator(_time_zone)] = "UTC"
+    #: What a run that reported no cost (a subscription login) counts as.
+    assumed_cost_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -248,6 +374,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[Name] = ["agent"]
+    #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
+    workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
     after_job: list[Name] = []
     mirror_path: Name | None = None
@@ -255,11 +383,20 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
+    #: Bridge's repos entry.
     promote_via: Name | None = None
+    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
+    landing: LandingConfig = Field(default_factory=LandingConfig)
+    #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
+    weight: PositiveInt = 1
+    #: Most jobs of the project running (or queued) at once; unset means no cap.
+    max_running: PositiveInt | None = None
 
 
 class RunnerConfig(_Table):
@@ -274,6 +411,11 @@ class RunnerConfig(_Table):
     enforce_budget: Annotated[bool | Literal["auto"], PlainValidator(_enforce_budget)] = True
     #: Passed to the runner as is.
     options: dict[str, Any] = {}
+    #: The subscription or API account label; runners of one provider with the same label share
+    #: quota pauses and windows (``account:<provider>/<label>``, ``docs/accounts.md``).
+    account: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")] = "main"
+    #: At most this many unfinished runs of all runners on the account; ``None`` means no cap.
+    max_concurrent: PositiveInt | None = None
 
 
 def _github_repo(value: str) -> str:
@@ -284,7 +426,33 @@ def _github_repo(value: str) -> str:
 
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GithubRepo = Annotated[str, AfterValidator(_github_repo)]
-_GITHUB_ISSUES_KEYS = ("repos", "ready_label", "allowed_actors", "token", "api_url")
+_GITHUB_ISSUES_KEYS = (
+    "repos",
+    "ready_label",
+    "allowed_actors",
+    "token",
+    "api_url",
+    "auth",
+    "app_id",
+    "private_key",
+)
+_APP_KEYS = ("app_id", "private_key")
+
+
+def _auth_problem(auth: str, fields: dict[str, object], token_keys: tuple[str, ...]) -> str | None:
+    """What is wrong with the GitHub credential keys of a table, or ``None``."""
+    if auth == "app":
+        missing = [key for key in _APP_KEYS if not fields[key]]
+        if missing:
+            return f'auth = "app" needs {" and ".join(missing)}'
+        extra = [key for key in token_keys if fields[key]]
+        if extra:
+            return f'auth = "app" takes no {", ".join(extra)}'
+        return None
+    extra = [key for key in _APP_KEYS if fields[key]]
+    if extra:
+        return f'{", ".join(extra)} need auth = "app"'
+    return None
 
 
 class TrackerConfig(_Table):
@@ -305,6 +473,12 @@ class TrackerConfig(_Table):
     token: SecretRef = ""
     #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
     api_url: Name | None = None
+    #: ``github_issues``: ``"token"`` uses ``token``; ``"app"`` the GitHub App ``app_id``.
+    auth: Literal["token", "app"] = "token"
+    #: ``github_issues`` with ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: ``github_issues`` with ``auth = "app"``: the app's private key, as a secret reference.
+    private_key: SecretRef = ""
 
     @model_validator(mode="after")
     def _keys_of_type(self) -> Self:
@@ -313,31 +487,76 @@ class TrackerConfig(_Table):
             if extra:
                 raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
         else:
-            missing = [key for key in ("repos", "token") if not getattr(self, key)]
+            needed = ("repos",) if self.auth == "app" else ("repos", "token")
+            missing = [key for key in needed if not getattr(self, key)]
             if missing:
                 raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
+            fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token")}
+            if problem := _auth_problem(self.auth, fields, ("token",)):
+                raise ValueError(problem)
         return self
 
 
 class PublisherConfig(_Table):
     """``[publishers.<p>]``.
 
-    ``"github"`` opens the pull request from the worker; ``"repos"`` pushes to the Bridge's
-    torca repos entry, which needs no token on the worker.
+    ``type`` is a publisher plug-in (:func:`torca.plugins.available`). ``"github"`` opens the pull
+    request from the worker; ``"repos"`` pushes to the Bridge's torca repos entry, which needs no
+    token on the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
     """
 
-    type: Literal["github", "repos"]
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
-    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    #: API address of a GitHub Enterprise server (unset means github.com) or of a Gitea server,
+    #: used by the Bridge.
     api_url: Name | None = None
+    #: ``"token"`` uses ``token`` and ``read_token``; ``"app"`` mints installation tokens of the
+    #: GitHub App ``app_id`` on the Bridge (``torca connect github --app``).
+    auth: Literal["token", "app"] = "token"
+    #: With ``auth = "app"``: the GitHub App's id.
+    app_id: PositiveInt | None = None
+    #: With ``auth = "app"``: the app's private key, as a secret reference (``file:``).
+    private_key: SecretRef = ""
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
-        if self.type == "repos" and (self.token or self.read_token):
-            raise ValueError('a "repos" publisher takes no token or read_token')
+        if self.type == "repos":
+            if self.token or self.read_token:
+                raise ValueError('a "repos" publisher takes no token or read_token')
+            app_keys = [k for k in ("auth", *_APP_KEYS) if k in self.model_fields_set]
+            if app_keys:
+                raise ValueError(f'a "repos" publisher takes no {", ".join(app_keys)}')
+            return self
+        fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token", "read_token")}
+        if problem := _auth_problem(self.auth, fields, ("token", "read_token")):
+            raise ValueError(problem)
         return self
+
+    @model_validator(mode="after")
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        keys = dict(self.model_extra or {})
+        # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
+        try:
+            model = plugins.config_model("publisher", self.type)
+        except plugins.PluginLoadError:
+            model = None  # validate_config reports it
+        if self.api_url is not None and model is not None and "api_url" in model.model_fields:
+            keys["api_url"] = self.api_url
+        self._plugin_config = plugins.validate_config("publisher", self.type, keys)
+        return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class RouteConfig(_Table):
@@ -348,18 +567,33 @@ class RouteConfig(_Table):
 
 
 class ChannelConfig(_Table):
-    """``[notify.channels.<c>]``."""
+    """``[notify.channels.<c>]``.
 
-    type: Literal["stdout", "command"]
-    argv: list[str] = []
+    ``type`` is a notifier plug-in (:func:`torca.plugins.available`); every other key goes to the
+    plug-in's ``Config`` model (``argv`` for ``"command"``).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Name
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _argv_matches_type(self) -> Self:
-        if self.type == "command" and not (self.argv and self.argv[0]):
-            raise ValueError('a "command" channel needs argv')
-        if self.type == "stdout" and self.argv:
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        extra = self.model_extra or {}
+        if "argv" in extra and self.type != "command":
+            # The message of Release 1, kept for the most common mistake.
             raise ValueError('argv is only for a "command" channel')
+        self._plugin_config = plugins.validate_config("notifier", self.type, extra)
         return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 class NotifyConfig(_Table):
@@ -367,6 +601,43 @@ class NotifyConfig(_Table):
 
     cooldown: Duration = 1800
     channels: dict[Name, ChannelConfig] = {}
+
+
+def _webhook_url(value: str) -> str:
+    # The message must not repeat the value: webhook addresses often hold a secret.
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("expected an http or https URL without a user name or password")
+    return value
+
+
+class SinkConfig(_Table):
+    """One ``[[events.sinks]]``: where lifecycle events are forwarded (:mod:`torca.sinks`)."""
+
+    #: Names the cursor file, so it is limited to characters that are safe in a file name.
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    type: Literal["webhook"]
+    url: Annotated[str, AfterValidator(_webhook_url)]
+    #: Sent as ``Authorization: Bearer <token>``; ``""`` sends no such header.
+    token: SecretRef = ""
+    #: Globs over event types, for example ``"job.*"``.
+    kinds: Annotated[list[Name], Field(min_length=1)] = ["*"]
+    batch_max: PositiveInt = 100
+    #: A new sink starts with the oldest stored event instead of the current end.
+    from_start: bool = False
+
+
+def _unique_names(sinks: list[SinkConfig]) -> list[SinkConfig]:
+    # Case-folded: two names that differ only in case share a cursor file on some file systems.
+    if len({sink.name.casefold() for sink in sinks}) != len(sinks):
+        raise ValueError("sink names must be unique")
+    return sinks
+
+
+class EventsConfig(_Table):
+    """``[events]``."""
+
+    sinks: Annotated[list[SinkConfig], AfterValidator(_unique_names)] = []
 
 
 class QuotaConfig(_Table):
@@ -394,6 +665,10 @@ class IntakeConfig(_Table):
     lookahead: PositiveInt = 2
     max_claims_per_pass: PositiveInt = 10
     max_body_bytes: PositiveInt = 48 * 1024
+    #: Most jobs running (or queued) at once over all projects; unset means no cap.
+    max_running_total: PositiveInt | None = None
+    #: A ticket with ``priority >= urgent_priority`` skips the fair-share order.
+    urgent_priority: Annotated[int, Field(ge=0, le=100)] = 100
 
 
 class ReconcileConfig(_Table):
@@ -406,6 +681,8 @@ class ReconcileConfig(_Table):
     pending_timeout_s: PositiveDuration = 600
     route_starved_after_s: PositiveDuration = 900
     api_grace_s: Duration = 600
+    #: A host silent this long is forgotten (:mod:`torca.core.host_forget`).
+    host_forget_after_s: PositiveDuration = 7 * 24 * 3600
 
 
 class ReposConfig(_Table):
@@ -413,20 +690,52 @@ class ReposConfig(_Table):
 
     ``ssh_host`` is how workers reach the Bridge over SSH (``host`` or ``user@host``); unset
     means only a worker on the Bridge machine can use it. ``path`` unset means
-    ``<data dir>/repos``.
+    ``<data dir>/repos``. ``keep_days`` is how long the result branches of a ``done`` or
+    ``cancelled`` ticket stay in the store after its last change; ``0`` never prunes them.
     """
 
     ssh_host: Name | None = None
     path: Name | None = None
+    keep_days: NonNegativeInt = 30
+
+
+class GatewayConfig(_Table):
+    """``[gateway]``: ``torca gateway run``, the Bridge's one inbound service (``docs/gateway.md``).
+
+    ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
+    Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
+    With ``enabled``, ``torca up`` starts the gateway and keeps Prefect on loopback.
+    """
+
+    enabled: bool = False
+    listen: Name = "127.0.0.1:4220"
+    prefect_url: Name | None = None
+
+
+class KindConfig(_Table):
+    """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
+
+    #: The default tier, a ``[tiers.<t>]``.
+    tier: Name
+    #: Shown by ``torca ticket guide``.
+    describe: str = ""
+
+
+class LabelPrefixConfig(_Table):
+    """``[tickets.label_prefix]``: how the labels that torca reads begin."""
+
+    kind: Name = "kind:"
 
 
 class TicketsConfig(_Table):
-    """``[tickets]``: what a story file's tickets must hold (``torca ticket guide``)."""
+    """``[tickets]``: the ticket kinds, and what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
     required_sections: list[Name] = ["Why", "What to build", "Tests"]
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
+    kinds: dict[Name, KindConfig] = {}
+    label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
 #: Scopes a Bridge can accept in ``[cloud] accept`` (SPEC-R3-UI §4.2); ``share`` is always on.
@@ -502,6 +811,8 @@ _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
 class TorcaConfig(_Table):
     """``torca.toml``. An empty file is a valid configuration."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
     prefect: PrefectConfig = Field(default_factory=PrefectConfig)
     defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
@@ -516,9 +827,13 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
     cloud: CloudConfig | None = None
 
     @model_validator(mode="before")
@@ -570,6 +885,10 @@ class TorcaConfig(_Table):
                 references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
             if owner.size is not None:
                 references.append(((*loc, "size"), "size", owner.size, self.sizes))
+        references += [
+            (("tickets", "kinds", name, "tier"), "tier", kind.tier, self.tiers)
+            for name, kind in self.tickets.kinds.items()
+        ]
         problems = [
             InitErrorDetails(
                 type=PydanticCustomError(
@@ -600,9 +919,19 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type != "github":
-                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+            elif target.type not in ("github", "gitea", "gitlab"):
+                message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
+                problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
+        if own is not None and own.auth == "app":
+            # Workers hold no app key: an app publisher is only used on the Bridge.
+            problems.append(
+                (
+                    "publisher",
+                    'a publisher with auth = "app" is used on the Bridge only; '
+                    'set it as promote_via with a "repos" publisher',
+                )
+            )
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"
         promotes = project.promote == "on_pass" or via is not None
@@ -611,6 +940,9 @@ class TorcaConfig(_Table):
             problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
         if project.promote == "on_pass" and via is None:
             problems.append(("promote_via", 'required when promote = "on_pass"'))
+        if project.gate.enabled and via is None:
+            # The gate merges on the forge with the token of the promote_via publisher.
+            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 
@@ -618,9 +950,18 @@ class TorcaConfig(_Table):
 
 
 class HostBridge(_Table):
-    """``[bridge]`` in ``host.toml``."""
+    """``[bridge]`` in ``host.toml``.
+
+    ``token`` is this host's gateway token (``torca hosts token add``), a secret reference; the
+    Prefect worker child and torca's own Prefect calls send it as ``PREFECT_API_KEY``.
+    """
 
     api_url: Name = "http://127.0.0.1:4210/api"
+    token: SecretRef = ""
+
+
+def _off(value: object) -> object:
+    return None if value == "off" else value  # TOML has no null
 
 
 class GuardsConfig(_Table):
@@ -630,6 +971,14 @@ class GuardsConfig(_Table):
     extra_disk_paths: list[Name] = []
     min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
     probe_ttl_s: Duration = 600
+    #: Highest 5-minute load average per CPU; ``"off"`` in TOML (``None``) turns the check off.
+    max_load_per_cpu: Annotated[
+        Annotated[float, Field(gt=0, allow_inf_nan=False)] | None, BeforeValidator(_off)
+    ] = 2.0
+    #: Largest difference between this host's clock and the Prefect server's.
+    max_clock_skew_s: PositiveDuration = 120
+    #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
+    max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
 
 class HostReposConfig(_Table):
@@ -641,9 +990,45 @@ class HostReposConfig(_Table):
     ssh_command: str | None = None
 
 
+class HostJanitorConfig(_Table):
+    """``[janitor]`` in ``host.toml``: when finished job folders are archived and deleted."""
+
+    #: Days a finished job's folder is kept, counted from its last update.
+    job_keep_days: NonNegativeInt = 14
+    #: How often the Watchkeeper looks for folders to delete.
+    interval_s: PositiveDuration = 3600
+    #: Archive ``meta.json``, ``logs/`` and ``out/`` of a job folder before it is deleted.
+    archive: bool = True
+    #: Where the archives go; unset means ``<state dir>/archive``.
+    archive_dir: Name | None = None
+    #: Days an archive is kept, counted from when it was written.
+    archive_keep_days: NonNegativeInt = 30
+    #: Git mirror folders under scratch that may be deleted when scratch is low on space.
+    evict_mirrors: list[Name] = []
+
+
+class HostSandboxConfig(_Table):
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+
+    See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
+    """
+
+    mode: Literal["none", "bwrap", "systemd", "bwrap+systemd"] = "none"
+    #: A systemd size such as ``4G`` or ``50%``; unset means no limit.
+    memory_max: (
+        Annotated[str, Field(pattern=r"^(?:\d+[KMGT]?|\d+(?:\.\d+)?%|infinity)$")] | None
+    ) = None
+    #: A percentage of one CPU such as ``200%``; unset means no limit.
+    cpu_quota: Annotated[str, Field(pattern=r"^\d+(?:\.\d+)?%$")] | None = None
+    #: Most processes and threads at once; unset means no limit.
+    tasks_max: PositiveInt | None = None
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
+    #: Format version of the file (:mod:`torca.config.migrate`).
+    version: int = 1
     bridge: HostBridge = Field(default_factory=HostBridge)
     name: Name = Field(default_factory=_default_host_name)
     #: Unset means ``<data>/work``.
@@ -658,3 +1043,5 @@ class HostConfig(_Table):
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
+    janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
+    sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)

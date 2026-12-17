@@ -25,28 +25,43 @@ __all__ = ["DEFAULT_TOKEN", "commit_file", "main"]
 DEFAULT_TOKEN = "ghp_" + "FAKE" + "0" * 32
 """What ``emit_secret`` prints when no token is given; has the shape of a GitHub token."""
 
-_IDENT = ("-c", "user.name=torca-fake", "-c", "user.email=torca-fake", "-c", "commit.gpgsign=false")
+_IDENT = ("-c", "user.name=torca-fake", "-c", "user.email=torca-fake")
+"""Used only where the repository has no identity of its own (torca sets one in a job's clone)."""
+
+
+def _run(git: str, workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(  # noqa: S603 - absolute git path, fixed arguments
+        [git, "-c", "commit.gpgsign=false", *args],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def _git(workspace: Path, *args: str) -> str:
     git = shutil.which("git")
     if git is None:
         raise RuntimeError("git is not installed")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    done = subprocess.run(  # noqa: S603 - absolute git path, fixed arguments
-        [git, *_IDENT, *args], cwd=workspace, env=env, capture_output=True, text=True, check=False
-    )
+    configured = _run(git, workspace, "config", "--get", "user.email").stdout.strip()
+    done = _run(git, workspace, *(() if configured else _IDENT), *args)
     if done.returncode != 0:
         raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip() or done.stdout.strip()}")
     return done.stdout.strip()
 
 
-def commit_file(workspace: Path, job_key: str) -> str:
-    """Write a file named after ``job_key`` into ``workspace``, commit it, return its path."""
+def commit_file(workspace: Path, job_key: str, *, author: str | None = None) -> str:
+    """Write a file named after ``job_key`` into ``workspace``, commit it, return its path.
+
+    The commit uses the repository's identity; ``author`` (``Name <email>``) overrides the author
+    only, as an agent that copies an identity from the history would."""
     name = "fake-" + re.sub(r"[^A-Za-z0-9._-]+", "-", job_key).strip("-") + ".txt"
     (workspace / name).write_text(f"written by the torca fake runner for {job_key}\n")
     _git(workspace, "add", "--", name)
-    _git(workspace, "commit", "-q", "-m", f"fake: work for {job_key}")
+    extra = (f"--author={author}",) if author else ()
+    _git(workspace, "commit", "-q", *extra, "-m", f"fake: work for {job_key}")
     return name
 
 

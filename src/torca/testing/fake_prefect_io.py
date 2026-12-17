@@ -30,6 +30,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.prefect_io import (
     JsonValue,
+    LogLine,
     RunInfo,
     StateInfo,
     StateType,
@@ -92,6 +93,7 @@ class FakePrefectIO:
     VariableTooLarge = _io.VariableTooLarge
 
     queue_for = staticmethod(_io.queue_for)
+    parse_queue = staticmethod(_io.parse_queue)
     outcome_for_run = staticmethod(_io.outcome_for_run)
     torca_cancel_message = staticmethod(_io.torca_cancel_message)
     torca_cancel_requested = staticmethod(_io.torca_cancel_requested)
@@ -108,6 +110,7 @@ class FakePrefectIO:
         self.runs: dict[str, FakeRun] = {}
         self.deployments: set[str] = {_io.JOB_DEPLOYMENT, _io.REPORT_DEPLOYMENT}
         self.variables: dict[str, JsonValue] = {}
+        self.logs: dict[str, list[LogLine]] = {}
         self.workers: dict[str, dict[str, WorkerInfo]] = {}
         self.unavailable = False
         self._keys: dict[tuple[str, str], str] = {}
@@ -251,16 +254,21 @@ class FakePrefectIO:
         states: Iterable[StateType] | None = None,
         *,
         limit: int = 200,
+        newest_first: bool = False,
+        queues: Iterable[str] | None = None,
     ) -> list[RunInfo]:
         self._check()
+        names = None if queues is None else set(queues)
         wanted = set(tags)
         kinds = None if states is None else set(states)
         found = [
             r
             for r in self.runs.values()
-            if wanted <= set(r.tags) and (kinds is None or r.state.type in kinds)
+            if wanted <= set(r.tags)
+            and (kinds is None or r.state.type in kinds)
+            and (names is None or r.work_queue_name in names)
         ]
-        found.sort(key=lambda r: r.expected_start_time)
+        found.sort(key=lambda r: r.expected_start_time, reverse=newest_first)
         return [r.info() for r in found[:limit]]
 
     def get_run(self, run_id: str) -> RunInfo:
@@ -276,6 +284,11 @@ class FakePrefectIO:
     def get_run_history(self, run_id: str) -> list[StateInfo]:
         self._check()
         return list(self._run(run_id).history)
+
+    def read_run_logs(self, run_id: str) -> list[LogLine]:
+        self._check()
+        self._run(run_id)
+        return sorted(self.logs.get(str(run_id), []), key=lambda line: line.timestamp)
 
     def set_run_state(
         self,
@@ -340,6 +353,10 @@ class FakePrefectIO:
         self._check()
         self.variables[name] = json.loads(json.dumps(value))
 
+    def delete_variable(self, name: str) -> bool:
+        self._check()
+        return self.variables.pop(name, None) is not None
+
     def read_pauses(self) -> PausesEnvelope:
         value = self.read_variable(_io.PAUSES_VARIABLE)
         if value is None:
@@ -377,3 +394,7 @@ class FakePrefectIO:
         if pool not in self.workers:
             raise _io.PrefectError(f"work pool {pool!r} does not exist")
         return [replace(w) for w in self.workers[pool].values()]
+
+    def delete_worker(self, pool: str, name: str) -> bool:
+        self._check()
+        return self.workers.get(pool, {}).pop(name, None) is not None

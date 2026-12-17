@@ -5,6 +5,7 @@ It is the only thing sent to a worker, and it holds no secrets.
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, Self
 from urllib.parse import urlsplit
@@ -40,6 +41,15 @@ def _absolute_path(path: str) -> str:
     return path
 
 
+_HTTP_PATH = re.compile(r"/git/[A-Za-z0-9][A-Za-z0-9._-]*\.git")
+
+
+def _http_path(path: str) -> str:
+    if not _HTTP_PATH.fullmatch(path) or ".." in path:
+        raise ValueError(f"http_path must look like /git/<name>.git, got {path!r}")
+    return path
+
+
 CleanUrl = Annotated[str, Field(min_length=1), AfterValidator(_no_credentials)]
 """A repository URL without credentials."""
 
@@ -61,7 +71,9 @@ class RepoRef(WireModel):
     ``url`` is the clone URL without credentials. ``start_ref`` (R31, F4) is checked out instead of
     the tip of ``base_branch``, for fix and sync jobs on an existing branch. ``local_path`` is
     the path of the project's torca repos entry on the Bridge (absolute), set only for a project
-    whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL.
+    whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL. ``http_path``
+    (``/git/<project>.git``, set with ``local_path``) is the entry's path on the gateway: a worker
+    with a gateway token clones and pushes ``<gateway>/git/<project>.git`` instead of ``url``.
     """
 
     url: CleanUrl
@@ -69,13 +81,16 @@ class RepoRef(WireModel):
     start_ref: str | None = None
     slug: str = ""
     local_path: Annotated[str, AfterValidator(_absolute_path)] | None = None
+    http_path: Annotated[str, AfterValidator(_http_path)] | None = None
 
 
 class RunnerSpec(WireModel):
     """Which runner runs the agent and how (SPEC §4.2 ``runner``).
 
     ``name`` is the ``[runners.<name>]`` table; ``model`` is opaque to the core; ``options`` is
-    checked by the runner's own options model.
+    checked by the runner's own options model. ``provider`` (the runner class's ``provider``) and
+    ``account`` (``[runners.<name>] account``) form the quota account key; both are ``None`` in
+    specs written before they existed.
     """
 
     name: str = Field(min_length=1)
@@ -83,6 +98,15 @@ class RunnerSpec(WireModel):
     model: str | None = None
     limits: Limits
     options: dict[str, Any] = Field(default_factory=dict)
+    provider: str | None = None
+    account: str | None = None
+
+    @property
+    def account_key(self) -> str | None:
+        """``<provider>/<account>``, the quota account; ``None`` without a provider."""
+        if self.provider is None:
+            return None
+        return f"{self.provider}/{self.account or 'main'}"
 
 
 class VerifySpec(WireModel):
@@ -107,6 +131,8 @@ class PublishSpec(WireModel):
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
     push_to: str | None = None
+    workflow_push: bool = False
+    """The worker's token may change CI workflow files; added within major 1."""
 
 
 class CleanupPolicy(WireModel):
@@ -124,6 +150,27 @@ class ContextRepo(WireModel):
 
     url: CleanUrl
     dest: WorkspacePath
+
+
+DEFAULT_GIT_NAME = "torca"
+"""Commit author and committer name when no ``[git]`` identity is configured."""
+
+DEFAULT_GIT_EMAIL = "torca@localhost"
+"""Commit author and committer e-mail when no ``[git]`` identity is configured."""
+
+
+class GitSpec(WireModel):
+    """The commit identity of the job (``[projects.<p>.git]`` over ``[defaults.git]``).
+
+    Every commit in the clone, by the agent, its tools or torca, carries ``name`` and ``email``.
+    A push is refused when a commit being published has an author or committer e-mail that matches
+    none of ``allowed_emails`` (``fnmatch`` globs, case-insensitive); ``email`` itself always
+    matches, and an empty list allows only ``email``.
+    """
+
+    name: str = Field(default=DEFAULT_GIT_NAME, min_length=1)
+    email: str = Field(default=DEFAULT_GIT_EMAIL, min_length=1)
+    allowed_emails: list[str] = Field(default_factory=list)
 
 
 class JobSpec(Contract):
@@ -153,6 +200,7 @@ class JobSpec(Contract):
     after_job: list[str] = Field(default_factory=list)
     context_repos: list[ContextRepo] = Field(default_factory=list)
     mirror_path: str | None = None
+    git: GitSpec = Field(default_factory=GitSpec)
 
     @model_validator(mode="after")
     def _consistent_and_small(self) -> Self:
