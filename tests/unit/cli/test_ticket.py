@@ -10,7 +10,7 @@ from typer.testing import CliRunner, Result
 from torca.cli.main import app
 from torca.config.schema import PrefectConfig
 from torca.control import tickets as control
-from torca.model import ItemState
+from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import ItemRef
 from torca.prefect_io import StateType
 from torca.store import Store
@@ -40,7 +40,7 @@ def bridge(config_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 @pytest.fixture(autouse=True)
 def prefect(monkeypatch: pytest.MonkeyPatch) -> FakePrefectIO:
-    fake = FakePrefectIO()
+    fake = FakePrefectIO(installation="inst")
     monkeypatch.setattr(control, "connect", lambda *_: fake)
     return fake
 
@@ -545,3 +545,23 @@ def test_json_line_tier_size(store: Store) -> None:
     assert "valid sizes: L, M" in out[2]["error"]
     [ticket] = store.list_tickets()
     assert (ticket.overrides.tier, ticket.overrides.size) == ("high", "M")
+
+
+@pytest.mark.parametrize(
+    ("scope", "waiting"),
+    [("project:api", "project paused"), ("all", "all work paused"), ("project:web", None)],
+)
+def test_show_says_that_a_pause_holds_the_ticket(
+    scope: str, waiting: str | None, prefect: FakePrefectIO
+) -> None:
+    add()
+    pause = Pause(
+        scope=PauseScope.parse(scope),
+        reason=PauseReason.MANUAL,
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        set_by="cli:tester",
+    )
+    prefect.update_pauses(lambda env: env.model_copy(update={"pauses": [pause]}))
+
+    assert json.loads(ok("show", "1", "--json"))["waiting"] == waiting
+    assert (f"waiting: {waiting}" in ok("show", "1")) is (waiting is not None)

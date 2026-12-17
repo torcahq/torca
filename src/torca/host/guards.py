@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.schema import HostConfig
 from torca.contracts.base import CONTRACT_MAJOR, ContractVersionError, check_schema
+from torca.contracts.jobresult import DECLINE_PAUSED
 from torca.contracts.jobspec import JobSpec
 from torca.model import Pause
 from torca.plugins import RunnerProbe
@@ -68,6 +69,8 @@ class GuardResult(BaseModel):
     ok: bool
     detail: str = ""
     hard: bool = True
+    code: str | None = None
+    """A machine-readable cause of a failure, for ``JobResult.decline_reason``."""
 
 
 @runtime_checkable
@@ -306,7 +309,12 @@ class PauseGuard:
                 or (scope.kind == "project" and job is not None and scope.value == job.project)
             )
             if hit:
-                return _result(self.name, False, f"paused ({scope}): {pause.reason}")
+                return GuardResult(
+                    name=self.name,
+                    ok=False,
+                    detail=f"paused ({scope}): {pause.reason}",
+                    code=DECLINE_PAUSED,
+                )
         return _result(self.name, True, "no active pause applies")
 
 
