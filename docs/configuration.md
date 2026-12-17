@@ -175,6 +175,18 @@ required_sections = ["Why", "What to build", "Tests"]
 | `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
 | `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
 
+## torca Cloud
+
+`[cloud]` connects the Bridge to torca Cloud; without it nothing connects. `torca cloud connect`
+writes it (see [cloud.md](cloud.md)).
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[cloud]` | `url` | **required**: the service, `https://` (plain `http://` only for loopback) |
+| `[cloud]` | `token` | **required**: secret reference to the connection token, `file:PATH` or `env:NAME` |
+| `[cloud]` | `accept` | scopes this Bridge accepts: `tickets`, `author`, `config`; default `[]` (read-only) |
+| `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
+
 ## torca repos and promote
 
 A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
