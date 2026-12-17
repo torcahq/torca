@@ -174,6 +174,8 @@ required_sections = ["Why", "What to build", "Tests"]
 |---|---|---|
 | `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
 | `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
+| `[tickets]` | `kinds` | `<name> = { tier, describe }`: the default tier of a ticket labelled `kind:<name>`, see [Ticket kinds](kinds.md) |
+| `[tickets]` | `label_prefix` | `{ kind }`: how a kind label begins; default `"kind:"` |
 
 ## torca repos and promote
 
