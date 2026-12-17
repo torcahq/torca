@@ -1,6 +1,8 @@
 """Entry point of the ``torca`` command: global options, command groups and exit codes."""
 
+import importlib
 import logging
+import pkgutil
 from enum import IntEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -8,21 +10,6 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
-from torca.cli import (
-    backup,
-    bridge,
-    config,
-    dev,
-    doctor,
-    intake,
-    pause,
-    repos,
-    restore,
-    resume,
-    status,
-    ticket,
-    worker,
-)
 from torca.cli.common import CliOptions
 from torca.config.load import ConfigError
 from torca.control import (
@@ -126,19 +113,23 @@ def main(
     _configure_logging(min(verbose, 2), quiet)
 
 
-for _name, _module in {
-    "bridge": bridge,
-    "worker": worker,
-    "ticket": ticket,
-    "pause": pause,
-    "resume": resume,
-    "status": status,
-    "intake": intake,
-    "dev": dev,
-    "config": config,
-    "doctor": doctor,
-    "backup": backup,
-    "restore": restore,
-    "repos": repos,
-}.items():
+def command_modules() -> dict[str, Any]:
+    """Every module of :mod:`torca.cli` that defines ``app`` is a top-level command of that name.
+
+    A new command is a new module: no list here to edit, so parallel changes do not collide.
+    Helpers without ``app`` (``common``) and this module are skipped.
+    """
+    import torca.cli as package
+
+    found: dict[str, Any] = {}
+    for info in sorted(pkgutil.iter_modules(package.__path__), key=lambda i: i.name):
+        if info.name in ("main",) or info.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"torca.cli.{info.name}")
+        if isinstance(getattr(module, "app", None), typer.Typer):
+            found[info.name.replace("_", "-")] = module
+    return found
+
+
+for _name, _module in command_modules().items():
     app.add_typer(_module.app, name=_name)

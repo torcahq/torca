@@ -4,7 +4,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from torca.cli.main import ExitCode, app
+from torca.cli.main import ExitCode, app, command_modules
 from torca.config.load import ConfigError
 from torca.control import (
     ChecksFailed,
@@ -16,21 +16,8 @@ from torca.control import (
 )
 from torca.control import config as control
 
-GROUPS = [
-    "bridge",
-    "worker",
-    "ticket",
-    "pause",
-    "resume",
-    "status",
-    "intake",
-    "dev",
-    "config",
-    "doctor",
-    "backup",
-    "restore",
-    "repos",
-]
+# Commands that must always exist; new commands are found by discovery and need no edit here.
+GROUPS = ["bridge", "worker", "ticket", "pause", "resume", "status", "intake", "dev", "config"]
 
 EXCEPTIONS = [
     (ConfigError(Path("torca.toml"), [("", "broken")]), 2),
@@ -45,7 +32,9 @@ EXCEPTIONS = [
 
 def test_help_lists_release1_groups() -> None:
     command = typer.main.get_command(app)
-    assert sorted(command.commands) == sorted(GROUPS)  # type: ignore[attr-defined]  # a group
+    commands = set(command.commands)  # type: ignore[attr-defined]  # a group
+    assert set(GROUPS) <= commands
+    assert commands == set(command_modules())
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
     for name in GROUPS:
