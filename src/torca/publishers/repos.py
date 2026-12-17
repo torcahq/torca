@@ -2,7 +2,10 @@
 
 A worker pushes its result branch to the project's entry in torca repos over SSH (or ``file://``
 when the worker runs on the Bridge itself), through :meth:`Workspace.push`, so the push rules
-apply. No pull request is opened here: the Bridge promotes the branch later. The store's own hook
+apply. A worker with a gateway token (``host.toml [bridge] token``) uses
+``<gateway>/git/<project>.git`` over HTTP(S) instead when the JobSpec has ``repo.http_path``; the
+token goes to git as an ``http.extraHeader`` in ``GIT_CONFIG_*`` variables, never on a command
+line. No pull request is opened here: the Bridge promotes the branch later. The store's own hook
 may refuse a push; its reason is passed on in :class:`~torca.plugins.PublisherError`.
 
 SSH failures are :class:`~torca.plugins.PublisherError` with a hint, never
@@ -81,8 +84,16 @@ class ReposPublisher:
         ssh_command: str | None = None,
         installation: str | None = None,
         timeout_s: float = 30.0,
+        gateway_url: str | None = None,
+        gateway_token: str | None = None,
     ) -> None:
         self.type = "repos"
+        # Both or neither: the gateway's base URL (``[bridge] api_url`` without ``/api``) and the
+        # host's token for it.
+        if gateway_url and gateway_token:
+            self._gateway: tuple[str, str] | None = (gateway_url.rstrip("/"), gateway_token)
+        else:
+            self._gateway = None
         self._ssh_key = ssh_key
         self._ssh_command = ssh_command
         self._installation = installation
@@ -95,7 +106,19 @@ class ReposPublisher:
         return None
 
     def git_env(self) -> dict[str, str]:
-        """``GIT_SSH_COMMAND`` for pushes and ``ls-remote`` (non-interactive SSH)."""
+        """``GIT_SSH_COMMAND`` for pushes and ``ls-remote`` (non-interactive SSH); with a gateway
+        token also the ``Authorization`` header as git config in ``GIT_CONFIG_COUNT``,
+        ``GIT_CONFIG_KEY_0`` and ``GIT_CONFIG_VALUE_0`` (so it is on no command line)."""
+        env = {"GIT_SSH_COMMAND": self._ssh()}
+        if self._gateway is not None:
+            env.update(
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="http.extraHeader",
+                GIT_CONFIG_VALUE_0=f"Authorization: Bearer {self._gateway[1]}",
+            )
+        return env
+
+    def _ssh(self) -> str:
         if self._ssh_command:
             command = self._ssh_command
         elif self._ssh_key:
@@ -105,10 +128,18 @@ class ReposPublisher:
             )
         else:
             command = shlex.join(["ssh", "-o", "BatchMode=yes"])
-        return {"GIT_SSH_COMMAND": command}
+        return command
+
+    def remote_url(self, repo: RepoRef) -> str:
+        """The URL to reach ``repo`` from this host: ``<gateway>/git/<project>.git`` with a gateway
+        token and a ``repo.http_path``, else ``repo.url``."""
+        if self._gateway is not None and repo.http_path:
+            return self._gateway[0] + repo.http_path
+        return repo.url
 
     def clone_source(self, repo: RepoRef, local_path: str | None) -> str:
-        """``file://<local_path>`` when that path is this installation's entry, else ``repo.url``.
+        """``file://<local_path>`` when that path is this installation's entry, else
+        :meth:`remote_url`.
 
         The entry is recognised by ``<local_path>/torca-entry.json`` whose ``installation`` equals
         this publisher's; anything else (missing, unreadable, another installation) uses the URL.
@@ -121,8 +152,9 @@ class ReposPublisher:
             source = f"file://{local_path}"
             log.info("repos: using the local entry %s", source)
             return source
-        log.info("repos: using %s", repo.url)
-        return repo.url
+        url = self.remote_url(repo)
+        log.info("repos: using %s", url)
+        return url
 
     @staticmethod
     def _entry_installation(local_path: str) -> str | None:
