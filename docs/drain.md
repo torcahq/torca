@@ -16,7 +16,9 @@ While the host drains:
 - Its report says `draining` and has no free slot, so intake counts nothing for it and `torca status` shows
   `draining`.
 - The Prefect worker is stopped once no job is unfinished and the Bridge has no pending, running or cancelling flow
-  run of this host. If the Bridge cannot be reached, the worker stays until it can.
+  run of this host, nor one on its queues that this worker may be starting (no host tag yet, still pending, or
+  started again). This is checked every 30 s, so the worker stops within that time. If the Bridge cannot be reached,
+  the worker stays until it can.
 - A stopped worker is not started again. After `--undrain` it starts within seconds, if the host checks pass.
 
 `--wait` watches the job folders only, so the worker may stop a moment after it returns. When the timeout is over it

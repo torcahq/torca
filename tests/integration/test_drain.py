@@ -67,7 +67,7 @@ def test_drain_wait_returns_after_running_jobs(configured: PrefectServer, tmp_pa
 
         _write_job(job, "reported")
         assert waiter.wait(timeout=60) == 0
-        wait_until(lambda: not pid_alive(child_pid), timeout=30, interval=0.5)
+        wait_until(lambda: not pid_alive(child_pid), timeout=60, interval=0.5)
 
         subprocess.run(  # noqa: S603 - our own CLI
             [*_torca(), "worker", "drain", "--undrain"], env=env, check=True, timeout=60
