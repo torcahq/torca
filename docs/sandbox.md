@@ -36,8 +36,13 @@ Here `home/` is a writable `Bind`, `repo/` the workspace and `tmp/` the job tmp.
 - Extra binds come before the workspace and the job tmp. A later mount covers an earlier one, so a bind of a parent
   directory can never hide the workspace.
 
-A plan is refused (`SandboxError`) when a path is relative or does not exist, or when a bind is the workspace or the
-job tmp or lies inside one of them (it would shadow part of it).
+A plan is refused (`SandboxError`) when:
+
+- a path is relative or does not exist;
+- a bind is the workspace or the job tmp or lies inside one of them (it would shadow part of it), also when it gets
+  there through a symlink or `..`;
+- a writable path (a writable bind, the workspace or the job tmp) is `/`, `$HOME` or a parent of `$HOME`, because it
+  would undo the sandbox. Read-only binds of these are allowed, as are writable directories inside `$HOME`.
 
 `bwrap_works()` runs `true` once under the same options and returns `(False, reason)` when that fails. The usual
 reasons are that bwrap is not installed or that unprivileged user namespaces are disabled (for example

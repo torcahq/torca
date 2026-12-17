@@ -114,6 +114,52 @@ def test_bind_under_workspace_refused(tmp_path: Path) -> None:
             SandboxPlan(workspace=repo, job_tmp=tmp, binds=[Bind(path, writable=True)])
 
 
+def test_bind_into_workspace_by_symlink_or_dotdot_refused(tmp_path: Path) -> None:
+    repo, tmp, _, tools = layout(tmp_path)
+    (repo / "sub").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(repo / "sub")
+    for path in (link, tools / ".." / "job" / "repo" / "sub"):
+        with pytest.raises(SandboxError, match="inside the workspace"):
+            SandboxPlan(workspace=repo, job_tmp=tmp, binds=[Bind(path)])
+
+
+def test_bind_under_symlinked_workspace_refused(tmp_path: Path) -> None:
+    repo, tmp, _, _ = layout(tmp_path)
+    (repo / "sub").mkdir()
+    link = tmp_path / "workspace-link"
+    link.symlink_to(repo)
+    with pytest.raises(SandboxError, match="inside the workspace"):
+        SandboxPlan(workspace=link, job_tmp=tmp, binds=[Bind(repo / "sub")])
+
+
+def test_writable_root_or_home_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, tmp, _, _ = layout(tmp_path)
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    link = tmp_path / "home-link"
+    link.symlink_to(home)
+    monkeypatch.setenv("HOME", str(home))
+    for path in (Path("/"), home, home.parent, link, home / ".."):
+        with pytest.raises(SandboxError, match="writable"):
+            SandboxPlan(workspace=repo, job_tmp=tmp, binds=[Bind(path, writable=True)])
+    with pytest.raises(SandboxError, match="writable"):
+        SandboxPlan(workspace=home, job_tmp=tmp)
+    with pytest.raises(SandboxError, match="writable"):
+        SandboxPlan(workspace=repo, job_tmp=home.parent)
+
+
+def test_read_only_parent_and_writable_dir_in_home_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, tmp, _, _ = layout(tmp_path)
+    home = tmp_path / "users" / "me"
+    (home / ".runner").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    binds = [Bind(Path("/")), Bind(home), Bind(home / ".runner", writable=True)]
+    assert SandboxPlan(workspace=repo, job_tmp=tmp, binds=binds).binds == binds
+
+
 def test_writable_bind(tmp_path: Path) -> None:
     repo, tmp, home, tools = layout(tmp_path)
     plan = SandboxPlan(workspace=repo, job_tmp=tmp, binds=[Bind(home, writable=True), Bind(tools)])
