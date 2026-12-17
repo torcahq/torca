@@ -613,6 +613,17 @@ class ReposConfig(_Table):
     keep_days: NonNegativeInt = 30
 
 
+class GatewayConfig(_Table):
+    """``[gateway]``: ``torca gateway run``, the Bridge's one inbound service (``docs/gateway.md``).
+
+    ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
+    Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
+    """
+
+    listen: Name = "127.0.0.1:4220"
+    prefect_url: Name | None = None
+
+
 class KindConfig(_Table):
     """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
 
@@ -667,6 +678,7 @@ class TorcaConfig(_Table):
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
