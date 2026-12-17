@@ -25,8 +25,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
 
+from pydantic import TypeAdapter
+
 from torca import store_migrations
-from torca.model import ItemState, TicketOverrides, check_item_transition
+from torca.model import ItemState, TicketOverrides, Touches, check_item_transition
 from torca.paths import data_dir
 from torca.redact import redact
 
@@ -46,6 +48,7 @@ __all__ = [
 
 DB_NAME = "torca.db"
 BUSY_TIMEOUT_MS = 5000
+_TOUCHES: TypeAdapter[list[str]] = TypeAdapter(Touches)
 
 TicketEventKind = Literal["comment", "claim", "release", "state", "link", "reset", "flag"]
 
@@ -120,6 +123,8 @@ class Ticket:
     overrides: TicketOverrides
     #: The id shared by the tickets of one story file import.
     batch: str | None = None
+    #: The files, folders and globs the ticket says it will change.
+    touches: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +189,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
     values["after"] = tuple(json.loads(values.pop("after_json")))
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
+    values["touches"] = tuple(json.loads(values.pop("touches_json") or "[]"))
     values["state"] = ItemState(values["state"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
@@ -350,6 +356,7 @@ class Store:
         overrides: TicketOverrides | Mapping[str, Any] | None = None,
         state: ItemState = ItemState.READY,
         batch: str | None = None,
+        touches: Sequence[str] = (),
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -365,6 +372,8 @@ class Store:
         :class:`DependencyCycle`; neither adds anything. ``overrides`` holds the fields of
         :class:`~torca.model.TicketOverrides`.
 
+        ``touches`` is checked and normalised as :data:`~torca.model.Touches`.
+
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
         """
@@ -378,6 +387,9 @@ class Store:
         if isinstance(after, str):
             raise ValueError("after must be a list of prerequisites, not one string")
         own = _overrides(overrides)
+        if isinstance(touches, str):
+            raise ValueError("touches must be a list of paths, not one string")
+        paths = _TOUCHES.validate_python(list(touches))
         if state not in (ItemState.READY, ItemState.HELD):
             raise ValueError(f"a new ticket is ready or held, not {state!r}")
         with self.transaction() if db is None else contextlib.nullcontext(db) as db:
@@ -392,8 +404,8 @@ class Store:
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
-                " after_json, overrides_json, batch)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " after_json, overrides_json, batch, touches_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -411,6 +423,7 @@ class Store:
                     json.dumps(prerequisites),
                     own.model_dump_json(exclude_none=True),
                     batch,
+                    json.dumps(paths) if paths else None,
                 ),
             )
             if state is ItemState.HELD:

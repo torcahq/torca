@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -250,6 +251,26 @@ class TicketOverrides(BaseModel):
     size: str | None = None
 
 
+def _touched_path(entry: str) -> str:
+    """One ``touches`` entry without leading ``./``; it must stay inside the repository."""
+    path = entry
+    while path.startswith("./"):
+        path = path.removeprefix("./")
+    if not path.strip():
+        problem = "must not be empty"
+    elif path.startswith("/"):
+        problem = "must be relative to the repository, not absolute"
+    elif ".." in path.split("/"):
+        problem = "must not contain '..'"
+    else:
+        return path
+    raise ValueError(f"touches entry {entry!r} {problem}")
+
+
+Touches = Annotated[list[Annotated[str, AfterValidator(_touched_path)]], Field(max_length=50)]
+"""The repo-relative files, folders (ending in ``/``) and globs a ticket says it will change."""
+
+
 class WorkItem(BaseModel):
     """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
 
@@ -271,6 +292,8 @@ class WorkItem(BaseModel):
     start_ref: str | None = None
     push_to: str | None = None
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
+    #: A hint of what the ticket changes, not a limit on what the agent may edit.
+    touches: Touches = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
