@@ -43,6 +43,18 @@ The base branch is fetched from origin with exactly one refspec, `+refs/heads/<b
 in the store, and a fetch that mirrored origin would delete them. A force-push of the base branch on the forge is
 followed; a branch deleted on the forge stays in the entry.
 
+## Refreshing before intake submits
+
+Each intake pass refreshes the base branch of every project whose publisher has `type = "repos"` and that has a
+ticket about to start, at most once per project and pass. It creates the entry if it is missing, then fetches the
+base branch as described above. The fetch uses the `read_token` (else `token`) of the project's `promote_via`
+publisher, or the Bridge user's own git set-up when there is none.
+
+If the fetch fails but the entry already has the base branch, intake logs a warning and the jobs start from that
+older base. If the entry has no base branch, the project's tickets stay `ready` with the reason `code store: …` and
+are tried again in the next pass. Tickets of other projects are not affected. A dry run (`torca intake --dry-run`)
+fetches nothing.
+
 ## Tokens
 
 Without a token, git uses the Bridge user's own set-up (SSH keys, credential helper). With a token, the token is
