@@ -305,13 +305,15 @@ class LandingConfig(_Table):
     """``[projects.<p>.landing]``: how results of the project's repository land (docs/landing.md).
 
     ``shared`` globs (append-only files such as changelogs) never count as overlap;
-    ``max_rebuilds`` and ``keep_both`` are read by later landing steps.
+    ``max_rebuilds`` and ``keep_both`` are read by later landing steps; ``auto_resolve`` false
+    leaves a detected conflict alone (no merge run, no rebuild).
     """
 
     hold_on_overlap: bool = True
     shared: list[Name] = []
     max_rebuilds: Annotated[int, Field(ge=0)] = 2
     keep_both: list[Name] = []
+    auto_resolve: bool = True
 
 
 def _time_zone(value: str) -> str:

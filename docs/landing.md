@@ -54,7 +54,7 @@ before its first wildcard: `src/**` overlaps `src/app/*.py`, but `src/*.py` does
 [projects.web.landing]
 hold_on_overlap = true                        # false: never hold (the old behaviour)
 shared = ["CHANGELOG.md", "changes/*.md"]     # files many tickets append to; never a reason to hold
-max_rebuilds = 2                              # used by later landing steps
+max_rebuilds = 2                              # see "Acting on a conflict" below
 keep_both = []                                # see "Merging the base into a result" below
 ```
 
@@ -91,7 +91,8 @@ What a check leaves behind:
 - **Not known yet**: nothing; the next pass checks again.
 
 A check that fails (the forge or git cannot be reached) skips that ticket for the pass; the step
-is listed in the pass's `skipped`. Acting on a conflict (rebuilding the result) is not done here.
+is listed in the pass's `skipped`. What follows a conflict is described in
+[Acting on a conflict](#acting-on-a-conflict).
 
 ## Merging the base into a result
 
@@ -133,3 +134,45 @@ keep_both = ["CHANGELOG.md", "docs/*.md", "src/app/registry.py"]
 
 git's `rerere` is not used: every job works in a fresh clone, so there is no cache of earlier
 resolutions for it to reuse. Choosing when a merge job runs is not part of this runner.
+
+## Acting on a conflict
+
+A conflict is never fixed in place by a person or an agent. Each reconcile pass looks at every
+`in_review` ticket whose latest `landing.conflict` is newer than the last thing it did about it,
+and goes through these steps in order:
+
+1. **Merge run.** The ticket is queued for one run of the [`merge` runner](#merging-the-base-into-a-result)
+   on its result branch (`start_ref` and `push_to` both name it); event `landing.merge_queued`.
+   The runner is the first `[runners.<name>]` with `type = "merge"`. A merge run never counts as
+   an attempt and is never retried as an agent run: whatever it ends with, the result waits in
+   review again. A clean or resolved merge ends here: the branch now contains the base.
+2. **Rebuild.** If the merge run fails (`merge_conflict: <paths>`, a verify failure with
+   `on_fail = "fail"`, a timeout), or no merge runner is configured, the ticket runs again as a
+   normal run on the current base: a new run number, so a new branch and a new pull request.
+   Its task text gets a "Previous attempt" section that names the old branch, the conflicting
+   paths and the base commit, and tells the agent to reuse the old work
+   (`git diff <base>...origin/<old branch>`) and not to push. Events `landing.rebuild` and
+   `landing.superseded`, notice `merge_rebuilt`. A merge run that did not get to merge (declined,
+   infra failure) is queued again first, at most 3 times per branch and base commit.
+3. **Blocked.** After `max_rebuilds` rebuilds of the ticket (default 2; `0` never rebuilds), the
+   next failed merge blocks it with the note `merge_conflict: <paths>`, a ticket comment and the
+   notice `blocked`; event `landing.blocked`. Only rebuilds since the last block count: after
+   `torca ticket requeue`, the ticket's next conflict gets a merge run and up to `max_rebuilds`
+   rebuilds again, and the old block is not applied to the new run.
+
+The overrides of the merge run and the rebuild's text apply to that one run only: the ticket's own
+settings are not changed, and the run after it uses them again.
+
+The old pull request is superseded, not abandoned: once the rebuild's pull request is linked to
+the ticket, the `github` publisher closes the old one with the comment "Superseded by <new pull
+request>." (write token); the old branch is kept. A superseded pull request that is closed does
+not block the ticket.
+
+```toml
+[runners.merge]
+type = "merge"
+
+[projects.web.landing]
+auto_resolve = true    # false: only detect and report conflicts
+max_rebuilds = 2
+```
