@@ -89,12 +89,12 @@ def test_contract_fixtures(name: str) -> None:
 
 def test_contract_fixtures_nested_extra_ignored() -> None:
     data = _fixture("jobspec")
-    data["runner"] = {**data["runner"], "account": "main", "provider": "anthropic"}
+    data["runner"] = {**data["runner"], "region": "eu", "tier": "pro"}
     data["repo"] = {**data["repo"], "local_path": "/srv/repo"}
     data["tier"], data["queue"] = "high", "default@claude"
     spec = JobSpec.model_validate(data)
     dumped = json.loads(spec.to_json())
-    assert "account" not in dumped["runner"]
+    assert "region" not in dumped["runner"]
     assert "tier" not in dumped
     assert "queue" not in dumped
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import signal
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 from typing import Annotated
@@ -14,10 +15,13 @@ from torca import paths, prefect_io
 from torca.cli.common import CliOptions, emit_json, options
 from torca.config.load import config_paths_for_children, load_config, load_host_config
 from torca.config.schema import parse_duration
-from torca.control import PolicyRefused, PrefectUnavailable
+from torca.control import ChecksFailed, ControlError, PolicyRefused, PrefectUnavailable
 from torca.control import worker as control
+from torca.host import service
+from torca.host import upgrade as upgrading
 from torca.host.service import System
-from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
+from torca.host.watchkeeper import DRAIN_FILE, AlreadyRunning, Watchkeeper
+from torca.redact import redact_model
 
 app = typer.Typer(help="Run this machine as a worker.", no_args_is_help=True)
 
@@ -28,7 +32,8 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
     cfg = load_config(config)
     state = paths.state_dir()
     home = paths.data_dir() / "prefect"
-    prefect_io.configure(host.bridge.api_url, home, state_dir=state)
+    token = control.host_token(host)
+    prefect_io.configure(host.bridge.api_url, home, state_dir=state, api_key=token)
     return Watchkeeper(
         host,
         io=prefect_io,
@@ -39,6 +44,7 @@ def build_watchkeeper(config: Path | None = None, host_config: Path | None = Non
         runners=cfg.runners,
         pool=cfg.prefect.pool,
         lease_timeout_s=cfg.reconcile.lease_timeout_s,
+        api_key=token,
     )
 
 
@@ -289,3 +295,134 @@ def service_uninstall(
     typer.echo(f"removed {view.path}" if view.removed else f"no service file at {view.path}")
     for item in view.purged:
         typer.echo(f"purged {item}")
+
+
+# ------------------------------------------------------------------------------------ upgrade
+
+
+def upgrade_installer() -> upgrading.PackageInstaller:
+    """What installs torca on this host (tests replace it). Raises ``UpgradeError``."""
+    return upgrading.UvInstaller.from_uv()
+
+
+def _bridge_minimum(api_url: str, token: str | None) -> str | None:
+    try:
+        install = control.connect(api_url, token).read_variable(prefect_io.INSTALL_VARIABLE)
+    except prefect_io.PrefectError as exc:
+        raise PrefectUnavailable(
+            f"cannot read the Bridge's minimum worker version from {api_url}: {exc}"
+        ) from None
+    if not isinstance(install, dict):
+        raise PrefectUnavailable(
+            f"the Bridge has not published `{prefect_io.INSTALL_VARIABLE}`: "
+            "run `torca bridge apply` on it first"
+        )
+    minimum = install.get("min_worker_version")
+    return None if minimum is None else str(minimum)
+
+
+def _service_present(system: System) -> service.Kind | None:
+    try:
+        kind = system.kind
+    except service.ServiceError:
+        return None
+    return kind if service.service_path(kind, system).exists() else None
+
+
+def _upgrade_host(
+    chosen: CliOptions,
+    system: System,
+    kind: service.Kind,
+    timeout_s: float,
+    installer: upgrading.PackageInstaller,
+) -> upgrading.UpgradeHost:
+    def guarded(action: Callable[[], object]) -> None:
+        try:
+            action()
+        except ControlError as exc:
+            raise upgrading.UpgradeError(str(exc)) from None
+
+    def drain() -> None:
+        guarded(
+            lambda: control.drain(
+                host_config_path=chosen.host_config, wait=True, timeout_s=timeout_s
+            )
+        )
+
+    def undrain() -> None:
+        guarded(lambda: control.drain(host_config_path=chosen.host_config, undrain=True))
+
+    def check() -> str:
+        # The command the installer just installed, not the one running this upgrade (a dev
+        # venv, `python -m torca` or another install earlier on PATH would check the old code).
+        argv = upgrading.check_command(
+            installer.executable,
+            config=chosen.config.absolute() if chosen.config else None,
+            host_config=chosen.host_config.absolute() if chosen.host_config else None,
+        )
+        return upgrading.run_check(argv)
+
+    return upgrading.UpgradeHost(
+        draining=lambda: (paths.state_dir() / DRAIN_FILE).exists(),
+        drain=drain,
+        undrain=undrain,
+        check=check,
+        restart=lambda: upgrading.restart_service(kind, system),
+    )
+
+
+@app.command()
+def upgrade(
+    ctx: typer.Context,
+    version: Annotated[
+        str | None,
+        typer.Option("--version", help="The torca version to install (default: the newest)."),
+    ] = None,
+    timeout: Annotated[
+        str, typer.Option(help="How long to wait for the running jobs, e.g. 30m or 2h.")
+    ] = "2h",
+) -> None:
+    """Drain, install a torca version, check it and restart; roll back if the check fails."""
+    chosen = options(ctx)
+    try:
+        timeout_s = parse_duration(timeout)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--timeout") from None
+    system = service_system()
+    kind = _service_present(system)
+    if kind is None:
+        typer.echo("this host runs no worker service; upgrade it by hand:", err=True)
+        for line in upgrading.manual_steps(version):
+            typer.echo(f"  {line}", err=True)
+        raise PolicyRefused(
+            "no worker service on this host (install one with `torca worker service install`)"
+        )
+    host = load_host_config(chosen.host_config)
+    minimum = _bridge_minimum(host.bridge.api_url, control.host_token(host))
+    if version is not None and upgrading.below_minimum(version, minimum):
+        raise PolicyRefused(f"the Bridge needs torca {minimum} or newer; {version} is lower")
+    try:
+        installer = upgrade_installer()
+    except upgrading.UpgradeError as exc:
+        raise PolicyRefused(str(exc)) from None
+
+    def show(step: upgrading.Step) -> None:
+        if not chosen.json_output and not chosen.quiet:
+            typer.echo(f"{step.name}: {'ok' if step.ok else 'FAILED'}  {step.detail}".rstrip())
+
+    result = upgrading.upgrade(
+        version,
+        installer=installer,
+        host=_upgrade_host(chosen, system, kind, timeout_s, installer),
+        state_dir=paths.state_dir(),
+        minimum=minimum,
+        on_step=show,
+    )
+    if chosen.json_output:
+        emit_json(redact_model(result))
+    if result.outcome == "rolled_back":
+        raise ChecksFailed(f"{result.target} failed; rolled back to {result.installed}")
+    if not result.ok:
+        raise ChecksFailed(f"the upgrade to {result.target} failed; see the steps above")
+    if not chosen.json_output and not chosen.quiet:
+        typer.echo(f"torca {result.installed} is running")

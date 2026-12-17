@@ -254,6 +254,8 @@ class _Plan:
     decided_at: datetime
     runner: str
     project: str
+    account: str = ""
+    """The runner's quota account key (``<provider>/<label>``); empty in a spec without one."""
 
     def to_data(self, result: JobResult) -> dict[str, Any]:
         return {
@@ -271,6 +273,7 @@ class _Plan:
             "decided_at": self.decided_at.isoformat(),
             "runner": self.runner,
             "project": self.project,
+            "account": self.account,
             "host": result.host,
             "cost_usd": result.usage.cost_usd,
             "pr_url": result.pr_url,
@@ -301,6 +304,7 @@ class _Plan:
             decided_at=datetime.fromisoformat(data["decided_at"]),
             runner=str(data.get("runner") or ""),
             project=str(data.get("project") or ""),
+            account=str(data.get("account") or ""),
         )
 
 
@@ -357,12 +361,14 @@ def _current_spec(
 def _store_windows(plan: _Plan, result: JobResult, deps: ReportDeps) -> None:
     """Keep the usage windows the run saw, for ``[quota] reserve``; idempotent on replay.
 
-    The account is the runner's config name: host reports do not name the login behind it.
+    The account is the runner's account key (``<provider>/<label>``); a spec without one (written
+    before the key existed) keeps the runner's config name.
     """
-    if not result.windows or not plan.runner:
+    account = plan.account or plan.runner
+    if not result.windows or not account:
         return
     deps.store.upsert_quota_windows(
-        plan.runner,
+        account,
         [(w.window, w.utilization, w.resets_at) for w in result.windows],
         seen_at=result.ended_at or deps.clock(),
     )
@@ -425,6 +431,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             decided_at=now,
             runner=spec.runner.name,
             project=spec.project,
+            account=spec.runner.account_key or "",
         )
         if ticket_id is not None and not deps.store.append_event(
             FINISHED_EVENT,

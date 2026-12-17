@@ -9,6 +9,7 @@ import re
 import socket
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
@@ -299,6 +300,37 @@ class LandingConfig(_Table):
     keep_both: list[Name] = []
 
 
+def _time_zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"unknown time zone {value!r}") from exc
+    return value
+
+
+class BudgetLimitConfig(_Table):
+    """``day = {...}`` or ``month = {...}`` of a ``[budget]`` table; unset keys mean no cap."""
+
+    max_jobs: PositiveInt | None = None
+    max_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+
+
+class ProjectBudgetConfig(_Table):
+    """``[projects.<p>.budget]``: the caps of one project (``docs/budgets.md``)."""
+
+    day: BudgetLimitConfig | None = None
+    month: BudgetLimitConfig | None = None
+
+
+class BudgetConfig(ProjectBudgetConfig):
+    """``[budget]``: the caps of all projects together, and how windows and costs are counted."""
+
+    #: The time zone whose midnight starts a day or month window.
+    window_tz: Annotated[str, AfterValidator(_time_zone)] = "UTC"
+    #: What a run that reported no cost (a subscription login) counts as.
+    assumed_cost_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -329,6 +361,7 @@ class ProjectConfig(_Table):
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
     #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
@@ -336,6 +369,10 @@ class ProjectConfig(_Table):
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     landing: LandingConfig = Field(default_factory=LandingConfig)
+    #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
+    weight: PositiveInt = 1
+    #: Most jobs of the project running (or queued) at once; unset means no cap.
+    max_running: PositiveInt | None = None
 
 
 class RunnerConfig(_Table):
@@ -350,6 +387,11 @@ class RunnerConfig(_Table):
     enforce_budget: Annotated[bool | Literal["auto"], PlainValidator(_enforce_budget)] = True
     #: Passed to the runner as is.
     options: dict[str, Any] = {}
+    #: The subscription or API account label; runners of one provider with the same label share
+    #: quota pauses and windows (``account:<provider>/<label>``, ``docs/accounts.md``).
+    account: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")] = "main"
+    #: At most this many unfinished runs of all runners on the account; ``None`` means no cap.
+    max_concurrent: PositiveInt | None = None
 
 
 def _github_repo(value: str) -> str:
@@ -599,6 +641,10 @@ class IntakeConfig(_Table):
     lookahead: PositiveInt = 2
     max_claims_per_pass: PositiveInt = 10
     max_body_bytes: PositiveInt = 48 * 1024
+    #: Most jobs running (or queued) at once over all projects; unset means no cap.
+    max_running_total: PositiveInt | None = None
+    #: A ticket with ``priority >= urgent_priority`` skips the fair-share order.
+    urgent_priority: Annotated[int, Field(ge=0, le=100)] = 100
 
 
 class ReconcileConfig(_Table):
@@ -634,8 +680,10 @@ class GatewayConfig(_Table):
 
     ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
     Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
+    With ``enabled``, ``torca up`` starts the gateway and keeps Prefect on loopback.
     """
 
+    enabled: bool = False
     listen: Name = "127.0.0.1:4220"
     prefect_url: Name | None = None
 
@@ -693,6 +741,7 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
@@ -814,9 +863,14 @@ class TorcaConfig(_Table):
 
 
 class HostBridge(_Table):
-    """``[bridge]`` in ``host.toml``."""
+    """``[bridge]`` in ``host.toml``.
+
+    ``token`` is this host's gateway token (``torca hosts token add``), a secret reference; the
+    Prefect worker child and torca's own Prefect calls send it as ``PREFECT_API_KEY``.
+    """
 
     api_url: Name = "http://127.0.0.1:4210/api"
+    token: SecretRef = ""
 
 
 def _off(value: object) -> object:

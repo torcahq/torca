@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+from packaging.version import Version
 
 from torca import compat, prefect_io
 from torca.compat import features_in_use, required_worker_version
@@ -18,18 +19,36 @@ def make(**projects: str) -> TorcaConfig:
     return TorcaConfig.model_validate({"publishers": publishers, "projects": tables})
 
 
-def test_no_features_floor_version() -> None:
+def test_no_features_floor_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compat, "FEATURE_MIN_VERSION", {"repos_publisher": "0.2.0"})
+    monkeypatch.setattr(compat, "features_in_use", lambda cfg: set())
+    assert required_worker_version(make(app="github")) == prefect_io.MIN_WORKER_VERSION
+
+
+def test_runner_queues_always_in_use() -> None:
+    # Every config has a runner, so account pauses are always possible (``account_scope``).
     cfg = make(app="github")
-    assert features_in_use(cfg) == set()
-    assert required_worker_version(cfg) == prefect_io.MIN_WORKER_VERSION
+    assert features_in_use(cfg) == {"runner_queues", "account_scope"}
+    assert required_worker_version(cfg) == compat.FEATURE_MIN_VERSION["runner_queues"]
     # A repos publisher that no project uses changes nothing.
-    assert required_worker_version(make()) == prefect_io.MIN_WORKER_VERSION
+    assert features_in_use(make()) == {"runner_queues", "account_scope"}
 
 
-def test_repos_project_raises_minimum() -> None:
+def test_runner_queues_accept_dev_builds_after_0_2_0() -> None:
+    wanted = Version(required_worker_version(make(app="github")))
+    assert Version("0.2.0") < wanted <= Version("0.2.1.dev1") < Version("0.3.0")
+
+
+def test_account_scope_accepts_dev_builds_after_0_2_0() -> None:
+    # Workers on the same release/2.0 dev build as the Bridge (0.2.1.devN) must pass;
+    # 0.2.0 workers cannot parse ``account:`` scopes and must not.
+    wanted = Version(compat.FEATURE_MIN_VERSION["account_scope"])
+    assert Version("0.2.0") < wanted <= Version("0.2.1.dev1")
+
+
+def test_repos_project_uses_repos_publisher() -> None:
     cfg = make(app="github", lib="store")
-    assert features_in_use(cfg) == {"repos_publisher"}
-    assert required_worker_version(cfg) == "0.2.0"
+    assert features_in_use(cfg) == {"repos_publisher", "runner_queues", "account_scope"}
 
 
 def test_max_of_features(monkeypatch: pytest.MonkeyPatch) -> None:
