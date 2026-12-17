@@ -119,7 +119,7 @@ def test_submit_job_fields(fake: FakePrefectIO) -> None:
     later = NOW + timedelta(minutes=5)
     run = fake.submit_job(spec, scheduled_time=later)
     assert run.idempotency_key == spec.job_key
-    assert run.work_queue_name == "default" == prefect_io.queue_for("default", "claude")
+    assert run.work_queue_name == "default@claude" == prefect_io.queue_for("default", "claude")
     assert run.name == "web:7:r2"
     assert run.expected_start_time == later
     assert run.state is not None
@@ -325,8 +325,9 @@ def test_outcome_from_fake_history(fake: FakePrefectIO) -> None:
     assert prefect_io.outcome_for_run(state, fake.get_run_history(run.id)) is Outcome.CANCELLED
 
 
-def test_queue_for_returns_the_route() -> None:
-    assert prefect_io.queue_for("gpu", "claude") == "gpu"
+def test_fake_names_queues_like_prefect_io() -> None:
+    assert FakePrefectIO.queue_for("gpu", "claude") == prefect_io.queue_for("gpu", "claude")
+    assert FakePrefectIO.parse_queue("gpu@claude") == ("gpu", "claude")
 
 
 # ----------------------------------------------------------------------------- variables
