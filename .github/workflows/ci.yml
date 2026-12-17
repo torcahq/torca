@@ -194,6 +194,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The example third-party package, installed as its author would, with torca from this checkout.
+  plugin-example:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: examples/plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      # `--reinstall-package`: never a cached build of an older torca.
+      - run: uv sync --reinstall-package torca
+      - run: uv run --no-sync pytest
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -258,7 +278,7 @@ jobs:
   # The only check that branch protection requires. Every other job must be listed in `needs`.
   ci-ok:
     if: always()
-    needs: [lint, types, unit, unit-macos, integration, chaos, secrets, changelog]
+    needs: [lint, types, unit, unit-macos, integration, chaos, plugin-example, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
