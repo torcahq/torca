@@ -93,6 +93,7 @@ class FakePrefectIO:
     VariableTooLarge = _io.VariableTooLarge
 
     queue_for = staticmethod(_io.queue_for)
+    parse_queue = staticmethod(_io.parse_queue)
     outcome_for_run = staticmethod(_io.outcome_for_run)
     torca_cancel_message = staticmethod(_io.torca_cancel_message)
     torca_cancel_requested = staticmethod(_io.torca_cancel_requested)
