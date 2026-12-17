@@ -1,15 +1,16 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
 ``plan()`` does no I/O. It covers priority order, per-route capacity, pauses, the quota reserve,
-the per-pass claim cap, the per-account running cap and the weighted fair share between projects
-(step 4); candidate chains, tiers and budgets come later.
+the per-pass claim cap, the per-account running cap, the weighted fair share between projects
+(step 4) and the tier fallback at hand-out (R29): of a candidate's steps, the first that can start
+now is taken. A job that is already running is never moved to another step.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from torca.config.schema import LandingConfig
@@ -27,10 +28,40 @@ FRESH_INTERVALS = 3
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """A ready item with its resolved job spec (route, runner, project)."""
+    """A ready item with its resolved job spec (route, runner, project).
+
+    ``steps`` are the specs of every tier step in order (``resolve_steps``), the same job with
+    another runner each; empty means just ``spec``. A candidate that :func:`plan` selects has
+    ``spec`` set to the chosen step and ``step`` to its index.
+    """
 
     item: WorkItem
     spec: JobSpec
+    steps: Sequence[JobSpec] = ()
+    tiers: Sequence[str | None] = ()
+    """The tier of each step (``None`` when no tier chose the runner); may be empty."""
+    downgrade: Sequence[bool] = ()
+    """Whether each step comes from a lower tier (``allow_downgrade``); may be empty."""
+    first_step: int = 0
+    """The first step this run may use (``retry_on_next`` after a counted failure)."""
+    step: int = 0
+    """The index of ``spec`` in ``steps``."""
+    skipped: str = ""
+    """Set on selection: why each step before the chosen one was skipped."""
+
+    def __post_init__(self) -> None:
+        if not self.steps:
+            object.__setattr__(self, "steps", (self.spec,))
+
+    @property
+    def tier(self) -> str | None:
+        """The tier of the chosen step."""
+        return self.tiers[self.step] if self.step < len(self.tiers) else None
+
+    @property
+    def downgraded(self) -> bool:
+        """Whether the chosen step comes from a lower tier."""
+        return self.step < len(self.downgrade) and self.downgrade[self.step]
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +105,8 @@ class PlanInputs:
     """Unfinished job runs per runner name (``torca-runner:<r>`` tag)."""
     max_concurrent: Mapping[str, int] = field(default_factory=dict)
     """Account key → its running cap (``[runners.<r>] max_concurrent``); not listed, no cap."""
+    unstarted_by_queue: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    """Scheduled or Pending runs per ``(route, runner)`` (the ``<route>@<runner>`` queue)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,13 +309,53 @@ def _behind_reason(
     return None
 
 
+def _step_reason(
+    c: Candidate,
+    inputs: PlanInputs,
+    hosts: Sequence[HostReport],
+    free: Mapping[str, int],
+    room: Callable[[str, str], int],
+    selected: Sequence[Candidate],
+    rank: Mapping[int, int],
+) -> str | None:
+    """Why the step in ``c.spec`` cannot start now: pause, quota reserve, no logged-in host for
+    its runner, no free capacity on such hosts, or the account's running cap."""
+    route, runner = c.spec.route, c.spec.runner.name
+    reason = _paused_reason(c, inputs.pauses, inputs.now) or _reserve_reason(c, inputs)
+    if reason is not None:
+        return reason
+    on_route = [h for h in hosts if route in h.routes]
+    if not on_route:
+        return f"no host online for route {route}"
+    if not any(h.runners.get(runner) and h.runners[runner].authenticated for h in on_route):
+        return f"runner {runner} logged out on every host for route {route}"
+    if free[route] <= 0:
+        return _behind_reason(c, inputs, selected, rank, same_route=True) or "look-ahead full"
+    if room(route, runner) <= 0:
+        return f"no free machine for runner {runner} on route {route}"
+    return _account_cap_reason(c, inputs, selected)
+
+
+def _named(skipped: Sequence[tuple[Candidate, str]]) -> str:
+    """``<runner>: <reason>`` of each skipped step, joined by ``; ``."""
+    return "; ".join(f"{s.spec.runner.name}: {why}" for s, why in skipped)
+
+
+def _steps_reason(skipped: Sequence[tuple[Candidate, str]]) -> str:
+    """Why a ticket waits: a lone step's reason as is, else the reason of each step."""
+    return skipped[0][1] if len(skipped) == 1 else _named(skipped)
+
+
 def plan(inputs: PlanInputs) -> Plan:
     """Decide which candidates start now and why each other item waits.
 
     Candidates are considered in fair-share order (urgent ones first, then the project that is
-    furthest behind its weight). For each, pause, quota reserve and capacity are checked first,
-    then the running caps of the project, the pool and the account, then the overlap with tickets
-    in flight.
+    furthest behind its weight). For each, its steps are tried in order from ``first_step``: pause,
+    quota reserve, a logged-in host and free capacity for the step's runner, and the account's
+    running cap. The first step that passes is taken (steps of a lower tier come last, so only
+    after every own step failed); then the running caps of the project and the pool, and the
+    overlap with tickets in flight, are checked once for the ticket. A ticket whose steps all fail
+    waits with the reason of each step.
     """
     waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
     selected: list[Candidate] = []
@@ -302,39 +375,55 @@ def plan(inputs: PlanInputs) -> Plan:
         )
         free[route] = max(0, slots + inputs.lookahead - inputs.unstarted_by_route.get(route, 0))
 
+    # Free slots per route and runner (its ``<route>@<runner>`` queue): only hosts where that
+    # runner is logged in count, then the look-ahead, less the runs waiting in that queue.
+    rooms: dict[tuple[str, str], int] = {}
+
+    def room(route: str, runner: str) -> int:
+        key = (route, runner)
+        if key not in rooms:
+            slots = sum(
+                max(0, h.slots.limit - h.slots.used)
+                for h in hosts
+                if route in h.routes
+                and (status := h.runners.get(runner)) is not None
+                and status.authenticated
+            )
+            rooms[key] = max(0, slots + inputs.lookahead - inputs.unstarted_by_queue.get(key, 0))
+        return rooms[key]
+
     picker = _Picker(inputs)
     chosen: set[int] = set()
     for c in picker.iterate(lambda c: id(c) in chosen):
-        ref, route, runner = c.item.ref, c.spec.route, c.spec.runner.name
-        reason = _paused_reason(c, inputs.pauses, inputs.now) or _reserve_reason(c, inputs)
-        if reason is None:
-            on_route = [h for h in hosts if route in h.routes]
-            if not on_route:
-                reason = f"no host online for route {route}"
-            elif not any(
-                h.runners.get(runner) and h.runners[runner].authenticated for h in on_route
-            ):
-                reason = f"runner {runner} logged out on every host for route {route}"
-            elif free[route] <= 0:
-                reason = (
-                    _behind_reason(c, inputs, selected, picker.rank, same_route=True)
-                    or "look-ahead full"
-                )
-            elif len(selected) >= inputs.max_claims_per_pass:
-                reason = (
-                    _behind_reason(c, inputs, selected, picker.rank, same_route=False)
-                    or "max claims per pass"
-                )
-            else:
-                reason = (
-                    _cap_reason(c, inputs, picker.taken)
-                    or _account_cap_reason(c, inputs, selected)
-                    or _overlap_reason(c, inputs, selected)
-                )
-        if reason is None:
-            free[route] -= 1
-            selected.append(c)
-            chosen.add(id(c))
+        ref = c.item.ref
+        skipped: list[tuple[Candidate, str]] = []
+        pick: Candidate | None = None
+        for i in range(min(c.first_step, len(c.steps) - 1), len(c.steps)):
+            step = replace(c, spec=c.steps[i], step=i)
+            picker.rank[id(step)] = picker.rank[id(c)]
+            why = _step_reason(step, inputs, hosts, free, room, selected, picker.rank)
+            if why is None:
+                pick = step
+                break
+            skipped.append((step, why))
+        reason: str | None
+        if pick is None:
+            reason = _steps_reason(skipped)
+        elif len(selected) >= inputs.max_claims_per_pass:
+            reason = (
+                _behind_reason(c, inputs, selected, picker.rank, same_route=False)
+                or "max claims per pass"
+            )
         else:
-            waiting[ref] = reason
+            reason = _cap_reason(c, inputs, picker.taken) or _overlap_reason(c, inputs, selected)
+        if pick is None or reason is not None:
+            waiting[ref] = reason or "not started"
+            continue
+        if skipped:
+            pick = replace(pick, skipped=_named(skipped))
+            picker.rank[id(pick)] = picker.rank[id(c)]
+        free[pick.spec.route] -= 1
+        rooms[(pick.spec.route, pick.spec.runner.name)] -= 1
+        selected.append(pick)
+        chosen.add(id(c))
     return Plan(selected=selected, waiting=waiting)
