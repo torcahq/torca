@@ -34,6 +34,7 @@ from torca.plugins import (
     RunnerProbe,
     RunnerRequest,
     RunnerResult,
+    WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.testing.fake_publisher import FakePublisher
@@ -628,3 +629,19 @@ def test_key_and_report_tags_have_one_home() -> None:
     )
     assert prefect_io.key_tag("k") == f"{prefect_io.KEY_TAG_PREFIX}k"
     assert prefect_io.report_tag("k") == f"{prefect_io.REPORT_TAG_PREFIX}k"
+
+
+def test_workflow_push_refused_is_task_failed_and_keeps_the_branch(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    class Refusing(FakePublisher):
+        def publish(self, req: PublishRequest, *, workspace: Path | None = None) -> PublishResult:
+            raise WorkflowPushRefused([".github/workflows/ci.yml"])
+
+    ports = Ports()
+    spec = make_spec(publisher)
+    result = run(spec, ports, Refusing(publisher.root), tmp_path, env)
+
+    assert result.outcome is Outcome.TASK_FAILED
+    assert result.detail == "workflow_push_refused: .github/workflows/ci.yml"
+    assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()

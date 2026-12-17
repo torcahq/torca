@@ -38,6 +38,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from urllib.parse import quote
 
 from torca import paths
 from torca.contracts.base import CONTRACT_MAJOR, ContractSizeError
@@ -108,6 +109,7 @@ __all__ = [
     "cancel_run",
     "configure",
     "delete_variable",
+    "delete_worker",
     "find_runs",
     "get_run",
     "get_run_history",
@@ -861,8 +863,10 @@ def find_runs(
     *,
     limit: int = _FIND_LIMIT,
     newest_first: bool = False,
+    queues: Iterable[str] | None = None,
 ) -> list[RunInfo]:
-    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states``.
+    """Flow runs that carry every tag in ``tags`` and, if given, are in one of ``states`` and
+    in one of the work queues ``queues``.
 
     Sorted by expected start time, oldest first unless ``newest_first``; ``limit`` cuts the end.
     """
@@ -871,6 +875,7 @@ def find_runs(
         FlowRunFilterState,
         FlowRunFilterStateType,
         FlowRunFilterTags,
+        FlowRunFilterWorkQueueName,
     )
     from prefect.client.schemas.objects import StateType as PrefectStateType
     from prefect.client.schemas.sorting import FlowRunSort
@@ -881,6 +886,9 @@ def find_runs(
         flt.state = FlowRunFilterState(
             type=FlowRunFilterStateType(any_=[PrefectStateType(s.value) for s in states])
         )
+
+    if queues is not None:
+        flt.work_queue_name = FlowRunFilterWorkQueueName(any_=sorted(set(queues)))
 
     order = (
         FlowRunSort.EXPECTED_START_TIME_DESC
@@ -1186,6 +1194,24 @@ def list_workers(pool: str) -> list[WorkerInfo]:
         return _call(f"list_workers {pool}", read)
     except RunNotFound as exc:
         raise PrefectError(f"work pool {pool!r} does not exist") from exc
+
+
+def delete_worker(pool: str, name: str) -> bool:
+    """Delete the record of worker ``name`` in ``pool``; False if there was none."""
+    import httpx
+
+    path = f"/work_pools/{quote(pool, safe='')}/workers/{quote(name, safe='')}"
+
+    def delete(client: SyncPrefectClient) -> bool:
+        try:
+            client._client.delete(path)  # the client has no method for this route
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return False
+            raise
+        return True
+
+    return _call(f"delete_worker {name}", delete)
 
 
 # ----------------------------------------------------------------------------------- bridge apply

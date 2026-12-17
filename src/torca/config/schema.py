@@ -266,6 +266,39 @@ class CleanupConfig(_Table):
     keep_failed_h: NonNegativeInt = 48
 
 
+class GateConfig(_Table):
+    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
+
+    #: How long a pull request's checks may stay pending before its ticket is blocked.
+    ci_timeout_s: PositiveDuration = 3600
+    method: Literal["merge", "squash", "rebase"] = "squash"
+    #: Checks whose failure blocks; unset means every check the forge reports.
+    required_checks: list[Name] | None = None
+
+
+class ProjectGateConfig(_Table):
+    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
+    ``[gate]``."""
+
+    enabled: bool = False
+    ci_timeout_s: PositiveDuration | None = None
+    method: Literal["merge", "squash", "rebase"] | None = None
+    required_checks: list[Name] | None = None
+
+
+class LandingConfig(_Table):
+    """``[projects.<p>.landing]``: how results of the project's repository land (docs/landing.md).
+
+    ``shared`` globs (append-only files such as changelogs) never count as overlap;
+    ``max_rebuilds`` and ``keep_both`` are read by later landing steps.
+    """
+
+    hold_on_overlap: bool = True
+    shared: list[Name] = []
+    max_rebuilds: Annotated[int, Field(ge=0)] = 2
+    keep_both: list[Name] = []
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -285,6 +318,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[Name] = ["agent"]
+    #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
+    workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
     after_job: list[Name] = []
     mirror_path: Name | None = None
@@ -296,8 +331,11 @@ class ProjectConfig(_Table):
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
     promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
+    #: Bridge's repos entry.
     promote_via: Name | None = None
+    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
+    landing: LandingConfig = Field(default_factory=LandingConfig)
 
 
 class RunnerConfig(_Table):
@@ -407,7 +445,8 @@ class PublisherConfig(_Table):
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
-    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    #: API address of a GitHub Enterprise server (unset means github.com) or of a Gitea server,
+    #: used by the Bridge.
     api_url: Name | None = None
     #: ``"token"`` uses ``token`` and ``read_token``; ``"app"`` mints installation tokens of the
     #: GitHub App ``app_id`` on the Bridge (``torca connect github --app``).
@@ -437,7 +476,15 @@ class PublisherConfig(_Table):
     def _plugin_keys(self) -> Self:
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
-        self._plugin_config = plugins.validate_config("publisher", self.type, self.model_extra)
+        keys = dict(self.model_extra or {})
+        # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
+        try:
+            model = plugins.config_model("publisher", self.type)
+        except plugins.PluginLoadError:
+            model = None  # validate_config reports it
+        if self.api_url is not None and model is not None and "api_url" in model.model_fields:
+            keys["api_url"] = self.api_url
+        self._plugin_config = plugins.validate_config("publisher", self.type, keys)
         return self
 
     @property
@@ -564,6 +611,8 @@ class ReconcileConfig(_Table):
     pending_timeout_s: PositiveDuration = 600
     route_starved_after_s: PositiveDuration = 900
     api_grace_s: Duration = 600
+    #: A host silent this long is forgotten (:mod:`torca.core.host_forget`).
+    host_forget_after_s: PositiveDuration = 7 * 24 * 3600
 
 
 class ReposConfig(_Table):
@@ -578,6 +627,17 @@ class ReposConfig(_Table):
     ssh_host: Name | None = None
     path: Name | None = None
     keep_days: NonNegativeInt = 30
+
+
+class GatewayConfig(_Table):
+    """``[gateway]``: ``torca gateway run``, the Bridge's one inbound service (``docs/gateway.md``).
+
+    ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
+    Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
+    """
+
+    listen: Name = "127.0.0.1:4220"
+    prefect_url: Name | None = None
 
 
 class KindConfig(_Table):
@@ -633,6 +693,8 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
@@ -721,8 +783,9 @@ class TorcaConfig(_Table):
                         f'unknown publisher "{via}": there is no [publishers.{via}] table',
                     )
                 )
-            elif target.type != "github":
-                problems.append(("promote_via", f'publisher "{via}" must have type = "github"'))
+            elif target.type not in ("github", "gitea", "gitlab"):
+                message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
+                problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
         if own is not None and own.auth == "app":
             # Workers hold no app key: an app publisher is only used on the Bridge.
@@ -741,6 +804,9 @@ class TorcaConfig(_Table):
             problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
         if project.promote == "on_pass" and via is None:
             problems.append(("promote_via", 'required when promote = "on_pass"'))
+        if project.gate.enabled and via is None:
+            # The gate merges on the forge with the token of the promote_via publisher.
+            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 
@@ -753,6 +819,10 @@ class HostBridge(_Table):
     api_url: Name = "http://127.0.0.1:4210/api"
 
 
+def _off(value: object) -> object:
+    return None if value == "off" else value  # TOML has no null
+
+
 class GuardsConfig(_Table):
     """``[guards]``: when this host declines work."""
 
@@ -760,6 +830,12 @@ class GuardsConfig(_Table):
     extra_disk_paths: list[Name] = []
     min_free_ram_gb: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 4
     probe_ttl_s: Duration = 600
+    #: Highest 5-minute load average per CPU; ``"off"`` in TOML (``None``) turns the check off.
+    max_load_per_cpu: Annotated[
+        Annotated[float, Field(gt=0, allow_inf_nan=False)] | None, BeforeValidator(_off)
+    ] = 2.0
+    #: Largest difference between this host's clock and the Prefect server's.
+    max_clock_skew_s: PositiveDuration = 120
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
 
@@ -782,6 +858,23 @@ class HostJanitorConfig(_Table):
     interval_s: PositiveDuration = 3600
 
 
+class HostSandboxConfig(_Table):
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+
+    See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
+    """
+
+    mode: Literal["none", "bwrap", "systemd", "bwrap+systemd"] = "none"
+    #: A systemd size such as ``4G`` or ``50%``; unset means no limit.
+    memory_max: (
+        Annotated[str, Field(pattern=r"^(?:\d+[KMGT]?|\d+(?:\.\d+)?%|infinity)$")] | None
+    ) = None
+    #: A percentage of one CPU such as ``200%``; unset means no limit.
+    cpu_quota: Annotated[str, Field(pattern=r"^\d+(?:\.\d+)?%$")] | None = None
+    #: Most processes and threads at once; unset means no limit.
+    tasks_max: PositiveInt | None = None
+
+
 class HostConfig(_Table):
     """``host.toml``: facts about one pool host."""
 
@@ -802,3 +895,4 @@ class HostConfig(_Table):
     secrets: dict[Name, SecretRef] = {}
     repos: HostReposConfig = Field(default_factory=HostReposConfig)
     janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
+    sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)

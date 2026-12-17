@@ -348,14 +348,21 @@ class SchemaGuard:
 def default_guards(
     state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
 ) -> list[Guard]:
-    """The Release 1 guards, in report order."""
+    """The guards of a job pre-flight, in report order."""
+    # here: those modules import this one
+    from torca.host.guards_extra import ClockGuard, LoadGuard
+    from torca.host.guards_sandbox import SandboxGuard
+
     probes = probes or {}
     return [
         DiskFreeGuard(),
         MemoryFreeGuard(),
+        LoadGuard(),
+        ClockGuard(state_dir),
         RunnerAuthGuard(state_dir, probes),
         PauseGuard(probes),
         SchemaGuard(),
+        SandboxGuard(),
     ]
 
 
