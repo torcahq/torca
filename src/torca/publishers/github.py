@@ -36,9 +36,10 @@ from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
 
 if TYPE_CHECKING:
+    from torca.config.schema import PublisherConfig
     from torca.host.workspace import Workspace
 
-__all__ = ["GithubPublisher"]
+__all__ = ["GithubPublisher", "origin_auth"]
 
 DEFAULT_API_URL = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -48,6 +49,26 @@ _AUTH_GIT = re.compile(
     re.IGNORECASE,
 )
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+
+
+def origin_auth(
+    publisher: PublisherConfig | None, repo: RepoRef, resolver: SecretResolver | None = None
+) -> SecretValue | None:
+    """The token with which the Bridge fetches ``repo`` from origin, for its ``promote_via``
+    ``publisher``: with ``auth = "app"`` an installation token scoped to the repository, else
+    the ``read_token`` (or ``token``). None when there is no publisher or no token, which leaves
+    git to the Bridge user's own set-up."""
+    if publisher is None:
+        return None
+    if publisher.auth == "app":
+        app = shared_app(
+            publisher.app_id or 0,  # the schema requires it with auth = "app"
+            publisher.private_key,
+            (publisher.api_url or DEFAULT_API_URL).rstrip("/"),
+        )
+        return app.token(*GithubPublisher._owner_repo(repo))
+    ref = publisher.read_token or publisher.token
+    return (resolver or SecretResolver()).resolve(ref) if ref else None
 
 
 def _auth_error(what: str) -> PublisherAuthError:
