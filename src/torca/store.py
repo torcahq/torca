@@ -118,6 +118,8 @@ class Ticket:
     updated_at: datetime
     after: tuple[int, ...]
     overrides: TicketOverrides
+    #: The id shared by the tickets of one story file import.
+    batch: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +349,8 @@ class Store:
         after: Sequence[int | str] = (),
         overrides: TicketOverrides | Mapping[str, Any] | None = None,
         state: ItemState = ItemState.READY,
+        batch: str | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
 
@@ -360,6 +364,9 @@ class Store:
         :class:`UnknownPrerequisite` and a ticket naming its own ``external_ref`` raises
         :class:`DependencyCycle`; neither adds anything. ``overrides`` holds the fields of
         :class:`~torca.model.TicketOverrides`.
+
+        ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
+        several tickets all or nothing.
         """
         for name, value in (("project", project), ("title", title), ("created_by", created_by)):
             if not value.strip():
@@ -373,7 +380,7 @@ class Store:
         own = _overrides(overrides)
         if state not in (ItemState.READY, ItemState.HELD):
             raise ValueError(f"a new ticket is ready or held, not {state!r}")
-        with self.transaction() as db:
+        with self.transaction() if db is None else contextlib.nullcontext(db) as db:
             if external_ref is not None:
                 row = db.execute(
                     "SELECT * FROM tickets WHERE external_ref = ?", (external_ref,)
@@ -385,8 +392,8 @@ class Store:
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
-                " after_json, overrides_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " after_json, overrides_json, batch)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -403,6 +410,7 @@ class Store:
                     now,
                     json.dumps(prerequisites),
                     own.model_dump_json(exclude_none=True),
+                    batch,
                 ),
             )
             if state is ItemState.HELD:

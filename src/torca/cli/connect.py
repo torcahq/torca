@@ -48,8 +48,12 @@ def github(
     force: Annotated[
         bool,
         typer.Option(
-            "--force", help="Replace the secret file; an existing table is left as it is."
+            "--force", help="Replace the stored token; an existing table is left as it is."
         ),
+    ] = False,
+    keyring: Annotated[
+        bool,
+        typer.Option("--keyring", help="Store the token in the OS keyring, not in a file."),
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Print the result as JSON.")] = False,
 ) -> None:
@@ -64,6 +68,7 @@ def github(
             api_url=api_url,
             repos=repo or (),
             force=force,
+            keyring=keyring,
         )
     except control.InvalidInput as error:
         raise typer.BadParameter(str(error)) from None

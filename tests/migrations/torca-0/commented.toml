@@ -1,0 +1,15 @@
+# The team's configuration.
+version = 0
+
+[defaults]
+# The model for everything.
+engine = "opus" # trailing note
+max_turns = 5
+
+[publishers.github]
+type = "github"
+token = "env:TORCA_FAKE_TOKEN"
+
+[projects.app]
+repo = "https://example.org/example-org/app.git"
+publisher = "github"
