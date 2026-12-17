@@ -165,6 +165,16 @@ def test_jobresult_base_commit_optional() -> None:
     assert result.base_commit == "a" * 40
 
 
+def test_old_result_without_field_still_parses() -> None:
+    data = _fixture("jobresult")
+    assert "changed_files" not in data
+    assert JobResult.model_validate(data).changed_files == []
+
+    data["changed_files"] = ["README.md"]
+    result = JobResult.model_validate_json(JobResult.model_validate(data).to_json())
+    assert result.changed_files == ["README.md"]
+
+
 def test_contract_defaults_fill_schema() -> None:
     envelope = PausesEnvelope(installation="a1b2")
     assert json.loads(envelope.to_json()) == {

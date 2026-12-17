@@ -529,6 +529,13 @@ torca ticket approve 1 2 --yes  # required when not on a terminal
 held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
 Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
 
+## Changed files
+
+`torca ticket show <id> --json` has `changed_files`: the files that the latest reported run's pushed commit changed
+since the commit its clone started from, sorted. A renamed file appears under both names. The list is empty when that
+run pushed no commit, or ran on a worker older than this field. It holds at most 500 entries; a longer list is cut and
+ends with `…`.
+
 ## Upgrade
 
 What a restart does to a running job:

@@ -20,6 +20,7 @@ from torca.core.report import (
     MAX_FLAGS,
     ReportDeps,
     ReportOutcome,
+    changed_files,
     extract_flags,
     parse_job_key,
     report_pass,
@@ -196,6 +197,15 @@ def test_finished_event_has_verify_and_summary(tmp_path: Path) -> None:
         False,
         "Fixed it.",
     )
+
+
+def test_changed_files_of_the_latest_run_are_stored(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    assert changed_files(env.store, 1) == []
+    env.report(_result(Outcome.INFRA_FAILURE, changed_files=["old.py"]))
+    assert changed_files(env.store, 1) == ["old.py"]
+    env.report(_result(Outcome.SUCCESS, run=2, pr_url=PR, changed_files=["a.py", "b.py"]))
+    assert changed_files(env.store, 1) == ["a.py", "b.py"]
 
 
 def test_no_changes_done_when_project_says_so(tmp_path: Path) -> None:
