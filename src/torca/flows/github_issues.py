@@ -15,7 +15,6 @@ from torca.config.load import load_config
 from torca.core.github_feeder import feeds_for, import_pass
 from torca.store import Store
 
-
 _log = logging.getLogger(__name__)
 
 
