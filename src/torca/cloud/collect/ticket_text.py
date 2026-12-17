@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import config_of, open_store
-from torca.cloud.collect._tickets import digest
+from torca.cloud.collect._tickets import digest, digest_key
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.ticket_text import TicketTextData
@@ -19,7 +19,9 @@ class TicketTextCollector(Collector):
     def collect(self, ctx: Context) -> Iterable[KindData]:
         if TicketTextData.SHARE not in ctx.shared:
             return []
-        store = open_store(config_of(ctx))
+        config = config_of(ctx)
+        store = open_store(config)
+        key = digest_key(config)
         summaries: dict[int, str] = {}
         for event in store.list_events():  # oldest first: the last summary of a ticket wins
             summary = event.data.get("summary_md")
@@ -31,7 +33,7 @@ class TicketTextCollector(Collector):
                     ticket_id=t.id,
                     body=t.body,
                     summary_md=summaries.get(t.id),
-                    digest=digest(t),
+                    digest=digest(t, key),
                 ),
                 ctx.shared,
             )

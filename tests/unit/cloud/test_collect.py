@@ -393,3 +393,29 @@ def test_finished_runs_come_from_events_and_foreign_ones_are_left_out(
     assert (data["state"], data["outcome"], data["run_number"], data["verify"]) == (
         "finished", "task_failed", 2, "skipped",
     )  # fmt: skip
+
+
+def test_digest_is_keyed_and_covers_redacted_parts(home: Path, store: Store) -> None:
+    import dataclasses
+    import stat as stat_mod
+
+    from torca.cloud.collect._common import config_of
+    from torca.cloud.collect._tickets import DIGEST_KEY_FILE, digest, digest_key
+
+    config = config_of(ctx(home))
+    key = digest_key(config)
+    assert digest_key(config) == key  # stable across calls
+    key_file = home / "data" / DIGEST_KEY_FILE
+    assert stat_mod.S_IMODE(key_file.stat().st_mode) == 0o600
+
+    ticket, _ = store.add_ticket(
+        project="api",
+        title="Rotate",
+        created_by="cli:x",
+        body="old key sk-ant-api03-AAAAAAAAAAAAAAAAAAAA",
+    )
+    changed = dataclasses.replace(ticket, body="old key sk-ant-api03-BBBBBBBBBBBBBBBBBBBB")
+    # a change inside a part the redactor hides still changes the digest
+    assert digest(ticket, key) != digest(changed, key)
+    # without the key the digest cannot be recomputed (or used to test guesses)
+    assert digest(ticket, key) != digest(ticket, b"\0" * 32)
