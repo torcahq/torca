@@ -49,8 +49,8 @@ def signature(verify: VerifyResult) -> str | None:
 
     Read from the tail ``run_verify`` writes: the last status line (``[torca] exit N``,
     ``[torca] signal N`` or ``[torca] verify timed out …``) and the ``$ <cmd>`` line closest before
-    it. ``None`` when verify passed, did not run, or the tail lost either line (a long output
-    pushes the command line out of the 4 kB tail): no signature is better than a wrong one.
+    it. ``None`` when verify passed, did not run, or the tail lost either line (``run_verify``
+    trims each command's output so that both fit): no signature is better than a wrong one.
     """
     if not verify.ran or verify.passed:
         return None
