@@ -1,0 +1,57 @@
+# Connect GitHub
+
+`torca connect github` gives the Bridge a GitHub token in one step: it checks the token with GitHub, stores it in a
+secret file and adds the connection to `torca.toml`. Run it on the Bridge.
+
+```sh
+torca connect github --repo example-org/app
+```
+
+It asks for the token without showing it. To pipe the token in, for example from a password manager, use
+`--token-stdin`; without it, the command refuses to run when standard input is not a terminal.
+
+```sh
+torca connect github --token-stdin --repo example-org/app < token-file
+```
+
+The token needs **Contents: read and write** and **Pull requests: read and write** on the repositories the Bridge
+pushes to, and no admin rights.
+
+| Option | Meaning |
+|---|---|
+| `--name NAME` | name of the `[publishers.<name>]` table (default `gh`) |
+| `--token-stdin` | read the token from standard input |
+| `--api-url URL` | API address of a GitHub Enterprise server |
+| `--repo OWNER/NAME` | also check that the token can push to this repository; repeatable; warns on admin rights |
+| `--force` | replace the secret file; an existing table is left as it is |
+| `--json` | print `name`, `secret_path`, `checked_repos` and `warnings` |
+
+Without `--repo` only the token's validity is checked, not what it may do.
+
+## What it writes
+
+The token goes to `secrets/github-<name>.token` in the config folder (folder mode 0700, file mode 0600) and nowhere
+else. `torca.toml` gets a reference to that file; your comments and layout are kept:
+
+```toml
+[publishers.gh]
+type = "github"
+token = "file:/home/<user>/.config/torca/secrets/github-gh.token"
+```
+
+[`torca backup`](operations.md) includes the secrets folder, so keep backups as private as the token.
+
+Nothing is written if a check fails (exit 4). An existing table or secret file is refused without `--force`
+(exit 5). To replace an expired token, run the command again with `--force` and the same `--name`.
+
+## Next steps
+
+For a project that uses torca repos and promote, set these in its `[projects.<name>]` table. They need a torca
+version with repos and promote; a version without them rejects `promote_via` as an unknown key.
+
+```toml
+promote_via = "gh"
+publisher = "<repos publisher>"
+```
+
+Workers on repos projects need no token.

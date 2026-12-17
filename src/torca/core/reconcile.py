@@ -186,7 +186,8 @@ def bridge_publisher(config: TorcaConfig, name: str) -> Publisher | None:
     if cfg is None:
         return None
     cls = plugins.load("publisher", cfg.type)
-    return cast("Publisher", cls(token=cfg.token, read_token=cfg.read_token))
+    api = {} if cfg.api_url is None else {"api_url": cfg.api_url}
+    return cast("Publisher", cls(token=cfg.token, read_token=cfg.read_token, **api))
 
 
 def _utc_now() -> datetime:

@@ -254,6 +254,8 @@ class PublisherConfig(_Table):
     token: SecretRef = ""
     #: Used on the Bridge to read the state of pull requests.
     read_token: SecretRef = ""
+    #: API address of a GitHub Enterprise server, used by the Bridge; unset means github.com.
+    api_url: Name | None = None
 
     @model_validator(mode="after")
     def _repos_has_no_tokens(self) -> Self:
