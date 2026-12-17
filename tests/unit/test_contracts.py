@@ -233,6 +233,18 @@ def test_jobspec_new_fields_optional() -> None:
         JobSpec.model_validate({**data, "repo": {**repo, "local_path": "repos/web.git"}})
 
 
+def test_jobspec_repo_http_path() -> None:
+    data = _fixture("jobspec")
+    assert "http_path" not in data["repo"]
+    assert JobSpec.model_validate(data).repo.http_path is None
+    spec = JobSpec.model_validate({**data, "repo": {**data["repo"], "http_path": "/git/web.git"}})
+    assert spec.repo.http_path == "/git/web.git"
+    assert JobSpec.model_validate_json(spec.to_json()) == spec
+    for bad in ("git/web.git", "/git/web", "/git/../web.git", "/api/web.git", "/git/a/b.git"):
+        with pytest.raises(ValidationError, match="http_path"):
+            JobSpec.model_validate({**data, "repo": {**data["repo"], "http_path": bad}})
+
+
 def test_size_limits() -> None:
     data = _fixture("jobspec")
 

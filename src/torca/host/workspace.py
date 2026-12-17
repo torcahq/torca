@@ -541,7 +541,13 @@ class Workspace:
         return scrub_env(
             self._base_env,
             runner_env=runner_env,
-            pass_env=("GIT_SSH_COMMAND",),
+            # The repos publisher's gateway header comes as GIT_CONFIG_* (never on a command line).
+            pass_env=(
+                "GIT_SSH_COMMAND",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+            ),
             job_dir=self.root,
             keep_home=False,
         )

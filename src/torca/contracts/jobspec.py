@@ -5,6 +5,7 @@ It is the only thing sent to a worker, and it holds no secrets.
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, Self
 from urllib.parse import urlsplit
@@ -40,6 +41,15 @@ def _absolute_path(path: str) -> str:
     return path
 
 
+_HTTP_PATH = re.compile(r"/git/[A-Za-z0-9][A-Za-z0-9._-]*\.git")
+
+
+def _http_path(path: str) -> str:
+    if not _HTTP_PATH.fullmatch(path) or ".." in path:
+        raise ValueError(f"http_path must look like /git/<name>.git, got {path!r}")
+    return path
+
+
 CleanUrl = Annotated[str, Field(min_length=1), AfterValidator(_no_credentials)]
 """A repository URL without credentials."""
 
@@ -61,7 +71,9 @@ class RepoRef(WireModel):
     ``url`` is the clone URL without credentials. ``start_ref`` (R31, F4) is checked out instead of
     the tip of ``base_branch``, for fix and sync jobs on an existing branch. ``local_path`` is
     the path of the project's torca repos entry on the Bridge (absolute), set only for a project
-    whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL.
+    whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL. ``http_path``
+    (``/git/<project>.git``, set with ``local_path``) is the entry's path on the gateway: a worker
+    with a gateway token clones and pushes ``<gateway>/git/<project>.git`` instead of ``url``.
     """
 
     url: CleanUrl
@@ -69,6 +81,7 @@ class RepoRef(WireModel):
     start_ref: str | None = None
     slug: str = ""
     local_path: Annotated[str, AfterValidator(_absolute_path)] | None = None
+    http_path: Annotated[str, AfterValidator(_http_path)] | None = None
 
 
 class RunnerSpec(WireModel):

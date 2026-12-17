@@ -1,6 +1,7 @@
 """``torca worker join`` and ``torca worker check`` (SPEC §7, §11.2).
 
-``join`` turns this machine into a pool host: it writes ``host.toml``, checks that this torca and
+``join`` turns this machine into a pool host: it writes ``host.toml`` (and, with a gateway token,
+a 0600 token file next to it), checks that this torca and
 the Bridge's torca fit together and runs :func:`torca.host.checks.host_checks`. ``check`` runs the
 same checks again and, with ``probe``, makes one real model call per runner to clear an expired
 login. Neither starts a Watchkeeper, takes its lock or touches a running job.
@@ -53,7 +54,7 @@ from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, ho
 from torca.host.watchkeeper import DRAIN_FILE, clear_auth_flag, read_jobs
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
-from torca.redact import redact
+from torca.redact import get_redactor, redact
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +122,7 @@ class JoinView(ViewModel):
     checks: list[CheckRow]
     run_command: str
     unit_example: str = "docs/examples/systemd/torca-worker.service"
+    token_file: str | None = None
 
 
 # ------------------------------------------------------------------------------------ helpers
@@ -181,6 +183,27 @@ def gateway_check(
     if anonymous != 401:
         return result(False, f"{url} answered {anonymous} without a token, expected 401")
     return result(True, "ok")
+
+
+TOKEN_FILE = "host-token"  # noqa: S105 - a file name, not a secret
+"""The file ``worker join --token`` keeps the gateway token in, next to ``host.toml``."""
+
+
+def _clean_token(token: str) -> str:
+    value = token.strip()
+    if not value or any(c.isspace() for c in value):
+        raise ConfigError(Path("--token"), [("", "expected one token without spaces")])
+    return value
+
+
+def _write_secret(path: Path, value: str) -> None:
+    """Write ``value`` to ``path`` with mode 0600 (replacing it), never readable by others."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(value + "\n")
+    tmp.replace(path)
 
 
 def make_runner(name: str, cfg: RunnerConfig, state_dir: Path) -> Any:  # noqa: ANN401
@@ -346,8 +369,13 @@ def join(
     hostname: str | None = None,
     cores: int | None = None,
     candidates: Sequence[Path] | None = None,
+    token: str | None = None,
 ) -> JoinView:
     """Write ``host.toml`` for this machine and check it (SPEC §11.2, R31).
+
+    With ``token`` (a gateway host token, ``docs/gateway.md``) the Bridge is read through the
+    gateway with it, the token is kept in a 0600 file next to ``host.toml`` that ``[bridge] token``
+    names (``file:``) and the gateway check runs with the others.
 
     Raises :class:`PolicyRefused` for a version skew or an existing ``host.toml`` (without
     ``force``), :class:`PrefectUnavailable` when the Bridge cannot be read,
@@ -371,8 +399,11 @@ def join(
         )
     if target.exists() and not force:
         raise PolicyRefused(f"{target} exists; pass --force to replace it")
+    secret = _clean_token(token) if token is not None else None
+    if secret is not None:
+        get_redactor().register(secret)
 
-    io = connect(api_url)
+    io = connect(api_url, secret) if secret is not None else connect(api_url)
     try:
         install = io.read_variable(prefect_io.INSTALL_VARIABLE)
     except prefect_io.PrefectError as exc:
@@ -395,6 +426,11 @@ def join(
         "bridge": {"api_url": api_url},
     }
     target.parent.mkdir(parents=True, exist_ok=True)
+    token_file: Path | None = None
+    if secret is not None:
+        token_file = target.parent.absolute() / TOKEN_FILE
+        _write_secret(token_file, secret)
+        data["bridge"]["token"] = f"file:{token_file}"
     _write_toml(target, data)
     # Read it back through the loader: whatever it rejects, the user hears about now.
     host = load_host_config(target)
@@ -402,6 +438,8 @@ def join(
     runners = load_config(config_path).runners
     state_dir = paths.state_dir()
     results = _checks(host, runners, io, state_dir)
+    if secret is not None:
+        results.append(gateway_check(api_url, secret))
     ok = accepting(results)
     rows = _rows(results)
     run_command = (
@@ -419,6 +457,7 @@ def join(
         accepting=ok,
         checks=rows,
         run_command=run_command,
+        token_file=str(token_file) if token_file else None,
     )
     if not ok:
         failed = "; ".join(f"{r.name}: {r.detail}" for r in rows if not r.ok and r.runner is None)

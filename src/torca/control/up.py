@@ -515,9 +515,8 @@ def up(
         )
         notes.append(
             f"the gateway listens on {_gateway_url(listen)}; for each worker host, run "
-            "`torca hosts token add <host>` here, put the token in a file on that host and set "
-            '`token = "file:<path>"` under [bridge] in its host.toml, then run the join line '
-            "below with the gateway's address (TLS ends in front of the gateway)"
+            "`torca hosts token add <host>` here, then on that host the join line below with "
+            "the gateway's public address and that token (TLS ends in front of the gateway)"
         )
     elif spec is not None and _is_loopback(spec.host):
         notes.append(
@@ -534,7 +533,12 @@ def up(
         worker=worker_state,
         gateway=gateway_state,
         dashboard_url=cfg.prefect.ui_url or base,
-        join_command=f"torca worker join {join_url} --no-service",
+        join_command=(
+            f"torca worker join {join_url}/api --token <run: torca hosts token add NAME> "
+            "--no-service"
+            if gateway_on
+            else f"torca worker join {join_url} --no-service"
+        ),
         logs=str(state),
         notes=notes,
     )

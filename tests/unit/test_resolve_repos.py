@@ -55,6 +55,7 @@ def test_repos_project_gets_store_url_and_local_path(tmp_path: Path, ssh_host):
     spec = resolve(make_cfg("store", bridge={"data_dir": str(data)}, repos=repos))
     entry = f"{data}/repos/app.git"
     assert spec.repo.local_path == entry
+    assert spec.repo.http_path == "/git/app.git"
     assert spec.repo.url == (f"file://{entry}" if ssh_host is None else f"ssh://{ssh_host}{entry}")
     assert spec.repo.slug == "example-org/app"
     assert spec.repo.base_branch == "main"

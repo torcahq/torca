@@ -765,7 +765,7 @@ class _Job:
         self.spec = spec
 
         refused = disallowed(
-            spec.repo.url,
+            self._remote_url(spec),
             [c.url for c in spec.context_repos],
             spec.mirror_path,
             self.host_cfg.allowed_repos,
@@ -829,6 +829,18 @@ class _Job:
         if not delivered:
             raise ReportUndelivered(result)
         return result
+
+    def _remote_url(self, spec: JobSpec) -> str:
+        """The URL the clone and push use when not a local entry: the publisher's ``remote_url``
+        (the gateway for a repos job on a host with a gateway token), else ``repo.url``."""
+        if self.publisher_factory is None or not spec.repo.http_path:
+            return spec.repo.url
+        try:
+            publisher = self.publisher_factory(spec)
+        except Exception:  # _work builds it again and reports the error
+            return spec.repo.url
+        remote = getattr(publisher, "remote_url", None)
+        return str(remote(spec.repo)) if callable(remote) else spec.repo.url
 
     def _decline(self, job_key: str, reason: str, code: str | None = None) -> JobResult:
         reason = get_redactor().redact(reason)
