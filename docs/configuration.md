@@ -63,7 +63,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
 | torca `[projects.<name>.landing]` | `hold_on_overlap` | `true` | hold a ticket whose `touches` overlap an in-flight ticket of the same repository ([landing](landing.md)) |
 | torca `[projects.<name>.landing]` | `shared` | `[]` | globs of files many tickets append to (changelogs, registries); they never cause a hold |
-| torca `[projects.<name>.landing]` | `max_rebuilds`, `keep_both` | `2`, `[]` | read by later landing steps |
+| torca `[projects.<name>.landing]` | `max_rebuilds` | `2` | how often a conflicting result is rebuilt on the new base before the ticket is blocked ([landing](landing.md#acting-on-a-conflict)) |
+| torca `[projects.<name>.landing]` | `keep_both` | `[]` | globs of files whose additive conflicts the `merge` runner resolves by keeping both sides |
+| torca `[projects.<name>.landing]` | `auto_resolve` | `true` | act on a detected conflict (merge run, rebuild); `false` only detects |
 | torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
 | torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
 | torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |

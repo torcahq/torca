@@ -26,6 +26,7 @@ from torca.core.reconcile import (
     reconcile_pass,
 )
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
+from torca.core.steps import landing_act
 from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, WorkItem, job_key
 from torca.plugins import (
     ItemRef,
@@ -980,3 +981,20 @@ def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
     reconcile_pass(deps)
     assert [n.kind for n in env.notifier.sent()] == ["forge_down", "resumed"]
     assert env.notifier.sent()[1].body_md == "GitHub reachable again; 4 passes failed."
+
+
+def test_superseded_pr_close_not_blocked(env: Env) -> None:
+    env.add()
+    env.in_review(1, "torca/1-fix-login/r1")
+    env.store.append_event(
+        landing_act.SUPERSEDED,
+        dedup_key=f"{landing_act.SUPERSEDED}:1:torca/1-fix-login/r1",
+        ticket_id=1,
+        data={"branch": "torca/1-fix-login/r1", "pr_url": PR},
+    )
+    env.publisher.states["torca/1-fix-login/r1"] = "closed"
+
+    out = env.reconcile()
+
+    assert RepairKind.PR_CLOSED not in out.kinds()
+    assert env.item().state is ItemState.IN_REVIEW

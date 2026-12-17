@@ -15,6 +15,11 @@ How the write methods behave when called again, or late:
 A ticket with prerequisites (``after``) is listed as ready only once all of them are ``done``. Its
 overrides travel on the :class:`~torca.plugins.WorkItem`, where job resolution applies them.
 
+``requeue(..., once=NextRun(...))`` sets a one-run override (the landing step, ``docs/landing.md``):
+the event :data:`NEXT_RUN_EVENT` names a run number, and only while the ticket waits for that run
+or runs it does the work item carry the override's runner, ``start_ref``, ``push_to`` and
+previous-attempt text. The ticket's own overrides are not changed.
+
 A change that the state machine does not allow raises :class:`~torca.plugins.TrackerError`; a locked
 database raises :class:`~torca.plugins.TrackerUnavailable`.
 """
@@ -22,9 +27,12 @@ database raises :class:`~torca.plugins.TrackerUnavailable`.
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Literal
+from dataclasses import asdict, dataclass
+from datetime import UTC
+from typing import TYPE_CHECKING, Any, Literal
 
 from torca.plugins import (
     CheckResult,
@@ -42,7 +50,14 @@ from torca.store import Store, StoreError, Ticket
 if TYPE_CHECKING:
     from torca.config.schema import TorcaConfig
 
-__all__ = ["DEFAULT_NAME", "TicketsTracker", "tracker_name"]
+__all__ = [
+    "DEFAULT_NAME",
+    "NEXT_RUN_EVENT",
+    "NextRun",
+    "TicketsTracker",
+    "previous_attempt_text",
+    "tracker_name",
+]
 
 DEFAULT_NAME = "tickets"
 """The tracker name when ``torca.toml`` declares no ``type = "tickets"`` tracker."""
@@ -56,6 +71,63 @@ def tracker_name(config: TorcaConfig) -> str:
     intake, report and the ``torca ticket`` commands must all use this one rule."""
     names = sorted(n for n, t in config.trackers.items() if t.type == "tickets")
     return names[0] if names else DEFAULT_NAME
+
+
+NEXT_RUN_EVENT = "ticket.next_run"
+"""The event that holds a one-run override (:class:`NextRun`)."""
+
+
+@dataclass(frozen=True)
+class NextRun:
+    """A one-run override: what run number ``run`` of a ticket does differently.
+
+    ``runner`` replaces the ticket's runner override, ``start_ref`` and ``push_to`` its own;
+    ``previous_attempt`` (``branch``, ``base``, ``paths``) is added to the task text and to
+    ``WorkItem.extra["previous_attempt"]`` (a rebuild, ``docs/landing.md``).
+    """
+
+    run: int
+    runner: str | None = None
+    start_ref: str | None = None
+    push_to: str | None = None
+    previous_attempt: dict[str, Any] | None = None
+
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> NextRun | None:
+        """The override stored in a :data:`NEXT_RUN_EVENT`; ``None`` if it is malformed."""
+        run = data.get("run")
+        if not isinstance(run, int):
+            return None
+        prev = data.get("previous_attempt")
+
+        def text(key: str) -> str | None:
+            value = data.get(key)
+            return value if isinstance(value, str) and value else None
+
+        return cls(
+            run=run,
+            runner=text("runner"),
+            start_ref=text("start_ref"),
+            push_to=text("push_to"),
+            previous_attempt=dict(prev) if isinstance(prev, Mapping) else None,
+        )
+
+
+def previous_attempt_text(prev: Mapping[str, Any]) -> str:
+    """The paragraph a rebuild adds to the task: reuse the old branch's work, do not push."""
+    branch, base = str(prev.get("branch") or ""), str(prev.get("base") or "")
+    paths = [str(p) for p in prev.get("paths") or []]
+    named = ", ".join(f"`{p}`" for p in paths[:20]) or "not known"
+    if len(paths) > 20:
+        named += f" and {len(paths) - 20} more"
+    return (
+        "## Previous attempt\n\n"
+        f"An earlier run of this ticket produced the branch `{branch}`, which no longer merges "
+        f"into the base branch (at `{base[:12]}`). Conflicting files: {named}. This run starts "
+        "from the current base. Reuse the earlier work where it still fits: see it with "
+        f"`git diff {base}...origin/{branch}` (fetch the branch first if needed) and redo it on "
+        "top of the current base. Do not push: torca publishes the result."
+    )
 
 
 _CLAIMABLE = (ItemState.READY, ItemState.RETRY)
@@ -254,16 +326,42 @@ class TicketsTracker:
         """
         self.set_state(ref, ItemState.CANCELLED, note)
 
-    def requeue(self, ref: ItemRef, *, reset: bool = False, note: str = "") -> None:
+    def requeue(
+        self, ref: ItemRef, *, reset: bool = False, note: str = "", once: NextRun | None = None
+    ) -> None:
         """Make a ``blocked`` or ``cancelled`` ticket ``ready`` again (T11, T14).
 
         ``reset`` also sets ``attempts`` and ``infra_failures`` to zero; ``runs`` is never reset,
         because run numbers name branches. A ``ready`` ticket stays as it is (apart from ``reset``).
+
+        ``once`` sets a one-run override for run ``once.run``, which must be the next run, and
+        also requeues an ``in_review`` ticket (T10, then T11: its result is merged or redone).
+        The override is recorded once per ticket and run number.
         """
         with _errors(), self.store.transaction() as db:
             ticket = self._require(db, ref)
-            if ticket.state not in (ItemState.BLOCKED, ItemState.CANCELLED, ItemState.READY):
+            allowed = [ItemState.BLOCKED, ItemState.CANCELLED, ItemState.READY]
+            if once is not None:
+                allowed.append(ItemState.IN_REVIEW)
+                if once.run != ticket.runs + 1:
+                    raise TrackerError(f"run {once.run} is not the next run of ticket {ticket.id}")
+            if ticket.state not in allowed:
                 raise TrackerError(f"cannot requeue a ticket that is {ticket.state.value}")
+            if once is not None:
+                db.execute(
+                    "INSERT INTO events (ts, type, job_key, ticket_id, dedup_key, data_json)"
+                    " VALUES (?, ?, NULL, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING",
+                    (
+                        self.store.clock().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                        NEXT_RUN_EVENT,
+                        ticket.id,
+                        f"{NEXT_RUN_EVENT}:{ticket.id}:{once.run}",
+                        json.dumps(asdict(once)),
+                    ),
+                )
+            if ticket.state is ItemState.IN_REVIEW:
+                self.store.move(db, ticket, ItemState.BLOCKED, body=note)
+                ticket = self._require(db, ref)
             if ticket.state is not ItemState.READY:
                 self.store.move(db, ticket, ItemState.READY, body=note, clear_claim=True)
             if reset:
@@ -294,7 +392,43 @@ class TicketsTracker:
             raise TrackerError(f"no such ticket: {ref}")
         return ticket
 
+    def _next_run(self, t: Ticket) -> NextRun | None:
+        """The one-run override of ``t`` if it applies now: the ticket waits for or runs it."""
+        waiting = t.state in _CLAIMABLE
+        if not waiting and t.state not in (ItemState.CLAIMED, ItemState.RUNNING):
+            return None
+        with self.store.read() as db:
+            row = db.execute(
+                "SELECT data_json FROM events WHERE ticket_id = ? AND type = ?"
+                " ORDER BY id DESC LIMIT 1",
+                (t.id, NEXT_RUN_EVENT),
+            ).fetchone()
+        if row is None:
+            return None
+        once = NextRun.from_data(json.loads(row[0]))
+        if once is None or once.run != (t.runs + 1 if waiting else t.runs):
+            return None
+        return once
+
     def _item(self, t: Ticket) -> WorkItem:
+        item = self._plain_item(t)
+        once = self._next_run(t)
+        if once is None:
+            return item
+        update: dict[str, Any] = {}
+        if once.runner is not None:
+            update["overrides"] = item.overrides.model_copy(update={"runner": once.runner})
+        if once.start_ref is not None:
+            update["start_ref"] = once.start_ref
+        if once.push_to is not None:
+            update["push_to"] = once.push_to
+        if once.previous_attempt is not None:
+            text = previous_attempt_text(once.previous_attempt)
+            update["body"] = f"{item.body.rstrip()}\n\n{text}" if item.body.strip() else text
+            update["extra"] = {**item.extra, "previous_attempt": once.previous_attempt}
+        return item.model_copy(update=update)
+
+    def _plain_item(self, t: Ticket) -> WorkItem:
         return WorkItem(
             ref=ItemRef(tracker=self.name, id=str(t.id), external_ref=t.external_ref),
             repo=t.repo,
