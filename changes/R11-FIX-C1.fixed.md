@@ -1,1 +1,0 @@
-A job run lost because its worker died no longer reads as `cancelled`: only a cancel torca asked for (`torca ticket cancel`, a withdrawn ticket) cancels the ticket. A SIGTERM without one, or a `Cancelling` state Prefect set by itself, now counts as an infra failure and the ticket is requeued.

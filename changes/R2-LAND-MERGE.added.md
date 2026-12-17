@@ -1,1 +1,0 @@
-New `merge` runner: a job without an agent that merges the moved base branch into a result branch, keeps both sides of purely additive conflicts in `keep_both` files, and fails with `merge_conflict: <paths>` otherwise (see `docs/landing.md`).

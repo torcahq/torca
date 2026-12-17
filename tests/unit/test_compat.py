@@ -34,16 +34,17 @@ def test_runner_queues_always_in_use() -> None:
     assert features_in_use(make()) == {"runner_queues", "account_scope"}
 
 
-def test_runner_queues_accept_dev_builds_after_0_2_0() -> None:
+def test_runner_queues_need_1_0_0() -> None:
     wanted = Version(required_worker_version(make(app="github")))
-    assert Version("0.2.0") < wanted <= Version("0.2.1.dev1") < Version("0.3.0")
+    assert wanted == Version("1.0.0")
+    assert Version("0.2.0") < wanted
 
 
-def test_account_scope_accepts_dev_builds_after_0_2_0() -> None:
-    # Workers on the same release/2.0 dev build as the Bridge (0.2.1.devN) must pass;
-    # 0.2.0 workers cannot parse ``account:`` scopes and must not.
+def test_account_scope_needs_1_0_0() -> None:
+    # 0.2.0 workers cannot parse ``account:`` scopes and must not take such jobs.
     wanted = Version(compat.FEATURE_MIN_VERSION["account_scope"])
-    assert Version("0.2.0") < wanted <= Version("0.2.1.dev1")
+    assert wanted == Version("1.0.0")
+    assert Version("0.2.0") < wanted
 
 
 def test_repos_project_uses_repos_publisher() -> None:
