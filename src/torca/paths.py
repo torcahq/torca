@@ -37,6 +37,20 @@ def data_dir(configured: str | None = None) -> Path:
     return _xdg_dir("XDG_DATA_HOME", ".local/share")
 
 
+def repos_dir(data_dir_override: str | None, configured: str | None) -> Path:
+    """The torca repos folder: ``configured`` (``[repos].path``), else ``<data dir>/repos``.
+
+    ``data_dir_override`` is ``[bridge].data_dir`` (see :func:`data_dir`). Always absolute.
+    """
+    folder = Path(configured).expanduser() if configured else data_dir(data_dir_override) / "repos"
+    return Path(os.path.abspath(folder))
+
+
+def repos_entry(data_dir_override: str | None, configured: str | None, project: str) -> Path:
+    """The torca repos entry (a bare repository) of ``project``: ``<repos dir>/<project>.git``."""
+    return repos_dir(data_dir_override, configured) / f"{project}.git"
+
+
 STATE_DIR_VAR = "TORCA_STATE_DIR"
 """Set by :func:`torca.prefect_io.configure` so that flow-run child processes of the Bridge use
 the configured ``[bridge].state_dir`` (the pauses lock) without reading ``torca.toml``."""

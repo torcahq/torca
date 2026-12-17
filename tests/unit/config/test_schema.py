@@ -87,7 +87,7 @@ def test_enforce_budget_values(value):
         ({"runners": {"x": {"type": "fake", "credentials": ""}}}, "host_login"),
         ({"runners": {"x": {}}}, "type"),
         ({"trackers": {"gh": {"type": "github_issues"}}}, "tickets"),
-        ({"publishers": {"r": {"type": "repos"}}}, "github"),
+        ({"publishers": {"r": {"type": "gitlab"}}}, "github"),
         ({"notify": {"channels": {"c": {"type": "command"}}}}, "needs argv"),
         ({"notify": {"channels": {"c": {"type": "stdout", "argv": ["x"]}}}}, "only for"),
         ({"intake": {"lookahead": 0}}, "greater than 0"),
