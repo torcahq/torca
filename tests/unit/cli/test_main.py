@@ -31,6 +31,8 @@ GROUPS = [
     "restore",
     "connect",
     "repos",
+    "up",
+    "down",
 ]
 
 EXCEPTIONS = [
