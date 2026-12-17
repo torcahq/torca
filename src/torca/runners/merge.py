@@ -17,7 +17,9 @@ runner:
 4. commits the merge. Any other conflict aborts the merge: outcome ``task_failed`` with the detail
    ``merge_conflict: <paths>``.
 
-A clean merge or a resolved one is ``success``; the job's verify then runs as for any result. The
+A clean merge or a resolved one is ``success``; the job's verify then runs as for any result. With
+``options.empty_commit`` a merge that changed nothing makes an empty commit instead, so the job
+still verifies and publishes: the batch train tests a candidate this way (``docs/gate.md``). The
 result is always a merge commit (or a fast-forward) on top of the old head: nothing is rewritten,
 so the publisher's fast-forward push to ``push_to`` never needs force.
 """
@@ -74,6 +76,9 @@ class MergeOptions(BaseModel):
     """The branch to merge in; default the job's ``repo.base_branch``."""
     keep_both: list[str] = Field(default_factory=list)
     """Globs of files whose additive conflicts keep both sides (``LandingConfig.keep_both``)."""
+    empty_commit: bool = False
+    """When the merge changed nothing, make an empty commit so that the job's verify runs and the
+    job publishes: the batch train's test job (``docs/gate.md``)."""
 
 
 class _Failed(Exception):
@@ -179,7 +184,18 @@ class MergeRunner:
             return _result(Outcome.TASK_FAILED, "no base branch to merge", "invalid_options")
         git = _Git(req, ctx, self._env(req))
         try:
-            return self._merge(git, base, opts.keep_both)
+            if not opts.empty_commit:
+                return self._merge(git, base, opts.keep_both)
+            before = git.run("rev-parse", "HEAD").stdout_tail.strip()
+            result = self._merge(git, base, opts.keep_both)
+            after = git.run("rev-parse", "HEAD").stdout_tail.strip()
+            if result.outcome is Outcome.SUCCESS and before == after:
+                git.run(
+                    "commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign",
+                    "-m", "torca: batch test",
+                )  # fmt: skip
+                return _result(Outcome.SUCCESS, "nothing to merge; testing the candidate", None)
+            return result
         except _Failed as exc:
             return _result(exc.outcome, exc.detail, exc.error_kind)
 

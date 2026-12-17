@@ -299,6 +299,13 @@ class ProjectGateConfig(_Table):
     ci_timeout_s: PositiveDuration | None = None
     method: Literal["merge", "squash", "rebase"] | None = None
     required_checks: list[Name] | None = None
+    #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
+    #: batch train (``docs/gate.md``; torca repos projects only).
+    mode: Literal["serial", "batch"] = "serial"
+    #: At most this many results in one batch candidate.
+    max_batch: PositiveInt = 12
+    #: The commands the batch train runs on a candidate; unset: the project's verify commands.
+    test: list[Name] | None = None
 
 
 class LandingConfig(_Table):

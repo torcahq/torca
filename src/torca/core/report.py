@@ -40,6 +40,7 @@ from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.core import verify_pause
+from torca.core.train import TRAIN_TRACKER, record_report
 from torca.model import (
     ITEM_TRANSITIONS,
     Counted,
@@ -385,6 +386,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     that the flow retries; nothing is half done in a way a retry cannot finish.
     """
     key = parse_job_key(result.job_key)
+    if key.tracker == TRAIN_TRACKER:
+        # A batch train's test job (docs/gate.md): its result belongs to a candidate, not a ticket.
+        record_report(deps.store, key.id, key.run, result)
+        return ReportOutcome(result.job_key, result.outcome, None)
     ref = ItemRef(tracker=key.tracker, id=key.id)
     item = deps.tracker.get(ref)
     if item is None:
