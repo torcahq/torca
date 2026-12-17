@@ -11,12 +11,14 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from torca import paths
-from torca.config.schema import HostConfig
+from torca.config.schema import HostConfig, HostReposConfig
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
+from torca.contracts.jobspec import RepoRef
 from torca.core.repo_allow import entry_ids
 from torca.host.guards import (
     DiskFreeGuard,
@@ -31,8 +33,16 @@ from torca.host.guards import (
 )
 from torca.model import Pause
 from torca.plugins import CheckResult, RunnerProbe
+from torca.publishers.repos import LsRemoteFailure, ReposPublisher
 
-__all__ = ["HostCheck", "accepting", "blocked_runners", "forge_tokens", "host_checks"]
+__all__ = [
+    "HostCheck",
+    "accepting",
+    "blocked_runners",
+    "code_store",
+    "forge_tokens",
+    "host_checks",
+]
 
 _GITHUB_ID = "https:github.com/"
 _GITHUB_SLUG = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
@@ -40,6 +50,7 @@ _GITHUB_SLUG = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+")
 _HEADER_TOKEN = re.compile(r"[!-~]+")
 _GITHUB_TIMEOUT_S = 5.0
 _GITHUB_SECRET_PREFIX = "github"  # noqa: S105 - a secret name prefix, not a secret
+_STORE_TIMEOUT_S = 10.0
 
 
 class HostCheck(CheckResult):
@@ -171,6 +182,80 @@ def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None
                 return result(False, f"could not reach GitHub (HTTP {unanswered})")
             ok = False
             lines.append(f"{repo}: no token can read it")
+    return result(ok, "; ".join(lines))
+
+
+def _store_urls(allowed_repos: Iterable[str]) -> list[str]:
+    """The ``allowed_repos`` entries that are torca repos URLs over SSH, once each."""
+    found: dict[str, None] = {}
+    for entry in allowed_repos:
+        url = entry.strip()
+        if not url.startswith("ssh://"):
+            continue
+        path = url.removeprefix("ssh://").partition("/")[2].rstrip("/")
+        if path.endswith(".git") and "/repos/" in f"/{path}":
+            found[url] = None
+    return list(found)
+
+
+def _first_line(stderr: str) -> str:
+    """The first line of ``stderr`` that says something (not the ``@@@`` banner of ssh)."""
+    for line in stderr.splitlines():
+        text = line.strip("@ \t")
+        if text and not text.startswith("Warning: Permanently added"):
+            return text
+    return ""
+
+
+def _store_hint(stderr: str, repos: HostReposConfig) -> str:
+    lowered = stderr.lower()
+    if "host key" in lowered or "host identification has changed" in lowered:
+        return "check the Bridge's host key in known_hosts"
+    if "permission denied (publickey" in lowered:
+        if repos.ssh_command:
+            return "check the key that host.toml [repos] ssh_command uses"
+        if repos.ssh_key:
+            return f"check the key {repos.ssh_key}"
+        return "set the key path in host.toml [repos] ssh_key"
+    if not stderr or _first_line(stderr).startswith("ssh: "):
+        return "check that the Bridge is reachable over SSH"
+    return "is the key's forced command allowed for this entry?"
+
+
+def code_store(host_cfg: HostConfig) -> HostCheck:
+    """Soft check: each torca repos URL in ``allowed_repos`` answers ``git ls-remote`` over SSH.
+
+    Those are the ``ssh://`` entries whose path ends in ``.git`` and contains ``/repos/``. SSH uses
+    ``[repos]`` of ``host.toml`` as a push would; the detail names the key path, never the key.
+    """
+
+    def result(ok: bool, detail: str) -> HostCheck:
+        return HostCheck(name="code_store", ok=ok, detail=detail, hard=False)
+
+    urls = _store_urls(host_cfg.allowed_repos)
+    if not urls:
+        return result(True, "no torca repos URLs in allowed_repos")
+    publisher = ReposPublisher(
+        ssh_key=host_cfg.repos.ssh_key,
+        ssh_command=host_cfg.repos.ssh_command,
+        timeout_s=_STORE_TIMEOUT_S,
+    )
+
+    ok = True
+    lines: list[str] = []
+    for url in urls:
+        if urlsplit(url).password is not None:
+            ok = False
+            lines.append("an ssh:// entry holds a password: remove it from allowed_repos")
+            continue
+        answer = publisher.healthcheck(RepoRef(url=url, base_branch="main"))
+        if answer.ok:
+            lines.append(f"{url}: ok")
+            continue
+        ok = False
+        stderr = answer.stderr if isinstance(answer, LsRemoteFailure) else ""
+        error = _first_line(stderr) or answer.detail.removeprefix(f"{url} ")
+        lines.append(f"{url}: {error} ({_store_hint(stderr, host_cfg.repos)})")
     return result(ok, "; ".join(lines))
 
 
