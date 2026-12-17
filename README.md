@@ -4,34 +4,70 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
   <a href="https://github.com/torcahq/torca/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/torcahq/torca/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.12 and 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-06222e">
-  <img alt="Status: early" src="https://img.shields.io/badge/status-early-ff2e7e">
+  <img alt="Status: v1.0" src="https://img.shields.io/badge/status-v1.0-ff2e7e">
 </p>
 
 # torca
 
 **torca turns tickets into pull requests by running a coding agent on a pool of your own machines.**
 
-> **Status: early, used by its author.** Release 1 (`v0.1.0`) is the first cut: expect rough edges and changes
-> between releases, and read the [security limits](docs/operations.md#security-limits) first. The agent runs without
-> a sandbox.
+torca (Ticket ORChestrAtor) is for one person or a small team that wants agents to work through a queue of tickets on
+machines they already have: you write what you want, a free machine runs the agent in a fresh checkout, your tests run,
+and the result waits for your review as a pull request. It handles the queue, dependencies, quota pauses, budgets and
+fair share between projects, and it can merge for you when CI is green. Built on [Prefect 3](https://www.prefect.io/);
+Claude runs through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
 
-torca (Ticket ORChestrAtor) runs each ticket once, in a fresh checkout, within your quota: you write what you want, a
-free machine does it with Claude, you review the result. Built on [Prefect 3](https://www.prefect.io/) and the
-[Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
+> **Status: v1.0.** The agent runs without a sandbox unless you [turn one on](docs/sandbox.md): read the
+> [security limits](docs/operations.md#security-limits) first.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and git, and Linux (or WSL2). Install from a git tag:
+You need [uv](https://docs.astral.sh/uv/), Python 3.12 or 3.13 and git. The Bridge runs on Linux (or WSL2); workers
+run on Linux, WSL2 or macOS.
+
+**From PyPI:**
 
 ```sh
-# On the Bridge
-uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@v0.1.0'
+# On the Bridge (add the extras you use: gateway, mcp)
+uv tool install --python 3.12 'torca[gateway,mcp]'
 
 # On each worker
-uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@v0.1.0'
+uv tool install --python 3.12 'torca[claude]'
 ```
 
-`v0.1.0` is Release 1. `@main` already has Release 1.1 work in progress.
+**Offline, from a wheelhouse:** each GitHub release has a tarball per Linux architecture (x86_64, aarch64) and Python
+version (3.12, 3.13). Unpack the one that matches the machine into an empty folder, then:
+
+```sh
+uv tool install --offline --find-links <folder> 'torca[claude]'
+```
+
+uv and that Python must already be installed. The tarballs hold the `claude` extra only; for the `gateway` or `mcp`
+extra, or for macOS, [build a wheelhouse](docs/release-checklist.md#publishing) on a connected machine of the same
+kind.
+
+## Quickstart
+
+- [One machine](docs/operations.md#one-command-start): `torca up` starts everything locally.
+- [A team](docs/quickstart-team.md): several hosts, two projects, two agents, pull requests with a merge gate and
+  budgets. The configuration is in [`examples/team`](examples/team).
+
+## Agents and forges
+
+| Agent | Runner `type` | Notes |
+|---|---|---|
+| Claude | `claude_agent` | the default; uses the worker's own Claude login or an API key |
+| [Codex CLI](docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
+| [Gemini CLI](docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
+| [Any command](docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
+
+| Forge | Publisher `type` | Notes |
+|---|---|---|
+| [GitHub](docs/connect-github.md) | `github` | pull requests from a worker, or [promoted](docs/promote.md) by the Bridge |
+| [GitLab](docs/forge-gitlab.md) | `gitlab` | promote target (merge requests) |
+| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | promote target |
+
+## Documentation
 
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
@@ -51,14 +87,15 @@ uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/to
 - **Quota is a pause, not a failure.** When a usage limit is hit, torca stops handing out work and resumes after the
   reset. Quota never marks a ticket as failed.
 - **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
-  and ends as a pull request. torca never merges and never pushes to your base branch.
+  and ends as a pull request. torca never merges or pushes to your base branch unless you turn on the
+  [merge gate](docs/gate.md).
 - **No stored AI credentials.** Each machine uses the Claude login already on it. The agent's environment holds no
   forge or tracker tokens, but with no sandbox it can read files of the user it runs as
   ([security limits](docs/operations.md#security-limits)).
 
 ## A first look
 
-After the [set-up](docs/operations.md):
+After the [set-up](docs/operations.md), on a private network without the gateway:
 
 ```bash
 # On the always-on machine (the torca Bridge), next to its own Prefect server
@@ -99,7 +136,7 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 | **M0** | Spikes that check the Prefect 3 and Claude Agent SDK behaviour the design relies on |
 | **Release 1** (`v0.1.0`, released 2026-12-16) | Claude through the Agent SDK; torca tickets as the queue, with dependencies and batch import; GitHub pull requests as results; routing by machine tags; quota pause and resume; health checks and clean-up on each worker; systemd, tmux or a Windows scheduled task (WSL2) |
 | **Release 1.1** | torca repos (result branches kept on your own machines, then promoted to GitHub), `torca up` with an embedded Prefect server, remote CLI over SSH, `doctor`, backup, quota reserve, tiers and sizes that pick the model, story files, GitHub Issues as a tracker |
-| **Release 2** (`v1.0.0`) | Other agents (any shell command, Codex, Gemini CLI, Aider, OpenHands), `torca mcp` for planning agents, a gateway for machines outside your network, budgets and fair share, sandboxing, more forges and trackers, PyPI |
+| **Release 2** (`v1.0.0`) | Other agents (any shell command, Codex, Gemini CLI), `torca mcp` for planning agents, a gateway for machines outside your network, budgets and fair share, sandboxing, more forges and trackers, PyPI |
 
 ## Built with the agents it runs
 
