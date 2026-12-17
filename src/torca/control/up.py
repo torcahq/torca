@@ -6,6 +6,10 @@
 isolated Prefect environment, logs to ``<state dir>/<name>.log`` and has its pid in
 ``<state dir>/<name>.pid``. ``down`` stops what those pid files name; it never signals a process
 that is not the torca command the pid file was written for. Both are safe to run again.
+
+With ``[gateway] enabled`` (SPEC §10.1), ``up`` also starts ``torca gateway run`` and refuses a
+Prefect bind that is not loopback: worker hosts reach Prefect only through the gateway, each with
+its own token.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from urllib.parse import urlsplit
+
+import httpx
 
 from torca import bridge, paths, prefect_server
 from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
@@ -87,6 +93,8 @@ class UpView(ViewModel):
     """``started`` or ``running``."""
     worker: str
     """``started``, ``running``, ``skipped`` or ``disabled``."""
+    gateway: str = "disabled"
+    """``started``, ``running`` or ``disabled`` (``[gateway] enabled`` is false)."""
     dashboard_url: str
     join_command: str
     logs: str
@@ -100,6 +108,7 @@ class DownView(ViewModel):
     bridge: str
     server: str
     notes: list[str]
+    gateway: str = "not running"
 
 
 # ----------------------------------------------------------------------------- the config
@@ -139,6 +148,35 @@ def _bind_of(api_url: str, source: Path) -> str:
         )
     host = parts.hostname
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _check_loopback(bind: str, source: Path) -> None:
+    """With ``[gateway] enabled``, Prefect must listen on loopback only (SPEC §10.1)."""
+    host = prefect_server.ServerSpec(home=Path(), bind=bind).host
+    if not _is_loopback(host):
+        raise ConfigError(
+            source,
+            [
+                (
+                    "gateway.enabled",
+                    f"Prefect would listen on {bind}, but with the gateway enabled it must listen "
+                    "on loopback only (worker hosts go through the gateway); use "
+                    "`--bind 127.0.0.1:<port>` and set [prefect] api_url to match",
+                )
+            ],
+        )
+
+
+def _gateway_url(listen: str) -> str:
+    return f"http://{listen}"
+
+
+def gateway_ready(listen: str) -> bool:
+    """The gateway at ``listen`` answers ``/healthz``."""
+    try:
+        return httpx.get(_gateway_url(listen) + "/healthz", timeout=1.0).status_code == 200
+    except httpx.HTTPError:
+        return False
 
 
 def _same(a: str, b: str) -> bool:
@@ -406,6 +444,10 @@ def up(
     data.mkdir(parents=True, exist_ok=True)
     state.mkdir(parents=True, exist_ok=True)
 
+    gateway_on = cfg.gateway.enabled
+    if gateway_on and bind is not None:
+        _check_loopback(bind, path)
+
     spec: prefect_server.ServerSpec | None = None
     if bind is not None:  # unset only with --external
         server, spec = _server(cfg, bind, data, path, foreground=foreground, progress=progress)
@@ -425,6 +467,18 @@ def up(
             started.append((bridge_child, popen))
             _wait_ready(bridge_child, popen, lambda: bridge.bridge_running(data), READY_TIMEOUT_S)
             bridge_state = "started"
+
+        gateway_child = _Child("gateway", ("gateway", "run"), state)
+        listen = cfg.gateway.listen
+        if not gateway_on:
+            gateway_state = "disabled"
+        elif gateway_child.running_pid() is not None:
+            gateway_state = "running"
+        else:
+            popen = _spawn(gateway_child, env, foreground=foreground)
+            started.append((gateway_child, popen))
+            _wait_ready(gateway_child, popen, lambda: gateway_ready(listen), READY_TIMEOUT_S)
+            gateway_state = "started"
 
         worker_child = _Child("worker", ("worker", "run"), state)
         host_file = _host_config_file(host_config_path)
@@ -453,7 +507,19 @@ def up(
         raise
 
     base = api_url.removesuffix("/api")
-    if spec is not None and _is_loopback(spec.host):
+    join_url = cfg.prefect.ui_url or base
+    if gateway_on:
+        gateway_host = listen.rpartition(":")[0].strip("[]")
+        join_url = (
+            "https://<gateway-address>" if _is_loopback(gateway_host) else _gateway_url(listen)
+        )
+        notes.append(
+            f"the gateway listens on {_gateway_url(listen)}; for each worker host, run "
+            "`torca hosts token add <host>` here, put the token in a file on that host and set "
+            '`token = "file:<path>"` under [bridge] in its host.toml, then run the join line '
+            "below with the gateway's address (TLS ends in front of the gateway)"
+        )
+    elif spec is not None and _is_loopback(spec.host):
         notes.append(
             "the server listens on loopback only; for workers on other machines run "
             "`torca down`, then `torca up --bind <private-address>:4210` "
@@ -466,8 +532,9 @@ def up(
         server=server,
         bridge=bridge_state,
         worker=worker_state,
+        gateway=gateway_state,
         dashboard_url=cfg.prefect.ui_url or base,
-        join_command=f"torca worker join {cfg.prefect.ui_url or base} --no-service",
+        join_command=f"torca worker join {join_url} --no-service",
         logs=str(state),
         notes=notes,
     )
@@ -529,7 +596,7 @@ def _stop_child(child: _Child) -> bool:
 
 
 def down(config_path: Path | None) -> DownView:
-    """Stop the worker, the Bridge and the server that ``up`` started. Idempotent.
+    """Stop the worker, the gateway, the Bridge and the server that ``up`` started. Idempotent.
 
     Only processes named by ``up``'s pid files (and torca's own server pid file) are signalled:
     SIGTERM to their process group, SIGKILL after 20 s. An external server is never touched.
@@ -542,6 +609,7 @@ def down(config_path: Path | None) -> DownView:
     worker = _stop_child(_Child("worker", ("worker", "run"), state))
     if lock_held(paths.state_dir() / WATCHKEEPER_LOCK):
         notes.append("a worker that torca up did not start is still running; it was left alone")
+    gateway = _stop_child(_Child("gateway", ("gateway", "run"), state))
     bridge_stopped = _stop_child(_Child("bridge", ("bridge", "run"), state))
     if bridge.bridge_running(data):
         notes.append("a Bridge that torca up did not start is still running; it was left alone")
@@ -552,5 +620,9 @@ def down(config_path: Path | None) -> DownView:
         return "stopped" if stopped else "not running"
 
     return DownView(
-        worker=word(worker), bridge=word(bridge_stopped), server=word(server), notes=notes
+        worker=word(worker),
+        bridge=word(bridge_stopped),
+        server=word(server),
+        notes=notes,
+        gateway=word(gateway),
     )

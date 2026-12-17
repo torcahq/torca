@@ -5,8 +5,10 @@ from typing import Annotated
 
 import typer
 
+from torca import paths
 from torca.cli.common import options
 from torca.config.load import load_config
+from torca.control import pauses
 from torca.store import Store
 
 app = typer.Typer(
@@ -51,6 +53,7 @@ def run(
         import uvicorn
 
         from torca.gateway.app import create_app, store_verifier
+        from torca.gateway.metrics_route import metrics_text
         from torca.gateway.proxy import MAX_BODY_BYTES
     except ImportError as error:
         typer.echo(f"error: {error.name} is missing; install torca[gateway]", err=True)
@@ -61,7 +64,12 @@ def run(
         # The access log is on by default; the CLI's redacting handler writes it.
         logging.getLogger("torca.gateway").setLevel(logging.INFO)
     uvicorn.run(
-        create_app(store_verifier(store), prefect_url),
+        create_app(
+            store_verifier(store),
+            prefect_url,
+            repos_root=paths.repos_dir(config.bridge.data_dir, config.repos.path),
+            metrics=metrics_text(config, store, pauses.connect(config)),
+        ),
         host=host,
         port=port,
         access_log=False,  # the app logs each request with the host name instead
