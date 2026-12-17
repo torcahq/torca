@@ -26,10 +26,13 @@ PUBLIC_HOSTS = {
     "github.com",
     "gitlab.com",
     "img.shields.io",
+    "json-schema.org",
     "prefect.io",
     "raw.githubusercontent.com",
     "www.prefect.io",
 }
+#: Names that look like hosts but are not: the protocol `torca.cloud/1` and Python module paths.
+NOT_HOSTS = {"torca.cloud", "torca.contracts.cloud"}
 _RESERVED = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net|internal)|localhost)$")
 _URL_HOST = re.compile(r"\b(?:https?|ssh|git|wss?)://(?:[^/\s@'\"`]*@)?([^/\s:'\"`)\]]+)")
 _BARE_HOST = re.compile(
@@ -44,7 +47,7 @@ _IPV6 = re.compile(r"(?<![\w:])((?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4})(?![\w:])",
 
 def _allowed_host(host: str) -> bool:
     host = host.lower().rstrip(".")
-    if host.startswith("<") or host in PUBLIC_HOSTS or _RESERVED.search(host):
+    if host.startswith("<") or host in PUBLIC_HOSTS | NOT_HOSTS or _RESERVED.search(host):
         return True
     try:
         return ipaddress.ip_address(host.strip("[")).is_loopback

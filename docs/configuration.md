@@ -54,6 +54,7 @@ See [config-migrate.md](config-migrate.md).
 | `sizes` | tables | none | how big a ticket is |
 | `tickets` | table | empty | story files and ticket kinds |
 | `events` | table | empty | forwarding of lifecycle events |
+| `cloud` | table | none | the connection to torca Cloud; without it nothing connects |
 
 ### torca.toml: `[bridge]`
 
@@ -444,6 +445,17 @@ See [kinds.md](kinds.md).
 |---|---|---|---|
 | `kind` | string | `kind:` | how a kind label begins |
 
+### torca.toml: `[cloud]`
+
+See [cloud.md](cloud.md) and [torca Cloud](#torca-cloud).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `url` | string | required | the service, `https://` (plain `http://` only for loopback) |
+| `token` | secret reference | required | the connection token, `file:PATH` or `env:NAME` |
+| `accept` | list of strings | `[]` | scopes this Bridge accepts: `tickets`, `author`, `config` (`[]` = read-only) |
+| `share` | list of strings | `[]` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect` |
+
 ### torca.toml: `[events]`
 
 See [event-sinks.md](event-sinks.md).
@@ -734,6 +746,18 @@ configuration does not have is refused. `torca ticket show <id>` ends with a "Re
 [tickets]
 required_sections = ["Why", "What to build", "Tests"]
 ```
+
+## torca Cloud
+
+`[cloud]` connects the Bridge to torca Cloud; without it nothing connects. `torca cloud connect`
+writes it (see [cloud.md](cloud.md)).
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[cloud]` | `url` | **required**: the service, `https://` (plain `http://` only for loopback) |
+| `[cloud]` | `token` | **required**: secret reference to the connection token, `file:PATH` or `env:NAME` |
+| `[cloud]` | `accept` | scopes this Bridge accepts: `tickets`, `author`, `config`; default `[]` (read-only) |
+| `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
 
 ## torca repos and promote
 
