@@ -55,6 +55,8 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
 | torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
 | torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
+| torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
+| torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
 | torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
 | torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
 | torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
@@ -105,6 +107,9 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
 | torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
 | torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
+| torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
+| torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
+| torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |

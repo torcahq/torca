@@ -253,6 +253,26 @@ class CleanupConfig(_Table):
     keep_failed_h: NonNegativeInt = 48
 
 
+class GateConfig(_Table):
+    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
+
+    #: How long a pull request's checks may stay pending before its ticket is blocked.
+    ci_timeout_s: PositiveDuration = 3600
+    method: Literal["merge", "squash", "rebase"] = "squash"
+    #: Checks whose failure blocks; unset means every check the forge reports.
+    required_checks: list[Name] | None = None
+
+
+class ProjectGateConfig(_Table):
+    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
+    ``[gate]``."""
+
+    enabled: bool = False
+    ci_timeout_s: PositiveDuration | None = None
+    method: Literal["merge", "squash", "rebase"] | None = None
+    required_checks: list[Name] | None = None
+
+
 class ProjectConfig(_Table):
     """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
 
@@ -284,6 +304,7 @@ class ProjectConfig(_Table):
     promote: Literal["manual", "on_pass"] = "manual"
     #: The ``type = "github"`` publisher that promotes from the Bridge's repos entry.
     promote_via: Name | None = None
+    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
 
 
 class RunnerConfig(_Table):
@@ -531,6 +552,7 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     repos: ReposConfig = Field(default_factory=ReposConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
@@ -629,6 +651,9 @@ class TorcaConfig(_Table):
             problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
         if project.promote == "on_pass" and via is None:
             problems.append(("promote_via", 'required when promote = "on_pass"'))
+        if project.gate.enabled and via is None:
+            # The gate merges on the forge with the token of the promote_via publisher.
+            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 
