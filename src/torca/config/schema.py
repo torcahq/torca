@@ -55,6 +55,17 @@ def _secret_ref(value: str) -> str:
     return value
 
 
+def _database_url(value: str) -> str:
+    # Stricter than SecretRef: "" is refused, and the message shows both forms.
+    if not _is_secret_ref(value):
+        raise ValueError(
+            'expected a secret reference, "env:NAME" (for example '
+            '"env:TORCA_PREFECT_DATABASE_URL") or "file:PATH" (for example '
+            '"file:~/.config/torca/database-url"), never the URL itself: it holds a password'
+        )
+    return value
+
+
 def _credentials(value: str) -> str:
     if value != "host_login" and not _is_secret_ref(value):
         raise ValueError(
@@ -140,11 +151,17 @@ class BridgeConfig(_Table):
 
 
 class PrefectConfig(_Table):
-    """``[prefect]``: an external Prefect server."""
+    """``[prefect]``: the Prefect server, and the database of the one ``torca up`` starts."""
 
     api_url: Name = "http://127.0.0.1:4210/api"
     ui_url: Name | None = None
     pool: Name = "torca"
+    #: A secret reference to a PostgreSQL URL; unset means SQLite.
+    database_url: Annotated[str, AfterValidator(_database_url)] | None = None
+    #: Unset means TLS unless the database host is loopback.
+    database_tls: bool | None = None
+    #: How long ``torca up`` waits for the database to accept a connection.
+    database_wait_s: Duration = 120
 
 
 class TierStep(_Table):
