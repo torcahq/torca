@@ -171,19 +171,33 @@ class TierStep(_Table):
 
     runner: Name
     model: Name
+    #: The step's budget is the size's ``budget_usd`` times this (R30).
+    budget_factor: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0
 
 
-def _one_step(chain: list[TierStep]) -> list[TierStep]:
-    if len(chain) != 1:
-        raise ValueError("a chain has exactly one step; multi-step chains are Release 2")
+MAX_CHAIN_STEPS = 5
+
+
+def _chain(chain: list[TierStep]) -> list[TierStep]:
+    if not 1 <= len(chain) <= MAX_CHAIN_STEPS:
+        raise ValueError(f"a chain has 1 to {MAX_CHAIN_STEPS} steps")
+    runners = [step.runner for step in chain]
+    if twice := sorted({r for r in runners if runners.count(r) > 1}):
+        raise ValueError(f'runner "{twice[0]}" is in the chain twice')
     return chain
 
 
 class TierConfig(_Table):
-    """``[tiers.<t>]``: how hard a ticket is, as the runner and model that take it."""
+    """``[tiers.<t>]``: how hard a ticket is, as the runners and models that take it, in order.
+
+    The order of the ``[tiers]`` tables is the order of strength (first = strongest); with
+    ``allow_downgrade`` the steps of the tiers below follow this tier's own.
+    """
 
     describe: Name
-    chain: Annotated[list[TierStep], AfterValidator(_one_step)]
+    chain: Annotated[list[TierStep], AfterValidator(_chain)]
+    allow_downgrade: bool = False
+    retry_on_next: bool = False
 
 
 class SizeConfig(_Table):

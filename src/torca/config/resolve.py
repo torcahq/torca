@@ -10,11 +10,12 @@ The result depends only on the arguments: no I/O, no clock, no randomness.
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 from torca import paths, plugins
-from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
+from torca.config.schema import ProjectConfig, RunnerConfig, TierStep, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
     ContextRepo,
@@ -197,6 +198,20 @@ _LIMIT_KEYS = ("timeout_s", "max_turns", "budget_usd")
 #: Each chosen key to ``(value, layer that set it)``; ``(None, None)`` when nothing did.
 _Choice = dict[str, tuple[Any, str | None]]
 
+#: A tier name and the step of another (or the same) chain to use in its place.
+_Pick = tuple[str, TierStep]
+
+
+@dataclass(frozen=True)
+class ResolvedStep:
+    """One step a ticket may run with: the runner part of its ``JobSpec``, the tier whose chain
+    the step comes from (``None`` when no tier chose the runner), and whether that is a lower
+    tier reached through ``allow_downgrade``."""
+
+    runner: RunnerSpec
+    tier: str | None = None
+    downgrade: bool = False
+
 
 def _kind_tier(item: WorkItem, cfg: TorcaConfig) -> str | None:
     """The default tier of the kind that the first kind label of ``item`` names, if any."""
@@ -210,13 +225,22 @@ def _kind_tier(item: WorkItem, cfg: TorcaConfig) -> str | None:
     return kind.tier
 
 
-def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConfig, _Choice]:
-    """The project, and the runner, model and limits of ``item`` with the layer behind each."""
+def _choose(
+    item: WorkItem, project: str, cfg: TorcaConfig, pick: _Pick | None = None
+) -> tuple[ProjectConfig, _Choice, str | None]:
+    """The project, the runner, model and limits of ``item`` with the layer behind each, and the
+    tier whose step chose the runner (``None`` when a layer's own key did).
+
+    A tier gives its first step, or ``pick[1]`` for the tier named ``pick[0]``. A size's
+    ``budget_usd`` is multiplied by the ``budget_factor`` of the step that chose the runner.
+    """
     proj = cfg.projects.get(project)
     if proj is None:
         raise ResolveError(f"unknown project {project!r}")
     over, base = item.overrides, cfg.defaults
     chosen: _Choice = dict.fromkeys(_CHOICE_KEYS, (None, None))
+    # The tier and step that each ``<layer>.tier`` applied.
+    steps: dict[str, tuple[str, TierStep]] = {}
 
     def apply(layer: str, values: Mapping[str, object]) -> None:
         chosen.update({k: (v, layer) for k, v in values.items() if v is not None})
@@ -225,8 +249,10 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
         tier = cfg.tiers.get(name)
         if tier is None:
             raise ResolveError(f"unknown tier {name!r}")
+        step = pick[1] if pick is not None and pick[0] == name else tier.chain[0]
         apply(layer, {"tier": name})
-        apply(f"{layer}.tier", tier.chain[0].model_dump())
+        apply(f"{layer}.tier", {"runner": step.runner, "model": step.model})
+        steps[f"{layer}.tier"] = (name, step)
 
     keys = ("runner", "model", "timeout_s", "max_turns")
     # [defaults] keys always have values, so its own tier and size beat them. In the project and
@@ -255,8 +281,65 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
     if not _budget_allowed(runner_cfg):
         chosen["budget_usd"] = (None, None)
     budget, budget_layer = chosen["budget_usd"]
+    step_tier, step = steps.get(chosen["runner"][1] or "", (None, None))
+    if budget and step is not None and budget_layer is not None and budget_layer.endswith(".size"):
+        budget *= step.budget_factor
     chosen["budget_usd"] = (budget or None, budget_layer)
-    return proj, chosen
+    return proj, chosen, step_tier
+
+
+def _runner_spec(proj: ProjectConfig, cfg: TorcaConfig, chosen: _Choice) -> RunnerSpec:
+    runner_name = chosen["runner"][0]
+    runner_cfg = cfg.runners[runner_name]
+    return RunnerSpec(
+        name=runner_name,
+        type=runner_cfg.type,
+        model=chosen["model"][0],
+        limits=Limits(**{key: chosen[key][0] for key in _LIMIT_KEYS}),
+        # The worker needs these to start the agent; the raw ``options`` table may override them.
+        options={
+            "permission_mode": runner_cfg.permission_mode,
+            "repo_settings": proj.repo_settings or runner_cfg.repo_settings,
+            **runner_cfg.options,
+        },
+        provider=runner_provider(runner_cfg.type),
+        account=runner_cfg.account,
+    )
+
+
+def _steps(item: WorkItem, project: str, cfg: TorcaConfig) -> list[tuple[_Choice, ResolvedStep]]:
+    proj, chosen, tier_name = _choose(item, project, cfg)
+    first = ResolvedStep(_runner_spec(proj, cfg, chosen), tier=tier_name)
+    explicit = item.overrides.runner is not None or item.overrides.model is not None
+    # A model that a layer pinned above the tier fits only the runner it was pinned with.
+    pinned = chosen["model"][1] != chosen["runner"][1]
+    if explicit or pinned or tier_name is None:
+        return [(chosen, first)]
+    tier = cfg.tiers[tier_name]
+    picks = [(step, tier_name, False) for step in tier.chain]
+    if tier.allow_downgrade:
+        names = list(cfg.tiers)
+        lower = names[names.index(tier_name) + 1 :]
+        picks += [(step, name, True) for name in lower for step in cfg.tiers[name].chain]
+    found = [(chosen, first)]
+    for step, name, downgrade in picks[1:]:
+        _, step_chosen, _ = _choose(item, project, cfg, pick=(tier_name, step))
+        runner = _runner_spec(proj, cfg, step_chosen)
+        found.append((step_chosen, ResolvedStep(runner, tier=name, downgrade=downgrade)))
+    return found
+
+
+def resolve_steps(item: WorkItem, project: str, cfg: TorcaConfig) -> list[ResolvedStep]:
+    """Every step ``item`` may run with in ``project``, in order (R29).
+
+    When the runner comes from a tier, the steps are that tier's ``chain``; with the tier's
+    ``allow_downgrade``, the chains of the tiers after it in ``[tiers]`` follow, marked
+    ``downgrade``. Each step takes the tier's place in the layers, so a layer's own limits still
+    beat it. A ticket that names ``runner`` or ``model``, a layer that pins ``model`` above the
+    tier, or a runner that no tier chose, gives exactly one step. The first step is the runner of
+    :func:`resolve_job`.
+    """
+    return [step for _, step in _steps(item, project, cfg)]
 
 
 def resolve_git(project: str, cfg: TorcaConfig) -> GitSpec:
@@ -284,15 +367,27 @@ def resolved_choice(item: WorkItem, project: str, cfg: TorcaConfig) -> dict[str,
     ``max_turns``, ``budget_usd``) and ``layers``. ``layers`` maps each of those names, limits
     included, to ``"defaults"``, ``"project"``, ``"kind"`` or ``"ticket"``, with ``.tier`` or
     ``.size`` added when a tier or size of that layer set the value, or to ``None`` when nothing
-    set it. Raises :class:`ResolveError` as :func:`resolve_job` does for the project, kind, tier,
-    size and runner.
+    set it. ``steps`` lists every step of :func:`resolve_steps` (``tier``, ``runner``, ``model``,
+    ``limits``, ``downgrade``); the other keys describe the first. Raises :class:`ResolveError`
+    as :func:`resolve_job` does for the project, kind, tier, size and runner.
     """
-    _, chosen = _choose(item, project, cfg)
+    found = _steps(item, project, cfg)
+    chosen = found[0][0]
     values = {key: value for key, (value, _layer) in chosen.items()}
     return {
         **{key: value for key, value in values.items() if key not in _LIMIT_KEYS},
         "limits": {key: values[key] for key in _LIMIT_KEYS},
         "layers": {key: layer for key, (_value, layer) in chosen.items()},
+        "steps": [
+            {
+                "tier": step.tier,
+                "runner": step.runner.name,
+                "model": step.runner.model,
+                "limits": step.runner.limits.model_dump(),
+                "downgrade": step.downgrade,
+            }
+            for _, step in found
+        ],
     }
 
 
@@ -313,9 +408,7 @@ def resolve_job(
     size), else a ``[defaults]`` size, and
     only when the runner enforces budgets; a zero budget counts as none.
     """
-    proj, chosen = _choose(item, project, cfg)
-    runner_name = chosen["runner"][0]
-    runner_cfg = cfg.runners[runner_name]
+    proj, chosen, _ = _choose(item, project, cfg)
     route_name = next(
         name for name in (item.overrides.route, proj.route, cfg.defaults.route) if name is not None
     )
@@ -323,21 +416,8 @@ def resolve_job(
     if route_cfg is None:
         raise ResolveError(f"unknown route {route_name!r}")
 
-    limits = Limits(**{key: chosen[key][0] for key in _LIMIT_KEYS})
-    runner = RunnerSpec(
-        name=runner_name,
-        type=runner_cfg.type,
-        model=chosen["model"][0],
-        limits=limits,
-        # The worker needs these to start the agent; the raw ``options`` table may override them.
-        options={
-            "permission_mode": runner_cfg.permission_mode,
-            "repo_settings": proj.repo_settings or runner_cfg.repo_settings,
-            **runner_cfg.options,
-        },
-        provider=runner_provider(runner_cfg.type),
-        account=runner_cfg.account,
-    )
+    # The first step of ``resolve_steps``; ``plan()`` does not choose among the others yet.
+    runner = _runner_spec(proj, cfg, chosen)
 
     max_body = cfg.intake.max_body_bytes
     job_item = JobItem(
