@@ -1,4 +1,4 @@
-# Configuration (Release 1)
+# Configuration
 
 torca reads two TOML files, both from `~/.config/torca/` (or `TORCA_CONFIG_DIR`):
 
@@ -14,158 +14,679 @@ torca config validate
 torca config show --resolved
 ```
 
-Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "secret ref" is `env:NAME` or
-`file:PATH`, never the secret itself (see [operations.md](operations.md#tokens)). Example files:
+Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "secret ref" is `env:NAME`,
+`file:PATH` or `keyring:SERVICE/NAME`, never the secret itself (see [operations.md](operations.md#tokens)). Example files:
 [torca.toml](../examples/torca.toml) and [host.toml](../examples/host.toml).
 
-| File and table | Key | Default | Meaning |
+## Reference
+
+One section per table, then the keys of each [plug-in](#plug-in-keys). A type `duration` or `secret ref`
+is described at the top of this page; `table` points to a section of its own. A test keeps the key names here in step
+with the code.
+
+## torca.toml
+
+### torca.toml: top level
+
+See [config-migrate.md](config-migrate.md).
+
+| Key | Type | Default | Meaning |
 |---|---|---|---|
-| torca and host, top level | `version` | `1` | format of the file; see [config-migrate.md](config-migrate.md) |
-| torca `[bridge]` | `installation` | generated | id that is part of every job key; do not change it later |
-| torca `[bridge]` | `data_dir` | `~/.local/share/torca` | holds `torca.db` |
-| torca `[bridge]` | `state_dir` | `~/.local/state/torca` | lock and state files |
-| torca `[prefect]` | `api_url` | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
-| torca `[prefect]` | `ui_url` | `api_url` without `/api` | the Prefect UI as you open it, used for run links, e.g. `"https://prefect.example.com"` |
-| torca `[prefect]` | `pool` | `torca` | work pool name; workers need the same value |
-| torca `[prefect]` | `database_url` | SQLite | secret ref to the PostgreSQL URL of the server `torca up` starts, see [up.md](up.md) |
-| torca `[prefect]` | `database_tls` | on unless loopback | `true` or `false`: TLS to that database |
-| torca `[prefect]` | `database_wait_s` | `120` | how long `torca up` waits for that database to accept a connection |
-| torca `[defaults]` | `model` | `sonnet` | model, unless the project or ticket says otherwise |
-| torca `[defaults]` | `timeout_s` | `2h` | time limit of a job |
-| torca `[defaults]` | `max_turns` | `200` | turn limit of the agent |
-| torca `[defaults]` | `runner` | `claude` | a `[runners.<name>]` |
-| torca `[defaults]` | `route` | `default` | a `[routes.<name>]` |
-| torca `[projects.<name>]` | `model` | from `[defaults]` | model for this project |
-| torca `[projects.<name>]` | `timeout_s` | from `[defaults]` | time limit |
-| torca `[projects.<name>]` | `max_turns` | from `[defaults]` | turn limit |
-| torca `[projects.<name>]` | `runner` | from `[defaults]` | runner |
-| torca `[projects.<name>]` | `route` | from `[defaults]` | route |
-| torca `[projects.<name>]` | `repo` | **required** | repository URL, without a user name or token |
-| torca `[projects.<name>]` | `base_branch` | `main` | where work starts and pull requests go |
-| torca `[projects.<name>]` | `branch_prefix` | `torca` | result branches are pushed below this prefix |
-| torca `[projects.<name>]` | `publisher` | **required** | a `[publishers.<name>]` |
-| torca `[projects.<name>]` | `on_no_changes` | `blocked` | ticket state if the agent changes nothing: `blocked` or `done` |
-| torca `[projects.<name>]` | `open_pr` | `true` | open a pull request |
-| torca `[projects.<name>]` | `draft` | `false` | open it as a draft |
-| torca `[projects.<name>]` | `pr_labels` | `["agent"]` | labels of the pull request |
-| torca `[projects.<name>]` | `workflow_push` | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
-| torca `[projects.<name>]` | `after_job` | `[]` | shell commands run on the worker after every job, 60 s each |
-| torca `[projects.<name>]` | `mirror_path` | none | local mirror on the worker that speeds up clones |
-| torca `[projects.<name>]` | `context_repos` | `[]` | list of `{ url, dest }`: extra repositories cloned into the workspace folder `dest`, never pushed |
-| torca `[projects.<name>]` | `repo_settings` | from the runner | what of the repository's agent settings is loaded: `ignore`, `instructions_only` (its `CLAUDE.md` files) or `allow` |
-| torca `[projects.<name>]` | `budget_usd` | none | cost limit per job, as the SDK estimates it |
-| torca `[projects.<name>.budget]` | `day`, `month` | none | this project's caps per day or month, `{ max_jobs = …, max_usd = … }`; see [budgets](budgets.md) |
-| torca `[projects.<name>]` | `weight` | `1` | the project's share of the workers against other projects; see [Fair share](#fair-share) |
-| torca `[projects.<name>]` | `max_running` | unset (no cap) | most jobs of the project queued or running at once |
-| torca `[projects.<name>]` | `promote` | `manual` | torca repos only: `manual`, or `on_pass` to promote a passing result to GitHub; see [below](#torca-repos-and-promote) |
-| torca `[projects.<name>]` | `promote_via` | none | torca repos only: the `type = "github"` publisher that promotes; required with `on_pass` |
-| torca `[projects.<name>.gate]` | `enabled` | `false` | merge this project's pull requests through the [merge gate](gate.md); needs `promote_via` |
-| torca `[projects.<name>.gate]` | `ci_timeout_s`, `method`, `required_checks` | from `[gate]` | this project's values of the `[gate]` keys |
-| torca `[projects.<name>.gate]` | `mode` | `serial` | `serial` merges pull requests one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
-| torca `[projects.<name>.gate]` | `max_batch` | `12` | at most this many results in one batch candidate |
-| torca `[projects.<name>.gate]` | `test` | the project's `verify` commands | the commands the batch train runs on a candidate |
-| torca `[projects.<name>.landing]` | `hold_on_overlap` | `true` | hold a ticket whose `touches` overlap an in-flight ticket of the same repository ([landing](landing.md)) |
-| torca `[projects.<name>.landing]` | `shared` | `[]` | globs of files many tickets append to (changelogs, registries); they never cause a hold |
-| torca `[projects.<name>.landing]` | `max_rebuilds` | `2` | how often a conflicting result is rebuilt on the new base before the ticket is blocked ([landing](landing.md#acting-on-a-conflict)) |
-| torca `[projects.<name>.landing]` | `keep_both` | `[]` | globs of files whose additive conflicts the `merge` runner resolves by keeping both sides |
-| torca `[projects.<name>.landing]` | `auto_resolve` | `true` | act on a detected conflict (merge run, rebuild); `false` only detects |
-| torca `[projects.<name>.verify]` | `commands` | `[]` | tests and lint run after the agent |
-| torca `[projects.<name>.verify]` | `timeout_s` | `30m` | time for all commands together |
-| torca `[projects.<name>.verify]` | `on_fail` | `draft_pr` | `draft_pr`, `fail` or `ignore` |
-| torca `[projects.<name>.prompt]` | `template` | built in | your own prompt template |
-| torca `[projects.<name>.prompt]` | `append` | `""` | text added to the prompt |
-| torca `[projects.<name>.cleanup]` | `rebuildable` | dependency and build folders | folders deleted from a kept workspace |
-| torca `[projects.<name>.cleanup]` | `delete_repo_on` | `["success", "no_changes"]` | outcomes after which the clone is deleted at once |
-| torca `[projects.<name>.cleanup]` | `keep_failed_h` | `48` | hours to keep the clone of other jobs |
-| torca `[runners.<name>]` | `type` | **required** | `claude_agent` (or `fake` for tests); `[runners.claude]` is built in |
-| torca `[runners.<name>]` | `credentials` | `host_login` | Release 1 jobs always use the worker's own Claude login; other values are not passed to jobs yet |
-| torca `[runners.<name>]` | `permission_mode` | `bypassPermissions` | **lets the agent run any command as the worker's user**; see [Security limits](operations.md#security-limits). Set on the Bridge |
-| torca `[runners.<name>]` | `repo_settings` | `ignore` | default of the project key above |
-| torca `[runners.<name>]` | `enforce_budget` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
-| torca `[runners.<name>]` | `options` | `{}` | passed to the runner; for `claude_agent`: `tools`, `allowed_tools`, `disallowed_tools`, `setting_sources`, `cli_path` |
-| torca `[runners.<name>]` | `account` | `main` | the quota account label; runners of one provider with the same label share quota pauses and windows (`account:<provider>/<label>`, see [accounts](accounts.md)) |
-| torca `[runners.<name>]` | `max_concurrent` | none | at most this many unfinished runs of all runners on the account; the lowest value on an account counts |
-| torca `[trackers.<name>]` | `type` | **required** | `tickets` (the queue; `[trackers.tickets]` is built in) or `github_issues` (imports labelled issues as tickets, see [Importing issues](github-issues.md#importing-issues)). The keys below are only for `github_issues` |
-| torca `[trackers.<name>]` | `repos` | **required** | repositories as `owner/name`; each must belong to exactly one project |
-| torca `[trackers.<name>]` | `ready_label` | `agent` | the label that asks for work |
-| torca `[trackers.<name>]` | `allowed_actors` | `[]` | GitHub logins trusted to apply the label without write access |
-| torca `[trackers.<name>]` | `token` | **required** | secret ref of the GitHub token; not with `auth = "app"` |
-| torca `[trackers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server |
-| torca `[trackers.<name>]` | `auth` | `token` | `app`: use the GitHub App `app_id` instead of `token` ([github-app.md](github-app.md)) |
-| torca `[trackers.<name>]` | `app_id` | none | with `auth = "app"`: the GitHub App's id |
-| torca `[trackers.<name>]` | `private_key` | `""` | with `auth = "app"`: secret ref of the app's private key |
-| torca `[publishers.<name>]` | `type` | **required** | `github` (the worker opens the pull request) or `repos` (the worker pushes to the Bridge's torca repos) |
-| torca `[publishers.<name>]` | `token` | `""` | secret ref; the Bridge's fallback for `read_token`. Workers take their token from `host.toml` `[secrets]`. Not allowed for `repos` |
-| torca `[publishers.<name>]` | `read_token` | `""` | secret ref used on the Bridge to read pull-request state. Not allowed for `repos` |
-| torca `[publishers.<name>]` | `api_url` | github.com | API address of a GitHub Enterprise server; the Bridge uses it, workers do not yet |
-| torca `[publishers.<name>]` | `auth` | `token` | `app`: the Bridge mints GitHub App installation tokens; no `token` or `read_token`, and only for `promote_via` ([github-app.md](github-app.md)) |
-| torca `[publishers.<name>]` | `app_id` | none | with `auth = "app"`: the GitHub App's id |
-| torca `[publishers.<name>]` | `private_key` | `""` | with `auth = "app"`: secret ref (`file:`) of the app's private key |
-| torca `[routes.<name>]` | `requires` | `[]` | capabilities a worker must have; `[routes.default]` is built in |
-| torca `[routes.<name>]` | `priority` | `10` | lower numbers are served first |
-| torca `[notify]` | `cooldown` | `30m` | time before the same notice is sent again |
-| torca `[notify.channels.<name>]` | `type` | **required** | `stdout` or `command` |
-| torca `[notify.channels.<name>]` | `argv` | `[]` | the program of a `command` channel |
-| torca `[quota]` | `default_pause` | `30m` | pause when a quota limit gives no reset time |
-| torca `[quota]` | `inline_wait_s` | `120` | accepted, not used in Release 1 |
-| torca `[quota]` | `reserve` | unset (off) | a fraction 0..1: start no job on a runner while one of its Claude usage windows is used this much, until that window resets; see below |
-| torca `[budget]` | `window_tz` | `UTC` | the time zone whose midnight starts a budget day or month ([budgets](budgets.md)) |
-| torca `[budget]` | `assumed_cost_usd` | `0.0` | what a run that reported no cost (a subscription login) counts toward `max_usd` |
-| torca `[budget]` | `day`, `month` | none | caps of all projects together, `{ max_jobs = …, max_usd = … }`; a reached cap pauses `all` until the window ends |
-| torca `[retry]` | `task_attempts` | `1` | runs allowed for a task failure before the ticket is blocked |
-| torca `[retry]` | `infra_backoff` | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
-| torca `[retry]` | `max_declines` | `5` | declined runs before one counts as an infrastructure failure |
-| torca `[retry]` | `decline_delay_s` | `90` | wait before a declined job is submitted again |
-| torca `[intake]` | `poll_interval_s` | `30` | time between dispatcher passes |
-| torca `[intake]` | `lookahead` | `2` | jobs queued ahead of free slots |
-| torca `[intake]` | `max_claims_per_pass` | `10` | most tickets claimed in one pass |
-| torca `[intake]` | `max_body_bytes` | `49152` | longer ticket texts are cut |
-| torca `[intake]` | `max_running_total` | unset (no cap) | most jobs queued or running at once over all projects |
-| torca `[intake]` | `urgent_priority` | `100` | tickets with this `priority` or higher go before the fair share |
-| torca `[reconcile]` | `interval_s` | `60` | time between repair passes |
-| torca `[reconcile]` | `lease_timeout_s` | `5m` | silence after which a host's jobs count as lost |
-| torca `[reconcile]` | `report_grace_s` | `120` | wait for a finished run's report |
-| torca `[reconcile]` | `claim_grace_s` | `120` | wait before a claim without a run is repaired |
-| torca `[reconcile]` | `pending_timeout_s` | `10m` | how long a run may stay pending |
-| torca `[reconcile]` | `route_starved_after_s` | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
-| torca `[reconcile]` | `host_forget_after_s` | `7d` | a host silent this long is [forgotten](hosts.md) |
-| torca `[reconcile]` | `api_grace_s` | `10m` | accepted, not passed to workers in Release 1 |
-| torca `[repos]` | `ssh_host` | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
-| torca `[repos]` | `path` | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
-| torca `[repos]` | `keep_days` | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
-| torca `[gate]` | `ci_timeout_s` | `1h` | how long the [merge gate](gate.md) waits for pending checks before it blocks the ticket |
-| torca `[gate]` | `method` | `squash` | how the gate merges: `merge`, `squash` or `rebase` |
-| torca `[gate]` | `required_checks` | the forge's checks | names of the checks whose failure blocks; unset means any failed check |
-| torca `[gateway]` | `enabled` | `false` | `torca up` starts `torca gateway run` and keeps Prefect on loopback; see [Gateway](gateway.md#torca-up-with-the-gateway) |
-| torca `[gateway]` | `listen` | `127.0.0.1:4220` | `HOST:PORT` that `torca gateway run` listens on, plain HTTP; see [Gateway](gateway.md#proxy) |
-| torca `[gateway]` | `prefect_url` | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
-| host (top level) | `name` | the machine's host name | the worker's name |
-| host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
-| host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
-| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored (see `[sandbox]`) |
-| host (top level) | `routes` | `"auto"` | serve every route this host satisfies, or a list of route names |
-| host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
-| host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
-| host `[bridge]` | `api_url` | `http://127.0.0.1:4210/api` | the Bridge's Prefect server, as this host reaches it |
-| host `[bridge]` | `token` | none | this host's [gateway](gateway.md#torca-up-with-the-gateway) token, a secret ref such as `file:~/.config/torca/host-token` |
-| host `[guards]` | `min_free_disk_gb` | `20` | free space needed to take a job |
-| host `[guards]` | `extra_disk_paths` | `[]` | more paths that need that space, for example the Windows drive under WSL2 |
-| host `[guards]` | `min_free_ram_gb` | `4` | available memory needed to take a job |
-| host `[guards]` | `max_load_per_cpu` | `2.0` | highest 5-minute load average per CPU to take a job; `"off"` turns the check off |
-| host `[guards]` | `max_clock_skew_s` | `120` | largest clock difference to the Prefect server to take a job |
-| host `[guards]` | `probe_ttl_s` | `600` | how long a runner check is cached |
-| host `[guards]` | `max_workspace_gb` | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure` (`workspace over <n> GB`), without publishing; measured every 30 s |
-| host `[secrets]` | `<name>` | none | secret refs; the publisher token is the entry named like the publisher, else `github_token` |
-| host `[repos]` | `ssh_key` | none | private key file this worker uses to reach the Bridge's torca repos over SSH |
-| host `[repos]` | `ssh_command` | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
-| host `[janitor]` | `job_keep_days` | `14` | days a finished job's folder is kept; see [The host janitor](janitor.md) |
-| host `[janitor]` | `interval_s` | `3600` | how often the worker looks for folders to delete |
-| host `[janitor]` | `archive` | `true` | archive `meta.json`, `logs/` and `out/` before a job folder is deleted |
-| host `[janitor]` | `archive_dir` | `<state>/archive` | where the archives go |
-| host `[janitor]` | `archive_keep_days` | `30` | days an archive is kept |
-| host `[janitor]` | `evict_mirrors` | `[]` | git mirror folders under scratch that may be deleted when scratch is low on space |
-| host `[sandbox]` | `mode` | `"none"` | `none`, `bwrap`, `systemd` or `bwrap+systemd`; see [Sandboxing jobs](sandbox.md) |
-| host `[sandbox]` | `memory_max`, `cpu_quota`, `tasks_max` | unset | limits of the `systemd` modes, for example `"4G"`, `"200%"`, `512` |
+| `version` | integer | `1` | format of the file |
+| `bridge` | table | empty | the Bridge's identity and folders |
+| `prefect` | table | empty | the Prefect server |
+| `defaults` | table | empty | what a job gets when its project and ticket say nothing |
+| `projects` | tables | none | one per project, `[projects.<name>]` |
+| `runners` | tables | `claude` | one per agent setup |
+| `trackers` | tables | `tickets` | where work comes from |
+| `publishers` | tables | none | how results are published |
+| `routes` | tables | `default` | which workers may take a job |
+| `notify` | table | empty | notices to you |
+| `quota` | table | empty | subscription quota |
+| `retry` | table | empty | retries of failed runs |
+| `intake` | table | empty | the dispatcher |
+| `reconcile` | table | empty | repair passes |
+| `repos` | table | empty | torca repos |
+| `budget` | table | empty | caps of all projects together |
+| `gate` | table | empty | the merge gate |
+| `gateway` | table | empty | the gateway |
+| `tiers` | tables | none | how hard a ticket is |
+| `sizes` | tables | none | how big a ticket is |
+| `tickets` | table | empty | story files and ticket kinds |
+| `events` | table | empty | forwarding of lifecycle events |
+
+### torca.toml: `[bridge]`
+
+See [operations.md](operations.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `installation` | string | generated | id that is part of every job key (1 to 32 letters, digits, `_`, `-`); do not change it later |
+| `data_dir` | string | `~/.local/share/torca` | holds `torca.db` |
+| `state_dir` | string | `~/.local/state/torca` | lock and state files |
+
+### torca.toml: `[prefect]`
+
+See [up.md](up.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `api_url` | string | `http://127.0.0.1:4210/api` | the Prefect server, as the Bridge reaches it |
+| `ui_url` | string | `api_url` without `/api` | the Prefect UI as you open it, used for run links, e.g. `"https://prefect.example.com"` |
+| `pool` | string | `torca` | work pool name; workers need the same value |
+| `database_url` | secret ref | unset (SQLite) | PostgreSQL URL of the server `torca up` starts; `env:` or `file:` only |
+| `database_tls` | boolean | on unless loopback | TLS to that database |
+| `database_wait_s` | duration | `120` | how long `torca up` waits for that database to accept a connection |
+
+### torca.toml: `[defaults]`
+
+See [Tiers and sizes](#tiers-and-sizes).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `model` | string | `sonnet` | model, unless the project or ticket says otherwise |
+| `timeout_s` | duration | `2h` | time limit of a job |
+| `max_turns` | integer | `200` | turn limit of the agent |
+| `runner` | string | `claude` | a `[runners.<name>]` |
+| `route` | string | `default` | a `[routes.<name>]` |
+| `tier` | string | none | a `[tiers.<name>]` |
+| `size` | string | none | a `[sizes.<name>]` |
+| `git` | table | empty | commit identity of all projects |
+
+### torca.toml: `[defaults.git]`, `[projects.<name>.git]`
+
+See [Commit identity](#commit-identity). A key a project leaves unset comes from `[defaults.git]`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | `torca` | author and committer name |
+| `email` | string | `torca@localhost` | author and committer e-mail; always allowed |
+| `allowed_emails` | list of strings | exactly `email` | globs of the e-mails a published commit may carry, e.g. `"*@example.org"` |
+
+### torca.toml: `[projects.<name>]`
+
+See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](promote.md). Projects may also live in `projects/*.toml`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `model` | string | from `[defaults]` | model for this project |
+| `timeout_s` | duration | from `[defaults]` | time limit of a job |
+| `max_turns` | integer | from `[defaults]` | turn limit |
+| `runner` | string | from `[defaults]` | a `[runners.<name>]` |
+| `route` | string | from `[defaults]` | a `[routes.<name>]` |
+| `tier` | string | from `[defaults]` | a `[tiers.<name>]` |
+| `size` | string | from `[defaults]` | a `[sizes.<name>]` |
+| `repo` | string | **required** | repository URL, without a user name or token |
+| `base_branch` | string | `main` | where work starts and pull requests go |
+| `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
+| `publisher` | string | **required** | a `[publishers.<name>]` |
+| `verify` | table | empty | tests and lint run after the agent |
+| `on_no_changes` | `blocked` or `done` | `blocked` | ticket state if the agent changes nothing |
+| `open_pr` | boolean | `true` | open a pull request |
+| `draft` | boolean | `false` | open it as a draft |
+| `pr_labels` | list of strings | `["agent"]` | labels of the pull request |
+| `workflow_push` | boolean | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
+| `prompt` | table | empty | the prompt of the agent |
+| `after_job` | list of strings | `[]` | shell commands run on the worker after every job, 60 s each |
+| `mirror_path` | string | none | local mirror on the worker that speeds up clones |
+| `context_repos` | list of tables | `[]` | extra repositories cloned into the workspace |
+| `repo_settings` | `ignore`, `instructions_only` or `allow` | from the runner | what of the repository's agent settings is loaded; `instructions_only` is its `CLAUDE.md` files |
+| `cleanup` | table | empty | what is deleted from a finished job's workspace |
+| `git` | table | from `[defaults.git]` | commit identity |
+| `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
+| `budget` | table | empty | this project's caps per day and month |
+| `promote` | `manual` or `on_pass` | `manual` | torca repos only: `on_pass` promotes a passing result; see [below](#torca-repos-and-promote) |
+| `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
+| `gate` | table | empty | the merge gate for this project |
+| `landing` | table | empty | how results land |
+| `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share) |
+| `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once |
+
+### torca.toml: `[projects.<name>.verify]`
+
+See [jobs.md](jobs.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `commands` | list of strings | `[]` | tests and lint run after the agent |
+| `timeout_s` | duration | `30m` | time for all commands together |
+| `on_fail` | `draft_pr`, `fail` or `ignore` | `draft_pr` | what a failing command does to the result |
+
+### torca.toml: `[projects.<name>.prompt]`
+
+See [jobs.md](jobs.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `template` | string | built in | your own prompt template |
+| `append` | string | `""` | text added to the prompt |
+
+### torca.toml: `[projects.<name>.context_repos]`
+
+Entries of `context_repos`, `{ url, dest }`; they are never pushed. See [jobs.md](jobs.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `url` | string | **required** | repository URL, without a user name or token |
+| `dest` | string | **required** | relative folder inside the workspace |
+
+### torca.toml: `[projects.<name>.cleanup]`
+
+See [janitor.md](janitor.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `rebuildable` | list of strings | `node_modules`, `.venv`, `venv`, `target`, `dist`, `build`, `.next`, `.tox`, `__pycache__`, `.gradle`, `.cache` | folders deleted from a kept workspace |
+| `delete_repo_on` | list of outcomes | `["success", "no_changes"]` | outcomes after which the clone is deleted at once |
+| `keep_failed_h` | integer | `48` | hours to keep the clone of other jobs |
+
+### torca.toml: `[projects.<name>.budget]`
+
+See [budgets.md](budgets.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `day` | table | none | caps per day, `{ max_jobs = …, max_usd = … }` |
+| `month` | table | none | caps per month |
+
+### torca.toml: `[projects.<name>.gate]`
+
+See [gate.md](gate.md). The merge gate needs `promote_via`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `false` | merge this project's pull requests through the merge gate |
+| `ci_timeout_s` | duration | from `[gate]` | how long to wait for pending checks |
+| `method` | `merge`, `squash` or `rebase` | from `[gate]` | how the gate merges |
+| `required_checks` | list of strings | from `[gate]` | checks whose failure blocks |
+| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
+| `max_batch` | integer | `12` | at most this many results in one batch candidate |
+| `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
+
+### torca.toml: `[projects.<name>.landing]`
+
+See [landing.md](landing.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `hold_on_overlap` | boolean | `true` | hold a ticket whose `touches` overlap an in-flight ticket of the same repository |
+| `shared` | list of strings | `[]` | globs of files many tickets append to (changelogs, registries); they never cause a hold |
+| `max_rebuilds` | integer | `2` | how often a conflicting result is [rebuilt](landing.md#acting-on-a-conflict) before the ticket is blocked |
+| `keep_both` | list of strings | `[]` | globs of files whose additive conflicts the `merge` runner resolves by keeping both sides |
+| `auto_resolve` | boolean | `true` | act on a detected conflict (merge run, rebuild); `false` only detects |
+
+### torca.toml: `[runners.<name>]`
+
+See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in keys](#plug-in-keys). `[runners.claude]` is built in.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `type` | string | **required** | `claude_agent`, `codex_cli`, `gemini_cli`, `shell`, `merge` (or `fake` for tests) |
+| `credentials` | `host_login` or secret ref | `host_login` | the login of the agent; jobs use the worker's own login, other values are not passed to jobs yet |
+| `permission_mode` | string | `bypassPermissions` | **lets the agent run any command as the worker's user**; see [Security limits](operations.md#security-limits). Set on the Bridge |
+| `repo_settings` | `ignore`, `instructions_only` or `allow` | `ignore` | default of the project key `repo_settings` |
+| `enforce_budget` | boolean or `"auto"` | `true` | `false` passes no budget; `"auto"` only with API-key credentials |
+| `options` | table | `{}` | passed to the runner; its keys are under [plug-in keys](#plug-in-keys) |
+| `account` | string | `main` | quota account label; runners of one provider with one label share quota pauses and windows |
+| `max_concurrent` | integer | none | most unfinished runs on the account; the lowest value on an account counts |
+
+### torca.toml: `[trackers.<name>]`
+
+See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` takes keys besides `type`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `type` | `tickets` or `github_issues` | **required** | the queue, or an import of labelled issues as tickets |
+| `repos` | list of strings | `[]` | `github_issues`: repositories as `owner/name`, each in exactly one project; required |
+| `ready_label` | string | `agent` | `github_issues`: the label that asks for work |
+| `allowed_actors` | list of strings | `[]` | `github_issues`: logins trusted to apply the label without write access |
+| `token` | secret ref | `""` | `github_issues`: the GitHub token; required unless `auth = "app"` |
+| `api_url` | string | github.com | `github_issues`: API address of a GitHub Enterprise server |
+| `auth` | `token` or `app` | `token` | `github_issues`: `app` uses the GitHub App `app_id` instead of `token` |
+| `app_id` | integer | none | `github_issues`: with `auth = "app"`, the GitHub App's id |
+| `private_key` | secret ref | `""` | `github_issues`: with `auth = "app"`, the app's private key |
+
+### torca.toml: `[publishers.<name>]`
+
+See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md), [repos.md](repos.md) and the [publisher plug-in keys](#plug-in-keys).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `type` | string | **required** | `github` (the worker opens the pull request), `repos` (the worker pushes to the Bridge's torca repos), `gitea` or `gitlab` (for `promote_via`) |
+| `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. Not for `repos` |
+| `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. Not for `repos` |
+| `api_url` | string | the public server | API address of your own server; used by the Bridge, not yet by workers |
+| `auth` | `token` or `app` | `token` | `app`: the Bridge mints [GitHub App](github-app.md) tokens; no `token` or `read_token`, and only for `promote_via` |
+| `app_id` | integer | none | with `auth = "app"`, the GitHub App's id |
+| `private_key` | secret ref | `""` | with `auth = "app"`, the app's private key (`file:`) |
+
+### torca.toml: `[routes.<name>]`
+
+See [queues.md](queues.md) and [hosts.md](hosts.md). `[routes.default]` is built in.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `requires` | list of strings | `[]` | capabilities a worker must have |
+| `priority` | integer | `10` | lower numbers are served first |
+
+### torca.toml: `[notify]`
+
+See [operations.md](operations.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cooldown` | duration | `30m` | time before the same notice is sent again |
+| `channels` | tables | none | one per destination, `[notify.channels.<name>]` |
+
+### torca.toml: `[notify.channels.<name>]`
+
+The other keys depend on `type`; see the [channel plug-in keys](#plug-in-keys) and [plugin-config.md](plugin-config.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `type` | string | **required** | `stdout`, `command`, `ntfy`, `slack`, `smtp` or `webhook` |
+
+### torca.toml: `[quota]`
+
+See [Quota reserve](#quota-reserve) and [accounts.md](accounts.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `default_pause` | duration | `30m` | pause when a quota limit gives no reset time |
+| `inline_wait_s` | duration | `120` | accepted, not used in Release 1 |
+| `reserve` | number 0..1 | unset (off) | start no job on a runner account while one of its usage windows is used this much |
+
+### torca.toml: `[retry]`
+
+See [operations.md](operations.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `task_attempts` | integer | `1` | runs allowed for a task failure before the ticket is blocked |
+| `infra_backoff` | list of durations | `["1m", "5m", "15m"]` | waits between retries after infrastructure failures |
+| `max_declines` | integer | `5` | declined runs before one counts as an infrastructure failure |
+| `decline_delay_s` | duration | `90` | wait before a declined job is submitted again |
+
+### torca.toml: `[intake]`
+
+See [queues.md](queues.md) and [Fair share](#fair-share).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `poll_interval_s` | duration | `30` | time between dispatcher passes |
+| `lookahead` | integer | `2` | jobs queued ahead of free slots |
+| `max_claims_per_pass` | integer | `10` | most tickets claimed in one pass |
+| `max_body_bytes` | integer | `49152` | longer ticket texts are cut |
+| `max_running_total` | integer | unset (no cap) | most jobs queued or running at once over all projects |
+| `urgent_priority` | integer 0..100 | `100` | tickets with this `priority` or higher go before the fair share |
+
+### torca.toml: `[reconcile]`
+
+See [outages.md](outages.md) and [hosts.md](hosts.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `interval_s` | duration | `60` | time between repair passes |
+| `lease_timeout_s` | duration | `5m` | silence after which a host's jobs count as lost |
+| `report_grace_s` | duration | `120` | wait for a finished run's report |
+| `claim_grace_s` | duration | `120` | wait before a claim without a run is repaired |
+| `pending_timeout_s` | duration | `10m` | how long a run may stay pending |
+| `route_starved_after_s` | duration | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
+| `api_grace_s` | duration | `10m` | accepted, not passed to workers in Release 1 |
+| `host_forget_after_s` | duration | `7d` | a host silent this long is forgotten |
+
+### torca.toml: `[repos]`
+
+See [repos.md](repos.md) and [repos-ssh.md](repos-ssh.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ssh_host` | string | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
+| `path` | string | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
+| `keep_days` | integer | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
+
+### torca.toml: `[budget]`
+
+See [budgets.md](budgets.md). A reached cap pauses `all` until the window ends.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `day` | table | none | caps of all projects per day, `{ max_jobs = …, max_usd = … }` |
+| `month` | table | none | caps of all projects per month |
+| `window_tz` | string | `UTC` | time zone whose midnight starts a budget day or month |
+| `assumed_cost_usd` | number | `0.0` | what a run that reported no cost (a subscription login) counts toward `max_usd` |
+
+### torca.toml: `[budget.day]`, `[budget.month]`, `[projects.<name>.budget.day]`, `[projects.<name>.budget.month]`
+
+See [budgets.md](budgets.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `max_jobs` | integer | none (no cap) | most jobs in the window |
+| `max_usd` | number | none (no cap) | most cost in the window |
+
+### torca.toml: `[gate]`
+
+See [gate.md](gate.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ci_timeout_s` | duration | `1h` | how long the merge gate waits for pending checks before it blocks the ticket |
+| `method` | `merge`, `squash` or `rebase` | `squash` | how the gate merges |
+| `required_checks` | list of strings | unset (every check) | names of the checks whose failure blocks |
+
+### torca.toml: `[gateway]`
+
+See [gateway.md](gateway.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `false` | `torca up` starts `torca gateway run` and keeps Prefect on loopback ([more](gateway.md#torca-up-with-the-gateway)) |
+| `listen` | string | `127.0.0.1:4220` | `HOST:PORT` the gateway listens on, plain HTTP ([more](gateway.md#proxy)) |
+| `prefect_url` | string | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
+
+### torca.toml: `[tiers.<name>]`
+
+See [Tiers and sizes](#tiers-and-sizes) and [tiers.md](tiers.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `describe` | string | **required** | what belongs in this tier |
+| `chain` | list of tables | **required** | 1 to 5 steps, each runner at most once |
+| `allow_downgrade` | boolean | `false` | after this tier's steps, the steps of the tiers below follow |
+| `retry_on_next` | boolean | `false` | after a counted failure the next run starts at the next step; see [tiers.md](tiers.md) |
+
+### torca.toml: `[tiers.<name>.chain]`
+
+The steps in `chain`. See [tiers.md](tiers.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `runner` | string | **required** | a `[runners.<name>]` |
+| `model` | string | **required** | model of the step |
+| `budget_factor` | number | `1.0` | the step's budget is the size's `budget_usd` times this |
+
+### torca.toml: `[sizes.<name>]`
+
+See [Tiers and sizes](#tiers-and-sizes). At least one key is set.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `timeout_s` | duration | none | time limit of a job |
+| `max_turns` | integer | none | turn limit |
+| `budget_usd` | number | none | cost limit per job |
+
+### torca.toml: `[tickets]`
+
+See [writing-tickets.md](writing-tickets.md) and [kinds.md](kinds.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body; `[]` for none |
+| `body_template` | string | from the required sections | the body `torca ticket guide` shows |
+| `kinds` | tables | none | `[tickets.kinds]`, one entry per `kind:<name>` label |
+| `label_prefix` | table | empty | how the labels torca reads begin |
+
+### torca.toml: `[tickets.kinds]`
+
+Each entry is `<name> = { tier, describe }`. See [kinds.md](kinds.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `tier` | string | **required** | default tier of a ticket with this kind; a `[tiers.<name>]` |
+| `describe` | string | `""` | shown by `torca ticket guide` |
+
+### torca.toml: `[tickets.label_prefix]`
+
+See [kinds.md](kinds.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `kind` | string | `kind:` | how a kind label begins |
+
+### torca.toml: `[events]`
+
+See [event-sinks.md](event-sinks.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `sinks` | list of tables | `[]` | `[[events.sinks]]`, where lifecycle events are forwarded |
+
+### torca.toml: `[[events.sinks]]`
+
+See [event-sinks.md](event-sinks.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | **required** | unique; letters, digits, `_` and `-`; names the sink's cursor |
+| `type` | `webhook` | **required** | kind of sink |
+| `url` | string | **required** | `http` or `https` address without a user name or password |
+| `token` | secret ref | `""` | sent as a bearer token; `""` sends none |
+| `kinds` | list of strings | `["*"]` | globs over event types, e.g. `"job.*"` |
+| `batch_max` | integer | `100` | most events in one request |
+| `from_start` | boolean | `false` | a new sink starts with the oldest stored event |
+
+## host.toml
+
+### host.toml: top level
+
+See [hosts.md](hosts.md) and [worker-service.md](worker-service.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `version` | integer | `1` | format of the file; see [config-migrate.md](config-migrate.md) |
+| `bridge` | table | empty | how this host reaches the Bridge |
+| `name` | string | the machine's host name | the worker's name |
+| `scratch` | string | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
+| `limit` | integer | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
+| `capabilities` | list of strings | `[]` | declared capabilities, added to detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored |
+| `routes` | `"auto"` or list of strings | `"auto"` | serve every route this host satisfies, or the named ones |
+| `allowed_repos` | list of strings | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub) |
+| `pass_env` | list of strings | `[]` | names of environment variables jobs may see |
+| `guards` | table | empty | when this host declines work |
+| `secrets` | table | `{}` | tokens of this host |
+| `repos` | table | empty | SSH access to torca repos |
+| `janitor` | table | empty | cleanup of finished job folders |
+| `sandbox` | table | empty | sandboxing of jobs |
+
+### host.toml: `[bridge]`
+
+See [gateway.md](gateway.md#joining-through-the-gateway).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `api_url` | string | `http://127.0.0.1:4210/api` | the Bridge's Prefect server, as this host reaches it |
+| `token` | secret ref | `""` | this host's gateway token, such as `file:~/.config/torca/host-token` |
+
+### host.toml: `[guards]`
+
+See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `min_free_disk_gb` | number | `20` | free space needed to take a job |
+| `extra_disk_paths` | list of strings | `[]` | more paths that need that space, such as the Windows drive under WSL2 |
+| `min_free_ram_gb` | number | `4` | available memory needed to take a job |
+| `probe_ttl_s` | duration | `600` | how long a runner check is cached |
+| `max_load_per_cpu` | number or `"off"` | `2.0` | highest 5-minute load average per CPU to take a job |
+| `max_clock_skew_s` | duration | `120` | largest clock difference to the Prefect server to take a job |
+| `max_workspace_gb` | number | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure`; measured every 30 s |
+
+### host.toml: `[secrets]`
+
+Free names, each a secret ref, default none. The publisher token is the entry named like the publisher, else `github_token`. See [operations.md](operations.md#tokens).
+
+### host.toml: `[repos]`
+
+See [repos-ssh.md](repos-ssh.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ssh_key` | string | none | private key file this worker uses for the Bridge's torca repos |
+| `ssh_command` | string | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
+
+### host.toml: `[janitor]`
+
+See [janitor.md](janitor.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `job_keep_days` | integer | `14` | days a finished job's folder is kept |
+| `interval_s` | duration | `3600` | how often the worker looks for folders to delete |
+| `archive` | boolean | `true` | archive `meta.json`, `logs/` and `out/` before a job folder is deleted |
+| `archive_dir` | string | `<state>/archive` | where the archives go |
+| `archive_keep_days` | integer | `30` | days an archive is kept |
+| `evict_mirrors` | list of strings | `[]` | git mirror folders under scratch that may be deleted when space is low |
+
+### host.toml: `[sandbox]`
+
+See [sandbox.md](sandbox.md). The limits apply to the `systemd` modes only.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `none`, `bwrap`, `systemd` or `bwrap+systemd` | `none` | how agent and verify commands are sandboxed |
+| `memory_max` | string | unset (no limit) | a size such as `"4G"` or `"50%"` |
+| `cpu_quota` | string | unset (no limit) | percent of one CPU, such as `"200%"` |
+| `tasks_max` | integer | unset (no limit) | most processes and threads at once |
+
+## Plug-in keys
+
+A channel or publisher takes these keys in its own table. A runner reads the keys of
+`[runners.<name>]` listed here; keys marked `options.` go in `[runners.<name>.options]`. The types `stdout`
+(channel), `gitlab` and `repos` (publishers) add no keys.
+
+### Channel `command`
+
+Runs a program. See [plugin-config.md](plugin-config.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `argv` | list of strings | **required** | the program and its arguments, not empty |
+
+### Channel `ntfy`
+
+See [notify-ntfy.md](notify-ntfy.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `url` | string | **required** | the server, `http` or `https`, without user name, password or query |
+| `topic` | string | **required** | 1 to 64 letters, digits, `-` or `_` |
+| `token` | secret ref | `""` | access token, sent as a bearer token |
+| `timeout_s` | number | `10` | seconds to wait for the server |
+
+### Channel `slack`
+
+See [notify-slack.md](notify-slack.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `webhook_url` | secret ref | **required** | reference to the incoming webhook URL |
+| `timeout_s` | number | `10` | seconds for one request, at most 10 |
+
+### Channel `smtp`
+
+See [notify-smtp.md](notify-smtp.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `host` | string | **required** | the SMTP server |
+| `port` | integer | `587` | its port |
+| `starttls` | boolean | `true` | switch to TLS with `STARTTLS`; off when `ssl` is true |
+| `ssl` | boolean | `false` | TLS from the first byte |
+| `user` | string | `""` | login name; set with `password` or neither |
+| `password` | secret ref | `""` | the password |
+| `from_addr` | string | **required** | the sender |
+| `to` | list of strings | **required** | the recipients, at least one |
+| `timeout_s` | number | `10` | seconds for each network step |
+
+### Channel `webhook`
+
+See [notify-webhook.md](notify-webhook.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `url` | string | **required** | an `http` or `https` address |
+| `token` | secret ref | `""` | sent as a bearer token |
+| `timeout_s` | number | `10` | seconds for each network step |
+| `headers` | table of strings | `{}` | extra request headers, plain values only |
+
+### Publisher `github`
+
+See [forges.md](forges.md#required-checks).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `required_checks` | list of strings or `"branch_protection"` | `"branch_protection"` | the checks the publisher's check status counts |
+
+### Publisher `gitea`
+
+See [forge-gitea.md](forge-gitea.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `api_url` | string | **required** | the server's API address, `http` or `https`, without credentials or query |
+
+### Runner `claude_agent`
+
+See [accounts.md](accounts.md) and [sandbox.md](sandbox.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `credentials` | `host_login` or secret ref | `host_login` | the service user's own login, or an API key |
+| `enforce_budget` | boolean or `"auto"` | `true` | `"auto"` passes the budget only for API-key logins |
+| `options` | table | `{}` | the `options.` keys below |
+| `permission_mode` | string | the runner's `permission_mode` | `options.`: Claude's permission mode |
+| `repo_settings` | `ignore`, `instructions_only` or `allow` | the runner's or project's `repo_settings` | `options.`: what of the repository's agent settings is loaded |
+| `setting_sources` | list of `user`, `project`, `local` | from `repo_settings` | `options.`: wins over `repo_settings` |
+| `tools` | list of strings | the agent's default set | `options.`: the base tool set |
+| `allowed_tools` | list of strings | `[]` | `options.`: tools allowed without asking |
+| `disallowed_tools` | list of strings | `[]` | `options.`: tools the agent may not use |
+| `cli_path` | string | bundled with the SDK | `options.`: another Claude Code binary |
+
+### Runner `codex_cli`
+
+See [runner-codex.md](runner-codex.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `credentials` | `host_login` or secret ref | `host_login` | the service user's own login, or an API key |
+| `repo_settings` | `ignore`, `instructions_only` or `allow` | the runner's or project's `repo_settings` | `options.`: what of the repository's agent settings is loaded |
+| `permission_mode` | string | the runner's `permission_mode` | `options.`: set by torca; not used by Codex |
+| `codex_path` | string | `codex` | `options.`: the `codex` binary |
+
+### Runner `gemini_cli`
+
+See [runner-gemini.md](runner-gemini.md).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `credentials` | `host_login` or secret ref | `host_login` | the service user's own login, or an API key |
+| `options` | table | `{}` | the `options.` keys below |
+| `repo_settings` | `ignore`, `instructions_only` or `allow` | the runner's or project's `repo_settings` | `options.`: what of the repository's agent settings is loaded |
+| `approval` | `allowlist` or `all` | `allowlist` | `options.`: `all` runs every tool; [needs `bwrap`](runner-gemini.md#options) |
+| `allowed_tools` | list of strings | read and edit files | `options.`: tool names; `run_shell_command(<prefix>)` limits shell commands |
+| `cli_path` | string | `gemini` on `PATH` | `options.`: the binary to run |
+| `permission_mode` | string | the runner's `permission_mode` | `options.`: set by torca; not used by Gemini |
+
+### Runner `shell`
+
+All keys are in `[runners.<name>.options]`. See [runners-shell.md](runners-shell.md), also for which of them reach workers.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `command` | list of strings | **required** | `options.`: the agent's argv |
+| `keep_home` | boolean | `false` | `options.`: run with the service user's real `HOME`; runner config only |
+| `env` | table of secret refs | `{}` | `options.`: variables for the command; runner config only |
+
+### Runner `merge`
+
+torca sets these on the jobs it makes for [landing](landing.md) and the [batch train](gate.md#batch-train); you normally set none.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `base` | string | the job's base branch | `options.`: the branch to merge in |
+| `keep_both` | list of strings | `[]` | `options.`: globs of files whose additive conflicts keep both sides |
+| `empty_commit` | boolean | `false` | `options.`: make an empty commit when the merge changed nothing |
 
 ## Tiers and sizes
 
@@ -192,15 +713,6 @@ tier = "standard"   # optional
 size = "M"          # optional
 ```
 
-| Table | Key | Meaning |
-|---|---|---|
-| `[tiers.<name>]` | `describe` | **required**: what belongs in this tier |
-| `[tiers.<name>]` | `chain` | **required**: 1 to 5 `{ runner, model }` steps, each runner at most once; `runner` is a `[runners.<name>]`; see [Tier chains](tiers.md) |
-| `[tiers.<name>]` | `allow_downgrade`, `retry_on_next` | `false`; after the chain, the steps of the tiers below follow; `retry_on_next` is reserved, see [Tier chains](tiers.md) |
-| `[tiers.<name>]` chain step | `budget_factor` | `1.0`: the step's budget is the size's `budget_usd` times this |
-| `[sizes.<name>]` | `timeout_s`, `max_turns`, `budget_usd` | limits of a job; each is optional, at least one is set |
-| `[defaults]`, `[projects.<name>]` | `tier`, `size` | optional; must name a `[tiers.<name>]` or `[sizes.<name>]` table |
-
 A ticket may name a `tier` and a `size` too. There are three layers, from lowest to highest precedence: `[defaults]`,
 the project, the ticket. In a project or a ticket, its own keys (`model`, `runner`, `timeout_s`, `max_turns`,
 `budget_usd`) beat the `tier` and `size` it names. In `[defaults]` it is the other way round: its `tier` and `size`
@@ -223,13 +735,6 @@ configuration does not have is refused. `torca ticket show <id>` ends with a "Re
 required_sections = ["Why", "What to build", "Tests"]
 ```
 
-| Table | Key | Meaning |
-|---|---|---|
-| `[tickets]` | `required_sections` | each must be a `## <name>` heading in the ticket's body; default as above, `[]` for none |
-| `[tickets]` | `body_template` | the body `torca ticket guide` shows; unset means one made of the required sections |
-| `[tickets]` | `kinds` | `<name> = { tier, describe }`: the default tier of a ticket labelled `kind:<name>`, see [Ticket kinds](kinds.md) |
-| `[tickets]` | `label_prefix` | `{ kind }`: how a kind label begins; default `"kind:"` |
-
 ## torca repos and promote
 
 A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
@@ -245,7 +750,7 @@ The worker's clone URL comes from the Bridge: `ssh://<ssh_host><entry path>` whe
 `file://<entry path>`, which only a worker on the Bridge machine can open. Tickets still name the project's GitHub
 repository (`repo`), so nothing changes for whoever files them.
 
-`torca config validate` refuses: `promote_via` that is not a `type = "github"` publisher; `promote = "on_pass"` or
+`torca config validate` refuses: `promote_via` that is not a `github`, `gitea` or `gitlab` publisher; `promote = "on_pass"` or
 `promote_via` on a project whose publisher is not `type = "repos"`; and `promote = "on_pass"` without `promote_via`.
 
 ```toml
@@ -281,12 +786,6 @@ author and committer e-mails of the commits being published (those not yet on th
 `allowed_emails`; otherwise nothing is pushed and the job ends `task_failed` with the detail
 `identity_refused: <n> commit(s)`. The workspace is kept, and the addresses are never printed.
 
-| Table | Key | Default | Meaning |
-|---|---|---|---|
-| `[defaults.git]`, `[projects.<name>.git]` | `name` | `torca` | author and committer name |
-| `[defaults.git]`, `[projects.<name>.git]` | `email` | `torca@localhost` | author and committer e-mail; always allowed |
-| `[defaults.git]`, `[projects.<name>.git]` | `allowed_emails` | exactly `email` | globs of the e-mails a published commit may carry, e.g. `"*@example.org"` |
-
 Each key the project leaves unset comes from `[defaults.git]`. For a public repository, use an address you want in
 its public history, such as a GitHub no-reply address; `torca doctor` warns about a public GitHub repository
 whose project sets no identity.
@@ -316,8 +815,8 @@ reason, for example `quota reserve: claude five_hour 85% >= 80% until 2026-12-16
 
 The numbers come from Claude's rate-limit events, which the `claude_agent` runner records during each job and the
 Bridge keeps per runner. So the reserve only knows what the last finished jobs saw: use outside torca since then is
-not counted, and nothing is known until a job has run. The account is the runner name, so runners that share one
-Claude login are tracked apart.
+not counted, and nothing is known until a job has run. Runners with the same `account` label share
+these numbers ([accounts.md](accounts.md)).
 
 ## Fair share
 
@@ -350,6 +849,5 @@ caps. `torca intake --dry-run` shows why a ticket waits, for example `fair share
 
 ## Event sinks
 
-`[[events.sinks]]` forwards torca's lifecycle events to a webhook; see [event-sinks.md](event-sinks.md). Keys of one
-sink: `name`, `type` (`"webhook"`), `url`, `token` (secret ref, default `""`), `kinds` (globs, default `["*"]`),
-`batch_max` (default `100`) and `from_start` (default `false`).
+`[[events.sinks]]` forwards torca's lifecycle events to a webhook; see [event-sinks.md](event-sinks.md) and the
+[keys of a sink](#torcatoml-eventssinks).
