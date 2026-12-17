@@ -1,0 +1,116 @@
+{
+  "about": "Fixtures for tests only. The keys below are FAKE and public; never use them anywhere.",
+  "test_key": {
+    "key_id": "test-2026-1",
+    "seed_utf8": "torca-cloud-test-key-NOT-SECRET!",
+    "public_key": "6htCAFdAuE08OD3AcRJr0xzVM4CPan0QEy5hWTecjQQ"
+  },
+  "next_key": {
+    "key_id": "test-2027-1",
+    "seed_utf8": "torca-cloud-next-key-NOT-SECRET!",
+    "public_key": "-8iePZ8wsvJPYjFgdnFyAFhbQMX25VkOfW-cHEXxMnE"
+  },
+  "canonical": [
+    {
+      "value": {
+        "b": 1,
+        "a": [
+          true,
+          false,
+          null
+        ],
+        "A": "x",
+        "_": {}
+      },
+      "bytes_utf8": "{\"A\":\"x\",\"_\":{},\"a\":[true,false,null],\"b\":1}"
+    },
+    {
+      "value": {
+        "text": "Grüße, 東京 ✓",
+        "ctl": "tab\there\nnew \u0001 \"q\" back\\slash ",
+        "slash": "a/b"
+      },
+      "bytes_utf8": "{\"ctl\":\"tab\\there\\nnew \\u0001 \\\"q\\\" back\\\\slash \",\"slash\":\"a/b\",\"text\":\"Grüße, 東京 ✓\"}"
+    },
+    {
+      "value": {
+        "n": [
+          0,
+          -1,
+          9007199254740991,
+          -9007199254740991
+        ]
+      },
+      "bytes_utf8": "{\"n\":[0,-1,9007199254740991,-9007199254740991]}"
+    },
+    {
+      "value": {
+        "nested": {
+          "z": {
+            "y": [],
+            "x": ""
+          },
+          "a": 1
+        }
+      },
+      "bytes_utf8": "{\"nested\":{\"a\":1,\"z\":{\"x\":\"\",\"y\":[]}}}"
+    }
+  ],
+  "not_canonical": [
+    {
+      "value": 1.5,
+      "why": "fraction"
+    },
+    {
+      "value": {
+        "ключ": 1
+      },
+      "why": "non-ASCII key"
+    },
+    {
+      "value": 9007199254740992,
+      "why": "integer too large"
+    },
+    {
+      "value": [
+        1e+300
+      ],
+      "why": "exponent"
+    }
+  ],
+  "request": {
+    "raw": {
+      "id": "01JFX6B8RX4F5S6T7V8W9X0Y1Z",
+      "name": "ticket.cancel",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "ticket_id": 42
+      },
+      "expect": {
+        "state": "running",
+        "changed_at": "2026-12-16T09:55:00Z",
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": "2026-12-16T10:00:09Z",
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "Fj7hBuu0bu97U7CMhkCeuq7qsmN7DypzbAQ-pbf0okk6z2uekDrtvzVwQFvIE0LYNi2TmVIT-k9Lsq8o65puAw"
+    },
+    "signed_bytes_utf8": "torca.cloud/1 request\n{\"args\":{\"ticket_id\":42},\"bridge_id\":\"brg_7Kq2\",\"created_at\":\"2026-12-16T10:00:04Z\",\"created_by\":\"cloud:mem_3Fq9\",\"epoch\":\"01JFX3Q5ZK0000000000000000\",\"expect\":{\"changed_at\":\"2026-12-16T09:55:00Z\",\"digest\":null,\"state\":\"running\"},\"expires_at\":\"2026-12-16T10:05:04Z\",\"id\":\"01JFX6B8RX4F5S6T7V8W9X0Y1Z\",\"key_id\":\"test-2026-1\",\"name\":\"ticket.cancel\",\"not_before\":\"2026-12-16T10:00:09Z\",\"scope\":\"tickets\"}"
+  },
+  "next_key_chain": {
+    "raw": {
+      "key_id": "test-2027-1",
+      "alg": "ed25519",
+      "public_key": "-8iePZ8wsvJPYjFgdnFyAFhbQMX25VkOfW-cHEXxMnE",
+      "not_after": null,
+      "signed_by": "test-2026-1",
+      "signature": "rB_VFbdxf6wUyURBq9EN5-D3QkTFX1Dy0hBW-OZLZDBYLKCMGPluzTtthuqUCy3HO1MxHuHS8_HcekEnunXtAA"
+    },
+    "signed_bytes_utf8": "torca.cloud/1 key\n{\"alg\":\"ed25519\",\"key_id\":\"test-2027-1\",\"not_after\":null,\"public_key\":\"-8iePZ8wsvJPYjFgdnFyAFhbQMX25VkOfW-cHEXxMnE\",\"signed_by\":\"test-2026-1\"}"
+  }
+}

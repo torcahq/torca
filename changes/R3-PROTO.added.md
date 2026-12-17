@@ -1,0 +1,1 @@
+Protocol `torca.cloud/1` for the torca Cloud connector: message models, one module per record kind, canonical JSON and signed bytes, the JSON Schema `docs/schemas/cloud-1.json`, golden examples and the plug-in seams in `torca.cloud.registry` (see `docs/cloud-protocol.md`).

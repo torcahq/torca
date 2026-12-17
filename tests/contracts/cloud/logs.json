@@ -1,0 +1,14 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "logs",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "run_id": "0b5e7c3a-run-1",
+  "offset": 120,
+  "lines": [
+    "[agent] running tests",
+    "[agent] 42 passed"
+  ],
+  "end": false,
+  "tail": false,
+  "clock": "2026-12-16T10:00:05Z"
+}

@@ -4,6 +4,7 @@ Only keys that Release 1 reads exist here; any other key is an error. Cross-refe
 between tables are checked by :mod:`torca.config.load`.
 """
 
+import ipaddress
 import os
 import re
 import socket
@@ -737,6 +738,68 @@ class TicketsConfig(_Table):
     label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
+#: Scopes a Bridge can accept in ``[cloud] accept`` (SPEC-R3-UI §4.2); ``share`` is always on.
+CLOUD_SCOPES = ("tickets", "author", "config")
+#: Sections a Bridge can share in ``[cloud] share`` (SPEC-R3-UI §4.3); ``state`` is always shared.
+CLOUD_SHARES = ("tickets", "logs", "config", "prefect")
+
+
+def is_loopback_host(host: str) -> bool:
+    """True for ``localhost`` and loopback addresses (``127.0.0.0/8``, ``::1``)."""
+    host = host.lower().strip("[]")
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _cloud_url(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        port = -1
+    if (
+        port == -1
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+        or parts.scheme not in ("https", "http")
+        or (parts.scheme == "http" and not is_loopback_host(parts.hostname))
+    ):
+        raise ValueError(
+            "expected an https:// URL without user name or query (http:// only for loopback)"
+        )
+    return value.rstrip("/")
+
+
+def _required_secret_ref(value: str) -> str:
+    if not _is_secret_ref(value):
+        raise ValueError('expected a secret reference "env:NAME" or "file:PATH"')
+    return value
+
+
+def _unique(value: list[str]) -> list[str]:
+    if len(set(value)) != len(value):
+        raise ValueError("lists a value twice")
+    return value
+
+
+class CloudConfig(_Table):
+    """``[cloud]``: the connection to torca Cloud (SPEC-R3-UI §4). No table, no connection."""
+
+    url: Annotated[str, AfterValidator(_cloud_url)]
+    #: A secret reference, never the token itself.
+    token: Annotated[str, AfterValidator(_required_secret_ref)]
+    #: Scopes this Bridge accepts; ``[]`` is read-only, whatever the token allows.
+    accept: Annotated[list[Literal["tickets", "author", "config"]], AfterValidator(_unique)] = []
+    #: Sections shared on top of ``state``.
+    share: Annotated[
+        list[Literal["tickets", "logs", "config", "prefect"]], AfterValidator(_unique)
+    ] = []
+
+
 #: Entries that exist even when the file does not mention them.
 _BUILTIN_TABLES: dict[str, dict[str, dict[str, Any]]] = {
     "trackers": {"tickets": {"type": "tickets"}},
@@ -771,6 +834,7 @@ class TorcaConfig(_Table):
     sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
+    cloud: CloudConfig | None = None
 
     @model_validator(mode="before")
     @classmethod
