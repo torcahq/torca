@@ -439,6 +439,11 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
+**Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
+tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project:
+the base is the problem, not the tickets. The tickets themselves are handled as usual. Fix the base branch, then
+`torca resume project:<name>`. Only each ticket's newest run counts, so requeue the affected tickets after the fix.
+
 **Rejected GitHub token** (`auth_expired` notice and a `project:<name>` pause that never lifts itself). Replace the
 token file on the worker, then `torca resume project:<name>` on the Bridge.
 

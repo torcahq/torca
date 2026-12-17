@@ -972,6 +972,7 @@ class _Job:
             started_at=self.started_at,
             ended_at=_now(),
             log_path=str(self.ws.logs) if self.ws is not None else None,
+            base_commit=self.ws.base_commit if self.ws is not None else None,
             events=list(self.events),
             verify=self.verify,
             **published,
