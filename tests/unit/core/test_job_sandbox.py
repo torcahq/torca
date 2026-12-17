@@ -17,6 +17,7 @@ import pytest
 
 from tests.unit.core import test_job as tj
 from tests.unit.core.test_job import Ports, host, job_root, make_spec, run
+from torca.core.job import _user_runtime_dir, with_user_runtime_dir
 from torca.host.process import ProcessHost, scrub_env
 from torca.host.sandbox import SandboxPlan, systemd_user_works, wrap
 from torca.model import Outcome
@@ -160,11 +161,12 @@ def test_mode_none_runs_unwrapped(
     assert not fake_bin.exists()
 
 
-def test_keep_home_leaves_job_home_unbound(
+def test_keep_home_still_binds_job_home(
     remote: str, state: Path, scratch: Path, env: dict[str, str], fake_bin: Path
 ) -> None:
-    spec = make_spec(remote, "success")
-    run(
+    # verify always runs with HOME=<job>/home, so it must be writable for keep_home runners too.
+    spec = make_spec(remote, "success", verify={"commands": ["true"], "on_fail": "fail"})
+    result = run(
         spec,
         Ports(),
         state=state,
@@ -173,8 +175,9 @@ def test_keep_home_leaves_job_home_unbound(
         host_cfg=host(sandbox={"mode": "bwrap"}),
         runner_factory=lambda _setup: ScriptRunner([], keep_home=True),
     )
-    [agent] = _calls(fake_bin)
-    assert str(job_root(scratch, spec) / "home") not in agent
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    _agent, verify = _calls(fake_bin)
+    assert str(job_root(scratch, spec) / "home") in _pairs(verify, "--bind")
 
 
 def test_unsafe_bind_is_infra_failure(
@@ -225,10 +228,55 @@ def test_systemd_scope_limits_applied(
             "-p", "MemoryMax=4G", "-p", "CPUQuota=200%", "-p", "TasksMax=512", unit,
         ]  # fmt: skip
         assert unit.startswith("--unit=torca-job-torca-a1b2-tickets-42-r1-")
-        assert argv[cut + 1] == "bwrap"
+        assert argv[cut + 1 : cut + 5] == ["env", "-u", "XDG_RUNTIME_DIR", "bwrap"]
         units.add(unit)
     assert len(units) == 2  # one scope per process
     assert bwrap_agent[0] == "--ro-bind"
+
+
+@pytest.mark.parametrize("passed_on", [False, True])
+def test_systemd_gets_user_runtime_dir(
+    remote: str,
+    state: Path,
+    scratch: Path,
+    env: dict[str, str],
+    fake_bin: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    passed_on: bool,
+) -> None:
+    # systemd-run --user needs XDG_RUNTIME_DIR to reach the user manager; the scrubbed job env
+    # lacks it, so the wrap hands it to systemd-run (and only to it, unless pass_env asks).
+    runtime_dir = str(tmp_path / "run-user")
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)  # the fake runner scrubs os.environ
+    seen = tmp_path / "seen.txt"
+    systemd_run = fake_bin.parent / "fake-bin" / "systemd-run"  # also records its own env
+    fake = systemd_run.read_text().replace(
+        "\n", f'\nprintf "systemd-run %s\\n" "${{XDG_RUNTIME_DIR-unset}}" >> {seen}\n', 1
+    )
+    systemd_run.write_text(fake)
+    record = f'printf "job %s\\n" "${{XDG_RUNTIME_DIR-unset}}" >> {seen}'
+    script = f"{record}; echo hi > agent.txt"
+    pass_env = ["XDG_RUNTIME_DIR"] if passed_on else []
+    result = run(
+        make_spec(remote, "success", verify={"commands": [record], "on_fail": "fail"}),
+        Ports(),
+        state=state,
+        scratch=scratch,
+        env=env,
+        host_cfg=host(sandbox={"mode": "systemd"}, pass_env=pass_env),
+        runner_factory=lambda _setup: ScriptRunner([], script=script),
+    )
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    inside = runtime_dir if passed_on else "unset"
+    once = [f"systemd-run {runtime_dir}", f"job {inside}"]
+    assert seen.read_text().splitlines() == once * 2  # agent, then verify
+
+
+def test_user_runtime_dir_defaults_to_run_user() -> None:
+    assert _user_runtime_dir({}) == f"/run/user/{os.getuid()}"
+    assert _user_runtime_dir({"XDG_RUNTIME_DIR": "/x"}) == "/x"
 
 
 @pytest.mark.skipif(not systemd_user_works()[0], reason="systemd-run --user does not work here")
@@ -236,15 +284,19 @@ def test_systemd_scope_limits_live(tmp_path: Path) -> None:
     (tmp_path / "repo").mkdir()
     (tmp_path / "tmp").mkdir()
     plan = SandboxPlan(workspace=tmp_path / "repo", job_tmp=tmp_path / "tmp", tasks_max=64)
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     host_ = ProcessHost(
-        wrap=lambda argv: wrap("systemd", plan, argv, unit_name=f"torca-test-{os.getpid()}")
+        wrap=lambda argv: with_user_runtime_dir(
+            wrap("systemd", plan, argv, unit_name=f"torca-test-{os.getpid()}"), runtime_dir
+        )
     )
     script = 'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup | head -n1)/pids.max"'
     res = host_.run(
         ["/bin/sh", "-c", script],
         timeout_s=30,
         log_path=tmp_path / "run.log",
-        env=dict(os.environ),
+        # The job's scrubbed environment, without the worker's XDG_RUNTIME_DIR or bus address.
+        env=scrub_env(os.environ, runner_env={}, pass_env=[], job_dir=tmp_path, keep_home=False),
         cwd=tmp_path,
     )
     assert res.exit_code == 0, res.stderr_tail

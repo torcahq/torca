@@ -76,6 +76,25 @@ def test_capabilities_of_adds_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not any(c.startswith("sandbox:") for c in capabilities.capabilities_of(plain))
 
 
+def test_declared_sandbox_capability_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A hand-written `sandbox:` in host.toml must not stand in for a working probe.
+    monkeypatch.setattr(
+        "torca.host.capabilities.sandbox_capabilities",
+        lambda mode: sandbox_capabilities(mode, bwrap=lambda: NO_BWRAP),
+    )
+    for mode in ("none", "bwrap"):
+        host = HostConfig.model_validate(
+            {
+                "name": "h1",
+                "capabilities": ["sandbox:bwrap", "sandbox:systemd", "gpu"],
+                "sandbox": {"mode": mode},
+            }
+        )
+        caps = capabilities.capabilities_of(host)
+        assert "gpu" in caps
+        assert not any(c.startswith("sandbox:") for c in caps)
+
+
 def test_mode_works_joins_reasons() -> None:
     assert mode_works("bwrap+systemd", bwrap=lambda: NO_BWRAP, systemd=lambda: NO_BUS) == (
         False,

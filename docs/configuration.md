@@ -108,7 +108,7 @@ Durations are seconds or strings such as `"45s"`, `"30m"`, `"6h"` or `"2d"`. A "
 | host (top level) | `name` | the machine's host name | the worker's name |
 | host (top level) | `scratch` | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
 | host (top level) | `limit` | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
-| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl` |
+| host (top level) | `capabilities` | `[]` | declared capabilities, added to the detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored (see `[sandbox]`) |
 | host (top level) | `routes` | `"auto"` | serve every route this host satisfies, or a list of route names |
 | host (top level) | `allowed_repos` | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub over HTTPS or SSH) |
 | host (top level) | `pass_env` | `[]` | names of environment variables jobs may see |
