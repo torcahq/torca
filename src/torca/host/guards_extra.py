@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC
@@ -17,7 +18,11 @@ CLOCK_CACHE_FILE = "clock_skew.json"
 CLOCK_CACHE_TTL_S = 600.0
 
 _HEAD_TIMEOUT_S = 0.8
-"""Per phase (connect, read), so that one request stays inside the guard time limit."""
+"""httpx's limit per phase (connect, write, read); it does not bound the whole request."""
+
+_HEAD_DEADLINE_S = 1.0
+"""The longest the clock guard waits for the whole request, DNS included; well inside the 2 s
+of :func:`torca.host.guards.run_guards`."""
 
 
 class LoadGuard:
@@ -92,7 +97,7 @@ class ClockGuard:
         ):
             return float(skew)
         before = self._now()
-        header = self._head_date(url)
+        header = self._head_within_deadline(url)
         after = self._now()
         if header is None:
             raise ValueError("no Date header")
@@ -102,3 +107,26 @@ class ClockGuard:
         fresh = (before + after) / 2 - server.timestamp()
         _write_json(self._path, {"url": url, "at": after, "skew": fresh})
         return fresh
+
+    def _head_within_deadline(self, url: str) -> str | None:
+        """``head_date(url)``, or ``TimeoutError`` after :data:`_HEAD_DEADLINE_S`.
+
+        A request that is too slow is left behind in a daemon thread; its answer is dropped.
+        """
+        answer: list[str | None] = []
+        errors: list[Exception] = []
+
+        def ask() -> None:
+            try:
+                answer.append(self._head_date(url))
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=ask, daemon=True, name="clock-head")
+        thread.start()
+        thread.join(_HEAD_DEADLINE_S)
+        if errors:
+            raise errors[0]
+        if not answer:
+            raise TimeoutError(f"no answer within {_HEAD_DEADLINE_S:g} s")
+        return answer[0]

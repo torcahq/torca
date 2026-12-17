@@ -1,5 +1,6 @@
 """The ``load`` and ``clock`` guards."""
 
+import threading
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from pathlib import Path
@@ -8,7 +9,7 @@ import httpx
 import pytest
 
 from torca.config.schema import HostConfig
-from torca.host.guards import GuardContext, default_guards
+from torca.host.guards import GuardContext, default_guards, run_guards
 from torca.host.guards_extra import CLOCK_CACHE_TTL_S, ClockGuard, LoadGuard
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
@@ -64,6 +65,22 @@ def test_clock_guard_unreachable_passes(tmp_path: Path) -> None:
         result = ClockGuard(tmp_path, head).check(ctx(tmp_path))
         assert result.ok
         assert "not checked" in result.detail
+
+
+def test_clock_guard_slow_server_passes_inside_the_guard_limit(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    def slow(url: str) -> str:
+        release.wait(10)
+        return date(0)
+
+    try:
+        # The default limit of run_guards, which would turn a late guard into a hard failure.
+        [result] = run_guards(ctx(tmp_path), [ClockGuard(tmp_path, slow)])
+    finally:
+        release.set()
+    assert result.ok, result.detail
+    assert "not checked" in result.detail
 
 
 def test_default_guards_include_load_and_clock(tmp_path: Path) -> None:
