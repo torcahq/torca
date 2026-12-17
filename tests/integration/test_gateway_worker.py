@@ -26,6 +26,7 @@ from tests.integration.torca_e2e_stack import SLUG, WORKERS, Stack, git
 from torca import prefect_io
 from torca.gateway import tokens
 from torca.gateway.app import create_app, store_verifier
+from torca.host.watchkeeper import CHECK_INTERVAL_S, REFUSED_DETAIL
 from torca.store import DB_NAME, Store
 from torca.testing.prefect_harness import PrefectServer, free_port, wait_until
 
@@ -178,6 +179,7 @@ def test_revoked_token_refused_within_one_poll(
     stack: GatewayStack, recorder: tuple[Recorder, str], store: Store
 ) -> None:
     rec, _ = recorder
+    log = stack.processes[WORKER].log
     store.revoke_host_tokens(host=WORKER)
     revoked_at = time.monotonic()
 
@@ -187,7 +189,19 @@ def test_revoked_token_refused_within_one_poll(
     refused = wait_until(first_refusal, TOKEN_TTL_S + POLL_S + 20, interval=0.5, what="a 401")
     assert refused is not None
     assert refused.at - revoked_at <= TOKEN_TTL_S + POLL_S + 5
-    time.sleep(2)
+
+    # The worker child exits on the 401; the Watchkeeper checks at once and says why (its
+    # ``prefect`` host check), and does not start the child again.
+    wait_until(lambda: REFUSED_DETAIL in log(), 60, what="the Watchkeeper to report the refusal")
+    said = len(log())
+    reported = len(rec.seen)
+
+    # It keeps checking, but only once per check interval, and every call is refused.
+    def next_call() -> list[Seen]:
+        return [s for s in rec.seen[reported:] if s.with_token]
+
+    wait_until(next_call, CHECK_INTERVAL_S + 30, what="the next check through the gateway")
     later = [s for s in rec.seen if s.with_token and s.at > refused.at]
-    assert later, "the worker kept calling"
     assert all(s.status == 401 for s in later), later
+    assert "started the worker child" not in log()[said:]
+    assert not [s for s in next_call() if "/work_pools/" in s.path], next_call()
