@@ -3,7 +3,9 @@
 :func:`promote_target` builds where one project's result branches go, from ``torca.toml``; the
 reconciler's ``on_pass`` hook uses it too, so it knows nothing of the command line.
 :func:`promote_tickets` promotes a list of tickets (or every waiting one) with
-:func:`torca.promote.promote` and returns one row per ticket. It runs on the Bridge.
+:func:`torca.promote.promote` and returns one row per ticket. :func:`promote_batch_tickets`
+promotes a story-file batch as one pull request (:mod:`torca.core.batch_promote`). Both run on the
+Bridge.
 """
 
 import contextlib
@@ -18,6 +20,7 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
 from torca.control.tickets import _creator
+from torca.core.batch_promote import BatchError, batch_tickets, promote_batch
 from torca.forges import Forge, is_forge
 from torca.paths import data_dir, installation_id, repos_dir
 from torca.plugins import PublisherAuthError, PublisherError, TrackerError, TrackerUnavailable
@@ -28,12 +31,15 @@ from torca.store import Store, StoreError, Ticket
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
+    "BatchPromoteView",
+    "BatchRefused",
     "NotPromotable",
     "PromoteFailed",
     "PromoteRow",
     "PromoteView",
     "TokenRejected",
     "cli_source",
+    "promote_batch_tickets",
     "promote_target",
     "promote_tickets",
 ]
@@ -80,6 +86,27 @@ class PromoteView(ViewModel):
     tickets: list[PromoteRow]
     #: True when GitHub rejected a forge token (the affected rows are ``failed``).
     token_rejected: bool = False
+
+
+class BatchRefused(PolicyRefused):
+    """The batch cannot be promoted: unknown, not ready, or a conflict (exit 5)."""
+
+
+class BatchPromoteView(ViewModel):
+    """What ``torca promote --batch`` did: one pull request for every ticket of the batch.
+
+    ``reason`` says, for a dry run, what would be done.
+    """
+
+    source: str
+    dry_run: bool
+    batch: str
+    project: str
+    tickets: list[int]
+    branch: str | None = None
+    pr_url: str | None = None
+    commit: str | None = None
+    reason: str | None = None
 
 
 # -------------------------------------------------------------------------------------- target
@@ -291,3 +318,77 @@ def _promote_one(
         commit=result.pushed_commit,
         reason=result.skipped_reason,
     )
+
+
+# --------------------------------------------------------------------------------------- batch
+
+
+def promote_batch_tickets(
+    config_path: str | None,
+    batch: str,
+    *,
+    project: str | None = None,
+    dry_run: bool = False,
+    source: str,
+) -> BatchPromoteView:
+    """Promote every ticket of the story-file ``batch`` as one pull request.
+
+    Without ``project`` the batch's tickets must all belong to one project. Raises
+    :class:`NotPromotable` when the project does not promote, :class:`BatchRefused` for an unknown
+    batch, a ticket that is not ready, or a conflict, and :class:`PromoteFailed` when the store,
+    the code store or the forge fails.
+    """
+    config = load_config(config_path)
+    with _store_errors():
+        store = Store.in_data_dir(config.bridge.data_dir)
+        if project is None:
+            projects = sorted({t.project for t in batch_tickets(store, batch)})
+            if not projects:
+                raise BatchRefused(f"no tickets in batch {batch}")
+            if len(projects) > 1:
+                raise BatchRefused(
+                    f"batch {batch} spans projects {', '.join(projects)}; choose one with --project"
+                )
+            project = projects[0]
+    target = promote_target(config, project)
+    if not isinstance(target.pusher, CodeStore):  # pragma: no cover - promote_target builds one
+        raise PromoteFailed("the promote target has no torca repos code store")
+    tracker = TicketsTracker(tracker_name(config), store=store)
+    try:
+        result = promote_batch(
+            store,
+            target,
+            batch,
+            entry=target.pusher.entry_path(target.entry),
+            tracker=tracker,
+            source=source,
+            dry_run=dry_run,
+        )
+    except BatchError as error:
+        raise BatchRefused(redact(str(error))) from error
+    except PublisherAuthError as error:
+        raise TokenRejected(
+            f"GitHub rejected the token: {redact(str(error))}; {TOKEN_HINT}"
+        ) from error
+    except (
+        PublisherError,
+        CodeStoreError,
+        TrackerError,
+        TrackerUnavailable,
+        StoreError,
+        sqlite3.Error,
+        OSError,
+    ) as error:
+        raise PromoteFailed(redact(str(error))) from error
+    view = BatchPromoteView(
+        source=source,
+        dry_run=dry_run,
+        batch=batch,
+        project=project,
+        tickets=result.tickets,
+        branch=result.branch,
+        pr_url=result.pr_url,
+        commit=result.pushed_commit,
+        reason=result.skipped_reason,
+    )
+    return redact_model(view)
