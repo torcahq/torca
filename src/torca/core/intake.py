@@ -13,7 +13,15 @@ older base, a warning is logged and its jobs start from it. For every chosen tic
 2. calls the fault point ``intake.after_claim`` (chaos tests);
 3. submits the job run with the job key as idempotency key, so a repeated submit returns the
    existing run;
-4. appends the events ``item.claimed`` and ``job.submitted``.
+4. appends the events ``item.claimed`` and ``job.submitted`` (with the ``tier``, the index
+   ``tier_step`` and the ``runner`` of the step it runs on);
+5. when that step comes from a lower tier (``allow_downgrade``), comments on the ticket once.
+
+Tier fallback (R29, ``docs/tiers.md``): every candidate carries the specs of all its tier steps
+(``resolve_steps``), and :func:`plan` takes the first step that can start now. After a counted
+failure with the tier's ``retry_on_next``, the report pass records the failed step
+(``failed_step`` in the next run's ``job.submitted`` event), and the steps of later runs start
+after it (:func:`first_step`).
 
 Crash safety: a crash between claim and submit leaves a claimed ticket with no run, which the
 reconciler resubmits with the same key after ``claim_grace_s``. A submit refused for good (for
@@ -44,7 +52,13 @@ from typing import Protocol
 
 from torca import paths
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
-from torca.config.resolve import _repo_slug, account_key, project_for, resolve_job
+from torca.config.resolve import (
+    _repo_slug,
+    account_key,
+    project_for,
+    resolve_job,
+    resolve_steps,
+)
 from torca.config.schema import ProjectBudgetConfig, TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
@@ -84,7 +98,9 @@ __all__ = [
     "budget_limits",
     "budget_usages",
     "default_deps",
+    "first_step",
     "intake_pass",
+    "step_specs",
 ]
 
 _log = logging.getLogger(__name__)
@@ -218,10 +234,44 @@ def _running_by_runner(runs: Sequence[RunInfo]) -> dict[str, int]:
     return counts
 
 
+def _unstarted_by_queue(runs: Sequence[RunInfo]) -> dict[tuple[str, str], int]:
+    """Scheduled or Pending runs per ``(route, runner)``, from the route and runner tags."""
+    counts: dict[tuple[str, str], int] = {}
+    for run in runs:
+        route = next((t.removeprefix(_ROUTE_TAG) for t in run.tags if t.startswith(_ROUTE_TAG)), "")
+        runner = next(
+            (t.removeprefix(_RUNNER_TAG) for t in run.tags if t.startswith(_RUNNER_TAG)), ""
+        )
+        if route and runner:
+            counts[route, runner] = counts.get((route, runner), 0) + 1
+    return counts
+
+
+def step_specs(
+    item: WorkItem, project: str, cfg: TorcaConfig, spec: JobSpec
+) -> tuple[list[JobSpec], list[str | None], list[bool]]:
+    """The spec of every tier step of ``item`` (``spec`` with each step's runner), with each
+    step's tier and whether it is a downgrade. ``spec`` is the first step (``resolve_job``)."""
+    steps = resolve_steps(item, project, cfg)
+    specs = [spec, *(spec.model_copy(update={"runner": s.runner}) for s in steps[1:])]
+    return specs, [s.tier for s in steps], [s.downgrade for s in steps]
+
+
+def first_step(events: Sequence[Event], n_steps: int) -> int:
+    """The step a new run of a ticket starts at: the one after the last ``failed_step`` that the
+    report pass recorded (``retry_on_next``), else the first; past the last step, the first."""
+    for event in reversed(events):
+        failed = event.data.get("failed_step")
+        if isinstance(failed, int) and not isinstance(failed, bool):
+            return failed + 1 if failed + 1 < n_steps else 0
+    return 0
+
+
 def _candidates(
-    items: Sequence[WorkItem], cfg: TorcaConfig, installation: str
+    items: Sequence[WorkItem], cfg: TorcaConfig, installation: str, store: Store | None = None
 ) -> tuple[list[Candidate], list[WorkItem], dict[ItemRef, str]]:
-    """Resolve every item: candidates, items no project matches, and resolve failures."""
+    """Resolve every item: candidates (with all their tier steps), items no project matches,
+    and resolve failures."""
     candidates: list[Candidate] = []
     unmatched: list[WorkItem] = []
     failed: dict[ItemRef, str] = {}
@@ -232,10 +282,14 @@ def _candidates(
             continue
         try:
             spec = resolve_job(item, project, cfg, item.runs + 1, installation)
+            specs, tiers, downgrade = step_specs(item, project, cfg, spec)
         except ValueError as exc:  # ResolveError, or a value a contract refuses
             failed[item.ref] = f"cannot resolve: {exc}"
             continue
-        candidates.append(Candidate(item, spec))
+        start = 0
+        if len(specs) > 1 and store is not None and item.ref.id.isdigit():
+            start = first_step(store.list_events(int(item.ref.id)), len(specs))
+        candidates.append(Candidate(item, spec, specs, tiers, downgrade, first_step=start))
     return candidates, unmatched, failed
 
 
@@ -327,15 +381,46 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
         ticket_id=ticket_id,
         data={"claim_id": claim_id, "run": spec.run, "project": spec.project},
     )
+    data: dict[str, object] = {
+        "flow_run_id": run.id,
+        "route": spec.route,
+        "runner": spec.runner.name,
+        "tier": c.tier,
+        "tier_step": c.step,
+    }
+    if c.skipped:
+        data["skipped"] = c.skipped
     deps.store.append_event(
         EVENT_SUBMITTED,
         dedup_key=f"intake.submit:{spec.job_key}",
         job_key=spec.job_key,
         ticket_id=ticket_id,
-        data={"flow_run_id": run.id, "route": spec.route, "runner": spec.runner.name},
+        data=data,
     )
-    _log.info("submitted %s to route %s (flow run %s)", spec.job_key, spec.route, run.id)
+    _log.info(
+        "submitted %s to route %s, runner %s (flow run %s)",
+        spec.job_key,
+        spec.route,
+        spec.runner.name,
+        run.id,
+    )
+    if c.downgraded:
+        _downgrade_comment(deps, c)
     return True, None, False
+
+
+def _downgrade_comment(deps: IntakeDeps, c: Candidate) -> None:
+    """Say once per ticket and tier that a run went to a lower tier, and why."""
+    own = c.tiers[0] if c.tiers else None
+    why = c.skipped or "no step of its own tier could start"
+    body = (
+        f"ran on tier {c.tier}: {why}. Run {c.spec.run} uses `{c.spec.runner.name}`"
+        f"{f' ({c.spec.runner.model})' if c.spec.runner.model else ''} instead of tier {own}."
+    )
+    try:
+        deps.tracker.comment(c.item.ref, body, f"intake.downgrade:{c.item.ref.id}:{c.tier}")
+    except (TrackerError, TrackerUnavailable) as exc:  # a comment never stops the pass
+        _log.warning("downgrade comment on %s failed: %s", c.item.ref, exc)
 
 
 def _refresh_bases(deps: IntakeDeps, selected: Sequence[Candidate]) -> dict[str, str]:
@@ -573,7 +658,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         _log.warning("tracker %s unavailable, intake pass skipped: %s", deps.tracker.name, exc)
         return Plan()
 
-    candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id())
+    candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps.store)
     now = deps.clock()
     would_pause = _enforce_budgets(deps, now, dry_run)
     pauses = [*deps.prefect.read_pauses().pauses, *would_pause]
@@ -594,6 +679,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             unmatched=unmatched,
             pauses=pauses,
             unstarted_by_route=unstarted,
+            unstarted_by_queue=_unstarted_by_queue(unstarted_runs),
             host_reports=reports,
             now=now,
             lookahead=cfg.intake.lookahead,
