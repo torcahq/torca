@@ -275,10 +275,47 @@ class RunnerConfig(_Table):
     options: dict[str, Any] = {}
 
 
-class TrackerConfig(_Table):
-    """``[trackers.<t>]``."""
+def _github_repo(value: str) -> str:
+    if not _GITHUB_REPO.fullmatch(value) or {".", ".."} & set(value.split("/")):
+        raise ValueError('expected a GitHub repository as "owner/name"')
+    return value
 
-    type: Literal["tickets"]
+
+_GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+GithubRepo = Annotated[str, AfterValidator(_github_repo)]
+_GITHUB_ISSUES_KEYS = ("repos", "ready_label", "allowed_actors", "token", "api_url")
+
+
+class TrackerConfig(_Table):
+    """``[trackers.<t>]``.
+
+    ``"tickets"`` is the Bridge's own queue. ``"github_issues"`` is a feeder: it imports trusted,
+    labelled issues of ``repos`` as torca tickets (:mod:`torca.core.github_feeder`).
+    """
+
+    type: Literal["tickets", "github_issues"]
+    #: ``github_issues``: the repositories (``owner/name``) whose issues are imported.
+    repos: list[GithubRepo] = []
+    #: ``github_issues``: the label that asks for work.
+    ready_label: Name = "agent"
+    #: ``github_issues``: GitHub logins trusted to apply the ready label without write access.
+    allowed_actors: list[Name] = []
+    #: ``github_issues``: the GitHub token, as a secret reference.
+    token: SecretRef = ""
+    #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
+    api_url: Name | None = None
+
+    @model_validator(mode="after")
+    def _keys_of_type(self) -> Self:
+        if self.type == "tickets":
+            extra = [key for key in _GITHUB_ISSUES_KEYS if key in self.model_fields_set]
+            if extra:
+                raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
+        else:
+            missing = [key for key in ("repos", "token") if not getattr(self, key)]
+            if missing:
+                raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
+        return self
 
 
 class PublisherConfig(_Table):
