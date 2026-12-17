@@ -15,9 +15,12 @@ from torca import paths
 from torca.codestore import CodeStore, CodeStoreError, clone_url
 from torca.config.load import load_config
 from torca.config.schema import ProjectConfig, TorcaConfig
-from torca.config.secrets import SecretError, SecretResolver, SecretValue
+from torca.config.secrets import SecretError, SecretValue
+from torca.contracts.jobspec import RepoRef
 from torca.control import NotFound, ViewModel
 from torca.model import ItemState
+from torca.plugins import PublisherError
+from torca.publishers.github import origin_auth
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket
 
@@ -110,13 +113,13 @@ def _code_store(config: TorcaConfig) -> CodeStore:
 
 
 def _token(config: TorcaConfig, project: ProjectConfig) -> SecretValue | None:
-    """The token that reads the project's origin: that of its ``promote_via`` publisher
-    (``read_token``, else ``token``), else none, which leaves git to the Bridge user's set-up."""
+    """The token that reads the project's origin, for its ``promote_via`` publisher
+    (:func:`~torca.publishers.github.origin_auth`), else none, which leaves git to the Bridge
+    user's set-up."""
     if project.promote_via is None:
         return None
     publisher = config.publishers[project.promote_via]
-    ref = publisher.read_token or publisher.token
-    return SecretResolver().resolve(ref) if ref else None
+    return origin_auth(publisher, RepoRef(url=project.repo, base_branch=project.base_branch))
 
 
 def _entry(store: CodeStore, name: str, project: ProjectConfig, held: list[Ticket]) -> EntryView:
@@ -185,7 +188,7 @@ def fetch(config_path: str | os.PathLike[str] | None, names: Sequence[str] = ())
             store.ensure_entry(name, project.repo, branch_prefix=project.branch_prefix)
             created = not existed
             commit = store.refresh_base(name, base, _token(config, project))
-        except (CodeStoreError, SecretError, OSError) as error:
+        except (CodeStoreError, PublisherError, SecretError, OSError) as error:
             rows.append(
                 FetchRow(
                     project=name, ok=False, created=created, base_branch=base, error=str(error)
