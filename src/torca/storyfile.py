@@ -167,7 +167,12 @@ def load(path: str | Path) -> StoryFile:
         raise _file_error(f"cannot read: {error.strerror}") from None
     except UnicodeDecodeError:
         raise _file_error("not a UTF-8 file") from None
-    data = _parse(text, json_only=str(path).lower().endswith(".json"))
+    return loads(text, json_only=str(path).lower().endswith(".json"))
+
+
+def loads(text: str, *, json_only: bool = False) -> StoryFile:
+    """Read a story file from ``text``, as :func:`load` does from a file."""
+    data = _parse(text, json_only=json_only)
     try:
         return StoryFile.model_validate(data)
     except ValidationError as error:
