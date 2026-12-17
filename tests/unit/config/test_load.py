@@ -32,11 +32,13 @@ def problems(path: Path) -> list[tuple[str, str]]:
 
 
 def test_examples_validate():
-    # examples/plugin is a Python package with its own pyproject.toml, not torca config.
+    # examples/plugin is a Python package with its own pyproject.toml, not torca config, and
+    # examples/team is checked by tests/integration/test_examples_team.py.
+    skipped = (EXAMPLES / "plugin", EXAMPLES / "team")
     files = sorted(
         path
         for path in EXAMPLES.rglob("*.toml")
-        if path.is_file() and not path.is_relative_to(EXAMPLES / "plugin")
+        if path.is_file() and not any(path.is_relative_to(folder) for folder in skipped)
     )
     assert [path.name for path in files] == ["host.toml", "torca.toml"]
     config = load_config(EXAMPLES / "torca.toml")
