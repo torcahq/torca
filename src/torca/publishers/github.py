@@ -6,6 +6,8 @@ the ``file:`` (or ``env:``) secret named in ``[publishers.<name>] token`` and is
 git through the workspace's askpass helper and to GitHub as an ``Authorization`` header. The Bridge
 uses the same class with ``read_token`` for :meth:`find_pr` and :meth:`pr_state`.
 
+It is a full :class:`~torca.forges.Forge`: :meth:`check_status` and :meth:`merge` too.
+
 Credential failures (HTTP 401/403, or git refusing the token) raise
 :class:`~torca.plugins.PublisherAuthError` whose message starts with
 :data:`torca.policy.PUBLISHER_AUTH_DETAIL`, so the job flow can copy it into ``JobResult.detail``.
@@ -15,13 +17,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+from pydantic import BaseModel, ConfigDict
 
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
+from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, MergeResult
 from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused
 from torca.plugins import (
     CheckResult,
@@ -51,6 +55,9 @@ _AUTH_GIT = re.compile(
 )
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
+# Check run conclusions that do not fail a required check on GitHub; all others do.
+_PASSING = frozenset({"success", "neutral", "skipped"})
+_SEVERITY: dict[CheckState, int] = {"green": 0, "pending": 1, "red": 2}
 
 
 def origin_auth(
@@ -90,6 +97,14 @@ class GithubPublisher:
 
     PLUGIN_NAME = "github"
 
+    class Config(BaseModel):
+        """The plug-in's own keys of ``[publishers.<name>]`` (``docs/forges.md``)."""
+
+        model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+        required_checks: list[str] | Literal["branch_protection"] = "branch_protection"
+        """The checks :meth:`GithubPublisher.check_status` judges by."""
+
     def __init__(
         self,
         *,
@@ -102,6 +117,7 @@ class GithubPublisher:
         app_id: int | None = None,
         private_key: str = "",
         app: GithubApp | None = None,
+        required_checks: list[str] | Literal["branch_protection"] = "branch_protection",
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -112,6 +128,7 @@ class GithubPublisher:
         if app is None and app_id is not None:
             app = shared_app(app_id, private_key, self._api_url)
         self._app = app
+        self._required_checks = required_checks
 
     # ------------------------------------------------------------------------------------ secrets
 
@@ -317,6 +334,130 @@ class GithubPublisher:
         pr = self.find_pr(repo, head)
         return pr.state if pr else "none"
 
+    # ----------------------------------------------------------------------------------- checks
+
+    def check_status(self, repo: RepoRef, head: str) -> CheckStatus:
+        """Check runs and commit statuses of ``head`` (read token), judged by the required checks.
+
+        With required names only those count, and one that has not reported is ``pending``.
+        Without any, every check counts and a commit without checks is ``none``.
+        """
+        secret = self._read_secret(repo)
+        owner, name = self._owner_repo(repo)
+        root = f"/repos/{owner}/{name}"
+        # The combined status names the commit, so both reads are of the same one.
+        sha, statuses = self._paged(
+            f"{root}/commits/{quote(head, safe='/')}/status", "statuses", secret
+        )
+        _, runs = self._paged(f"{root}/commits/{sha or head}/check-runs", "check_runs", secret)
+        seen: dict[str, CheckState] = {}
+        reported = [(str(s["context"]), _status_state(s)) for s in statuses]
+        reported += [(str(r["name"]), _run_state(r)) for r in runs]
+        for check, state in reported:
+            # One name may be reported more than once: the worst one counts.
+            if _SEVERITY[state] >= _SEVERITY[seen.get(check, "green")]:
+                seen[check] = state
+        required, detail = self._required(repo, root, secret)
+        if required:
+            seen = {check: seen.get(check, "pending") for check in required}
+        failing = sorted(check for check, state in seen.items() if state == "red")
+        overall: CheckState = "none"
+        if seen:
+            overall = max(seen.values(), key=_SEVERITY.__getitem__)
+        url = f"{self._web_url()}/{owner}/{name}/commit/{sha}/checks" if sha else None
+        return CheckStatus(state=overall, failing=failing, url=url, detail=detail)
+
+    def _required(self, repo: RepoRef, root: str, secret: SecretValue) -> tuple[list[str], str]:
+        """The required check names (empty: all checks count) and how they were found."""
+        if self._required_checks != "branch_protection":
+            if not self._required_checks:
+                return [], "required_checks is empty: all checks count"
+            return list(self._required_checks), "required checks from required_checks"
+        base = repo.base_branch
+        path = f"{root}/branches/{quote(base, safe='')}/protection/required_status_checks"
+        resp = self._request("GET", path, secret, ok_statuses=(403, 404))
+        if resp.status_code in (403, 404):
+            if _rate_limited(resp):
+                raise PublisherError(f"GitHub rate limit while reading the protection of {base}")
+            return [], (
+                f"cannot read the branch protection of {base} (HTTP {resp.status_code}): "
+                "all checks count"
+            )
+        data = resp.json()
+        names = [str(c) for c in data.get("contexts") or []]
+        names += [str(c["context"]) for c in data.get("checks") or []]
+        if not names:
+            return [], f"the branch protection of {base} requires no checks: all checks count"
+        return list(dict.fromkeys(names)), f"required checks from the branch protection of {base}"
+
+    def _paged(
+        self, path: str, key: str, secret: SecretValue
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """Every item of the list ``key``, over all pages, and the ``sha`` of the first page."""
+        items: list[dict[str, Any]] = []
+        sha: str | None = None
+        page = 1
+        while True:
+            params = {"per_page": "100", "page": str(page)}
+            data = self._request("GET", path, secret, params=params).json()
+            sha = sha or data.get("sha")
+            chunk = data.get(key) or []
+            items += chunk
+            if not chunk or len(items) >= int(data.get("total_count") or 0):
+                return sha, items
+            page += 1
+
+    def _web_url(self) -> str:
+        if self._api_url == DEFAULT_API_URL:
+            return "https://github.com"
+        return self._api_url.removesuffix("/api/v3")
+
+    # ------------------------------------------------------------------------------------ merge
+
+    def merge(self, repo: RepoRef, pr_url: str, method: MergeMethod) -> MergeResult:
+        """Merge the pull request ``pr_url`` of ``repo`` with the write token.
+
+        A refusal is a result, not an error: ``denied`` (403), ``conflict`` (409, or 405 for a
+        pull request that conflicts), ``checks`` (405 naming a status check) and
+        ``not_mergeable`` (any other 405: closed, merged, draft, method not allowed, ...).
+        """
+        owner, name = self._owner_repo(repo)
+        found = _PULL_NUMBER.search(pr_url)
+        wanted = f"/{owner}/{name}/pull/".casefold()
+        if found is None or wanted not in pr_url.casefold():
+            raise PublisherError(f"{pr_url!r} is not a pull request of {owner}/{name}")
+        secret = self._write_secret(repo)
+        path = f"/repos/{owner}/{name}/pulls/{found.group(1)}"
+        resp = self._request(
+            "PUT",
+            f"{path}/merge",
+            secret,
+            json={"merge_method": method},
+            ok_statuses=(403, 405, 409),
+        )
+        status = resp.status_code
+        if status < 300:
+            return MergeResult(merged=True, sha=str(resp.json()["sha"]), reason="ok")
+        reason: MergeReason
+        if status == 403:
+            if _rate_limited(resp):
+                raise PublisherError(f"GitHub rate limit while merging {pr_url}")
+            reason = "denied"
+        elif status == 409:
+            reason = "conflict"
+        else:
+            # GitHub answers 405 for a conflicting pull request too: ask which it is.
+            data = self._request("GET", path, secret).json()
+            if data.get("state") == "open" and (
+                data.get("mergeable") is False or data.get("mergeable_state") == "dirty"
+            ):
+                reason = "conflict"
+            elif "status check" in _message(resp).lower():
+                reason = "checks"
+            else:
+                reason = "not_mergeable"
+        return MergeResult(merged=False, reason=reason)
+
     # ---------------------------------------------------------------------------------- landing
 
     def base_head(self, repo: RepoRef, base: str) -> str:
@@ -414,6 +555,19 @@ class GithubPublisher:
                 "remove the workflows permission",
             )
         return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
+
+
+def _status_state(status: dict[str, Any]) -> CheckState:
+    state = status.get("state")
+    if state == "success":
+        return "green"
+    return "pending" if state == "pending" else "red"
+
+
+def _run_state(run: dict[str, Any]) -> CheckState:
+    if run.get("status") != "completed":
+        return "pending"
+    return "green" if run.get("conclusion") in _PASSING else "red"
 
 
 def _rate_limited(resp: httpx.Response) -> bool:

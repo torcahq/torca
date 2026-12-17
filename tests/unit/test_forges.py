@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from torca.forges import FORGE_METHODS, CheckStatus, Forge, MergeResult, is_forge
 from torca.publishers.fake import FakePublisher
 from torca.publishers.github import GithubPublisher
@@ -30,7 +28,6 @@ def test_fake_publisher_is_no_forge(tmp_path) -> None:
     assert not is_forge(FakePublisher(tmp_path))
 
 
-@pytest.mark.xfail(strict=False, reason="M2-E4-S1b adds check_status and merge to GitHub")
 def test_github_publisher_is_forge_after_s1b() -> None:
     assert is_forge(GithubPublisher)
     assert isinstance(GithubPublisher(token="env:UNUSED"), Forge)  # noqa: S106
