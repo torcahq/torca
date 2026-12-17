@@ -518,6 +518,27 @@ class GithubPublisher:
             return MergeCheck.unknown("GitHub has not computed mergeability yet")
         return MergeCheck.clean()
 
+    def close_superseded(self, repo: RepoRef, pr_url: str, new_pr_url: str) -> None:
+        """Close the pull request ``pr_url`` that a rebuild replaced, with the comment
+        "Superseded by <new_pr_url>." (write token). A pull request that is not open is left
+        alone, so a second call does nothing; the branch is not deleted."""
+        found = _PULL_NUMBER.search(pr_url)
+        if found is None:
+            raise PublisherError(f"not a pull request URL: {pr_url}")
+        number = int(found.group(1))
+        secret = self._write_secret(repo)
+        owner, name = self._owner_repo(repo)
+        path = f"/repos/{owner}/{name}/pulls/{number}"
+        if self._request("GET", path, secret).json().get("state") != "open":
+            return
+        self._request(
+            "POST",
+            f"/repos/{owner}/{name}/issues/{number}/comments",
+            secret,
+            json={"body": f"Superseded by {new_pr_url}."},
+        )
+        self._request("PATCH", path, secret, json={"state": "closed"})
+
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
