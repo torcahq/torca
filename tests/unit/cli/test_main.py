@@ -33,6 +33,7 @@ GROUPS = [
     "repos",
     "up",
     "down",
+    "review",
 ]
 
 EXCEPTIONS = [

@@ -23,6 +23,7 @@ from torca.cli import (
     repos,
     restore,
     resume,
+    review,
     status,
     ticket,
     up,
@@ -154,5 +155,6 @@ for _name, _module in {
     "repos": repos,
     "up": up,
     "down": down,
+    "review": review,
 }.items():
     app.add_typer(_module.app, name=_name)
