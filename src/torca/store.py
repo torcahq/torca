@@ -231,6 +231,30 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     return Ticket(**values)
 
 
+def _event(r: sqlite3.Row) -> Event:
+    return Event(
+        id=r["id"],
+        ts=datetime.fromisoformat(r["ts"]),
+        type=r["type"],
+        job_key=r["job_key"],
+        ticket_id=r["ticket_id"],
+        dedup_key=r["dedup_key"],
+        data=json.loads(r["data_json"]),
+    )
+
+
+def _ticket_event(r: sqlite3.Row) -> TicketEvent:
+    return TicketEvent(
+        id=r["id"],
+        ticket_id=r["ticket_id"],
+        ts=datetime.fromisoformat(r["ts"]),
+        kind=r["kind"],
+        body=r["body"],
+        dedup_key=r["dedup_key"],
+        data=json.loads(r["data_json"]),
+    )
+
+
 def _overrides(given: TicketOverrides | Mapping[str, Any] | None) -> TicketOverrides:
     overrides = TicketOverrides.model_validate({} if given is None else given)
     for name in ("model", "route", "runner"):
@@ -595,18 +619,16 @@ class Store:
             rows = db.execute(
                 "SELECT * FROM ticket_events WHERE ticket_id = ? ORDER BY id", (ticket_id,)
             ).fetchall()
-        return [
-            TicketEvent(
-                id=r["id"],
-                ticket_id=r["ticket_id"],
-                ts=datetime.fromisoformat(r["ts"]),
-                kind=r["kind"],
-                body=r["body"],
-                dedup_key=r["dedup_key"],
-                data=json.loads(r["data_json"]),
-            )
-            for r in rows
-        ]
+        return [_ticket_event(r) for r in rows]
+
+    def ticket_events_after(self, after_id: int, limit: int) -> list[TicketEvent]:
+        """At most ``limit`` rows of ``ticket_events`` with an id above ``after_id``, by id."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM ticket_events WHERE id > ? ORDER BY id LIMIT ?",
+                (after_id, max(limit, 0)),
+            ).fetchall()
+        return [_ticket_event(r) for r in rows]
 
     def set_result(
         self,
@@ -666,18 +688,15 @@ class Store:
             rows = db.execute(
                 "SELECT * FROM events WHERE ?1 IS NULL OR ticket_id = ?1 ORDER BY id", (ticket_id,)
             ).fetchall()
-        return [
-            Event(
-                id=r["id"],
-                ts=datetime.fromisoformat(r["ts"]),
-                type=r["type"],
-                job_key=r["job_key"],
-                ticket_id=r["ticket_id"],
-                dedup_key=r["dedup_key"],
-                data=json.loads(r["data_json"]),
-            )
-            for r in rows
-        ]
+        return [_event(r) for r in rows]
+
+    def events_after(self, after_id: int, limit: int) -> list[Event]:
+        """At most ``limit`` lifecycle events with an id above ``after_id``, by id (paged reads)."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", (after_id, max(limit, 0))
+            ).fetchall()
+        return [_event(r) for r in rows]
 
     # ----------------------------------------------------------------------------- quota windows
 

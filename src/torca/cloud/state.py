@@ -1,0 +1,132 @@
+"""What the connector remembers between runs: epoch, event position, the ``rev`` values sent.
+
+One JSON file in the state folder (``cloud-state.json``), written atomically with mode 0600. It
+holds no token, only a short hash of one (to know whether ``torca cloud connect`` ran after a
+``401``).
+
+The epoch (SPEC-R3-UI §3.6) is the name under which the service keeps this Bridge's events. A new
+epoch makes the service drop its copy and take a full one. The connector starts a new epoch when
+this file is missing or unreadable, or when the store no longer holds the last event it sent (a
+store restored from a backup can give an old id to a new event).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import secrets
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+__all__ = [
+    "STATE_FILE",
+    "STATE_VERSION",
+    "ConnectorState",
+    "Mark",
+    "Stop",
+    "load_state",
+    "new_epoch",
+    "save_state",
+    "token_mark",
+]
+
+STATE_FILE = "cloud-state.json"
+"""The state file, in the state folder."""
+
+STATE_VERSION = 1
+
+
+def new_epoch(now: datetime | None = None) -> str:
+    """A new epoch name: the UTC time and 48 random bits, e.g. ``20261217T140200Z-3f9a…``."""
+    moment = (now or datetime.now(UTC)).astimezone(UTC)
+    return f"{moment:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}"
+
+
+def token_mark(token: str, pinned_at: str | None = None) -> str:
+    """A short hash of the token and of when ``connect`` pinned it: changes on every connect."""
+    return hashlib.sha256(f"{pinned_at or ''}\0{token}".encode()).hexdigest()[:16]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class Mark(_Model):
+    """The last event of one table that the service has stored: its id and time."""
+
+    id: int = Field(default=0, ge=0)
+    ts: str | None = None
+    """The event's time as the store wrote it; a restored store has another time for the id."""
+
+
+class Stop(_Model):
+    """Why the connector refused to go on, kept so a restart does not call the service again."""
+
+    code: str
+    """``unauthorized`` only, for now."""
+    token: str
+    """:func:`token_mark` of the token that was refused."""
+    at: str
+
+
+class ConnectorState(_Model):
+    """The contents of ``cloud-state.json``."""
+
+    version: int = STATE_VERSION
+    epoch: str = Field(min_length=1)
+    url: str | None = None
+    bridge_id: str | None = None
+    token: str | None = None
+    """:func:`token_mark` of the token the revs were sent with; another token sends everything."""
+    events: Mark = Field(default_factory=Mark)
+    ticket_events: Mark = Field(default_factory=Mark)
+    revs: dict[str, dict[str, str]] = Field(default_factory=dict)
+    """``kind`` to ``key`` to the ``rev`` the service has."""
+    stopped: Stop | None = None
+
+    @classmethod
+    def fresh(cls, url: str | None = None) -> ConnectorState:
+        """A state with a new epoch, nothing sent."""
+        return cls(epoch=new_epoch(), url=url)
+
+    def mark(self, table: str) -> Mark:
+        """The mark of ``events`` or ``ticket_events``."""
+        found: Mark = getattr(self, table)
+        return found
+
+
+def load_state(path: Path) -> ConnectorState | None:
+    """The saved state, or ``None`` when it is missing, unreadable or of another version."""
+    try:
+        data: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+        return None
+    try:
+        return ConnectorState.model_validate(data)
+    except ValidationError:
+        return None
+
+
+def save_state(path: Path, state: ConnectorState) -> None:
+    """Replace ``path`` with ``state``; the file never exists with more rights than 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (state.model_dump_json(indent=1) + "\n").encode()
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mode 0600
+    try:
+        with os.fdopen(fd, "wb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
