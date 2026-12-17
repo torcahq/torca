@@ -1,4 +1,5 @@
-"""``torca hosts``: the worker hosts of the Bridge. ``torca hosts token`` manages gateway tokens."""
+"""``torca hosts``: the worker hosts of the Bridge. ``torca hosts token`` manages gateway tokens,
+``torca hosts forget`` removes a host that left."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,6 +30,23 @@ def _reporting() -> Iterator[None]:
 
 def _when(value: datetime | None) -> str:
     return "-" if value is None else value.isoformat(timespec="seconds")
+
+
+@app.command("forget")
+def forget(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Argument(metavar="NAME", help="The worker host's name.")],
+    force: Annotated[bool, typer.Option("--force", help="Forget a host seen recently.")] = False,
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Delete the report and worker record of a host that left."""
+    chosen = options(ctx)
+    with _reporting():
+        result = control.forget_host(chosen.config, host, force=force)
+    if json_output or chosen.json_output:
+        emit_json(result)
+    elif not chosen.quiet:
+        typer.echo(f"forgot {result.host} (last seen {_when(result.last_seen)})")
 
 
 @token_app.command("add")
