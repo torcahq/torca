@@ -29,8 +29,10 @@ adds one comment and one label request, once.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from torca.config.resolve import _repo_slug
 from torca.config.schema import TorcaConfig, TrackerConfig
@@ -57,6 +59,13 @@ __all__ = [
 
 QUEUED_LABEL = "torca:queued"
 """Put on an issue once it is a ticket and its comment is posted."""
+
+
+_log = logging.getLogger(__name__)
+
+#: GitHub may set an issue's ``updated_at`` a moment after the label event that caused it; an
+#: update within this slack of the label is taken as the label itself.
+LABEL_CLOCK_SLACK = timedelta(seconds=5)
 
 
 def external_ref(repo: str, number: int) -> str:
@@ -271,7 +280,7 @@ def _changed_after_label(it: _Issue) -> str:
     if not applied:  # The trust check needs one; this is a backstop.
         return f"no {it.tracker.ready_label!r} label event"
     labelled_at, _ = max(applied)
-    if it.issue.updated_at > labelled_at:
+    if it.issue.updated_at > labelled_at + LABEL_CLOCK_SLACK:
         return (
             f"the issue changed after the {it.tracker.ready_label!r} label was applied; "
             "apply the label again to import it as it is now"
