@@ -873,3 +873,22 @@ def test_fixed_slots_report_the_limit(
     assert report is not None
     assert (report.slots.limit, report.slots.max) == (2, 2)
     assert all("TORCA_SLOTS" not in env for _, env in spawner.calls)
+
+
+def test_report_carries_effective_settings(keeper: Watchkeeper) -> None:
+    # WORKER-CONFIG-SHOW: values, and which ones host.toml sets; nothing secret.
+    keeper.check()
+    s = keeper.build_report().settings
+    assert s is not None
+    assert s.busy_above_pct == keeper.host.guards.busy_above_pct
+    assert s.start_step == keeper.host.guards.start_step
+    assert s.limit == keeper.host.limit
+    assert set(s.from_file) == (
+        {
+            k
+            for k in ("limit", "slots", "capabilities", "allowed_repos")
+            if k in keeper.host.model_fields_set
+        }
+        | {k for k in s.from_file if k in keeper.host.guards.model_fields_set}
+    )
+    assert "secrets" not in s.model_dump_json()

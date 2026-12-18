@@ -9,7 +9,7 @@ from typing import Protocol
 
 from torca.budget import reached, resumes_at
 from torca.config.load import load_config
-from torca.contracts.hostreport import HostReport
+from torca.contracts.hostreport import HostReport, HostSettings
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
 from torca.control.pauses import PauseView, pause_view
@@ -119,6 +119,8 @@ class HostView(ViewModel):
     report_age_s: int
     stale: bool
     runners: list[RunnerView]
+    settings: HostSettings | None = None
+    """Effective settings and where they come from; ``None`` for an older worker."""
 
 
 class StatusView(ViewModel):
@@ -229,6 +231,7 @@ def _host_view(report: HostReport, held: Sequence[Pause], now: datetime) -> Host
         memory_free_gb=report.memory.free_gb if report.memory else None,
         report_age_s=age_s,
         stale=stale,
+        settings=report.settings,
         runners=[
             RunnerView(
                 name=name,
