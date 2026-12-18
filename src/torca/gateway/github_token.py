@@ -13,8 +13,9 @@ of one job; :class:`Lender` answers only if all of these hold:
 3. the job is not finished: no ``job.finished`` event, and its run (found by its idempotency key,
    which a host cannot change) is Running;
 4. the run was taken by the asking host: the gateway saw that host's own request move it to
-   Pending or Running, and Prefect accept it (:func:`observe_claim`). The first host that did so
-   keeps the run.
+   Pending, and Prefect accept it (:func:`observe_claim`). The first host that did so keeps the
+   run. A move to Running is no proof: Prefect accepts it again for a run that already runs, so
+   any host could claim a job it did not take.
 
 The project and the repositories come from the Bridge's ``torca.toml`` and store, never from the
 run's parameters, tags or name, which any host could change through the Prefect API.
@@ -78,7 +79,8 @@ LENDS_PER_MINUTE = 60
 MAX_BODY_BYTES = 4096
 """A lend request is a small JSON object."""
 _SET_STATE = re.compile(r"/api/flow_runs/([0-9a-fA-F-]{36})/set_state")
-_CLAIM_STATES = frozenset({StateType.PENDING.value, StateType.RUNNING.value})
+_CLAIM_STATE = StateType.PENDING.value
+"""Prefect refuses a second move to Pending, so only the worker that takes a run gets one."""
 
 Access = Literal["write", "read"]
 
@@ -122,7 +124,7 @@ def is_claim_path(path: str) -> bool:
 
 
 def claim_request(method: str, path: str, body: bytes) -> str | None:
-    """The flow run id if this request asks Prefect to move a run to Pending or Running.
+    """The flow run id if this request asks Prefect to move a run to Pending.
 
     A forced transition is not a claim: Prefect skips its rules for it.
     """
@@ -134,7 +136,7 @@ def claim_request(method: str, path: str, body: bytes) -> str | None:
         kind = data["state"]["type"]
     except (ValueError, KeyError, TypeError):
         return None
-    if kind not in _CLAIM_STATES or data.get("force") is True:
+    if kind != _CLAIM_STATE or data.get("force") is True:
         return None
     return match.group(1).lower()
 
@@ -149,7 +151,7 @@ def _accepted(status: int, headers: Mapping[str, str], body: bytes) -> bool:
             return False
     try:
         data = json.loads(body)
-        return bool(data.get("status") == "ACCEPT" and data["state"]["type"] in _CLAIM_STATES)
+        return bool(data.get("status") == "ACCEPT" and data["state"]["type"] == _CLAIM_STATE)
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 

@@ -122,7 +122,7 @@ def create_app(
     ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
     With ``repos_root``, ``/git/...`` serves the torca repos in it over git smart HTTP
     (:mod:`torca.gateway.git_http`). With ``claims``, the store records which host took each
-    job run (a host's accepted move to Pending or Running); ``lender`` answers
+    job run (a host's accepted move to Pending); ``lender`` answers
     ``POST /torca/v1/github-token`` (404 without one).
     """
     cache = TokenCache(verify, clock=clock)

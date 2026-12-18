@@ -139,7 +139,7 @@ def stack(
         thread.join(10)
 
 
-def _bridge_submits(api_url: str, store: Store) -> str:
+def _bridge_submits(api_url: str, store: Store, job: str = JOB) -> str:
     """What intake does: the run, keyed by the job key, and the project in the store."""
     with get_client(sync_client=True) as direct:
         flow_id = direct.create_flow(_job)
@@ -148,7 +148,7 @@ def _bridge_submits(api_url: str, store: Store) -> str:
         json={
             "flow_id": str(flow_id),
             "name": "web:42:r1",
-            "idempotency_key": JOB,
+            "idempotency_key": job,
             "parameters": {"spec": {}},
             "state": {"type": "SCHEDULED", "name": "Scheduled"},
         },
@@ -156,7 +156,7 @@ def _bridge_submits(api_url: str, store: Store) -> str:
     )
     created.raise_for_status()
     store.append_event(
-        "item.claimed", job_key=JOB, dedup_key=f"intake.claim:{JOB}", data={"project": "web"}
+        "item.claimed", job_key=job, dedup_key=f"intake.claim:{job}", data={"project": "web"}
     )
     return str(created.json()["id"])
 
@@ -228,3 +228,23 @@ def test_worker_borrows_tokens_only_for_its_own_running_job(
         direct.set_flow_run_state(run_id, Completed(), force=True)
     with pytest.raises(PublisherError, match="403"):
         lease("worker-1").token(REPO)
+
+
+def test_a_run_taken_outside_the_gateway_cannot_be_claimed_while_it_runs(
+    prefect_server: PrefectServer,
+    stack: tuple[str, Store, dict[str, str]],
+) -> None:
+    gateway, store, hosts = stack
+    job = JOB + "0"
+    run_id = _bridge_submits(prefect_server.api_url, store, job)
+    # A worker that talks to Prefect directly takes and starts the run; the gateway sees nothing.
+    with get_client(sync_client=True) as direct:
+        direct.set_flow_run_state(run_id, Pending())
+        direct.set_flow_run_state(run_id, Running())
+
+    # Prefect accepts another move to Running, refuses one to Pending; neither is a claim.
+    _worker_moves(gateway, hosts["worker-2"], run_id, Running())
+    _worker_moves(gateway, hosts["worker-2"], run_id, Pending())
+    assert store.run_claim(run_id) is None
+    with pytest.raises(PublisherError, match="403"):
+        BridgeTokens(gateway, hosts["worker-2"], job, sleep=lambda _s: None).token(REPO)

@@ -252,14 +252,14 @@ def test_first_host_keeps_the_claim(tmp_path: Path) -> None:
     assert store.run_claim("r2") is None
 
 
-def test_claim_request_reads_pending_and_running_only() -> None:
+def test_claim_request_reads_pending_only() -> None:
     path = f"/api/flow_runs/{RUN_ID}/set_state"
 
     def body(kind: str, force: bool = False) -> bytes:
         return json.dumps({"state": {"type": kind}, "force": force}).encode()
 
     assert claim_request("POST", path, body("PENDING")) == RUN_ID
-    assert claim_request("POST", path, body("RUNNING")) == RUN_ID
+    assert claim_request("POST", path, body("RUNNING")) is None
     assert claim_request("POST", path, body("COMPLETED")) is None
     assert claim_request("POST", path, body("PENDING", force=True)) is None
     assert claim_request("GET", path, body("PENDING")) is None
@@ -335,7 +335,7 @@ def test_gateway_records_the_host_whose_claim_prefect_accepted(
         assert answer.status_code == 201
         assert store.run_claim(RUN_ID) == "worker-1"
         # A second host's move later does not take the run over.
-        client.post(path, json={"state": {"type": "RUNNING"}}, headers=auth("torca_h_two"))
+        client.post(path, json={"state": {"type": "PENDING"}}, headers=auth("torca_h_two"))
     assert store.run_claim(RUN_ID) == "worker-1"
 
 
