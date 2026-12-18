@@ -21,7 +21,8 @@ they would not fit; `slots = "fixed"` always offers `limit`. The worker works th
 - Every job counts with its **expected peak** memory: the 80th percentile of the peaks of the last 20 jobs of its
   project on this host (at least 3), or 4 GB without that history. A new job also needs about 300 MB for its own torca
   process, which the recorded peaks leave out. The project of the next job is not known, so a new job counts with the
-  largest expected peak among the projects this host knows.
+  largest expected peak among the projects that ran on this host in the last 7 days or run now (a heavy project
+  that ran once, long ago, does not lower the number for good).
 - Available memory (the ZFS cache that ZFS gives back counts as available) already lacks what running jobs use now,
   so each running job reserves only the part of its peak it does not use yet. Where its present use is unknown it
   reserves its whole peak: fewer jobs, never more.

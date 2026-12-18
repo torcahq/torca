@@ -1090,6 +1090,9 @@ class Watchkeeper:
         env = child_env(self.api_url, self.prefect_home, self._environ, api_key=self._api_key)
         env.pop(LOAD_GATE_ENV, None)
         env.update(load_gate_env(self.host))
+        # A stray TORCA_SLOTS (service unit, or a worker started from a job) must not turn on
+        # auto slots in the child when this host says slots = "fixed".
+        env.pop(SLOTS_ENV, None)
         env.update(slots_env(self.host, self.scratch, self.state_dir))
         child = self._spawn(argv, env)
         self.child = child

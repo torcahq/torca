@@ -15,9 +15,9 @@ history), not with what it uses at this moment:
    use is then counted twice, so the estimate errs towards fewer jobs. A run that was just handed
    to Prefect but has no job folder yet (``starting``) reserves the size of a new job.
 2. New jobs fit into what is left, each with the size of a new job: the largest expected need
-   among the projects this machine knows (history or running), because the project of the next
-   job is not known. A new job also brings its own torca Python process
-   (:data:`TORCA_PROCESS_BYTES`), which the usage records leave out.
+   among the projects that ran here lately (a usage record in the last :data:`RECENT_S`) or run
+   now, because the project of the next job is not known. A new job also brings its own torca
+   Python process (:data:`TORCA_PROCESS_BYTES`), which the usage records leave out.
 3. Bounds: at most :data:`JOBS_PER_CPU` per CPU, at most ``limit``, and never fewer than one.
    Total memory only checks the reading: available memory above it is an error (``limit``).
 
@@ -45,6 +45,7 @@ __all__ = [
     "DEFAULT_JOB_BYTES",
     "ENV_VAR",
     "JOBS_PER_CPU",
+    "RECENT_S",
     "RISE_HOLD_S",
     "TORCA_PROCESS_BYTES",
     "Inputs",
@@ -76,6 +77,11 @@ itself, so the recorded peaks leave it out; a new job needs it on top of its exp
 JOBS_PER_CPU = 1.0
 """Most jobs per CPU. An agent mostly waits for its model, but its verify commands (tests, builds)
 use whole CPUs; more than one job per CPU makes them all slow even with enough memory."""
+
+RECENT_S = 7 * 24 * 3600.0
+"""How recent a project's last usage record must be for its expected peak to size a new job. The
+usage store never forgets a project, so without this one heavy project that ran once, long ago,
+would lower the slots of the worker for good; a week keeps the projects of a normal work cycle."""
 
 RISE_HOLD_S = 120.0
 """How long a higher number must hold before the effective number rises to it: four host report

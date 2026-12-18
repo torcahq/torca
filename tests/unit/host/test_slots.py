@@ -15,6 +15,7 @@ from torca.host.slots import (
     DEFAULT_JOB_BYTES,
     ENV_VAR,
     GIB,
+    RECENT_S,
     RISE_HOLD_S,
     TORCA_PROCESS_BYTES,
     Inputs,
@@ -203,6 +204,27 @@ def test_read_inputs_from_the_machine(tmp_path: Path) -> None:
         slots_io.read_inputs(settings, LoadReading())
     with pytest.raises(ValueError, match="available memory"):
         fit(Inputs(8 * GB, 9 * GB, 4), limit=4, min_free_bytes=0)
+
+
+def test_old_heavy_project_does_not_lower_the_slots(tmp_path: Path) -> None:
+    # The 40 GB / 24 thread worker with limit 10. A heavy project peaked at 12 GB long ago; the
+    # project that runs now peaks at 3 GB. Idle, the worker must offer all 10 slots, not 2.
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    now = 1_800_000_000.0
+    store = UsageStore(state)
+    for _ in range(3):
+        store.add("heavy", UsageRecord(12 * GB, 1.0, 1.0, now - RECENT_S - 3600))
+        store.add("light", UsageRecord(3 * GB, 1.0, 1.0, now - 3600))
+    settings = Settings(10, 2, str(scratch), str(state))
+    reading = LoadReading(mem_free_gb=38.0, mem_total_gb=40.0)
+    got = slots_io.read_inputs(settings, reading, cpus=24, now=now)
+    assert got.peaks == {"light": 3 * GB}
+    assert fit(got, limit=10, min_free_bytes=2 * GB) == 10
+    # While a job of the old project runs, its peak counts again (for its reserve and new jobs).
+    _job(scratch, "j1", "heavy")
+    got = slots_io.read_inputs(settings, reading, cpus=24, now=now)
+    assert got.peaks == {"heavy": 12 * GB, "light": 3 * GB}
+    assert fit(got, limit=10, min_free_bytes=2 * GB) == 2
 
 
 def test_present_use_goes_stale(tmp_path: Path) -> None:

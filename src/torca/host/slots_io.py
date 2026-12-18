@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from torca.host.load import LoadReading
-from torca.host.slots import GIB, Inputs, Running, Settings, Slots
+from torca.host.slots import GIB, RECENT_S, Inputs, Running, Settings, Slots
 from torca.host.usage import UsageStore, expected_peak, read_now
 from torca.model import JobPhase
 
@@ -52,17 +53,29 @@ def running_jobs(scratch: Path) -> list[Running]:
 
 
 def read_inputs(
-    settings: Settings, reading: LoadReading, held: int = 0, cpus: int | None = None
+    settings: Settings,
+    reading: LoadReading,
+    held: int = 0,
+    cpus: int | None = None,
+    now: float | None = None,
 ) -> Inputs:
     """The :class:`Inputs` now; raises when the memory is unknown.
 
     ``held`` is the slots the worker's Prefect worker holds: those beyond the job folders found are
-    runs that are starting (their job has no ``meta.json`` yet)."""
+    runs that are starting (their job has no ``meta.json`` yet). ``peaks`` holds only the projects
+    with a usage record in the last :data:`~torca.host.slots.RECENT_S` or a job running now, so an
+    old heavy project does not size every new job (``now`` is the unix time, for tests)."""
     if reading.mem_free_gb is None or reading.mem_total_gb is None:
         raise ValueError("memory unknown")
-    store = UsageStore(Path(settings.state_dir))
-    peaks = {project: expected_peak(records) for project, records in store.all().items()}
+    since = (time.time() if now is None else now) - RECENT_S
     running = running_jobs(Path(settings.scratch))
+    active = {job.project for job in running}
+    store = UsageStore(Path(settings.state_dir))
+    peaks = {
+        project: expected_peak(records)
+        for project, records in store.all().items()
+        if project in active or any(r.ended_at >= since for r in records)
+    }
     return Inputs(
         total_bytes=int(reading.mem_total_gb * GIB),
         available_bytes=int(reading.mem_free_gb * GIB),

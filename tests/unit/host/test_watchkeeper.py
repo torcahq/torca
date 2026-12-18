@@ -856,7 +856,17 @@ def test_report_shows_the_effective_slots_and_the_limit(
     assert report.slots.used == 1
 
 
-def test_fixed_slots_report_the_limit(keeper: Watchkeeper, spawner: Spawner) -> None:
+def test_fixed_slots_report_the_limit(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    # A stray TORCA_SLOTS in the Watchkeeper's own environment must not reach the child.
+    stray = {"PATH": os.environ.get("PATH", ""), "TORCA_SLOTS": '{"limit": 9}'}
+    keeper = make(tmp_path, fake, clock, spawner, checks, killed, environ=stray)
     keeper.start()
     keeper.tick()
     report = keeper.publish()
