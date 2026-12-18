@@ -57,20 +57,39 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`:
+`.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to `main`, and nightly:
 
 | Job | Checks |
 |---|---|
 | `lint` | `ruff check` and `ruff format --check` |
 | `types` | `mypy` |
 | `unit` | unit and conformance tests on Python 3.12 and 3.13, without tests marked `quarantine` |
-| `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine` |
+| `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine`; a test stuck for 2 minutes fails |
+| `integration` | end-to-end tests against real Prefect servers, Python 3.12 and 3.13, in 3 shards |
+| `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
 | `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
 | `ci-ok` | fails if any job above failed or was cancelled |
 
 A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
 only people with triage access can set. Adding or removing a label starts a new run.
+
+`integration` and `chaos` are slow, so a pull request skips them unless it has the label `full-ci`; the merge
+queue and `main` always run them. They run on the Prefect version that `uv.lock` resolves. The lowest Prefect that
+`pyproject.toml` allows (`floor`) is tested nightly and with **Run workflow** (`workflow_dispatch`).
+
+### CI shards
+
+`scripts/ci_shard.py` spreads the test modules of `tests/integration` and `tests/chaos` over 3 jobs each, balanced
+by the times in `tests/ci_durations.json`. A new module counts as 60 s until the file lists it, so it always runs.
+Refresh the file when one shard takes much longer than the others:
+
+```sh
+uv run pytest -n 4 -m "integration and not chaos and not quarantine" tests/integration -q --durations=0 > integ.txt
+uv run pytest -n 2 --dist loadfile -m "chaos and not quarantine" tests/chaos -q --durations=0 > chaos.txt
+```
+
+Sum the `setup`, `call` and `teardown` seconds per module and write them to `tests/ci_durations.json`.
 
 A new job must be added to the `needs` list of `ci-ok`. Actions are pinned to a full commit SHA, with the version in
 a comment.
