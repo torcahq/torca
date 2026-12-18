@@ -89,7 +89,7 @@ from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
 from torca.host.size_watch import GB, SizeWatch
-from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore, sample_tree
+from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     CredentialLeak,
@@ -1230,7 +1230,7 @@ class _Job:
             meter = UsageMeter(
                 os.getpid(),
                 interval_s=USAGE_INTERVAL_S,
-                sampler=lambda root: sample_tree(root, self._recorded_groups()),
+                groups=self._recorded_groups,
             )
             meter.start()
         except Exception as exc:

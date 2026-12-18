@@ -277,7 +277,7 @@ def test_failing_sampler_changes_nothing(
     def boom(*_a: object) -> Any:
         raise RuntimeError("sampler broke")
 
-    monkeypatch.setattr(job_mod, "sample_tree", boom)
+    monkeypatch.setattr("torca.host.usage.TreeSampler.__call__", boom)
     ports = Ports()
     result = run(
         spec_data(publisher.remote_url(SLUG)), tmp_path, runner=AllocRunner(hold, 10), ports=ports
