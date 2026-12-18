@@ -871,7 +871,13 @@ class _Job:
             self.git_token = publisher.git_auth(spec.repo)
         self._clone(ws, spec, publisher)
         if spec.context_repos:
-            ws.clone_context_repos(spec.context_repos, self.git_token)
+            # A publisher that borrows tokens per repository (GH-LEASE) gives each its own.
+            per_repo = getattr(publisher, "context_auth", None)
+            ws.clone_context_repos(
+                spec.context_repos,
+                self.git_token,
+                token_for=per_repo if callable(per_repo) else None,
+            )
         self._check_cancel()
 
         assert self.slot is not None  # noqa: S101 - taken before _work runs

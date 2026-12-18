@@ -266,7 +266,7 @@ See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](
 | `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. Not for `repos` |
 | `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. Not for `repos` |
 | `api_url` | string | the public server | API address of your own server; used by the Bridge, not yet by workers |
-| `auth` | `token` or `app` | `token` | `app`: the Bridge mints [GitHub App](github-app.md) tokens; no `token` or `read_token`, and only for `promote_via` |
+| `auth` | `token` or `app` | `token` | `app`: the Bridge mints [GitHub App](github-app.md) tokens; no `token` or `read_token`. As `promote_via`, or as a project's own `publisher`: then workers hold no token and the Bridge lends each job one through the gateway ([how](github-app.md#workers-without-a-github-token)) |
 | `app_id` | integer | none | with `auth = "app"`, the GitHub App's id |
 | `private_key` | secret ref | `""` | with `auth = "app"`, the app's private key (`file:`) |
 
@@ -536,7 +536,7 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 
 ### host.toml: `[secrets]`
 
-Free names, each a secret ref, default none. The publisher token is the entry named like the publisher, else `github_token`. See [operations.md](operations.md#tokens).
+Free names, each a secret ref, default none. The publisher token is the entry named like the publisher, else `github_token`. See [operations.md](operations.md#tokens). Not used for a project whose publisher has `auth = "app"`: its jobs borrow their tokens from the Bridge with `[bridge] token`.
 
 ### host.toml: `[repos]`
 
@@ -774,7 +774,9 @@ writes it (see [cloud.md](cloud.md)).
 A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
 
 - `type = "github"` (the Release 1 path): the worker clones the project's `repo`, pushes the result branch to GitHub and
-  opens the pull request. The worker needs a GitHub token in `host.toml` `[secrets]`.
+  opens the pull request. The worker needs a GitHub token in `host.toml` `[secrets]`, unless the publisher has
+  `auth = "app"`: then the Bridge lends each job its token through the gateway and the worker needs only its host
+  token ([how](github-app.md#workers-without-a-github-token)).
 - `type = "repos"` (torca repos): the worker clones from and pushes to the project's entry on the Bridge,
   `<[repos] path>/<project>.git`. The Bridge then promotes the result to GitHub with the publisher named in
   `promote_via`: by hand (`promote = "manual"`), or as soon as the job passes (`promote = "on_pass"`). **A worker needs no

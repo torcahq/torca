@@ -941,15 +941,8 @@ class TorcaConfig(_Table):
                 message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
                 problems.append(("promote_via", message))
         own = self.publishers.get(project.publisher)
-        if own is not None and own.auth == "app":
-            # Workers hold no app key: an app publisher is only used on the Bridge.
-            problems.append(
-                (
-                    "publisher",
-                    'a publisher with auth = "app" is used on the Bridge only; '
-                    'set it as promote_via with a "repos" publisher',
-                )
-            )
+        # A project's own publisher may have auth = "app": workers hold no key, the Bridge lends
+        # them a short-lived token per job (docs/github-app.md).
         # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
         known = own is not None or project.publisher == "fake"
         promotes = project.promote == "on_pass" or via is not None

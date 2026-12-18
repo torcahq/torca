@@ -272,6 +272,12 @@ class FakePrefectIO:
         found.sort(key=lambda r: r.expected_start_time, reverse=newest_first)
         return [r.info() for r in found[:limit]]
 
+    def find_job_run(self, job_key: str) -> RunInfo | None:
+        self._check()
+        with self._lock:
+            run_id = self._keys.get((_io.JOB_DEPLOYMENT.split("/", 1)[0], job_key))
+            return None if run_id is None else self.runs[run_id].info()
+
     def get_run(self, run_id: str) -> RunInfo:
         self._check()
         return self._run(run_id).info()

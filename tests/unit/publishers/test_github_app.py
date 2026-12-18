@@ -29,8 +29,11 @@ from torca.plugins import PublisherAuthError, PublishRequest, TrackerError
 from torca.publishers.github import GithubPublisher, origin_auth
 from torca.publishers.github_app import (
     APP_PERMISSIONS,
+    CONTEXT_PERMISSIONS,
     JWT_LIFETIME_S,
     JWT_SKEW_S,
+    LEND_MIN_LIFE_S,
+    PROJECT_PERMISSIONS,
     AppNotInstalled,
     GithubApp,
     app_jwt,
@@ -174,6 +177,44 @@ def test_token_cached_until_five_minutes_before_expiry(
     assert second.get_secret_value() != first.get_secret_value()
 
 
+def test_reduced_permission_sets_have_their_own_cache(
+    api: respx.MockRouter, key_file: Path
+) -> None:
+    """GH-LEASE: a lent token never stands in for a full one, nor read for write."""
+    route = _token_route(api, datetime.fromtimestamp(NOW, UTC) + timedelta(hours=1))
+    app = make_app(key_file, clock=Clock())
+    full = app.token("example-org", "app")
+    write, _ = app.lend("example-org", "app", PROJECT_PERMISSIONS)
+    read, _ = app.lend("example-org", "app", CONTEXT_PERMISSIONS)
+    values = {t.get_secret_value() for t in (full, write, read)}
+    assert len(values) == 3
+    bodies = [json.loads(call.request.content) for call in route.calls]
+    assert bodies == [
+        {"repositories": ["app"]},
+        {"repositories": ["app"], "permissions": dict(PROJECT_PERMISSIONS)},
+        {"repositories": ["app"], "permissions": dict(CONTEXT_PERMISSIONS)},
+    ]
+    # Each set is reused from its own entry.
+    assert app.lend("example-org", "app", CONTEXT_PERMISSIONS)[0] is read
+    assert app.lend("example-org", "app", dict(PROJECT_PERMISSIONS))[0] is write
+    assert app.token("example-org", "app") is full
+    assert route.call_count == 3
+
+
+def test_lent_tokens_have_a_quarter_hour_left(api: respx.MockRouter, key_file: Path) -> None:
+    route = _token_route(api, datetime.fromtimestamp(NOW, UTC) + timedelta(hours=1))
+    clock = Clock()
+    app = make_app(key_file, clock=clock)
+    first, expires = app.lend("example-org", "app", PROJECT_PERMISSIONS)
+    assert expires == NOW + 3600
+    clock.now = NOW + 44 * 60
+    assert app.lend("example-org", "app", PROJECT_PERMISSIONS)[0] is first
+    clock.now = NOW + 45 * 60 + 1  # under LEND_MIN_LIFE_S left: a new one
+    assert app.lend("example-org", "app", PROJECT_PERMISSIONS)[0] is not first
+    assert LEND_MIN_LIFE_S == 15 * 60
+    assert route.call_count == 2
+
+
 def test_tokens_are_registered_with_the_redactor(api: respx.MockRouter, key_file: Path) -> None:
     _token_route(api, datetime.fromtimestamp(NOW, UTC) + timedelta(hours=1))
     redactor = Redactor()
@@ -252,18 +293,16 @@ def test_config_repos_publisher_takes_no_app() -> None:
         PublisherConfig.model_validate({"type": "repos", "auth": "app"})
 
 
-def test_config_app_publisher_only_on_the_bridge() -> None:
-    with pytest.raises(ValidationError, match="Bridge only"):
-        TorcaConfig.model_validate(
-            {
-                "publishers": {
-                    "gh": {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k"}
-                },
-                "projects": {
-                    "app": {"repo": "https://github.com/example-org/app", "publisher": "gh"}
-                },
-            }
-        )
+def test_config_app_publisher_may_be_a_projects_own_publisher() -> None:
+    cfg = TorcaConfig.model_validate(
+        {
+            "publishers": {
+                "gh": {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k"}
+            },
+            "projects": {"app": {"repo": "https://github.com/example-org/app", "publisher": "gh"}},
+        }
+    )
+    assert cfg.projects["app"].publisher == "gh"
 
 
 def test_config_tracker_app_auth() -> None:

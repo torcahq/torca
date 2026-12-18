@@ -624,7 +624,8 @@ decline or infrastructure failure: the ticket goes back to `ready`, and starts w
 
 **Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
-Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets.
+Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
+was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
 
 **The forge is down** (`feeder_down`, `forge_down`): [nothing is lost or paused](outages.md).
 
