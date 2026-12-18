@@ -277,6 +277,7 @@ See [queues.md](queues.md) and [hosts.md](hosts.md). `[routes.default]` is built
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `requires` | list of strings | `[]` | capabilities a worker must have |
+| `tools` | list of strings | `[]` | commands the jobs run, such as `["bun", "node", "psql"]`; a worker that lacks one says so |
 | `priority` | integer | `10` | lower numbers are served first |
 
 ### torca.toml: `[notify]`

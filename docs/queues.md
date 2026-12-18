@@ -33,6 +33,23 @@ the new list of queues. It waits until no job is running on the machine, so a jo
 
 With no runner available the worker does not start, and the host report says it is not accepting.
 
+## Tools a route needs
+
+A ticket never names a machine: any worker that matches the route's `requires` takes it. So every such worker needs
+the same commands. List them once, on the route:
+
+```toml
+[routes.web]
+requires = ["os:linux", "web"]
+tools = ["node", "bun", "psql"]
+```
+
+`torca bridge apply` adds the list to the queues' description. Each worker on the route looks for the commands on the
+`PATH` its jobs get and shows the result as the check `tools` in its host report, for example
+`missing: bun, psql (route web)`. This is a warning: the worker keeps taking work. Install the command and the warning
+goes at the next check. A changed list reaches a worker when it next starts its Prefect worker. Commands only: Docker images and
+libraries are not checked.
+
 ## Upgrading from a release with bare `<route>` queues
 
 Earlier releases used one queue per route, named after the route. After the upgrade:
