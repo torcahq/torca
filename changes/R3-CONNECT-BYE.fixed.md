@@ -1,1 +1,0 @@
-- `torca cloud connect` says bye after its token check, so `torca cloud run` started right after it is not refused as another connector.
