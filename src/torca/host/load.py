@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from torca.host.guards import vm_stat_available_gb
+from torca.host.guards import read_arcstats, vm_stat_available_gb, zfs_reclaimable_gb
 
 __all__ = [
     "BusyState",
@@ -72,14 +72,18 @@ def _kib(meminfo: str, key: str) -> int | None:
     return None
 
 
-def mem_usage(meminfo: str) -> tuple[float, float, float] | None:
-    """``(used percent, available GiB, total GiB)`` of a ``/proc/meminfo`` text, or ``None``."""
+def mem_usage(meminfo: str, arcstats: str = "") -> tuple[float, float, float] | None:
+    """``(used percent, available GiB, total GiB)`` of a ``/proc/meminfo`` text, or ``None``.
+
+    With the ``arcstats`` text of ZFS, the part of its cache it gives back counts as available
+    (:func:`torca.host.guards.zfs_reclaimable_gb`)."""
     total = _kib(meminfo, "MemTotal")
     available = _kib(meminfo, "MemAvailable")
     if not total or available is None or available > total:
         return None
-    used = 100.0 * (total - available) / total
-    return used, available / (1024 * 1024), total / (1024 * 1024)
+    total_gb = total / (1024 * 1024)
+    available_gb = min(total_gb, available / (1024 * 1024) + zfs_reclaimable_gb(arcstats))
+    return 100.0 * (total_gb - available_gb) / total_gb, available_gb, total_gb
 
 
 _TOP_CPU = re.compile(r"CPU usage:.*?([\d.]+)%\s*idle")
@@ -111,7 +115,8 @@ class LoadSampler:
 
     CPU use is an average over about :data:`WINDOW_S` seconds, from the readings kept so far; the
     first call has no window yet and gives ``cpu_pct=None``. Call :meth:`sample` regularly. Every
-    reader is a parameter so tests give made-up texts: ``stat`` and ``meminfo`` (Linux),
+    reader is a parameter so tests give made-up texts: ``stat``, ``meminfo`` and ``arcstats``
+    (Linux; ``arcstats`` is this machine's only when ``meminfo`` is too),
     ``top`` and ``vm_stat`` plus ``memsize`` (macOS; ``top`` is expected to cover a span itself).
     With none given the platform decides.
     """
@@ -121,6 +126,7 @@ class LoadSampler:
         *,
         stat: Callable[[], str] | None = None,
         meminfo: Callable[[], str] | None = None,
+        arcstats: Callable[[], str] | None = None,
         top: Callable[[], str] | None = None,
         vm_stat: Callable[[], str] | None = None,
         memsize: Callable[[], int] | None = None,
@@ -142,6 +148,7 @@ class LoadSampler:
             )
         else:
             self._stat = stat or (lambda: _read_proc("/proc/stat"))
+            self._arcstats = arcstats or (read_arcstats if meminfo is None else lambda: "")
             self._meminfo = meminfo or (lambda: _read_proc("/proc/meminfo"))
         self._clock = clock
         self._window_s = window_s
@@ -182,7 +189,7 @@ class LoadSampler:
 
     def _mem_linux(self) -> tuple[float, float, float] | None:
         try:
-            return mem_usage(self._meminfo())
+            return mem_usage(self._meminfo(), self._arcstats())
         except (OSError, ValueError):
             return None
 
