@@ -26,3 +26,16 @@ def hello(who: str = "world") -> str:
 def hang() -> None:
     (_scratch() / "hang.pid").write_text(str(os.getpid()))
     time.sleep(600)
+
+
+@flow(name="torca-it-spread")
+def spread(gate: str) -> str:
+    """Stand-in for a job run: tags itself with its host, like the job flow does, then waits until
+    the file ``gate`` exists."""
+    from torca import prefect_io
+
+    host = os.environ["TORCA_IT_HOST"]
+    prefect_io.add_tags_self([prefect_io.host_tag(host)])
+    while not Path(gate).exists():
+        time.sleep(0.2)
+    return host

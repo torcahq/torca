@@ -33,6 +33,44 @@ the new list of queues. It waits until no job is running on the machine, so a jo
 
 With no runner available the worker does not start, and the host report says it is not accepting.
 
+## How waiting jobs are shared
+
+A ticket never names a machine, and no run is given to a host in advance: a run waits in its queue until a worker
+asks for it. Every worker asks for the Scheduled runs of its queues about every 10 s (Prefect's poll
+interval, with some jitter). A plain Prefect worker then takes every run it gets until its slots are full, so the first worker to
+ask took a whole batch. torca's worker takes only its share:
+
+- **Who counts.** The workers that could take the run now: this one, and every other host whose host report is fresh
+  (at most 90 s old), says `accepting` and not `draining`, lists the run's route and has the run's runner available
+  and logged in. A paused, draining, stopped or full worker, or one on other routes, does not count.
+- **How busy each one is.** A worker knows its own runs. Another host's runs are its Running job runs (they carry the
+  tag `torca-host:<name>`, at least as many as the busy slots in its report), plus the Pending runs that someone
+  just took.
+- **Levelling.** The waiting runs are dealt out in the order Prefect returns them (queue priority, then scheduled
+  time), each to the least busy worker that has a free slot, the asking worker on a tie. The worker takes the runs
+  dealt to itself and leaves the others in the queue.
+
+So 15 runs that arrive at two idle workers with 16 slots each go 8 and 7. If one worker already runs 10 jobs and the
+other none, 10 new runs all go to the idle one. A worker with 4 slots beside one with 16 gets an equal share until
+it is full; the rest goes to the other. A single run goes to the first idle worker that asks, as before.
+
+**Nothing is lost.** A run that a worker has seen waiting for two poll intervals is taken by any worker with a free
+slot, whoever it was meant for. That covers a worker that died with a report that still looks fresh, one that is
+full by now, and a worker of an older torca. So the longest extra wait is about three poll intervals (20 s of grace
+and one more poll, about 33 s with Prefect's defaults), and only when the worker a run was meant for does not take
+it. One worker alone takes every run at once, as before. If a worker cannot read the host reports or the runs, it
+takes everything it sees, as before.
+
+Prefect still lets only one worker move a run to Pending, so a run never starts twice. Routes, runners, pauses, drain,
+guards, slots and intake's limits are unchanged: intake still submits no more runs than the free slots of fresh
+accepting hosts (plus `lookahead`). Workers of an older torca take every run they see; next to them, a new worker
+leaves their share to them and takes the rest once it is overdue, so a mixed pool shares no worse than before.
+
+How it is done: the Watchkeeper runs its worker as `python -m torca.host.worker_child worker start …`, which is
+Prefect's own `prefect worker start` with torca's subclass of the process worker. Each poll that finds runs reads the
+host reports and, if another worker counts, the Pending and Running job runs: two more Prefect calls per such poll.
+Nothing is configured.
+
 ## Tools a route needs
 
 A ticket never names a machine: any worker that matches the route's `requires` takes it. So every such worker needs

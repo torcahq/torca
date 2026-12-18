@@ -15,11 +15,13 @@ What it does, in order:
   while ``bridge apply`` keeps it (read again at each child start; docs/queues.md). When the set of
   available runners changes, the child is restarted between jobs.
 - **One child** ``prefect worker start --pool torca --type process --name <host> --limit <limit>
-  --work-queue …`` runs in its own process group, with an environment that has no inherited
-  ``PREFECT_*`` variable except torca's own (:func:`torca.prefect_io.isolated_env`). When it exits
-  on its own it is restarted with exponential backoff (:data:`BACKOFF_START_S` doubling up to
-  :data:`BACKOFF_MAX_S`; reset after it ran :data:`STABLE_AFTER_S`), and the host checks run
-  again first, so a cause they see keeps it stopped.
+  --work-queue …`` (run as ``python -m torca.host.worker_child``, so that its process worker takes
+  only its share of the waiting runs: :mod:`torca.host.spread`) runs in its own process group,
+  with an environment that has no inherited ``PREFECT_*`` variable except torca's own
+  (:func:`torca.prefect_io.isolated_env`). When it exits on its own it is restarted with
+  exponential backoff (:data:`BACKOFF_START_S` doubling up to :data:`BACKOFF_MAX_S`; reset after
+  it ran :data:`STABLE_AFTER_S`), and the host checks run again first, so a cause they see keeps
+  it stopped.
 - **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure stops the child when no
   job is running (so the host pulls nothing); the child is started again once the checks pass.
   Then the host report ``torca_host_<name>`` is published.
@@ -333,9 +335,10 @@ def bare_queues(routes: Mapping[str, RouteInfo]) -> set[str]:
 
 
 def prefect_command() -> list[str]:
-    """The ``prefect`` executable of this Python environment."""
-    exe = Path(sys.executable).with_name("prefect")
-    return [str(exe)] if exe.exists() else [sys.executable, "-m", "prefect"]
+    """Prefect's CLI with torca's process worker (:mod:`torca.host.worker_child`), in this Python
+    environment: ``prefect worker start --type process`` then takes only its share of the waiting
+    runs (docs/queues.md)."""
+    return [sys.executable, "-m", "torca.host.worker_child"]
 
 
 def worker_command(
