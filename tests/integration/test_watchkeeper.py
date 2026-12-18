@@ -52,6 +52,7 @@ def _setup(tmp_path: Path, server: PrefectServer, *, routes: str = '"auto"') -> 
         f'name = "{HOST}"\n'
         f'scratch = "{tmp_path / "scratch"}"\n'
         "limit = 1\n"
+        'slots = "fixed"\n'
         f"routes = {routes}\n"
         "[bridge]\n"
         f'api_url = "{server.api_url}"\n'

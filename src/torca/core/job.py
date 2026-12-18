@@ -89,7 +89,7 @@ from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
 from torca.host.size_watch import GB, SizeWatch
-from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore
+from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore, write_now
 from torca.host.verify_turns import HostBusy, VerifyTurns
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
@@ -1288,12 +1288,18 @@ class _Job:
                 os.getpid(),
                 interval_s=USAGE_INTERVAL_S,
                 groups=self._recorded_groups,
+                on_sample=self._write_now,
             )
             meter.start()
         except Exception as exc:
             log.warning("could not start the usage meter: %s", exc)
             return
         self.meter = meter
+
+    def _write_now(self, mem_bytes: int) -> None:
+        """Keep the tree's present memory use in the job folder, for SLOTS-AUTO."""
+        if self.ws is not None:
+            write_now(self.ws.root, mem_bytes)
 
     def _recorded_groups(self) -> list[int]:
         """The agent's process group from ``meta.json`` (the one the clean-up kills), if any."""

@@ -13,6 +13,34 @@ A worker declines a job when its host fails a guard. Besides disk, memory, login
 
 Both are set in `host.toml`. They run before each job; `torca worker check` and the host report do not include them.
 
+## How many jobs at once
+
+`limit` in `host.toml` is the most jobs a worker ever runs. With `slots = "auto"` (the default) it runs fewer when
+they would not fit; `slots = "fixed"` always offers `limit`. The worker works the number out at every poll:
+
+- Every job counts with its **expected peak** memory: the 80th percentile of the peaks of the last 20 jobs of its
+  project on this host (at least 3), or 4 GB without that history. A new job also needs about 300 MB for its own torca
+  process, which the recorded peaks leave out. The project of the next job is not known, so a new job counts with the
+  largest expected peak among the projects this host knows.
+- Available memory (the ZFS cache that ZFS gives back counts as available) already lacks what running jobs use now,
+  so each running job reserves only the part of its peak it does not use yet. Where its present use is unknown it
+  reserves its whole peak: fewer jobs, never more.
+- New jobs: `(available - [guards] min_free_ram_gb - reserve) / new job`, rounded down, plus the jobs running. At most
+  one job per CPU, at most `limit`, never fewer than one. When memory or the usage records cannot be read, `limit`.
+- The number falls at once but rises only after the higher number has held for 2 minutes, so it does not move up and
+  down at every poll. When it falls below the jobs running, nothing is stopped; no new job starts until the running
+  ones are below it.
+
+Example: 64 GB, 16 CPUs, `limit = 12`, `min_free_ram_gb = 4`. Four jobs of a project whose jobs peaked at 5 GB run
+and use 2 GB each now; other programs use 6 GB, so 50 GB is available. Reserve: 4 × (5 − 2) = 12 GB. Left for new
+jobs: 50 − 4 − 12 = 34 GB, at 5.3 GB each 6 jobs. The host reports `slots.limit = 10` (4 running + 6) and
+`slots.max = 12`.
+
+The host report's `slots.limit` is this effective number, so intake, fair share, metrics and the even sharing of runs
+between workers use it; `slots.max` is the configured `limit`. The Watchkeeper (which reports) and the worker child
+(which takes runs) work it out with the same rule. Prefect's own `--limit` stays `limit`, so the worker is never
+restarted when the number changes.
+
 ## Verify turns
 
 Type checks, linters and builds of several jobs often start at the same moment. Together they can overload the

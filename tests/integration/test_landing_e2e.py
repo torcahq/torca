@@ -187,6 +187,7 @@ class LandingStack(Stack):
                     "name": name,
                     "scratch": str(host / "scratch"),
                     "limit": 3,
+                    "slots": "fixed",
                     "capabilities": [],
                     "routes": "auto",
                     "allowed_repos": [self.store_url],

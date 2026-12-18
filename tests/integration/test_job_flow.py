@@ -147,6 +147,7 @@ def jobflow(
 name = "{HOST}"
 scratch = "{env.scratch}"
 limit = 2
+slots = "fixed"
 allowed_repos = ["{env.forge.remote_url(SLUG)}"]
 
 [guards]

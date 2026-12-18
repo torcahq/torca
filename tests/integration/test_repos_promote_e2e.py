@@ -279,6 +279,7 @@ class ReposStack(Stack):
             "name": name,
             "scratch": str(host / "scratch"),
             "limit": 1,
+            "slots": "fixed",
             "capabilities": [CAPS[name]],
             "routes": "auto",
             "allowed_repos": [self.store_url],

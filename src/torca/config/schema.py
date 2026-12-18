@@ -1068,7 +1068,11 @@ class HostConfig(_Table):
     name: Name = Field(default_factory=_default_host_name)
     #: Unset means ``<data>/work``.
     scratch: Name | None = None
+    #: The most jobs at once. With ``slots = "auto"`` the host runs fewer when they would not fit.
     limit: PositiveInt = Field(default_factory=_default_limit)
+    #: ``"auto"``: work out how many jobs fit from memory, CPUs and what jobs used (SLOTS-AUTO),
+    #: at most ``limit``. ``"fixed"``: always ``limit``.
+    slots: Literal["auto", "fixed"] = "auto"
     capabilities: list[Name] = []
     routes: Annotated[Literal["auto"] | list[str], PlainValidator(_host_routes)] = "auto"
     #: Empty means any repository.
