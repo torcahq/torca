@@ -579,6 +579,8 @@ class RouteConfig(_Table):
     """``[routes.<r>]``. A lower ``priority`` number is polled first."""
 
     requires: list[Name] = []
+    #: Commands the route's jobs run; a worker that lacks one reports it (a warning).
+    tools: list[Name] = []
     priority: PositiveInt = 10
 
 
