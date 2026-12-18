@@ -248,6 +248,27 @@ def test_upper_bound_runs_anyway_and_counts_per_job(tmp_path: Path) -> None:
     holder.release()
 
 
+def test_unusable_turn_files_never_stop_a_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = tmp_path / "state"
+    blocked.write_text("a file where the state folder should be")
+    assert not turns(blocked, Load()).wait().held
+
+    def full(path: Path) -> int | None:
+        raise OSError(28, "No space left on device")
+
+    vt = turns(tmp_path / "ok", Load())
+    monkeypatch.setattr("torca.host.verify_turns._try_lock", full)
+    assert not vt.wait().held
+
+
+def test_zero_wait_is_off(tmp_path: Path) -> None:
+    load = Load()
+    turn = turns(tmp_path, load, max_wait_s=0).wait()
+    assert (turn.held, turn.reason, load.calls) == (False, "", 0)
+
+
 def test_alive_and_log_while_waiting(tmp_path: Path) -> None:
     load = Load()
     holder = turns(tmp_path, load).wait()

@@ -36,7 +36,8 @@ commands take turns while the host is busy:
 `busy_above_pct = "off"` or `verify_wait_max_s = 0` turns the waiting off.
 
 Installs and builds that the agent runs itself are not held back: torca does not see them as separate steps and
-cannot pause them. LOAD-GATE (planned) covers them by starting jobs on a busy host gradually.
+cannot pause them. Starting jobs gradually, and none on a busy host, covers them
+([queues.md](queues.md#a-busy-machine-takes-no-new-job)).
 
 ## Forgetting a host
 

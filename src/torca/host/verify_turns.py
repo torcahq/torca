@@ -164,7 +164,8 @@ class VerifyTurns:
     ) -> None:
         self.folder = Path(state_dir) / _DIR
         self.queue = self.folder / "queue"
-        self.queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):  # wait() then starts every command without a turn
+            self.queue.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.turn_path = self.folder / "turn.lock"
         self._busy = busy
         self.max_wait_s = max_wait_s
@@ -229,8 +230,18 @@ class VerifyTurns:
     def wait(self) -> Turn:
         """Wait until this command may start and return its :class:`Turn` (release it after).
 
-        Raises whatever ``check_cancel`` raises.
+        Raises whatever ``check_cancel`` raises. When the turn files cannot be used (a full disk,
+        no permission), the command starts without a turn: waiting must never fail good work.
         """
+        if self.max_wait_s <= 0:
+            return Turn()
+        try:
+            return self._wait()
+        except OSError as exc:
+            log.warning("cannot use the verify turns, starting without one: %s", exc)
+            return Turn()
+
+    def _wait(self) -> Turn:
         if not self._live_entries():
             fd = _try_lock(self.turn_path)
             if fd is not None:
