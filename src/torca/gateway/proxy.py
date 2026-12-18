@@ -127,7 +127,8 @@ def _target(base: str, scope: Mapping[str, Any]) -> str:
 
 
 Observer = Callable[[int, Mapping[str, str], bytes], Awaitable[None]]
-"""Called once the answer was sent, with its status, headers and first :data:`OBSERVED_BYTES`."""
+"""Called with the answer's status, headers and body before the client gets any of it. Not called
+for a body over :data:`OBSERVED_BYTES`."""
 
 OBSERVED_BYTES = 1024 * 1024
 
@@ -143,8 +144,9 @@ async def forward_http(
     """Send ``request`` to ``api_url`` and stream the answer back.
 
     413 for a body over ``max_body``, 504 when the server does not answer in time, 502 when it
-    cannot be reached; none of them has a body. With ``observe``, the answer is also handed to
-    it once it has been streamed (the claim records of :mod:`torca.gateway.github_token`).
+    cannot be reached; none of them has a body. With ``observe``, the answer is read and handed to
+    it before the client gets any of it (the claim records of :mod:`torca.gateway.github_token`):
+    a client hangs up once it has the body, and that cancels whatever is left to do here.
     """
     length = request.headers.get("content-length")
     if length is not None and (not length.isdigit() or int(length) > max_body):
@@ -165,19 +167,36 @@ async def forward_http(
     except httpx.TransportError:
         return Response(status_code=502)
 
-    async def body() -> AsyncIterator[bytes]:
-        seen: list[bytes] = []
+    chunks = upstream.aiter_raw()
+    read: list[bytes] = []
+    if observe is not None:
         size = 0
         try:
-            async for chunk in upstream.aiter_raw():
-                if observe is not None and size < OBSERVED_BYTES:
-                    seen.append(chunk)
-                    size += len(chunk)
+            async for chunk in chunks:
+                read.append(chunk)
+                size += len(chunk)
+                if size > OBSERVED_BYTES:
+                    break
+            else:
+                await observe(upstream.status_code, upstream.headers, b"".join(read))
+        except httpx.TimeoutException:
+            await upstream.aclose()
+            return Response(status_code=504)
+        except httpx.TransportError:
+            await upstream.aclose()
+            return Response(status_code=502)
+        except BaseException:
+            await upstream.aclose()
+            raise
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            for chunk in read:
+                yield chunk
+            async for chunk in chunks:
                 yield chunk
         finally:
             await upstream.aclose()
-        if observe is not None and size <= OBSERVED_BYTES:
-            await observe(upstream.status_code, upstream.headers, b"".join(seen))
 
     response = StreamingResponse(
         body(), status_code=upstream.status_code, background=BackgroundTask(upstream.aclose)
