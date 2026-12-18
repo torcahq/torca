@@ -533,8 +533,9 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 | `max_load_per_cpu` | number or `"off"` | `2.0` | highest 5-minute load average per CPU to take a job |
 | `max_clock_skew_s` | duration | `120` | largest clock difference to the Prefect server to take a job |
 | `max_workspace_gb` | number | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure`; measured every 30 s |
-| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. For now this is only measured and shown in the host report and `torca status`; it does not change which jobs are taken |
+| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. It is shown in the host report and `torca status`, and on a busy host verify commands take turns ([hosts.md](hosts.md#verify-turns)); it does not change which jobs are taken |
 | `resume_below_pct` | number | `60` | a busy host is not busy again until both CPU and memory use are below this; must be below `busy_above_pct` (not checked when that is `"off"`) |
+| `verify_wait_max_s` | duration | `20m` | the longest a job's verify commands wait for their turn on a busy host, all commands together; after it the command runs anyway. The wait does not count towards `verify.timeout_s`. `0` never waits |
 
 ### host.toml: `[secrets]`
 

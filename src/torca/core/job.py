@@ -90,6 +90,7 @@ from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
 from torca.host.size_watch import GB, SizeWatch
 from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore, sample_tree
+from torca.host.verify_turns import HostBusy, VerifyTurns
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     CredentialLeak,
@@ -466,11 +467,16 @@ def run_verify(
     pass_env: Sequence[str] = (),
     process_host: ProcessHost | None = None,
     clock: Callable[[], float] = time.monotonic,
+    turns: VerifyTurns | None = None,
 ) -> VerifyResult:
     """Run ``spec.verify.commands`` in the clone, one ``sh -c`` each, until the first failure.
 
     ``verify.timeout_s`` is the budget for all commands together; a command stopped by it fails.
     Output goes to ``logs/verify.log``; the result's ``tail`` keeps the end of it (redacted).
+
+    With ``turns`` each command first waits for its turn while the host is busy (VERIFY-TURNS);
+    that wait does not count towards ``verify.timeout_s`` and whatever ``turns`` raises (a cancel)
+    goes through. A command that started is never held back.
     """
     commands = [c for c in spec.verify.commands if c.strip()]
     if not commands:
@@ -486,13 +492,29 @@ def run_verify(
             chunks.append(f"$ {cmd}\n[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
             break
-        res = host.run(
-            ["/bin/sh", "-c", cmd],
-            timeout_s=left,
-            log_path=ws.logs / VERIFY_LOG,
-            env=env,
-            cwd=ws.repo,
-        )
+        turn = None
+        if turns is not None:
+            before = clock()
+            turn = turns.wait()
+            # The wait (and measuring the load) is not part of verify.timeout_s.
+            deadline += clock() - before
+        try:
+            if turn is not None and turn.reason:
+                how = "starting anyway" if turn.gave_up else "then went on"
+                chunks.append(
+                    f"[torca] waited {turn.waited_s:.0f} s for a verify turn "
+                    f"(host busy: {turn.reason}); {how}"
+                )
+            res = host.run(
+                ["/bin/sh", "-c", cmd],
+                timeout_s=left,
+                log_path=ws.logs / VERIFY_LOG,
+                env=env,
+                cwd=ws.repo,
+            )
+        finally:
+            if turn is not None:
+                turn.release()
         out = "\n".join(t.rstrip("\n") for t in (res.stdout_tail, res.stderr_tail) if t.strip())
         # Leave room for the "$ <cmd>" line and the status line: the tail keeps only the end, and
         # the verify-failure pause reads the failing command from it.
@@ -575,6 +597,7 @@ def publish(
     environ: Mapping[str, str] | None = None,
     pass_env: Sequence[str] = (),
     process_host: ProcessHost | None = None,
+    verify_turns: VerifyTurns | None = None,
 ) -> PublishOutcome:
     """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
 
@@ -582,6 +605,7 @@ def publish(
        in ``spec.git.allowed_emails``, is ``task_failed`` (nothing is pushed).
     2. ``verify`` runs; on failure ``on_fail`` decides: ``fail`` → ``task_failed`` with no push,
        ``draft_pr`` → a draft pull request carrying the test output, ``ignore`` → as if it passed.
+       With ``verify_turns`` each command waits its turn while the host is busy (VERIFY-TURNS).
     3. ``ports.fence()`` right before the push, then the push through ``publisher`` (the run
        branch, or a fast-forward onto ``publish.push_to``, which opens no pull request), the
        ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
@@ -605,6 +629,7 @@ def publish(
         environ=os.environ if environ is None else environ,
         pass_env=pass_env,
         process_host=process_host,
+        turns=verify_turns,
     )
     draft = spec.publish.draft
     if verify.ran and not verify.passed:
@@ -983,12 +1008,44 @@ class _Job:
                 environ=self.environ,
                 pass_env=self.host_cfg.pass_env,
                 process_host=ProcessHost(wrap=sandbox),
+                verify_turns=self._verify_turns(ws, spec),
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
             if self.published is not None and self.published.commit:
                 self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
+
+    def _verify_turns(self, ws: Workspace, spec: JobSpec) -> VerifyTurns:
+        """The verify turns of this host for this job (VERIFY-TURNS): a waiting command still
+        stops on a cancel, refreshes ``meta.json`` and writes to ``verify.log``."""
+        guards = self.host_cfg.guards
+        verify_log = ws.logs / VERIFY_LOG
+
+        def alive() -> None:
+            try:
+                ws.update_meta()  # refreshes updated_at
+            except OSError as exc:
+                log.warning("could not refresh meta.json while waiting: %s", exc)
+
+        def say(text: str) -> None:
+            log.info("job %s: %s", spec.job_key, text)
+            try:
+                verify_log.parent.mkdir(parents=True, exist_ok=True)
+                with verify_log.open("a", encoding="utf-8") as f:
+                    f.write(f"[torca] {text}\n")
+            except OSError as exc:
+                log.warning("could not write %s: %s", VERIFY_LOG, exc)
+
+        return VerifyTurns(
+            self.state_dir,
+            busy=HostBusy(guards.busy_above_pct, guards.resume_below_pct, sleep=self.sleep),
+            max_wait_s=guards.verify_wait_max_s,
+            check_cancel=self._check_cancel,
+            alive=alive,
+            say=say,
+            sleep=self.sleep,
+        )
 
     def _sandbox_wrap(
         self, ws: Workspace, spec: JobSpec, creds: CredentialPlan | None

@@ -13,6 +13,31 @@ A worker declines a job when its host fails a guard. Besides disk, memory, login
 
 Both are set in `host.toml`. They run before each job; `torca worker check` and the host report do not include them.
 
+## Verify turns
+
+Type checks, linters and builds of several jobs often start at the same moment. Together they can overload the
+machine, so a verify that would take minutes hits `verify.timeout_s` and good work is reported as failed. So verify
+commands take turns while the host is busy:
+
+- Before each verify command a job looks whether another verify on this host holds the turn. If none does and no one
+  waits, the command takes the turn and starts. Otherwise it measures the machine: when CPU or memory use is above
+  `[guards] busy_above_pct` (and until both are below `resume_below_pct`), it waits.
+- One verify may always go on, so jobs never all wait for each other. The turn is a lock in the state folder
+  (`verify-turns/turn.lock`); the system releases it when its process dies, so a killed job never blocks the others.
+- Waiting commands go on one after another, the one waiting longest first. Once the machine is no longer busy, all of
+  them go on.
+- The waiting time does not count towards `verify.timeout_s`. A job waits at most `[guards] verify_wait_max_s`
+  (default `20m`) for all its verify commands together; after that the command runs anyway.
+- While waiting, the job stays alive (its `meta.json` is refreshed every 30 s), stops on a cancel within a few seconds,
+  and `logs/verify.log` and the worker log say that it waits and why. The verify tail in the pull request says how
+  long it waited.
+- A command that has started is never paused.
+
+`busy_above_pct = "off"` or `verify_wait_max_s = 0` turns the waiting off.
+
+Installs and builds that the agent runs itself are not held back: torca does not see them as separate steps and
+cannot pause them. LOAD-GATE (planned) covers them by starting jobs on a busy host gradually.
+
 ## Forgetting a host
 
 A host that left for good is forgotten on its own after `[reconcile] host_forget_after_s` (default `7d`, set in
