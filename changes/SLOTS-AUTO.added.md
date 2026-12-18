@@ -1,1 +1,0 @@
-New `host.toml` setting `slots = "auto"` (the default): a worker runs as many jobs as fit in its memory and CPUs, from the memory the jobs of each project really used, never more than `limit`; the host report's `slots.limit` is that number and the new `slots.max` is `limit`. `slots = "fixed"` always uses `limit`, as before. (SLOTS-AUTO)

@@ -1,1 +1,0 @@
-The gateway records which host took a job before it passes Prefect's answer on. It did so afterwards, and a worker that hung up at once could cancel the record; the Bridge then refused that job its GitHub tokens. (CLAIM-FIRST)
