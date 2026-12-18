@@ -32,7 +32,11 @@ class SlotInfo(WireModel):
     """Job slots of the host."""
 
     limit: int = Field(ge=0)
+    """The slots in effect now: with ``slots = "auto"`` what fits on the machine (SLOTS-AUTO),
+    never more than ``max``."""
     used: int = Field(ge=0)
+    max: int | None = Field(default=None, ge=0)
+    """``host.toml`` ``limit``, the most slots this host ever has; absent from older hosts."""
 
 
 class RunningJob(WireModel):

@@ -19,6 +19,13 @@ every poll and says how many new runs may start now: none while it is busy (unle
 runs nothing), at most a step of a few otherwise. Runs it does not take stay Scheduled in their
 queue; nothing is declined. A failure of the gate means no limit, so it never stops the worker
 from taking work.
+
+With ``slots = "auto"`` (SLOTS-AUTO, :mod:`torca.host.slots`) the child also works out at every poll
+how many jobs fit on this machine now, with the same rule as the Watchkeeper's host report.
+Prefect's own ``--limit`` stays ``host.toml`` ``limit`` (the most), so the child is never restarted
+for a new number: it takes no more new runs than the effective number minus the slots it holds, in
+the sharing and in the fallback paths alike. A running run is never stopped when the number falls.
+Without the settings (``slots = "fixed"``) or on a failure the number is ``limit``.
 """
 
 from __future__ import annotations
@@ -38,7 +45,11 @@ from prefect.workers.process import ProcessWorker
 
 from torca import prefect_io
 from torca.host import spread
+from torca.host.load import LoadReading, LoadSampler
 from torca.host.load_gate import GateSettings, LoadGate
+from torca.host.slots import Settings as SlotsSettings
+from torca.host.slots import Slots
+from torca.host.slots_io import make_slots
 from torca.prefect_io import StateType
 
 __all__ = ["TorcaProcessWorker", "main"]
@@ -65,6 +76,26 @@ def _make_gate() -> LoadGate | None:
         return None if settings is None else LoadGate(settings, clock=lambda: _monotonic())
     except Exception as exc:
         log.warning("cannot set up the load gate, taking work without it: %s", exc)
+        return None
+
+
+def _make_slots(gate: LoadGate | None) -> Slots | None:
+    """SLOTS-AUTO from the child's environment; ``None`` (``limit`` applies) without settings or
+    on an error. It uses the memory the load gate measured at this poll, or measures itself."""
+    try:
+        settings = SlotsSettings.from_env(os.environ)
+        if settings is None:
+            return None
+        if gate is not None:
+            return make_slots(settings, lambda: gate.reading)
+        sampler = LoadSampler(clock=lambda: _monotonic())
+
+        def reading() -> LoadReading:
+            return sampler.sample()
+
+        return make_slots(settings, reading)
+    except Exception as exc:
+        log.warning("cannot set up automatic slots, using the limit: %s", exc)
         return None
 
 
@@ -96,10 +127,14 @@ with warnings.catch_warnings():
             """Runs this worker passed on to be submitted, and when."""
             self._torca_gate = _make_gate()
             self._torca_was_busy = False
+            self._torca_slots = _make_slots(self._torca_gate)
+            self._torca_effective: int | None = self._torca_limit
+            """The effective number of slots at the last poll (SLOTS-AUTO)."""
 
         async def _get_scheduled_flow_runs(self) -> Responses:
             responses = await super()._get_scheduled_flow_runs()
             take = await self._torca_take()
+            take = await self._torca_fit(take)
             try:
                 return await self._torca_share(responses, take)
             except Exception as exc:  # fail open: take every run, as before SPREAD
@@ -124,6 +159,27 @@ with warnings.catch_warnings():
             except Exception as exc:
                 log.warning("cannot check this machine's load, taking work as before: %s", exc)
                 return None
+
+        async def _torca_fit(self, take: int | None) -> int | None:
+            """``take`` cut to the free slots of the effective number (SLOTS-AUTO); unchanged
+            with fixed slots or on a failure."""
+            slots = self._torca_slots
+            if slots is None:
+                return take
+            try:
+                held = int(self.limiter.borrowed_tokens)
+                before = self._torca_effective
+                effective = await anyio.to_thread.run_sync(slots.update, _monotonic(), held)
+                if self._torca_limit is not None:
+                    effective = min(effective, self._torca_limit)
+                self._torca_effective = effective
+                if effective != before:
+                    log.info("slots: %d of at most %d", effective, slots.limit)
+                free = max(0, effective - held)
+                return free if take is None else min(take, free)
+            except Exception as exc:
+                log.warning("cannot work out the slots, using the limit: %s", exc)
+                return take
 
         def _torca_fallback(self, responses: Responses, take: int | None) -> Responses:
             """Every run, but no more new ones than the load gate allows."""
@@ -155,7 +211,8 @@ with warnings.catch_warnings():
             self._torca_mine = {i: t for i, t in self._torca_mine.items() if now - t < MINE_TTL_S}
             if not responses:
                 return responses
-            if self._torca_limit is None:
+            limit = self._torca_effective if self._torca_slots is not None else self._torca_limit
+            if limit is None:
                 return responses if take is None else self._torca_keep(responses, ids, take)
             if take == 0:  # the load gate lets nothing start: leave every new run in its queue
                 left = sum(1 for i in ids if i not in self._torca_mine)
@@ -165,7 +222,7 @@ with warnings.catch_warnings():
             others, active = await anyio.to_thread.run_sync(_shared_snapshot, self.name)
             load = int(self.limiter.borrowed_tokens)
             if not others:
-                free = max(0, self._torca_limit - load)
+                free = max(0, limit - load)
                 if take is not None:
                     free = min(free, take)
                 chosen = set([i for i in ids if i not in self._torca_mine][:free])
@@ -185,7 +242,7 @@ with warnings.catch_warnings():
                     spread.choose(
                         waiting,
                         load=load,
-                        limit=self._torca_limit,
+                        limit=limit,
                         others=others,
                         loads=loads,
                         take=take,

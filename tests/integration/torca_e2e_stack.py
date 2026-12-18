@@ -135,6 +135,7 @@ class Stack:
                     "name": name,
                     "scratch": str(host / "scratch"),
                     "limit": 2,
+                    "slots": "fixed",
                     "capabilities": [CAPABILITY] if name == WORKERS[1] else [],
                     "routes": "auto",
                     "allowed_repos": [self.repo_url],
