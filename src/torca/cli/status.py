@@ -27,7 +27,9 @@ def _age(seconds: int | None) -> str:
 def _table(rows: Sequence[tuple[str, ...]]) -> str:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     return "\n".join(
-        "  " + "  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True))
+        (
+            "  " + "  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True))
+        ).rstrip()
         for row in rows
     )
 
@@ -61,19 +63,50 @@ def _jobs(view: control.StatusView) -> str:
     return _table(rows)
 
 
+def _pct(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f}%"
+
+
+def _slots(host: control.HostView) -> str:
+    """Used, effective and maximum slots; ``-`` for a maximum an older worker does not report."""
+    top = "-" if host.slots_max is None else str(host.slots_max)
+    return f"{host.slots_used}/{host.slots_limit}/{top}"
+
+
+def _state(host: control.HostView) -> str:
+    """``free``, or why the host takes no new job (``busy: CPU 72 %``, ``draining`` ...)."""
+    return host.reason or host.state
+
+
 def _hosts(view: control.StatusView) -> str:
-    rows = [("HOST", "ACCEPTING", "SLOTS", "SCRATCH FREE", "MEM FREE", "REPORT AGE", "AUTH")]
+    rows = [
+        (
+            "HOST",
+            "ACCEPTING",
+            "CPU",
+            "MEM",
+            "SLOTS U/E/M",
+            "SCRATCH FREE",
+            "MEM FREE",
+            "REPORT AGE",
+            "AUTH",
+            "STATE",
+        )
+    ]
     for host in view.hosts:
         accepting = "draining" if host.draining else "yes" if host.accepting else "no"
         rows.append(
             (
                 host.host,
                 accepting,
-                f"{host.slots_used}/{host.slots_limit}",
+                _pct(host.cpu_pct),
+                _pct(host.mem_pct),
+                _slots(host),
                 _gb(host.scratch_free_gb),
                 _gb(host.memory_free_gb),
                 _age(host.report_age_s) + (" (stale)" if host.stale else ""),
                 " ".join(_auth(runner) for runner in host.runners) or "-",
+                _state(host),
             )
         )
     return _table(rows)
@@ -112,6 +145,8 @@ def render(view: control.StatusView) -> str:
     if view.truncated:
         parts.append("  (list incomplete: too many runs to read at once)")
     parts += ["", "Hosts:", _hosts(view) if view.hosts else "  no host reports"]
+    if view.hosts:
+        parts.append("  (SLOTS U/E/M: used, effective and most slots; - : not reported)")
     return "\n".join(parts)
 
 

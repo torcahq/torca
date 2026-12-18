@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner, Result
@@ -11,6 +12,7 @@ from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import (
     DiskInfo,
+    GuardStatus,
     HostReport,
     MemoryInfo,
     RunnerStatus,
@@ -105,7 +107,8 @@ def test_status_lists_every_job(fake: FakePrefectIO, tmp_path: Path) -> None:
         "age_s",
     }  # fmt: skip
     assert set(view["hosts"][0]) == {
-        "host", "accepting", "draining", "slots_used", "slots_limit", "scratch_free_gb",
+        "host", "accepting", "draining", "state", "reason", "slots_used", "slots_limit",
+        "slots_max", "cpu_pct", "mem_pct", "busy", "busy_reason", "scratch_free_gb",
         "memory_free_gb", "report_age_s", "stale", "runners",
     }  # fmt: skip
     assert set(view["hosts"][0]["runners"][0]) == {
@@ -175,3 +178,142 @@ def test_empty_status(fake: FakePrefectIO) -> None:
 def test_prefect_unavailable_exits_3(fake: FakePrefectIO) -> None:
     fake.unavailable = True
     assert _run("status").exit_code == 3
+
+
+# ------------------------------------------------------------------------- LOAD-SHOW: host state
+
+_NEW: dict[str, Any] = {
+    "cpu_pct": 31.0,
+    "mem_pct": 40.0,
+    "busy": False,
+    "slots": SlotInfo(limit=3, used=1, max=8),
+}
+"""What a worker with LOAD-MEASURE and SLOTS-AUTO reports besides the old fields."""
+
+
+def _host_row(stdout: str, host: str) -> str:
+    return next(line for line in stdout.splitlines() if line.strip().startswith(host + " "))
+
+
+def _host_json(host: str) -> dict[str, object]:
+    hosts = json.loads(_run("status", "--json").stdout)["hosts"]
+    return next(h for h in hosts if h["host"] == host)
+
+
+def test_free_host(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(_report("free-1", **_NEW))
+    result = _run("status")
+    assert result.exit_code == 0, result.output
+    row = _host_row(result.stdout, "free-1")
+    assert row.split()[1:5] == ["yes", "31%", "40%", "1/3/8"]
+    assert row.rstrip().endswith("free")
+    assert "SLOTS U/E/M" in result.stdout
+    view = _host_json("free-1")
+    assert view["state"] == "free"
+    assert view["reason"] == ""
+    assert (view["cpu_pct"], view["mem_pct"], view["busy"], view["busy_reason"]) == (
+        31.0,
+        40.0,
+        False,
+        None,
+    )
+    assert (view["slots_used"], view["slots_limit"], view["slots_max"]) == (1, 3, 8)
+
+
+def test_busy_host(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(
+        _report("busy-1", **{**_NEW, "cpu_pct": 72.4, "busy": True, "busy_reason": "CPU 72 %"})
+    )
+    row = _host_row(_run("status").stdout, "busy-1")
+    assert row.split()[1:5] == ["yes", "72%", "40%", "1/3/8"]
+    assert row.rstrip().endswith("busy: CPU 72 %")
+    view = _host_json("busy-1")
+    assert (view["state"], view["reason"], view["busy"]) == ("busy", "busy: CPU 72 %", True)
+
+
+def test_full_host(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(
+        _report("full-1", **{**_NEW, "slots": SlotInfo(limit=2, used=2, max=8)})
+    )
+    row = _host_row(_run("status").stdout, "full-1")
+    assert row.rstrip().endswith("full: 2 of 2 slots used")
+    assert _host_json("full-1")["state"] == "full"
+
+
+def test_paused_host(fake: FakePrefectIO) -> None:
+    # Busy too, but the pause is the reason that matters: it looks different from busy.
+    fake.publish_host_report(
+        _report(
+            "paused-1",
+            **{**_NEW, "busy": True, "busy_reason": "CPU 90 %"},
+            accepting=False,
+            guards=[GuardStatus(name="pause", ok=False, detail="paused (host:paused-1): manual")],
+        )
+    )
+    assert _run("pause", "host:paused-1").exit_code == 0
+    row = _host_row(_run("status").stdout, "paused-1")
+    assert row.split()[1] == "no"
+    assert row.rstrip().endswith("paused (host:paused-1): manual")
+    view = _host_json("paused-1")
+    assert (view["state"], view["reason"]) == ("paused", "paused (host:paused-1): manual")
+
+
+def test_paused_by_a_pause_of_everything(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(_report("any-1", **_NEW))
+    assert _run("pause", "all").exit_code == 0
+    assert _host_json("any-1")["state"] == "paused"
+
+
+def test_draining_host(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(
+        _report(
+            "drain-1",
+            **{**_NEW, "slots": SlotInfo(limit=3, used=3, max=8)},
+            accepting=False,
+            draining=True,
+        )
+    )
+    row = _host_row(_run("status").stdout, "drain-1")
+    assert row.split()[1] == "draining"
+    assert row.rstrip().endswith("draining")
+    assert _host_json("drain-1")["state"] == "draining"
+
+
+def test_broken_host(fake: FakePrefectIO) -> None:
+    fake.publish_host_report(
+        _report(
+            "broken-1",
+            **_NEW,
+            accepting=False,
+            guards=[GuardStatus(name="disk", ok=False, detail="2.0 GB free, need 10")],
+        )
+    )
+    row = _host_row(_run("status").stdout, "broken-1")
+    assert row.rstrip().endswith("broken: disk: 2.0 GB free, need 10")
+    assert _host_json("broken-1")["state"] == "broken"
+
+
+def test_older_worker_shows_dashes(fake: FakePrefectIO) -> None:
+    # An older worker reports none of the load facts and no maximum of slots.
+    fake.publish_host_report(_report("old-1"))
+    row = _host_row(_run("status").stdout, "old-1")
+    assert row.split()[1:5] == ["yes", "-", "-", "1/2/-"]
+    assert row.rstrip().endswith("free")
+    view = _host_json("old-1")
+    assert view["state"] == "free"
+    for key in ("cpu_pct", "mem_pct", "busy", "busy_reason", "slots_max"):
+        assert view[key] is None, key
+
+
+def test_stale_host_takes_no_job(fake: FakePrefectIO) -> None:
+    # The last report said free, but it is 10 minutes old: intake no longer counts the host.
+    fake.publish_host_report(_report("stale-1", age_s=600, **_NEW))
+    row = _host_row(_run("status").stdout, "stale-1")
+    assert "10m (stale)" in row
+    assert row.rstrip().endswith("stale: no report for 10m")
+    view = _host_json("stale-1")
+    assert (view["state"], view["reason"], view["stale"]) == (
+        "stale",
+        "stale: no report for 10m",
+        True,
+    )
