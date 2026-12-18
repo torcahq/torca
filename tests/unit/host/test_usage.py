@@ -123,3 +123,49 @@ def test_damaged_file_is_replaced(tmp_path: Path, junk: str) -> None:
 @pytest.mark.parametrize(("n", "want"), [(0, None), (2, None), (3, 3), (20, 16)])
 def test_expected_peak(n: int, want: int | None) -> None:
     assert expected_peak([rec(i + 1) for i in range(n)]) == want
+
+
+def test_stop_takes_a_last_sample() -> None:
+    peaks = iter([10, 50, 99])
+
+    def sampler(_root: int) -> tuple[int, dict[int, float]]:
+        return next(peaks), {}
+
+    m = UsageMeter(1, interval_s=60, sampler=sampler)
+    m.start()
+    deadline = time.monotonic() + 5
+    while m.samples < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert m.stop() == (50, 0.0)  # the first tick saw 10, the last sample 50
+    assert m.samples == 2
+
+
+def test_stop_does_not_wait_for_a_stuck_sample() -> None:
+    def slow(_root: int) -> tuple[int, dict[int, float]]:
+        time.sleep(5)
+        return 1, {}
+
+    m = UsageMeter(1, interval_s=60, sampler=slow, join_timeout_s=0.2)
+    m.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    assert m.stop() == (0, 0.0)
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_tree_counts_root_descendants_not_siblings(tmp_path: Path) -> None:
+    from torca.host.usage import tree_pids
+
+    a = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    b = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert tree_pids(a.pid) == {a.pid}
+        import os
+
+        mine = tree_pids(os.getpid())
+        assert {a.pid, b.pid} <= mine
+        assert os.getpid() not in mine
+    finally:
+        for p in (a, b):
+            p.kill()
+            p.wait()

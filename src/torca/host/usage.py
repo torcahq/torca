@@ -1,9 +1,12 @@
 """What a job really used: peak memory and CPU of its process tree, kept per project.
 
-:class:`UsageMeter` is a daemon thread that samples the whole process tree of a job (the process
-group and every descendant: agent, verify commands and what they start) every few seconds. It
-keeps the peak of the summed memory and the CPU seconds used. A failed sample is skipped and never
-disturbs the job.
+:class:`UsageMeter` is a daemon thread that samples the process tree of a job every few seconds:
+every descendant of a root pid (the job core passes its own process, so the agent, the verify
+commands and all they start are covered, but never the process of another job, even one that shares
+the worker's process group), plus the members of the process groups the job recorded (so an agent
+process that moved to another parent still counts). The measuring process itself is never counted.
+It keeps the peak of the summed memory and the CPU seconds used. A failed sample is skipped and
+never disturbs the job.
 
 Memory: on Linux the proportional set size (PSS, ``/proc/<pid>/smaps_rollup``) is summed, so shared
 pages count once across the tree; where that cannot be read, the resident set (RSS) is used. On
@@ -30,21 +33,24 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from torca.host.process import _members, _proc_table
+from torca.host.process import _members, _Proc, _proc_table
 
 __all__ = [
     "DEFAULT_INTERVAL_S",
+    "JOIN_TIMEOUT_S",
     "KEEP",
     "MIN_JOBS",
+    "PS_TIMEOUT_S",
     "UsageMeter",
     "UsageRecord",
     "UsageStore",
     "expected_peak",
     "sample_tree",
+    "tree_pids",
 ]
 
 log = logging.getLogger(__name__)
@@ -54,6 +60,10 @@ DEFAULT_INTERVAL_S = 3.0
 KEEP = 20
 #: Fewest jobs needed for an expected value.
 MIN_JOBS = 3
+#: Longest wait for the sampling thread in :meth:`UsageMeter.stop`.
+JOIN_TIMEOUT_S = 2.0
+#: Longest run of one ``ps`` call (macOS).
+PS_TIMEOUT_S = 2.0
 FILE_NAME = "usage.json"
 _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
@@ -115,6 +125,7 @@ def _read_ps(pids: list[int]) -> dict[int, tuple[int, float]]:  # pragma: no cov
         capture_output=True,
         text=True,
         check=False,
+        timeout=PS_TIMEOUT_S,
     ).stdout
     result: dict[int, tuple[int, float]] = {}
     for line in out.splitlines():
@@ -126,13 +137,45 @@ def _read_ps(pids: list[int]) -> dict[int, tuple[int, float]]:  # pragma: no cov
     return result
 
 
-def sample_tree(pgid: int) -> tuple[int, dict[int, float]]:
-    """One sample of the tree of process group ``pgid``.
+def _descendants(root: int, table: Mapping[int, _Proc]) -> set[int]:
+    """``root`` and all its live descendants, without this process, init and zombies."""
+    children: dict[int, list[int]] = {}
+    for p in table.values():
+        children.setdefault(p.ppid, []).append(p.pid)
+    found: set[int] = set()
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        stack.extend(children.get(pid, ()))
+        proc = table.get(pid)
+        if proc is not None and not proc.zombie and pid > 1 and pid != os.getpid():
+            found.add(pid)
+    return found
 
-    Returns the memory in bytes summed over the live members and, per pid, the CPU seconds used so
-    far. Raises nothing for a process that vanishes; it is just not counted.
+
+def tree_pids(root: int, groups: Iterable[int] = ()) -> set[int]:
+    """The pids a job's sample covers: ``root`` and its descendants, and the members of ``groups``
+    with their descendants. The worker's own process group and groups ``<= 1`` are ignored."""
+    table = _proc_table(timeout=PS_TIMEOUT_S)
+    pids = _descendants(root, table)
+    own = os.getpgrp()
+    for pgid in groups:
+        if pgid > 1 and pgid != own:
+            pids.update(_members(pgid, table))
+    return pids
+
+
+def sample_tree(root: int, groups: Iterable[int] = ()) -> tuple[int, dict[int, float]]:
+    """One sample of the tree of ``root`` (see :func:`tree_pids`).
+
+    Returns the memory in bytes summed over the live processes and, per pid, the CPU seconds used
+    so far. Raises nothing for a process that vanishes; it is just not counted.
     """
-    pids = list(_members(pgid, _proc_table()))
+    pids = sorted(tree_pids(root, groups))
     if os.path.exists("/proc/self/stat"):
         got = {p: r for p in pids if (r := _read_linux(p)) is not None}
     else:  # pragma: no cover - macOS
@@ -141,26 +184,35 @@ def sample_tree(pgid: int) -> tuple[int, dict[int, float]]:
 
 
 class UsageMeter:
-    """A daemon thread that tracks the peak memory and CPU of the tree of group ``pgid``.
+    """A daemon thread that tracks the peak memory and CPU of the tree of pid ``root``.
 
-    CPU is summed over every pid ever seen (each at its highest value), so a process that ended
-    between two samples still counts what it was seen to use. Call :meth:`start` once and
-    :meth:`stop` always; it takes a last sample, joins the thread and returns ``(peak_bytes,
-    cpu_seconds)``.
+    ``sampler(root)`` takes one sample; the default is :func:`sample_tree` with the groups that
+    ``groups()`` returns at that moment. CPU is summed over every pid ever seen (each at its highest
+    value), so a process that ended between two samples still counts what it was seen to use.
+    Call :meth:`start` once and :meth:`stop` always.
     """
 
     def __init__(
         self,
-        pgid: int,
+        root: int,
         interval_s: float = DEFAULT_INTERVAL_S,
-        sampler: Callable[[int], tuple[int, Mapping[int, float]]] = sample_tree,
+        sampler: Callable[[int], tuple[int, Mapping[int, float]]] | None = None,
+        groups: Callable[[], Iterable[int]] | None = None,
+        join_timeout_s: float = JOIN_TIMEOUT_S,
     ) -> None:
-        self._pgid = pgid
+        if sampler is None:
+
+            def sampler(pid: int) -> tuple[int, Mapping[int, float]]:
+                return sample_tree(pid, groups() if groups is not None else ())
+
+        self._root = root
+        self._join_timeout = join_timeout_s
         self._interval = interval_s
         self._sampler = sampler
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._peak = 0
+        self._samples = 0
         self._cpu: dict[int, float] = {}
         self._thread = threading.Thread(target=self._run, name="usage-meter", daemon=True)
 
@@ -170,17 +222,24 @@ class UsageMeter:
             return self._peak
 
     @property
+    def samples(self) -> int:
+        """How many samples succeeded so far."""
+        with self._lock:
+            return self._samples
+
+    @property
     def cpu_seconds(self) -> float:
         with self._lock:
             return sum(self._cpu.values())
 
     def sample_once(self) -> None:
         try:
-            mem, cpu = self._sampler(self._pgid)
+            mem, cpu = self._sampler(self._root)
         except Exception:
             log.debug("usage sample failed", exc_info=True)
             return
         with self._lock:
+            self._samples += 1
             self._peak = max(self._peak, mem)
             for pid, secs in cpu.items():
                 self._cpu[pid] = max(self._cpu.get(pid, 0.0), secs)
@@ -195,9 +254,20 @@ class UsageMeter:
         self._thread.start()
 
     def stop(self) -> tuple[int, float]:
+        """End the sampling and return ``(peak_bytes, cpu_seconds)``; never raises.
+
+        The thread is joined for at most ``join_timeout_s``. When it has ended, one last sample is
+        taken, so a tree that grew since the last tick still counts; when it is still busy (a slow
+        sample) it is left to end on its own and no last sample is taken, so stopping never waits
+        for more than about ``join_timeout_s``.
+        """
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join()
+            self._thread.join(self._join_timeout)
+        if not self._thread.is_alive():
+            self.sample_once()
+        else:
+            log.debug("usage meter still busy after %.1f s; no last sample", self._join_timeout)
         return self.peak_bytes, self.cpu_seconds
 
 
