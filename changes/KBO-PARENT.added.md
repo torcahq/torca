@@ -1,1 +1,0 @@
-A ticket can name a `group` (such as a story) and a `release`: in `ticket add`, JSON lines, story files, `ticket list --group/--release`, `ticket show`, `--json` and cloud records. `torca group list|show` and `torca release list|show` give progress ("7 of 9 done", counting only tickets torca has), cost and open pull requests.
