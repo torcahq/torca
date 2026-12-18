@@ -13,15 +13,22 @@ worker's share before Prefect submits it. To do that it overrides
 fetching and submitting); ``tests/unit/host/test_worker_child.py`` checks that Prefect still calls
 it from ``get_and_submit_flow_runs`` and submits only what it returns. When anything goes wrong
 (Prefect unreachable, an unreadable answer), the poll keeps every run, as before SPREAD.
+
+Before sharing, the load gate (LOAD-GATE, :mod:`torca.host.load_gate`) measures this machine at
+every poll and says how many new runs may start now: none while it is busy (unless this worker
+runs nothing), at most a step of a few otherwise. Runs it does not take stay Scheduled in their
+queue; nothing is declined. A failure of the gate means no limit, so it never stops the worker
+from taking work.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +38,7 @@ from prefect.workers.process import ProcessWorker
 
 from torca import prefect_io
 from torca.host import spread
+from torca.host.load_gate import GateSettings, LoadGate
 from torca.prefect_io import StateType
 
 __all__ = ["TorcaProcessWorker", "main"]
@@ -47,6 +55,17 @@ MINE_TTL_S = 600.0
 
 
 _monotonic = time.monotonic
+
+
+def _make_gate() -> LoadGate | None:
+    """The load gate from the child's environment; ``None`` (no gate) without settings or on an
+    error."""
+    try:
+        settings = GateSettings.from_env(os.environ)
+        return None if settings is None else LoadGate(settings, clock=lambda: _monotonic())
+    except Exception as exc:
+        log.warning("cannot set up the load gate, taking work without it: %s", exc)
+        return None
 
 
 def _shared_snapshot(me: str) -> tuple[list[spread.Peer], list[prefect_io.RunInfo]]:
@@ -75,26 +94,80 @@ with warnings.catch_warnings():
             """When this worker first saw each run that is still waiting (monotonic)."""
             self._torca_mine: dict[str, float] = {}
             """Runs this worker passed on to be submitted, and when."""
+            self._torca_gate = _make_gate()
+            self._torca_was_busy = False
 
         async def _get_scheduled_flow_runs(self) -> Responses:
             responses = await super()._get_scheduled_flow_runs()
+            take = await self._torca_take()
             try:
-                return await self._torca_share(responses)
+                return await self._torca_share(responses, take)
             except Exception as exc:  # fail open: take every run, as before SPREAD
                 log.warning("cannot work out this worker's share, taking every run: %s", exc)
+                return self._torca_fallback(responses, take)
+
+        async def _torca_take(self) -> int | None:
+            """How many new runs the load gate lets start now; ``None`` is no limit (no gate, or
+            it failed)."""
+            gate = self._torca_gate
+            if gate is None:
+                return None
+            try:
+                busy = await anyio.to_thread.run_sync(gate.measure)
+                if busy != self._torca_was_busy:
+                    self._torca_was_busy = busy
+                    if busy:
+                        log.info("this machine is busy (%s): taking no new run", gate.reason)
+                    else:
+                        log.info("this machine is no longer busy: taking new runs again")
+                return gate.allowance(int(self.limiter.borrowed_tokens))
+            except Exception as exc:
+                log.warning("cannot check this machine's load, taking work as before: %s", exc)
+                return None
+
+        def _torca_fallback(self, responses: Responses, take: int | None) -> Responses:
+            """Every run, but no more new ones than the load gate allows."""
+            if take is None:
+                return responses
+            try:
+                return self._torca_keep(responses, [str(r.flow_run.id) for r in responses], take)
+            except Exception:
                 return responses
 
-        async def _torca_share(self, responses: Responses) -> Responses:
+        def _torca_keep(self, responses: Responses, ids: list[str], take: int) -> Responses:
+            fresh = [i for i in ids if i not in self._torca_mine]
+            self._torca_record(fresh[:take])
+            return [r for i, r in zip(ids, responses, strict=True) if i in self._torca_mine]
+
+        def _torca_record(self, chosen: Collection[str]) -> None:
+            """``chosen`` runs are passed on to be started now."""
+            now = _monotonic()
+            new = [i for i in chosen if i not in self._torca_mine]
+            for i in new:
+                self._torca_mine[i] = now
+            if self._torca_gate is not None:
+                self._torca_gate.started(len(new))
+
+        async def _torca_share(self, responses: Responses, take: int | None = None) -> Responses:
             now = _monotonic()
             ids = [str(r.flow_run.id) for r in responses]
             self._torca_seen = {i: self._torca_seen.get(i, now) for i in ids}
             self._torca_mine = {i: t for i, t in self._torca_mine.items() if now - t < MINE_TTL_S}
-            if not responses or self._torca_limit is None:
+            if not responses:
                 return responses
+            if self._torca_limit is None:
+                return responses if take is None else self._torca_keep(responses, ids, take)
+            if take == 0:  # the load gate lets nothing start: leave every new run in its queue
+                left = sum(1 for i in ids if i not in self._torca_mine)
+                if left:
+                    log.debug("machine busy: leaving %d waiting run(s) in the queue", left)
+                return self._torca_keep(responses, ids, 0)
             others, active = await anyio.to_thread.run_sync(_shared_snapshot, self.name)
             load = int(self.limiter.borrowed_tokens)
             if not others:
                 free = max(0, self._torca_limit - load)
+                if take is not None:
+                    free = min(free, take)
                 chosen = set([i for i in ids if i not in self._torca_mine][:free])
             else:
                 grace = spread.GRACE_POLLS * float(PREFECT_WORKER_QUERY_SECONDS.value())
@@ -115,6 +188,7 @@ with warnings.catch_warnings():
                         limit=self._torca_limit,
                         others=others,
                         loads=loads,
+                        take=take,
                     )
                 )
                 left = len(waiting) - len(chosen)
@@ -126,8 +200,7 @@ with warnings.catch_warnings():
                         left,
                         ", ".join(f"{p.name} ({loads.get(p.name, 0)} running)" for p in others),
                     )
-            for i in chosen:
-                self._torca_mine.setdefault(i, now)
+            self._torca_record(chosen)
             # Runs taken at an earlier poll and still Scheduled stay in the list: Prefect skips
             # the ones it is submitting and tries again the ones it could not submit.
             return [r for i, r in zip(ids, responses, strict=True) if i in self._torca_mine]

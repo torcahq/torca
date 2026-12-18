@@ -25,6 +25,7 @@ def report(
     routes: Iterable[str] = ("general",),
     runners: Mapping[str, bool] | None = None,
     version: str = "1.2.0",
+    busy: bool | None = None,
 ) -> HostReport:
     return HostReport(
         host=host,
@@ -32,6 +33,7 @@ def report(
         ts=NOW - timedelta(seconds=age_s),
         accepting=accepting,
         draining=draining,
+        busy=busy,
         routes=list(routes),
         slots=SlotInfo(limit=limit, used=used),
         runners={
@@ -72,6 +74,15 @@ class Worker:
     old: bool = False
     alive: bool = True
     seen: dict[str, int] = field(default_factory=dict)
+    busy: bool = False
+    """Its machine is busy (LOAD-GATE): it takes one run only when it runs none."""
+    step: int | None = None
+    """The load gate's step: at most this many new runs per poll; ``None`` is no gate."""
+
+    def take(self) -> int | None:
+        if self.busy:
+            return 1 if self.load == 0 else 0
+        return self.step
 
 
 def simulate(workers: list[Worker], runs: int, polls: Iterable[str], grace: int = 2) -> None:
@@ -87,13 +98,14 @@ def simulate(workers: list[Worker], runs: int, polls: Iterable[str], grace: int 
         if w.old:
             taken = queue[: max(0, w.limit - w.load)]
         else:
-            others = [o for o in workers if o is not w and o.alive]
+            others = [o for o in workers if o is not w and o.alive and not o.busy]
             taken = choose(
                 [Waiting(r, Q, overdue=w.seen[r] > grace) for r in queue],
                 load=w.load,
                 limit=w.limit,
                 others=[peer(o.name, o.limit) for o in others],
                 loads={o.name: o.load for o in others},
+                take=w.take(),
             )
         w.load += len(taken)
         queue = [r for r in queue if r not in taken]
@@ -280,3 +292,48 @@ def test_a_run_this_worker_lost_counts_for_the_host_that_runs_it() -> None:
     # Both workers asked at once; host-b won the run this worker also wanted.
     active = [run("r1", StateType.RUNNING, "host-b"), run("p1", StateType.PENDING)]
     assert peer_loads([peer("host-b")], active, mine={"r1", "p1"}) == {"host-b": 1}
+
+
+# -------------------------------------------------------------------------------- load gate
+
+
+def test_two_idle_workers_with_steps_still_split_evenly() -> None:
+    ws = [Worker("host-a", step=2), Worker("host-b", step=2)]
+    simulate(ws, 8, ["host-a", "host-b"] * 4)
+    assert loads(ws) == {"host-a": 4, "host-b": 4}
+
+
+def test_take_limits_one_poll_to_the_step() -> None:
+    assert choose(waiting(8), load=0, limit=16, others=[], loads={}, take=2) == ["run-0", "run-1"]
+    taken = choose(waiting(8), load=0, limit=16, others=[peer("host-b")], loads={}, take=2)
+    assert taken == ["run-0", "run-2"]
+
+
+def test_a_busy_worker_takes_nothing() -> None:
+    assert choose(waiting(5), load=3, limit=16, others=[], loads={}, take=0) == []
+
+
+def test_an_overdue_run_is_left_alone_while_busy() -> None:
+    overdue = waiting(3, overdue=True)
+    assert choose(overdue, load=1, limit=16, others=[peer("host-b")], loads={}, take=0) == []
+    assert choose(overdue, load=1, limit=16, others=[], loads={}, take=0) == []
+
+
+def test_a_busy_peer_gets_no_share() -> None:
+    found = peers([report("host-b", busy=True), report("host-c", busy=False)], "host-a", NOW)
+    assert [p.name for p in found] == ["host-c"]
+    assert peers([report("host-b", busy=True)], "host-a", NOW) == []
+    # Its waiting runs are not held back for it: this worker takes them all at once.
+    assert len(choose(waiting(6), load=0, limit=16, others=[], loads={})) == 6
+
+
+def test_all_runs_go_to_the_free_worker_when_the_other_is_busy() -> None:
+    ws = [Worker("host-a", step=2), Worker("host-b", busy=True, load=1)]
+    simulate(ws, 6, ["host-b", "host-a"] * 3)
+    assert loads(ws) == {"host-a": 6, "host-b": 1}
+
+
+def test_a_busy_idle_worker_takes_one() -> None:
+    ws = [Worker("host-a", busy=True), Worker("host-b", busy=True)]
+    simulate(ws, 5, ["host-a", "host-b"] * 3)
+    assert loads(ws) == {"host-a": 1, "host-b": 1}

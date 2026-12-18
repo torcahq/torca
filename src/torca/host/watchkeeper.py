@@ -99,6 +99,8 @@ from torca.host.checks import (
     route_tools,
 )
 from torca.host.load import BusyState, LoadReading, LoadSampler
+from torca.host.load_gate import ENV_VAR as LOAD_GATE_ENV
+from torca.host.load_gate import GateSettings
 from torca.host.process import kill_group as _kill_group
 from torca.model import JobPhase, Pause
 from torca.plugins import CheckResult, RunnerProbe
@@ -129,6 +131,7 @@ __all__ = [
     "child_env",
     "clear_auth_flag",
     "credential_file",
+    "load_gate_env",
     "read_jobs",
     "select_routes",
     "set_auth_flag",
@@ -386,6 +389,21 @@ def child_env(
     built by :func:`torca.host.process.scrub_env`, which drops every ``PREFECT_*`` variable.
     """
     return _prefect_io.isolated_env(api_url, prefect_home, parent, api_key=api_key)
+
+
+def load_gate_env(host: HostConfig) -> dict[str, str]:
+    """The child's load gate settings (LOAD-GATE, :mod:`torca.host.load_gate`) from
+    ``[guards]``; none (gate off) when ``busy_above_pct`` is ``"off"``."""
+    g = host.guards
+    if g.busy_above_pct is None:
+        return {}
+    settings = GateSettings(
+        busy_above_pct=g.busy_above_pct,
+        resume_below_pct=g.resume_below_pct,
+        start_step=g.start_step,
+        start_settle_s=float(g.start_settle_s),
+    )
+    return {LOAD_GATE_ENV: settings.to_env()}
 
 
 # ------------------------------------------------------------------------------------ job metas
@@ -679,7 +697,8 @@ class Watchkeeper:
         self._load = load or LoadSampler()
         self._busy = BusyState(host.guards.busy_above_pct, host.guards.resume_below_pct)
         self.load_reading = LoadReading()
-        """The last CPU and memory measurement (reported; it does not change intake)."""
+        """The last CPU and memory measurement, for the host report. The worker child measures for
+        itself before it takes a run (LOAD-GATE, :mod:`torca.host.load_gate`)."""
 
         self.routes: list[str] = []
         self.queues: list[str] = []
@@ -1041,6 +1060,8 @@ class Watchkeeper:
             return None
         argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
         env = child_env(self.api_url, self.prefect_home, self._environ, api_key=self._api_key)
+        env.pop(LOAD_GATE_ENV, None)
+        env.update(load_gate_env(self.host))
         child = self._spawn(argv, env)
         self.child = child
         self._child_started = self.clock.monotonic()

@@ -20,6 +20,8 @@ from prefect.utilities.dispatch import lookup_type
 from prefect.workers.base import BaseWorker
 
 from torca.host import spread, watchkeeper, worker_child
+from torca.host.load import LoadReading
+from torca.host.load_gate import ENV_VAR, SETTLE_S, GateSettings, LoadGate
 from torca.host.worker_child import TorcaProcessWorker
 from torca.prefect_io import PrefectUnavailable, RunInfo
 
@@ -190,3 +192,109 @@ def test_alone_it_takes_no_more_than_its_free_slots(monkeypatch: pytest.MonkeyPa
     h.snapshot = ([PEER], [])
     h.waiting = h.waiting[8:]
     assert h.poll() == []
+
+
+# ------------------------------------------------------------------------- load gate (LOAD-GATE)
+
+
+class _Sampler:
+    def __init__(self) -> None:
+        self.reading = LoadReading(cpu_pct=10.0, mem_pct=20.0)
+
+    def sample(self) -> LoadReading:
+        return self.reading
+
+
+def gated(monkeypatch: pytest.MonkeyPatch, *, peers: bool = True) -> tuple[Harness, _Sampler]:
+    h = Harness(monkeypatch)
+    if not peers:
+        h.snapshot = ([], [])
+    sampler = _Sampler()
+    h.worker._torca_gate = LoadGate(
+        GateSettings(70.0, 60.0),
+        sampler=sampler,  # type: ignore[arg-type]
+        clock=lambda: h.clock,
+    )
+    return h, sampler
+
+
+def test_a_busy_worker_takes_nothing_and_asks_no_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, sampler = gated(monkeypatch)
+    h.waiting = responses(8)
+    assert h.poll() == ["run-0", "run-2"]  # two runs of this worker are going
+    h.waiting = [r for r in h.waiting if r.flow_run.name not in {"run-0", "run-2"}]
+    sampler.reading = LoadReading(cpu_pct=90.0, mem_pct=20.0)
+    h.snapshot = AssertionError("no share is worked out while busy")
+    h.clock += SETTLE_S
+    assert h.poll() == []
+    h.clock += 100  # overdue for long: still left in the queue
+    assert h.poll() == []
+
+
+def test_a_busy_idle_worker_takes_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, sampler = gated(monkeypatch, peers=False)
+    sampler.reading = LoadReading(cpu_pct=20.0, mem_pct=95.0)
+    h.waiting = responses(4)
+    assert h.poll() == ["run-0"]
+    h.clock += 10
+    assert h.poll() == ["run-0"]  # it now runs one: no more
+
+
+def test_runs_start_a_step_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = gated(monkeypatch, peers=False)
+    h.waiting = responses(6)
+    assert h.poll() == ["run-0", "run-1"]
+    h.waiting = h.waiting[2:]
+    h.clock += 10
+    assert h.poll() == []
+    h.clock += SETTLE_S
+    assert h.poll() == ["run-2", "run-3"]
+
+
+def test_the_step_binds_the_share_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = gated(monkeypatch)
+    h.waiting = responses(8)
+    assert h.poll() == ["run-0", "run-2"]
+
+
+def test_free_again_below_the_lower_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, sampler = gated(monkeypatch, peers=False)
+    h.waiting = responses(5)
+    assert h.poll() == ["run-0", "run-1"]
+    h.waiting = h.waiting[2:]
+    h.clock += SETTLE_S
+    sampler.reading = LoadReading(cpu_pct=75.0, mem_pct=20.0)
+    assert h.poll() == []
+    sampler.reading = LoadReading(cpu_pct=65.0, mem_pct=20.0)
+    assert h.poll() == []
+    sampler.reading = LoadReading(cpu_pct=50.0, mem_pct=20.0)
+    assert h.poll() == ["run-2", "run-3"]
+
+
+def test_a_failing_gate_takes_work_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = gated(monkeypatch, peers=False)
+
+    def boom(running: int) -> int:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(h.worker._torca_gate, "allowance", boom)
+    h.waiting = responses(5)
+    assert len(h.poll()) == 5
+
+
+def test_a_failing_share_still_keeps_to_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = gated(monkeypatch)
+    h.snapshot = PrefectUnavailable("down")
+    h.waiting = responses(5)
+    assert h.poll() == ["run-0", "run-1"]
+
+
+def test_gate_settings_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_VAR, GateSettings(80.0, 50.0).to_env())
+    g = worker_child._make_gate()
+    assert g is not None
+    assert g.settings == GateSettings(80.0, 50.0)
+    monkeypatch.setenv(ENV_VAR, "garbage")
+    assert worker_child._make_gate() is None
+    monkeypatch.delenv(ENV_VAR)
+    assert worker_child._make_gate() is None
