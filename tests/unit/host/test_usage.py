@@ -13,6 +13,7 @@ import pytest
 
 from torca.host.usage import (
     KEEP,
+    TreeSampler,
     UsageMeter,
     UsageRecord,
     UsageStore,
@@ -169,3 +170,63 @@ def test_tree_counts_root_descendants_not_siblings(tmp_path: Path) -> None:
         for p in (a, b):
             p.kill()
             p.wait()
+
+
+def test_exact_memory_is_read_only_when_the_tree_grew() -> None:
+    rss = {1: 100 * MB, 2: 100 * MB}
+    walked: list[int] = []
+
+    def pss(pid: int) -> int | None:
+        walked.append(pid)
+        return rss[pid] * 3 // 4
+
+    s = TreeSampler(
+        read=lambda p: (rss[p], 1.0), read_pss=pss, pids=lambda root, groups: list(rss), linux=True
+    )
+    assert s(1) == (150 * MB, {1: 1.0, 2: 1.0})
+    assert walked == [1, 2]
+    for size in (100, 60, 105, 100):  # the same, smaller, a little more: no new walk
+        rss[2] = size * MB
+        assert s(1)[0] == (100 + size) * MB * 3 // 4
+    assert walked == [1, 2]
+    rss[2] = 300 * MB
+    assert s(1)[0] == 300 * MB
+    assert walked == [1, 2, 1, 2]
+
+
+def test_exact_memory_is_read_again_after_a_while_if_the_peak_may_be_higher() -> None:
+    now, rss, share = 0.0, 1000, 0.5
+    walks = 0
+
+    def pss(_pid: int) -> int | None:
+        nonlocal walks
+        walks += 1
+        return int(rss * share)
+
+    s = TreeSampler(
+        read=lambda p: (rss, 0.0),
+        read_pss=pss,
+        pids=lambda root, groups: [1],
+        linux=True,
+        clock=lambda: now,
+    )
+    assert s(1)[0] == 500
+    share = 0.9  # one big process took the place of many that shared their pages
+    now = 119
+    assert (s(1)[0], walks) == (500, 1)
+    now = 120
+    assert (s(1)[0], walks) == (900, 2)
+    now, rss = 1000, 800  # cannot be above the highest value so far
+    assert (s(1)[0], walks) == (720, 2)
+
+
+def test_memory_without_pss_is_the_resident_set() -> None:
+    s = TreeSampler(
+        read=lambda p: (10 * MB, 0.5) if p == 1 else None,  # 2 has just gone
+        read_pss=lambda p: None,
+        pids=lambda root, groups: [1, 2],
+        linux=True,
+    )
+    assert s(1) == (10 * MB, {1: 0.5})
+    empty = TreeSampler(pids=lambda root, groups: [], linux=True)
+    assert empty(1) == (0, {})
