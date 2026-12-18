@@ -1,0 +1,1 @@
+Workers measure the CPU and memory use of their whole machine and put both in the host report, so `torca status` shows free memory. New `[guards]` settings `busy_above_pct` (default 70, or `"off"`) and `resume_below_pct` (default 60) say when a machine counts as busy; for now this is only reported and does not change which jobs a worker takes. (LOAD-MEASURE)
