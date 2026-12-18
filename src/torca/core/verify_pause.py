@@ -8,6 +8,9 @@ a person runs ``torca resume project:<name>`` and sends one ``verify_pause`` not
 The report pass stores :func:`signature` and the result's ``base_commit`` in each
 ``job.finished`` event and calls :func:`check` after storing it. The tickets themselves are
 handled as before; this only adds the pause.
+
+A verify step that timed out or was killed says more about the host (too many jobs at once, out of
+memory) than about the base, so it has no signature and never counts.
 """
 
 from __future__ import annotations
@@ -36,6 +39,10 @@ SET_BY = "verify_pause"
 
 _FINISHED_EVENT = "job.finished"
 _STATUS_PREFIXES = ("[torca] exit ", "[torca] signal ", "[torca] verify timed out")
+_HOST_STATUSES = frozenset(
+    # SIGKILL and SIGTERM, as the shell reports them for a child and as the shell's own end.
+    ("[torca] exit 137", "[torca] exit 143", "[torca] signal 9", "[torca] signal 15")
+)
 
 
 class PausesPort(Protocol):
@@ -47,10 +54,11 @@ class PausesPort(Protocol):
 def signature(verify: VerifyResult) -> str | None:
     """The failing command and its status line, as ``"$ <cmd>\\n[torca] exit N"``.
 
-    Read from the tail ``run_verify`` writes: the last status line (``[torca] exit N``,
-    ``[torca] signal N`` or ``[torca] verify timed out …``) and the ``$ <cmd>`` line closest before
-    it. ``None`` when verify passed, did not run, or the tail lost either line (``run_verify``
-    trims each command's output so that both fit): no signature is better than a wrong one.
+    Read from the tail ``run_verify`` writes: the last status line (``[torca] exit N`` or
+    ``[torca] signal N``) and the ``$ <cmd>`` line closest before it. ``None`` when verify passed,
+    did not run, or the tail lost either line (``run_verify`` trims each command's output so that
+    both fit): no signature is better than a wrong one. ``None`` too when the step timed out or was
+    killed: that is the host's load, not the base.
     """
     if not verify.ran or verify.passed:
         return None
@@ -58,6 +66,8 @@ def signature(verify: VerifyResult) -> str | None:
     for at in range(len(lines) - 1, -1, -1):
         if lines[at].startswith(_STATUS_PREFIXES):
             status = lines[at].rstrip()
+            if status in _HOST_STATUSES or status.startswith("[torca] verify timed out"):
+                return None
             break
     else:
         return None
