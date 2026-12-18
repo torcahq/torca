@@ -1,8 +1,10 @@
 """Chaos C4 (SPEC §12.2, §3.5): the runner's quota runs out.
 
 The first run of a ticket ends ``quota_exhausted`` (fake runner ``quota(resets_in=5)``). The report
-flow pauses ``runner:fake`` until the reset and puts the ticket back to ``ready`` without using an
-attempt; the reconciler lifts the pause when it ends and sends ``resumed``; the next run succeeds.
+flow pauses the runner's quota account until the reset: ``account:fake/main`` (provider ``fake``,
+account ``main``; every runner on the account waits, docs/accounts.md). It puts the ticket back to
+``ready`` without using an attempt; the reconciler lifts the pause when it ends and sends
+``resumed``; the next run succeeds.
 
 The fake runner plays the same script in every run, so once the first run is claimed (its prompt
 is then fixed) the test changes the ticket's body to ``success`` for the later runs: the quota came
@@ -28,7 +30,7 @@ pytestmark = [
     pytest.mark.timeout(600),
 ]
 
-SCOPE = "runner:fake"
+SCOPE = "account:fake/main"
 WATCH_S = 150.0
 
 

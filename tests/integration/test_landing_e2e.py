@@ -49,9 +49,10 @@ FORGE_URL = f"https://github.com/{SLUG}.git"
 WORKER = "worker-1"
 RECONCILE_S = 3
 """``[reconcile] interval_s``: a moved base is noticed within a few seconds."""
-WAIT_S = 120.0
-"""Longest wait for one step of a scenario (a job round trip takes 15 to 35 s here)."""
-SCENARIO_S = 240
+WAIT_S = 240.0
+"""Longest wait for one step of a scenario. A job round trip takes 15 to 35 s on a quiet machine;
+on a CI runner shared by 4 test workers one step took over 120 s."""
+SCENARIO_S = 480
 """Each scenario must finish within this time (the stack's start-up is not counted)."""
 B_PY = 'first = 1\nvalue = "base"\nlast = 3\n'
 
@@ -302,7 +303,12 @@ class LandingStack(Stack):
         git(work, "merge", "-q", "--no-ff", "-m", f"Merge ticket {ticket_id}", "result")
         git(work, "push", "-q", "origin", "main")
         sha = git(work, "rev-parse", "HEAD")
-        self.cli("review", str(ticket_id), "--merged", "--commit", sha)
+        done = self.cli("review", str(ticket_id), "--merged", "--commit", sha, check=False)
+        # The landing step may see the merged branch on the forge first and set the ticket
+        # `done` itself; then the operator's `--merged` finds nothing left to do.
+        if done.returncode != 0:
+            assert "is done, not in_review" in done.stderr, done.stderr
+            assert self.show(ticket_id)["state"] == "done"
         return sha
 
     def commit_to_base(self, path: str, content: str, message: str) -> str:
