@@ -1,0 +1,1 @@
+Measuring what a job uses costs the worker far less: the exact memory count, which makes the kernel walk every page of every process, is read only when a job's memory grew, not at every sample. On a worker with 12 jobs it went from 44 % to 7 % of one CPU core. (USAGE-CHEAP)

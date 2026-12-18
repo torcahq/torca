@@ -9,7 +9,10 @@ It keeps the peak of the summed memory and the CPU seconds used. A failed sample
 never disturbs the job.
 
 Memory: on Linux the proportional set size (PSS, ``/proc/<pid>/smaps_rollup``) is summed, so shared
-pages count once across the tree; where that cannot be read, the resident set (RSS) is used. On
+pages count once across the tree; where that cannot be read, the resident set (RSS) is used. The
+kernel walks every page of a process to answer that (about 50 ms of CPU per GiB), so
+:class:`TreeSampler` reads the cheap RSS at every sample and the PSS only when the tree may have
+reached a new peak: measuring must not load the machine it measures. On
 macOS there is no PSS: the RSS from ``ps`` is summed, which counts shared pages once per process
 and so may over-state the tree a little.
 
@@ -41,21 +44,28 @@ from torca.host.process import _members, _Proc, _proc_table
 
 __all__ = [
     "DEFAULT_INTERVAL_S",
+    "EXACT_EVERY_S",
+    "EXACT_GROWTH",
     "JOIN_TIMEOUT_S",
     "KEEP",
     "MIN_JOBS",
     "PS_TIMEOUT_S",
+    "TreeSampler",
     "UsageMeter",
     "UsageRecord",
     "UsageStore",
     "expected_peak",
-    "sample_tree",
     "tree_pids",
 ]
 
 log = logging.getLogger(__name__)
 
-DEFAULT_INTERVAL_S = 3.0
+DEFAULT_INTERVAL_S = 5.0
+#: The PSS is read again once the RSS of the tree is this much above what it was at the last read.
+EXACT_GROWTH = 1.1
+#: And after this long, if the RSS says that the tree may be above its highest PSS so far (other
+#: processes, which share less).
+EXACT_EVERY_S = 120.0
 #: Jobs kept per project.
 KEEP = 20
 #: Fewest jobs needed for an expected value.
@@ -81,21 +91,23 @@ class UsageRecord:
 # ------------------------------------------------------------------------------------- sampling
 
 
-def _read_linux(pid: int) -> tuple[int, float] | None:
-    """(memory bytes, cpu seconds) of one process, or None if it is gone or unreadable."""
+def _read_pss(pid: int) -> int | None:
+    """The proportional set size in bytes, or None. Expensive: see the module docstring."""
     try:
-        mem = None
-        try:
-            with open(f"/proc/{pid}/smaps_rollup", "rb") as f:
-                for line in f:
-                    if line.startswith(b"Pss:"):
-                        mem = int(line.split()[1]) * 1024
-                        break
-        except OSError:
-            mem = None
-        if mem is None:
-            with open(f"/proc/{pid}/statm", "rb") as f:
-                mem = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        with open(f"/proc/{pid}/smaps_rollup", "rb") as f:
+            for line in f:
+                if line.startswith(b"Pss:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _read_linux(pid: int) -> tuple[int, float] | None:
+    """(resident bytes, cpu seconds) of one process, or None if it is gone or unreadable."""
+    try:
+        with open(f"/proc/{pid}/statm", "rb") as f:
+            mem = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
         with open(f"/proc/{pid}/stat", "rb") as f:
             raw = f.read().decode("ascii", "replace")
         fields = raw[raw.rfind(")") + 2 :].split()
@@ -169,26 +181,68 @@ def tree_pids(root: int, groups: Iterable[int] = ()) -> set[int]:
     return pids
 
 
-def sample_tree(root: int, groups: Iterable[int] = ()) -> tuple[int, dict[int, float]]:
-    """One sample of the tree of ``root`` (see :func:`tree_pids`).
+class TreeSampler:
+    """Samples the tree of a job (see :func:`tree_pids`), cheaply.
 
-    Returns the memory in bytes summed over the live processes and, per pid, the CPU seconds used
-    so far. Raises nothing for a process that vanishes; it is just not counted.
+    Call it with the root pid: it returns the memory in bytes summed over the live processes and,
+    per pid, the CPU seconds used so far. A process that vanishes is just not counted.
+
+    On Linux every sample reads the RSS, which costs almost nothing but counts shared pages once
+    per process. The PSS is read at the first sample, when the RSS is above :data:`EXACT_GROWTH`
+    times its value at the last such read, and at most every :data:`EXACT_EVERY_S` while the RSS is
+    above the highest PSS so far. In between, the memory is the RSS scaled by the ratio PSS/RSS of
+    the last read: an estimate, at most :data:`EXACT_GROWTH` times the PSS found then.
     """
-    pids = sorted(tree_pids(root, groups))
-    if os.path.exists("/proc/self/stat"):
-        got = {p: r for p in pids if (r := _read_linux(p)) is not None}
-    else:  # pragma: no cover - macOS
-        got = _read_ps(pids)
-    return sum(m for m, _ in got.values()), {p: c for p, (_, c) in got.items()}
+
+    def __init__(
+        self,
+        groups: Callable[[], Iterable[int]] | None = None,
+        *,
+        read: Callable[[int], tuple[int, float] | None] = _read_linux,
+        read_pss: Callable[[int], int | None] = _read_pss,
+        pids: Callable[[int, Iterable[int]], Iterable[int]] = tree_pids,
+        linux: bool | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._groups = groups
+        self._read = read
+        self._read_pss = read_pss
+        self._pids = pids
+        self._linux = os.path.exists("/proc/self/stat") if linux is None else linux
+        self._clock = clock
+        self._exact_rss = 0
+        """The RSS at the last read of the PSS, and when that was."""
+        self._exact_at = 0.0
+        self._ratio = 1.0
+        self._peak_pss = 0
+
+    def __call__(self, root: int) -> tuple[int, dict[int, float]]:
+        pids = sorted(self._pids(root, self._groups() if self._groups is not None else ()))
+        if not self._linux:  # pragma: no cover - macOS
+            got = _read_ps(pids)
+            return sum(m for m, _ in got.values()), {p: c for p, (_, c) in got.items()}
+        got = {p: r for p in pids if (r := self._read(p)) is not None}
+        rss = sum(m for m, _ in got.values())
+        now = self._clock()
+        if rss > self._exact_rss * EXACT_GROWTH or (
+            rss > self._peak_pss and now - self._exact_at >= EXACT_EVERY_S
+        ):
+            pss = 0
+            for pid, (mem, _) in got.items():
+                exact = self._read_pss(pid)
+                pss += mem if exact is None else exact
+            self._exact_rss, self._exact_at, self._ratio = rss, now, min(1.0, pss / rss)
+            self._peak_pss = max(self._peak_pss, pss)
+        return int(rss * self._ratio), {p: c for p, (_, c) in got.items()}
 
 
 class UsageMeter:
     """A daemon thread that tracks the peak memory and CPU of the tree of pid ``root``.
 
-    ``sampler(root)`` takes one sample; the default is :func:`sample_tree` with the groups that
-    ``groups()`` returns at that moment. CPU is summed over every pid ever seen (each at its highest
-    value), so a process that ended between two samples still counts what it was seen to use.
+    ``sampler(root)`` takes one sample; the default is a :class:`TreeSampler` with the groups
+    that ``groups()`` returns at that moment. CPU is summed over every pid ever seen (each at
+    its highest value), so a process that ended between two samples still counts what it was seen
+    to use.
     Call :meth:`start` once and :meth:`stop` always.
     """
 
@@ -200,15 +254,10 @@ class UsageMeter:
         groups: Callable[[], Iterable[int]] | None = None,
         join_timeout_s: float = JOIN_TIMEOUT_S,
     ) -> None:
-        if sampler is None:
-
-            def sampler(pid: int) -> tuple[int, Mapping[int, float]]:
-                return sample_tree(pid, groups() if groups is not None else ())
-
         self._root = root
         self._join_timeout = join_timeout_s
         self._interval = interval_s
-        self._sampler = sampler
+        self._sampler = sampler or TreeSampler(groups)
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._peak = 0
