@@ -98,7 +98,7 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 |---|---|---|
 | `host` | host name | state |
 | `queue` | route | state |
-| `ticket` | ticket id | state (`title`, `branch`, `pr_url`, `touches` and `source_*` except `source_system` and `source_type` only with `tickets`) |
+| `ticket` | ticket id | state (`title`, `branch`, `pr_url`, `touches`, `group`, `release` and `source_*` except `source_system` and `source_type` only with `tickets`) |
 | `ticket_text` | ticket id | `tickets` |
 | `run` | job key | state |
 | `result` | ticket id | `tickets` |

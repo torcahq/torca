@@ -161,6 +161,36 @@
           ],
           "default": null,
           "description": "Where the ticket came from, when another tracker has it."
+        },
+        "group": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The named set the ticket belongs to, such as a story.",
+          "title": "Group"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The release the ticket belongs to.",
+          "title": "Release"
         }
       },
       "required": [

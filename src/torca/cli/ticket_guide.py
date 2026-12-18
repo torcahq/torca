@@ -132,6 +132,7 @@ def _text(view: GuideView) -> str:
         "after lists refs of tickets in the file, or ids of existing tickets.",
         "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "source (optional) says where a ticket came from: system, id, key, type, parent, url, rev.",
+        "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",
         "",

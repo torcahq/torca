@@ -41,6 +41,8 @@ def ticket_data(ticket: Ticket, key: bytes) -> TicketData:
         source_parent=source.parent,
         source_url=source.url,
         source_rev=source.rev,
+        group=ticket.group,
+        release=ticket.release,
     )
 
 

@@ -31,7 +31,7 @@ from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
-from torca.model import ItemState, TicketOverrides, TicketSource, Touches
+from torca.model import ItemState, ShortText, TicketOverrides, TicketSource, Touches
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
@@ -96,6 +96,9 @@ class LineInput(BaseModel):
     held: bool | None = None
     #: Where the ticket came from; ``external_ref`` alone keeps it unique.
     source: TicketSource | None = None
+    #: The named set the ticket belongs to, such as a story, and its release.
+    group: ShortText | None = None
+    release: ShortText | None = None
 
 
 class NewTicket(LineInput):
@@ -154,6 +157,8 @@ class TicketView(ViewModel):
     attempts: int
     external_ref: str | None
     source: TicketSource | None
+    group: str | None
+    release: str | None
     after: list[int]
     branch: str | None
     pr_url: str | None
@@ -337,6 +342,8 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,
         source=ticket.source,
+        group=ticket.group,
+        release=ticket.release,
         after=ticket.after or (),
         state=ItemState.HELD if ticket.held else ItemState.READY,
         overrides=TicketOverrides(
@@ -431,6 +438,8 @@ def _fields(ticket: Ticket, flags: list[str]) -> dict[str, Any]:
         "attempts": ticket.attempts,
         "external_ref": ticket.external_ref,
         "source": ticket.source,
+        "group": ticket.group,
+        "release": ticket.release,
         "after": list(ticket.after),
         "branch": ticket.branch,
         "pr_url": ticket.pr_url,
@@ -451,6 +460,8 @@ def list_tickets(
     batch: str | None = None,
     source: str | None = None,
     source_type: str | None = None,
+    group: str | None = None,
+    release: str | None = None,
 ) -> TicketListView:
     """Tickets by priority, or with ``since`` those changed from then on, oldest change first.
 
@@ -481,6 +492,10 @@ def list_tickets(
             tickets = [t for t in tickets if t.source and t.source.system == source]
         if source_type is not None:
             tickets = [t for t in tickets if t.source and t.source.type == source_type]
+        if group is not None:
+            tickets = [t for t in tickets if t.group == group]
+        if release is not None:
+            tickets = [t for t in tickets if t.release == release]
         views = [
             TicketView(**_fields(t, _current_flags(t.state, ctx.store.ticket_events(t.id))))
             for t in tickets

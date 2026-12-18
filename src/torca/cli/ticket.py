@@ -223,6 +223,12 @@ def add(
             help=f"Where it came from: {', '.join(_SOURCE_FIELDS)}. Commas or repeated.",
         ),
     ] = None,
+    group: Annotated[
+        str | None, typer.Option(metavar="KEY", help="The set it belongs to, such as a story.")
+    ] = None,
+    release: Annotated[
+        str | None, typer.Option(metavar="KEY", help="The release it belongs to.")
+    ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
     ] = False,
@@ -266,6 +272,8 @@ def add(
         "push_to": push_to,
         "external_ref": external_ref,
         "source": _source(source or []),
+        "group": group,
+        "release": release,
         "held": held or None,
     }
     if from_file is not None:
@@ -337,6 +345,12 @@ def list_command(
     source_type: Annotated[
         str | None, typer.Option(metavar="T", help="Only this type in the tracker, such as bug.")
     ] = None,
+    group: Annotated[
+        str | None, typer.Option(metavar="KEY", help="Only tickets of this group.")
+    ] = None,
+    release: Annotated[
+        str | None, typer.Option(metavar="KEY", help="Only tickets of this release.")
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
     """List tickets."""
@@ -349,6 +363,8 @@ def list_command(
             attention=attention,
             source=source,
             source_type=source_type,
+            group=group,
+            release=release,
         )
     if json_output or chosen.json_output:
         emit_json(view)
@@ -410,6 +426,8 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
         ("source", _source_text(view.source)),
+        ("group", view.group),
+        ("release", view.release),
         ("after", ", ".join(str(i) for i in view.after) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         ("start ref", view.start_ref),

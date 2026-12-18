@@ -65,7 +65,7 @@
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "7b18a224032a4ab324ed93265112761fcc7283b9d821e6aab5175e012f1a5949",
+      "rev": "985eab2a686e9e17da0c7470ab79f3babf1a2734279463cd4c0f92a3508014d7",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -96,7 +96,9 @@
         "source_key": "APP-12.1",
         "source_parent": "APP-12",
         "source_url": "https://tracker.example.org/APP-12.1",
-        "source_rev": "7"
+        "source_rev": "7",
+        "group": "APP-12",
+        "release": "2.0"
       }
     },
     {
