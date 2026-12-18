@@ -90,6 +90,7 @@ tickets:
 | `labels` | a list of texts |
 | `touches` | files, folders or globs the ticket will change ([rules](landing.md)) |
 | `source` | where the ticket came from ([fields](#where-a-ticket-came-from)) |
+| `group`, `release` | the named sets the ticket belongs to ([use](#groups-and-releases)) |
 
 Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
 Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.
@@ -121,3 +122,20 @@ torca ticket list --source example-tracker --source-type task
 In a story file and in a line of `torca ticket add --json -`, `source` is an object with these keys; quote values that
 look like numbers (`rev: "7"`). `external_ref` alone decides whether a ticket exists already: two tickets may have the
 same source. Imported [GitHub issues](github-issues.md) have their source filled in.
+
+## Groups and releases
+
+`group` names the set a ticket belongs to, such as a story, and `release` the release it is for. A set appears when a
+ticket names it; there is nothing to create, and sets do not nest. It may span projects.
+
+```sh
+torca ticket add "Add CSV export" --repo app --group APP-3 --release 2.0
+torca ticket list --group APP-3
+torca group list
+torca group show APP-3
+torca release show 2.0
+```
+
+`7 of 9 done` counts the tickets torca has, and the tracker they came from may have more. Cancelled tickets are in
+neither number and are shown apart; the cost includes them. In YAML, quote a release that looks like a number
+(`release: "2.0"`).

@@ -2026,7 +2026,7 @@
       "type": "object"
     },
     "TicketData": {
-      "description": "A ticket. Key: the ticket id as a decimal string.\n\n``title``, ``branch``, ``pr_url``, ``touches`` and every ``source_*`` field but\n``source_system`` and ``source_type`` belong to the shared section ``tickets``\n(SPEC-R3-UI §4.3); they are ``null`` when the Bridge does not share it. ``source_*`` names the\nitem of another tracker the ticket came from, in that tracker's own words. ``digest`` is a\nhash of the ticket text that an approval must name (SPEC-R3-UI §6.4); it reveals nothing of\nthe text.\n``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,\n``in_review``, ``done`` …); a receiver keeps a state it does not know.",
+      "description": "A ticket. Key: the ticket id as a decimal string.\n\n``title``, ``branch``, ``pr_url``, ``touches`` and every ``source_*`` field but\n``source_system`` and ``source_type`` belong to the shared section ``tickets``\n(SPEC-R3-UI §4.3); they are ``null`` when the Bridge does not share it. ``source_*`` names the\nitem of another tracker the ticket came from, in that tracker's own words. ``group`` and\n``release`` name the sets the ticket belongs to, and are always shared. ``digest`` is a\nhash of the ticket text that an approval must name (SPEC-R3-UI §6.4); it reveals nothing of\nthe text.\n``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,\n``in_review``, ``done`` …); a receiver keeps a state it does not know.",
       "properties": {
         "id": {
           "minimum": 1,
@@ -2296,6 +2296,30 @@
           ],
           "default": null,
           "title": "Source Rev"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Group"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Release"
         }
       },
       "required": [

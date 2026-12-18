@@ -263,6 +263,8 @@ def test_migration_backfills_old_tickets(tmp_path: Path, monkeypatch: pytest.Mon
         3: TicketSource(system="board", key="APP-1.2", parent="APP-1"),
         4: TicketSource(system="board", key="APP-7"),
     }
+    assert {i: t.group for i, t in found.items() if t.group} == {3: "APP-1"}
+    assert {t.release for t in found.values()} == {None}
     assert found[3].labels == ("module:x", "story:APP-1", "story:APP-9")
     assert len({t.updated_at for t in found.values()}) == 1  # nothing looks changed
     backup = path.with_name(f"{DB_NAME}.bak-{before}")

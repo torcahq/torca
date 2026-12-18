@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import TicketSource, Touches, WorkItem
+from torca.model import ShortText, TicketSource, Touches, WorkItem
 from torca.plugins import ItemRef
 
 SCHEMA_NAME = "torca.tickets/1"
@@ -72,6 +72,12 @@ class StoryTicket(_Model):
     )
     source: TicketSource | None = Field(
         default=None, description="Where the ticket came from, when another tracker has it."
+    )
+    group: ShortText | None = Field(
+        default=None, description="The named set the ticket belongs to, such as a story."
+    )
+    release: ShortText | None = Field(
+        default=None, description="The release the ticket belongs to."
     )
 
 

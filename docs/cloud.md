@@ -56,8 +56,8 @@ workers.
 
 ### What is shared
 
-`state` (hosts, queues, runs, outcomes, costs, pauses, ids, the name of the tracker a ticket came from and the item's
-type there) is always shared. On top of it:
+`state` (hosts, queues, runs, outcomes, costs, pauses, ids, the name of the tracker a ticket came from, the item's
+type there, and the ticket's group and release) is always shared. On top of it:
 
 | Section | Contains |
 |---|---|

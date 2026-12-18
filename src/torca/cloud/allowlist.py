@@ -77,6 +77,8 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
                 "updated_at",
                 "source_system",
                 "source_type",
+                "group",
+                "release",
             ),
             STATE,
         ),
