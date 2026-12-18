@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from torca.config.schema import GuardsConfig
 from torca.contracts.hostreport import HOSTREPORT_MAX_BYTES, HostReport, SlotInfo
-from torca.host.load import BusyState, LoadReading, LoadSampler
+from torca.host.load import TEST_READING_ENV, BusyState, LoadReading, LoadSampler
 
 MEMINFO = "MemTotal:       16000000 kB\nMemFree:  100 kB\nMemAvailable:   {avail} kB\n"
 
@@ -268,3 +268,32 @@ def test_new_report_is_readable_by_an_old_reader_and_fits() -> None:
     assert HostReport.model_validate(old).accepting is True
     assert HostReport.model_validate(data) == report
     assert report.compact_size() <= HOSTREPORT_MAX_BYTES
+
+
+# --------------------------------------------------------------- injected reading (tests only)
+
+
+def test_injected_reading_replaces_the_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "load.json"
+    monkeypatch.setenv(TEST_READING_ENV, str(path))
+    sampler = LoadSampler()
+    assert sampler.sample() == LoadReading()  # no file yet: unknown
+    path.write_text('{"cpu_pct": 72, "mem_pct": 40.5, "mem_free_gb": 8, "mem_total_gb": 16}')
+    assert sampler.sample() == LoadReading(
+        cpu_pct=72.0, mem_pct=40.5, mem_free_gb=8.0, mem_total_gb=16.0
+    )
+    path.write_text("not json")
+    assert sampler.sample() == LoadReading()
+
+
+def test_injected_reading_ignored_with_readers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "load.json"
+    path.write_text('{"cpu_pct": 99, "mem_pct": 99}')
+    monkeypatch.setenv(TEST_READING_ENV, str(path))
+    meminfo = "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\n"
+    reading = LoadSampler(stat=lambda: "cpu 1 0 1 8 0 0 0 0\n", meminfo=lambda: meminfo).sample()
+    assert reading.mem_pct == 50.0
