@@ -11,8 +11,12 @@ the interval the service gives, and ``bye`` when stopped. Each ``sync`` carries:
 What was sent is kept in :mod:`torca.cloud.state` only once the service has answered, so a call
 whose answer is lost is sent again as it was; the service ignores what it already has.
 
-This version is **push-only**: there is no code that runs what the service sends back. Requests,
-topics and ``rotate`` in an answer are logged once and dropped.
+It runs nothing the service sends back: requests and ``rotate`` in an answer are logged once and
+dropped. Topics are answered after each sync pass by the discovered topic sources
+(:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
+(:mod:`torca.cloud.topics.log`), only with ``logs`` shared and only for this installation's runs,
+with a bounded number of ``logs`` calls per topic and pass. With ``logs`` shared the connector also
+sends, once, the last lines of each run that ends badly; the runs sent are kept in the state file.
 
 Failures (SPEC-R3-UI §3.6): network errors, ``5xx`` and redirects are retried after 2, 4, 8 … up
 to 300 s with random spread; ``429`` waits ``retry_after_s``; ``401`` stops, and a restart stays
@@ -48,6 +52,7 @@ from torca.cloud.client import (
     UpgradeRequired,
 )
 from torca.cloud.state import (
+    MAX_TAILED,
     STATE_FILE,
     ConnectorState,
     Mark,
@@ -57,20 +62,24 @@ from torca.cloud.state import (
     save_state,
     token_mark,
 )
+from torca.cloud.topics.log import LogSource, bad_ends, last_event_id
 from torca.config.load import load_config
 from torca.config.secrets import SecretResolver
-from torca.contracts.cloud.base import EVENT_TABLES, EventRow, Record, RemovedRecord
+from torca.contracts.cloud.base import EVENT_TABLES, EventRow, Record, RemovedRecord, Topic
 from torca.contracts.cloud.messages import (
     Bye,
     EventPosition,
     Hello,
     HelloAnswer,
     Limits,
+    Logs,
+    LogsAnswer,
+    Message,
     Policy,
     Sync,
     SyncAnswer,
 )
-from torca.control import NotFound, PrefectUnavailable
+from torca.control import ControlError, NotFound, PrefectUnavailable
 from torca.control.cloud import KEYS_FILE
 from torca.redact import get_redactor, redact
 from torca.store import Event, Store, TicketEvent
@@ -96,6 +105,8 @@ LOCK_FILE = "cloud-run.lock"
 BACKOFF_FIRST_S = 2.0
 BACKOFF_MAX_S = 300.0
 MAX_INTERVAL_S = 3600
+TAILS_PER_PASS = 2
+"""Most tails of failed runs sent in one sync pass."""
 _SEEN_MAX = 1000
 
 
@@ -210,6 +221,7 @@ class Connector:
         store: Store,
         state_path: Path,
         collectors: Mapping[str, registry.Collector] | None = None,
+        topic_sources: Mapping[str, registry.TopicSource] | None = None,
         event_filter: EventFilter = reduce_event,
         clock: Callable[[], datetime] = _utc_now,
         wait: Callable[[float], bool] | None = None,
@@ -224,6 +236,7 @@ class Connector:
             if collectors is not None
             else {kind: cls() for kind, cls in registry.collectors().items()}
         )
+        self._sources = dict(topic_sources) if topic_sources is not None else None
         self.event_filter = event_filter
         self.clock = clock
         self._stop = threading.Event()
@@ -239,6 +252,7 @@ class Connector:
         self._max_records: int | None = None
         self._max_events: int | None = None
         self._seen: dict[str, None] = {}
+        self._topics: list[Topic] = []
 
     # Public ------------------------------------------------------------------------------------
 
@@ -260,6 +274,8 @@ class Connector:
                         self._hello()
                         need_hello = False
                     need_hello = self._sync_round()
+                    if not need_hello:
+                        self._after_sync()
                     failures = 0
                     delay = 0.0 if need_hello else float(self.interval_s)
                 except Fatal as error:
@@ -404,6 +420,7 @@ class Connector:
     def _sync_round(self) -> bool:
         """Send what changed, in as many calls as needed. True when ``hello`` must come next."""
         changes = self._collect()
+        self._topics = []
         first = True
         while first or not self._stop.is_set():
             batch = self._batch(changes)
@@ -544,7 +561,7 @@ class Connector:
         return progressed
 
     def _note_unrun(self, answer: SyncAnswer) -> None:
-        """Log, once each, what the service asks; none of it is run (push-only)."""
+        """Log, once each, the requests of the service (none is run); keep the topics."""
         for request in answer.requests:
             if self._first_time(f"request:{request.id}"):
                 log.warning(
@@ -552,11 +569,112 @@ class Connector:
                     request.id,
                     request.name,
                 )
-        for topic in answer.topics:
-            if self._first_time(f"topic:{topic.name}"):
-                log.info("ignored topic %s: this torca answers no topics", topic.name)
+        self._topics = list(answer.topics)
         if answer.rotate and self._first_time("rotate"):
             log.info("the service asks for a new token; rotate it in the UI, then connect again")
+
+    # Topics and tails --------------------------------------------------------------------------
+
+    def _after_sync(self) -> None:
+        """Answer the topics of the last answer, then send tails; a failed call waits a pass."""
+        try:
+            for topic in self._topics:
+                if self._stop.is_set():
+                    return
+                self._answer_topic(topic)
+            self._send_tails()
+        except Transient as error:
+            log.warning("logs: %s; trying again at the next sync", error)
+
+    def _topic_sources(self) -> dict[str, registry.TopicSource]:
+        if self._sources is None:
+            self._sources = {name: cls() for name, cls in registry.topic_sources().items()}
+        for source in self._sources.values():
+            if isinstance(source, LogSource):
+                source.chunk_bytes = self.limits.max_log_chunk_bytes
+        return self._sources
+
+    def _answer_topic(self, topic: Topic) -> None:
+        ctx = self._context()
+        source = self._topic_sources().get(topic.source)
+        if source is None:
+            if self._first_time(f"topic:{topic.name}"):
+                log.info("ignored topic %s: no source answers it", topic.name)
+            return
+        if source.SHARE not in ctx.shared:
+            if self._first_time(f"topic:{topic.name}"):
+                log.info("ignored topic %s: '%s' is not shared", topic.name, source.SHARE)
+            return
+        try:
+            self._drive(source.answer(ctx, topic))
+        except registry.TopicRefused as error:
+            if self._first_time(f"refused:{topic.name}"):
+                log.warning("refused topic %s: %s", topic.name, error.refusal.reason)
+        except (PrefectUnavailable, ControlError, OSError) as error:
+            log.warning("topic %s: %s", topic.name, redact(str(error)))
+        except CallError:
+            raise
+        except Exception as error:
+            log.warning("topic %s failed: %s", topic.name, redact(repr(error)))
+
+    def _drive(self, stream: registry.TopicStream) -> None:
+        """Send each message ``stream`` yields and pass the service's answer back."""
+        try:
+            message: Message = next(stream)
+            while True:
+                answer = self._send_topic_message(message)
+                message = stream.send(answer)
+        except StopIteration:
+            return
+        finally:
+            stream.close()
+
+    def _send_topic_message(self, message: Message) -> Message:
+        if isinstance(message, Logs):
+            return self.client.logs(message)
+        log.warning("a topic source yielded %s, which this torca does not send", type(message))
+        return LogsAnswer(stop=True)
+
+    def _send_tails(self) -> None:
+        """Send once the last lines of each run of this installation that ended badly."""
+        if "logs" not in self.settings.share:
+            return
+        source = next((s for s in self._topic_sources().values() if isinstance(s, LogSource)), None)
+        if source is None:
+            return
+        if self.state.tail_mark is None:
+            self.state.tail_mark = last_event_id(self.store)
+            self._save()
+            return
+        found, mark = bad_ends(self.store, self.state.tail_mark, self.settings.installation)
+        sent = 0
+        for event_id, job_key in found:
+            if job_key in self.state.tailed:
+                continue
+            if sent >= TAILS_PER_PASS:
+                mark = event_id - 1
+                break
+            try:
+                message = source.tail(self._context(), job_key)
+            except registry.TopicRefused as error:
+                log.warning("no tail for %s: %s", job_key, error.refusal.reason)
+                continue
+            except (PrefectUnavailable, ControlError, OSError) as error:
+                log.warning("tail of %s waits: %s", job_key, redact(str(error)))
+                mark = event_id - 1
+                break
+            try:
+                self.client.logs(message)
+            except Transient:
+                self.state.tail_mark = event_id - 1
+                self._save()
+                raise
+            self.state.tailed = [*self.state.tailed, job_key][-MAX_TAILED:]
+            self.state.tail_mark = event_id
+            self._save()
+            sent += 1
+        self.state.tail_mark = mark
+        self._save()
 
     def _first_time(self, key: str) -> bool:
         if key in self._seen:

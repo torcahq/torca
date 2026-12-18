@@ -115,6 +115,21 @@ actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is igno
 A **topic** is what someone looks at now, named `<source>:<argument>`, e.g. `log:<run id>`. The
 service lists topics in `sync_answer.topics`; the connector answers `log:` topics with `logs` calls.
 
+For `log:<run key>` the argument is the key of a `run` record (the job key), and `logs.run_id`
+carries the same key. Lines are numbered from 0 in the order the Bridge sends them, after
+redaction. The connector:
+
+- answers only with `logs` shared and only runs of its own installation (refusal `foreign`
+  otherwise, kept on the Bridge: nothing is sent);
+- starts with an empty `logs` call (`offset` 0, no lines) when it does not know the service's
+  position, and then sends from `logs_answer.next_offset`; on `stop` it stops sending that run
+  until the topic is listed again;
+- sends chunks of at most `limits.max_log_chunk_bytes` (counting UTF-8 bytes of the lines; a longer
+  line is cut), at most four calls per topic and `sync`;
+- sets `end` on the last chunk of a finished run;
+- sends the last 200 lines of a run that ended badly once, with `tail` and `offset` 0, whether
+  anyone watches or not.
+
 Times are RFC 3339 in UTC with `Z`.
 
 ## Requests
