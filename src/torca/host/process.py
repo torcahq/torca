@@ -142,10 +142,11 @@ class _Proc:
     start: str | None  # start time from /proc, to notice a reused pid; None when unknown
 
 
-def _proc_table() -> dict[int, _Proc]:
+def _proc_table(timeout: float | None = None) -> dict[int, _Proc]:
+    """All processes. ``timeout`` limits the ``ps`` call where there is no ``/proc``."""
     if os.path.exists("/proc/self/stat"):
         return _proc_table_linux()
-    return _proc_table_ps()
+    return _proc_table_ps(timeout)
 
 
 def _proc_table_linux() -> dict[int, _Proc]:
@@ -173,12 +174,18 @@ def _proc_table_linux() -> dict[int, _Proc]:
     return table
 
 
-def _proc_table_ps() -> dict[int, _Proc]:  # pragma: no cover - platforms without /proc (macOS)
+def _proc_table_ps(  # pragma: no cover - platforms without /proc (macOS)
+    timeout: float | None = None,
+) -> dict[int, _Proc]:
     ps = shutil.which("ps")
     if ps is None:
         return {}
     out = subprocess.run(  # noqa: S603 - fixed argv, absolute path from which()
-        [ps, "-A", "-o", "pid=,ppid=,pgid=,stat="], capture_output=True, text=True, check=False
+        [ps, "-A", "-o", "pid=,ppid=,pgid=,stat="],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
     ).stdout
     table: dict[int, _Proc] = {}
     for line in out.splitlines():
