@@ -303,3 +303,17 @@ def test_older_worker_shows_dashes(fake: FakePrefectIO) -> None:
     assert view["state"] == "free"
     for key in ("cpu_pct", "mem_pct", "busy", "busy_reason", "slots_max"):
         assert view[key] is None, key
+
+
+def test_stale_host_takes_no_job(fake: FakePrefectIO) -> None:
+    # The last report said free, but it is 10 minutes old: intake no longer counts the host.
+    fake.publish_host_report(_report("stale-1", age_s=600, **_NEW))
+    row = _host_row(_run("status").stdout, "stale-1")
+    assert "10m (stale)" in row
+    assert row.rstrip().endswith("stale: no report for 10m")
+    view = _host_json("stale-1")
+    assert (view["state"], view["reason"], view["stale"]) == (
+        "stale",
+        "stale: no report for 10m",
+        True,
+    )

@@ -84,9 +84,10 @@ Hosts:
 
 - **CPU** and **MEM**: use of the whole machine, other programs included (CPU averaged over about 30 s).
 - **SLOTS U/E/M**: jobs running, the effective number of slots (what fits now, see above) and `limit`.
-- **STATE**: `free`, or why no new job starts, checked in this order: `draining` (`torca worker drain`), `paused`
-  (a pause of `all` or of this host), `broken: <guard>: <detail>` (not accepting for another reason: a failed guard,
-  a worker child that does not run), `busy: CPU 72 %` (or `memory 91 %`), and `full: 4 of 4 slots used`.
+- **STATE**: `free`, or why no new job starts. A report older than three report intervals (90 s) shows
+  `stale: no report for 10m`, whatever it said, as intake no longer counts that host. Otherwise, checked in this
+  order: `draining` (`torca worker drain`), `paused` (a pause of `all` or of this host), `broken: <guard>: <detail>`
+  (not accepting for another reason: a failed guard, a worker child that does not run), `busy: CPU 72 %` (or `memory 91 %`), and `full: 4 of 4 slots used`.
 - A worker older than these facts shows `-` for CPU, MEM and the maximum of slots; it is never shown as busy.
 
 `torca status --json` has the same facts per host: `state`, `reason`, `cpu_pct`, `mem_pct`, `busy`, `busy_reason`,

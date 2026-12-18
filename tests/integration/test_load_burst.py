@@ -303,6 +303,10 @@ def test_a_burst_of_heavy_jobs_never_overloads_a_worker(
         "host-b": Model(base=5, per_run=8, mem_free_gb=NEW_JOB_GB * 5.5),
     }
     limit = 8
+    if models["host-a"].slots(limit) < 3:
+        # With two effective slots host-a never exceeds two runs, gate or no gate: the burst
+        # would pass without testing the load gate (one job per CPU, so fewer than 3 CPUs).
+        pytest.skip(f"host-a needs at least 3 effective slots, has {models['host-a'].slots(limit)}")
     runs = _burst(configured, tmp_path, models, limit=limit, settle_s=10, seconds=25)
 
     assert len(runs) == BURST

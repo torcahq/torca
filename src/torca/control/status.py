@@ -97,9 +97,10 @@ class HostView(ViewModel):
     """The last report of one host. ``stale`` means intake no longer counts its slots.
 
     ``state`` and ``reason`` say whether the host takes new jobs and if not why
-    (:mod:`torca.hoststate`). ``slots_limit`` is the effective number of slots, ``slots_max`` the
-    configured ``limit``. ``cpu_pct``, ``mem_pct``, ``busy``, ``busy_reason`` and ``slots_max`` are
-    ``None`` for an older worker that does not report them (LOAD-SHOW)."""
+    (:mod:`torca.hoststate`); a stale report gives ``stale`` whatever it says, as the host takes
+    no job until it reports again. ``slots_limit`` is the effective number of slots, ``slots_max``
+    the configured ``limit``. ``cpu_pct``, ``mem_pct``, ``busy``, ``busy_reason`` and
+    ``slots_max`` are ``None`` for an older worker that does not report them (LOAD-SHOW)."""
 
     host: str
     accepting: bool
@@ -191,15 +192,32 @@ def _job_view(run: RunInfo, reports: list[HostReport], now: datetime) -> JobView
     )
 
 
+def _ago(seconds: int) -> str:
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600}h"
+
+
 def _host_view(report: HostReport, held: Sequence[Pause], now: datetime) -> HostView:
     age = now - report.ts
+    age_s = max(0, int(age.total_seconds()))
+    stale = age.total_seconds() > FRESH_INTERVALS * HOST_REPORT_INTERVAL_S
+    # A stale report says nothing about now: intake no longer counts the host, so whatever the
+    # last report said, the host takes no job.
     verdict = host_state(report, held, now=now)
+    state, reason = (
+        ("stale", f"stale: no report for {_ago(age_s)}")
+        if stale
+        else (verdict.state, verdict.reason)
+    )
     return HostView(
         host=report.host,
         accepting=report.accepting,
         draining=report.draining,
-        state=verdict.state,
-        reason=verdict.reason,
+        state=state,
+        reason=reason,
         slots_used=report.slots.used,
         slots_limit=report.slots.limit,
         slots_max=report.slots.max,
@@ -209,8 +227,8 @@ def _host_view(report: HostReport, held: Sequence[Pause], now: datetime) -> Host
         busy_reason=report.busy_reason,
         scratch_free_gb=report.scratch.free_gb if report.scratch else None,
         memory_free_gb=report.memory.free_gb if report.memory else None,
-        report_age_s=max(0, int(age.total_seconds())),
-        stale=age.total_seconds() > FRESH_INTERVALS * HOST_REPORT_INTERVAL_S,
+        report_age_s=age_s,
+        stale=stale,
         runners=[
             RunnerView(
                 name=name,
