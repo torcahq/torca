@@ -57,20 +57,39 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`:
+`.github/workflows/ci.yml` runs on every pull request, on every push to `main`, and nightly:
 
 | Job | Checks |
 |---|---|
 | `lint` | `ruff check` and `ruff format --check` |
 | `types` | `mypy` |
 | `unit` | unit and conformance tests on Python 3.12 and 3.13, without tests marked `quarantine` |
-| `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine` |
+| `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine`; a test stuck for 2 minutes fails |
+| `integration` | end-to-end tests against real Prefect servers, Python 3.12 and 3.13, in 3 shards |
+| `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
 | `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
 | `ci-ok` | fails if any job above failed or was cancelled |
 
 A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
 only people with triage access can set. Adding or removing a label starts a new run.
+
+Every job runs on every pull request; `integration` and `chaos` run in shards (below) so that a pull request's CI
+takes about 7 minutes. They use the Prefect version that `uv.lock` resolves. The lowest Prefect that
+`pyproject.toml` allows (`floor`) is tested nightly and with **Run workflow** (`workflow_dispatch`).
+
+### CI shards
+
+`scripts/ci_shard.py` spreads the test modules of `tests/integration` and `tests/chaos` over 3 jobs each, balanced
+by the times in `tests/ci_durations.json`. A new module counts as 60 s until the file lists it, so it always runs.
+Refresh the file when one shard takes much longer than the others:
+
+```sh
+uv run pytest -n 4 -m "integration and not chaos and not quarantine" tests/integration -q --durations=0 > integ.txt
+uv run pytest -n 2 --dist loadfile -m "chaos and not quarantine" tests/chaos -q --durations=0 > chaos.txt
+```
+
+Sum the `setup`, `call` and `teardown` seconds per module and write them to `tests/ci_durations.json`.
 
 A new job must be added to the `needs` list of `ci-ok`. Actions are pinned to a full commit SHA, with the version in
 a comment.
@@ -85,7 +104,10 @@ Do this once, after the workflow is on `main`:
 4. Enable **Require status checks to pass** and, under it, **Require branches to be up to date before merging**.
 5. Add the check `ci-ok` with GitHub Actions as its source and make it the only required check. The search only
    offers checks that ran recently.
-6. Leave the bypass list empty and save.
+6. Leave **Require merge queue** off and the bypass list empty, and save.
+
+There is no merge queue: a pull request whose `ci-ok` is green on the current `main` merges at once (squash). If
+`main` moved in the meantime, press **Update branch**; CI runs again on top of the new `main`.
 
 Do not require the other jobs one by one: `ci-ok` covers them, so the rule never changes when jobs are added.
 

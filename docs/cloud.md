@@ -137,9 +137,30 @@ What it does:
    pages of at most 500 events and 500 records, with no wait between pages.
 3. `bye` when stopped.
 
-It is **push-only**: it sends data and never runs anything the service sends back. Requests,
-topics and token-rotation hints in an answer are logged once and dropped. Events go out as type,
-time and ids only.
+It never runs anything the service sends back: requests and token-rotation hints in an answer are
+logged once and dropped. Events go out as type, time and ids only.
+
+### Run logs
+
+With `logs` shared (and only then; otherwise a watched log is logged once and ignored):
+
+- **Live log.** While someone looks at a run in the UI, the service lists the topic
+  `log:<run key>` (the key of the `run` record, the job key) in its `sync` answers. After each
+  `sync` the connector sends that run's Prefect log lines with `/connect/v1/logs`, from the offset
+  the service asks for, in chunks of at most `max_log_chunk_bytes` (64 KB) and at most four calls
+  per run and `sync`, so a long log never holds up the loop. When the run is finished and every
+  line was sent the last chunk says `end`. The connector remembers in memory where each run stands;
+  after a restart it first asks the service which offset it wants, so nothing is sent twice. A run
+  that is not this installation's is refused and none of its lines are read.
+- **Tail of a failed run.** When a run ends badly (task failed, timeout, infrastructure failure,
+  quota exhausted, expired login), its last 200 lines are sent once, marked `tail`. The runs sent
+  are kept in `cloud-state.json`, so a restart does not send them again. Runs that ended before
+  `logs` was first shared are not sent.
+- **Redaction.** Every line goes through the stream redactor first, so a secret split across two
+  lines or two chunks is still replaced. For that the last 256 characters of a running run wait
+  until more lines arrive or the run ends; a secret longer than that may be missed at a border.
+- A line that reaches Prefect late with an older time is still sent (out of order) when it lands
+  within the last 50 lines read; older than that, it is skipped.
 
 The service address must be `https://`. On the Bridge host the local app is reached as
 `http://127.0.0.1:<port>`; plain `http://` is refused for any other address. Redirects are never
@@ -148,7 +169,8 @@ followed.
 ### State
 
 `cloud-state.json` in the state folder (mode 0600) keeps the epoch, the last event position the
-service stored and the `rev` of each record it has. It holds no token. If the file is lost, or
+service stored, the `rev` of each record it has and the runs whose log tail was sent. It holds no
+token. If the file is lost, or
 `torca.db` no longer holds the last event sent (a store restored from a backup), the connector
 starts a new **epoch**: the service drops its copy and gets a full one. Connecting with another
 token sends every record again.

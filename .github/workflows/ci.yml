@@ -7,8 +7,11 @@ on:
     # `labeled` and `unlabeled` so that the `no-changelog` label takes effect: re-running a job
     # reuses the old event payload, with the old labels.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  # The merge queue tests each group of pull requests on top of main before it merges them.
-  merge_group:
+  # Nightly, and by hand: integration and chaos also on the lowest supported Prefect (`floor`),
+  # which pull requests skip to keep them quick.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -101,17 +104,21 @@ jobs:
           tests/unit
 
   integration:
-    name: integration (py${{ matrix.python-version }}, prefect ${{ matrix.prefect }})
-    # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    name: >-
+      integration (py${{ matrix.python-version }}, prefect ${{ matrix.prefect }},
+      ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    # About 25 minutes of test time, most of it waiting on Prefect: 4 workers on the 4-CPU runner.
-    timeout-minutes: 30
+    # Split in 3 shards by module time (scripts/ci_shard.py); a shard takes about 5 minutes.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
-        prefect: [floor, latest]
+        # `floor` only nightly and by hand (see `on:`).
+        prefect: >-
+          ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+          && '["floor", "latest"]' || '["latest"]') }}
+        shard: [1, 2, 3]
     env:
       TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
     steps:
@@ -139,28 +146,30 @@ jobs:
       # run in parallel. `-m` replaces the one in pyproject.toml.
       - run: >-
           uv run --no-sync $PREFECT_WITH pytest -n 4 -m "integration and not chaos and not quarantine"
-          --durations 15 tests/integration
+          --durations 15 $(python3 scripts/ci_shard.py tests/integration ${{ matrix.shard }} 3)
       # Server and worker logs of every module with a failed test (see tests/integration/conftest.py).
       - name: Upload server and worker logs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: integration-logs-py${{ matrix.python-version }}-${{ matrix.prefect }}
+          name: integration-logs-py${{ matrix.python-version }}-${{ matrix.prefect }}-${{ matrix.shard }}
           path: test-logs/
           if-no-files-found: ignore
           retention-days: 7
 
   chaos:
-    name: chaos (prefect ${{ matrix.prefect }})
-    # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    name: chaos (prefect ${{ matrix.prefect }}, ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     # C7 can wait up to 5 minutes for Prefect to free a killed control run's concurrency slot.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        prefect: [floor, latest]
+        # `floor` only nightly and by hand (see `on:`).
+        prefect: >-
+          ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+          && '["floor", "latest"]' || '["latest"]') }}
+        shard: [1, 2, 3]
     env:
       TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
     steps:
@@ -188,12 +197,12 @@ jobs:
       # `-m` replaces the one in pyproject.toml.
       - run: >-
           uv run --no-sync $PREFECT_WITH pytest -n 2 --dist loadfile -m "chaos and not quarantine"
-          tests/chaos
+          $(python3 scripts/ci_shard.py tests/chaos ${{ matrix.shard }} 3)
       - name: Upload server and worker logs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: chaos-logs-${{ matrix.prefect }}
+          name: chaos-logs-${{ matrix.prefect }}-${{ matrix.shard }}
           path: test-logs/
           if-no-files-found: ignore
           retention-days: 7

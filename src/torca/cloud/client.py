@@ -1,4 +1,4 @@
-"""The connector's HTTP client for ``torca.cloud/1``: ``hello``, ``sync`` and ``bye``.
+"""The connector's HTTP client for ``torca.cloud/1``: ``hello``, ``sync``, ``logs`` and ``bye``.
 
 Rules (SPEC-R3-UI §3.4, §7.2; ``docs/cloud.md``):
 
@@ -26,6 +26,8 @@ from torca.contracts.cloud.messages import (
     ByeAnswer,
     Hello,
     HelloAnswer,
+    Logs,
+    LogsAnswer,
     Message,
     RefusalAnswer,
     RefusalCode,
@@ -149,6 +151,9 @@ class CloudClient:
 
     def sync(self, message: Sync) -> SyncAnswer:
         return self._call("sync", message, SyncAnswer)
+
+    def logs(self, message: Logs) -> LogsAnswer:
+        return self._call("logs", message, LogsAnswer)
 
     def bye(self, message: Bye) -> ByeAnswer:
         return self._call("bye", message, ByeAnswer)

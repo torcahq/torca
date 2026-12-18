@@ -83,6 +83,7 @@ class FakePrefectIO:
     PAUSES_VARIABLE = _io.PAUSES_VARIABLE
     HOST_REPORT_PREFIX = _io.HOST_REPORT_PREFIX
     VARIABLE_MAX_BYTES = _io.VARIABLE_MAX_BYTES
+    LOG_OVERLAP = _io.LOG_OVERLAP
     FENCING_TIMEOUT_S = _io.FENCING_TIMEOUT_S
     OUTCOME_PREFECT_STATE = _io.OUTCOME_PREFECT_STATE
     PrefectError = _io.PrefectError
@@ -285,7 +286,21 @@ class FakePrefectIO:
         self._check()
         return list(self._run(run_id).history)
 
-    def read_run_logs(self, run_id: str) -> list[LogLine]:
+    def read_run_logs(
+        self, run_id: str, offset: int = 0, limit: int | None = None
+    ) -> list[LogLine]:
+        if offset < 0 or (limit is not None and limit < 0):
+            raise ValueError("offset and limit must not be negative")
+        lines = self._sorted_logs(run_id)[offset:]
+        return lines if limit is None else lines[:limit]
+
+    def read_run_log_tail(self, run_id: str, lines: int) -> list[LogLine]:
+        if lines < 0:
+            raise ValueError("lines must not be negative")
+        return self._sorted_logs(run_id)[-lines:] if lines else []
+
+    def _sorted_logs(self, run_id: str) -> list[LogLine]:
+        # Like Prefect: by time; lines with the same time keep the order they arrived in.
         self._check()
         self._run(run_id)
         return sorted(self.logs.get(str(run_id), []), key=lambda line: line.timestamp)
