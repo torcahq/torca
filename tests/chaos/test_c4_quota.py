@@ -23,6 +23,7 @@ import pytest
 from tests.chaos.conftest import ChaosStack
 from torca import prefect_io
 from torca.model import job_key
+from torca.testing.prefect_harness import scaled
 
 pytestmark = [
     pytest.mark.chaos,
@@ -60,7 +61,7 @@ def test_c4_quota_pause_resume(chaos_stack: ChaosStack) -> None:
     # Watch the ticket and the pauses closely: the pause lasts a few seconds only.
     states: list[str] = []
     paused = lifted = edited = False
-    deadline = time.monotonic() + WATCH_S
+    deadline = time.monotonic() + scaled(WATCH_S)
     while not (edited and paused and lifted):
         assert time.monotonic() < deadline, (states, paused, lifted, stack.diagnose([ticket]))
         state, runs = _ticket_row(stack, ticket)
