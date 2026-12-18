@@ -81,6 +81,7 @@ def _host_env(
         f'name = "{host}"\n'
         f'scratch = "{root / "scratch"}"\n'
         f"limit = {SLOTS}\n"
+        'slots = "fixed"\n'
         'routes = "auto"\n'
         "[bridge]\n"
         f'api_url = "{server.api_url}"\n'

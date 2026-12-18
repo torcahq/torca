@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -19,6 +20,7 @@ from prefect.client.schemas.responses import WorkerFlowRunResponse
 from prefect.utilities.dispatch import lookup_type
 from prefect.workers.base import BaseWorker
 
+from torca.host import slots as slots_mod
 from torca.host import spread, watchkeeper, worker_child
 from torca.host.load import LoadReading
 from torca.host.load_gate import ENV_VAR, SETTLE_S, GateSettings, LoadGate
@@ -298,3 +300,104 @@ def test_gate_settings_come_from_the_environment(monkeypatch: pytest.MonkeyPatch
     assert worker_child._make_gate() is None
     monkeypatch.delenv(ENV_VAR)
     assert worker_child._make_gate() is None
+
+
+# ------------------------------------------------------------------------ slots (SLOTS-AUTO)
+
+
+class _Slots:
+    """Stands in for :class:`torca.host.slots.Slots`: a number set by the test."""
+
+    def __init__(self, value: int | Exception, limit: int = 8) -> None:
+        self.value = value
+        self.limit = limit
+        self.held: list[int] = []
+
+    def update(self, now: float, held: int = 0) -> int:
+        self.held.append(held)
+        if isinstance(self.value, Exception):
+            raise self.value
+        return self.value
+
+
+def sloted(
+    monkeypatch: pytest.MonkeyPatch, value: int | Exception, *, peers: bool = False
+) -> tuple[Harness, _Slots]:
+    h = Harness(monkeypatch)
+    if not peers:
+        h.snapshot = ([], [])
+    slots = _Slots(value)
+    h.worker._torca_slots = slots  # type: ignore[assignment]
+    return h, slots
+
+
+def test_effective_slots_bind_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, slots = sloted(monkeypatch, 3)
+    h.waiting = responses(6)
+    assert h.poll() == ["run-0", "run-1", "run-2"]
+    h.waiting = h.waiting[3:]
+    h.clock += 10
+    assert h.poll() == []
+    assert slots.held == [0, 3]
+    slots.value = 5  # the number rose: two more
+    h.clock += 10
+    assert h.poll() == ["run-3", "run-4"]
+
+
+def test_a_number_below_the_running_jobs_stops_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, slots = sloted(monkeypatch, 4)
+    h.waiting = responses(6)
+    assert len(h.poll()) == 4
+    assert len(h.held) == 4
+    slots.value = 1
+    h.waiting = h.waiting[4:]
+    h.clock += 10
+    assert h.poll() == []  # nothing new, and every running run still holds its slot
+    assert len(h.held) == 4
+    assert h.worker.limiter.borrowed_tokens == 4
+
+
+def test_the_limit_is_never_exceeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = sloted(monkeypatch, 50)
+    h.waiting = responses(12)
+    assert len(h.poll()) == 8
+
+
+def test_effective_slots_bind_the_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = sloted(monkeypatch, 2, peers=True)
+    h.waiting = responses(8)
+    assert h.poll() == ["run-0", "run-2"]
+
+
+def test_effective_slots_bind_the_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = sloted(monkeypatch, 3, peers=True)
+    h.snapshot = PrefectUnavailable("down")
+    h.waiting = responses(5)
+    assert h.poll() == ["run-0", "run-1", "run-2"]
+
+
+def test_failing_slots_take_work_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, _ = sloted(monkeypatch, RuntimeError("broken"))
+    h.waiting = responses(5)
+    assert len(h.poll()) == 5
+
+
+def test_fixed_slots_behave_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(slots_mod.ENV_VAR, raising=False)
+    h = Harness(monkeypatch)
+    assert h.worker._torca_slots is None
+    h.snapshot = ([], [])
+    h.waiting = responses(10)
+    assert len(h.poll()) == 8
+
+
+def test_slot_settings_come_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = slots_mod.Settings(6, 4.0, str(tmp_path), str(tmp_path))
+    monkeypatch.setenv(slots_mod.ENV_VAR, settings.to_env())
+    s = worker_child._make_slots(None)
+    assert s is not None
+    assert s.limit == 6
+    monkeypatch.setenv(slots_mod.ENV_VAR, "garbage")
+    assert worker_child._make_slots(None) is None

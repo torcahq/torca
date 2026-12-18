@@ -20,7 +20,9 @@ and so may over-state the tree a little.
 :data:`KEEP` jobs per project. It is written atomically (temp file and rename) under an exclusive
 file lock, so jobs that end at once lose no entry; an unreadable file counts as empty.
 :func:`expected_peak` turns the records of a project into the memory a new job should be expected
-to need. This module only records; nothing here changes scheduling.
+to need. While a job runs, its meter also writes what the tree uses now to :data:`NOW_FILE` in the
+job folder (:func:`write_now`, :func:`read_now`), so that SLOTS-AUTO (:mod:`torca.host.slots`)
+reserves for a running job only the part of its expected peak it does not use yet.
 """
 
 from __future__ import annotations
@@ -49,13 +51,17 @@ __all__ = [
     "JOIN_TIMEOUT_S",
     "KEEP",
     "MIN_JOBS",
+    "NOW_FILE",
+    "NOW_MAX_AGE_S",
     "PS_TIMEOUT_S",
     "TreeSampler",
     "UsageMeter",
     "UsageRecord",
     "UsageStore",
     "expected_peak",
+    "read_now",
     "tree_pids",
+    "write_now",
 ]
 
 log = logging.getLogger(__name__)
@@ -75,6 +81,10 @@ JOIN_TIMEOUT_S = 2.0
 #: Longest run of one ``ps`` call (macOS).
 PS_TIMEOUT_S = 2.0
 FILE_NAME = "usage.json"
+#: The file in a job folder with the memory its tree uses now, in bytes (one integer).
+NOW_FILE = "mem_now"
+#: A present use older than this is unknown: the meter writes it every few seconds.
+NOW_MAX_AGE_S = 60.0
 _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
@@ -253,8 +263,11 @@ class UsageMeter:
         sampler: Callable[[int], tuple[int, Mapping[int, float]]] | None = None,
         groups: Callable[[], Iterable[int]] | None = None,
         join_timeout_s: float = JOIN_TIMEOUT_S,
+        on_sample: Callable[[int], None] | None = None,
     ) -> None:
         self._root = root
+        self._on_sample = on_sample
+        """Called with the memory of each successful sample (outside the lock); may raise."""
         self._join_timeout = join_timeout_s
         self._interval = interval_s
         self._sampler = sampler or TreeSampler(groups)
@@ -292,6 +305,11 @@ class UsageMeter:
             self._peak = max(self._peak, mem)
             for pid, secs in cpu.items():
                 self._cpu[pid] = max(self._cpu.get(pid, 0.0), secs)
+        if self._on_sample is not None:
+            try:
+                self._on_sample(mem)
+            except Exception:
+                log.debug("usage sample callback failed", exc_info=True)
 
     def _run(self) -> None:
         while True:
@@ -318,6 +336,25 @@ class UsageMeter:
         else:
             log.debug("usage meter still busy after %.1f s; no last sample", self._join_timeout)
         return self.peak_bytes, self.cpu_seconds
+
+
+def write_now(job_dir: Path, mem_bytes: int) -> None:
+    """Write ``mem_bytes`` to :data:`NOW_FILE` in ``job_dir`` (atomically)."""
+    tmp = Path(job_dir) / f".{NOW_FILE}.{os.getpid()}"
+    tmp.write_text(str(int(mem_bytes)), encoding="ascii")
+    os.replace(tmp, Path(job_dir) / NOW_FILE)
+
+
+def read_now(job_dir: Path, now: float | None = None) -> int | None:
+    """The memory a running job uses now, from :data:`NOW_FILE`; ``None`` when it is missing,
+    unreadable or older than :data:`NOW_MAX_AGE_S`."""
+    path = Path(job_dir) / NOW_FILE
+    try:
+        age = (time.time() if now is None else now) - path.stat().st_mtime
+        value = int(path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    return value if value >= 0 and age <= NOW_MAX_AGE_S else None
 
 
 # ---------------------------------------------------------------------------------------- store
@@ -371,6 +408,10 @@ class UsageStore:
                 if recs:
                     out[str(project)] = recs
         return out
+
+    def all(self) -> dict[str, list[UsageRecord]]:
+        """The kept jobs of every project; empty if the file is missing or unreadable."""
+        return self._load()
 
     def records(self, project: str) -> list[UsageRecord]:
         """The kept jobs of ``project``, oldest first; empty if none or the file is unreadable."""

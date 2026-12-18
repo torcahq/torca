@@ -500,7 +500,8 @@ See [hosts.md](hosts.md) and [worker-service.md](worker-service.md).
 | `bridge` | table | empty | how this host reaches the Bridge |
 | `name` | string | the machine's host name | the worker's name |
 | `scratch` | string | `~/.local/share/torca/work` | folder for job workspaces (`join` picks the one with most space) |
-| `limit` | integer | cores // 6, at least 1 | jobs at once; `join` requires `--limit` on WSL2 |
+| `limit` | integer | cores // 6, at least 1 | most jobs at once, never exceeded; `join` requires `--limit` on WSL2 |
+| `slots` | `"auto"` or `"fixed"` | `"auto"` | `"auto"`: run as many jobs as fit in memory and CPUs, from what the jobs of each project really used, at most `limit` ([hosts.md](hosts.md#how-many-jobs-at-once)); `"fixed"`: always `limit` |
 | `capabilities` | list of strings | `[]` | declared capabilities, added to detected ones such as `os:linux` and `wsl`; `sandbox:…` entries are ignored |
 | `routes` | `"auto"` or list of strings | `"auto"` | serve every route this host satisfies, or the named ones |
 | `allowed_repos` | list of strings | `[]` (any) | repositories this host accepts: a URL, a path, `host/owner/name`, or `owner/name` (GitHub) |
