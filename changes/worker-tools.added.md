@@ -1,0 +1,1 @@
+`[routes.<name>] tools` lists the commands a route's jobs need. Each worker on the route reports the ones it lacks as the check `tools` ("missing: bun, psql (route web)"), a warning that does not stop intake.

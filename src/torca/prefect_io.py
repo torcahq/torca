@@ -378,6 +378,8 @@ class RouteInfo:
     queues: tuple[str, ...] = ()
     """The route's work queues in the pool (``<route>@<runner>``, and the bare ``<route>``
     while :func:`apply` keeps it)."""
+    tools: tuple[str, ...] = ()
+    """Commands the route's jobs need on the worker (``[routes.<r>] tools``)."""
 
 
 class TerminalState(NamedTuple):
@@ -1288,9 +1290,13 @@ def delete_worker(pool: str, name: str) -> bool:
 # ----------------------------------------------------------------------------------- bridge apply
 
 
-def route_description(requires: Iterable[str]) -> str:
-    """The description of a route's work queue: ``{"torca_route": {"requires": [...]}}``."""
-    return json.dumps({ROUTE_KEY: {"requires": list(requires)}}, separators=(",", ":"))
+def route_description(requires: Iterable[str], tools: Iterable[str] = ()) -> str:
+    """The description of a route's work queue: ``{"torca_route": {"requires": [...]}}``, with
+    ``"tools": [...]`` when the route names any."""
+    route = {"requires": list(requires)}
+    if names := list(tools):
+        route["tools"] = names
+    return json.dumps({ROUTE_KEY: route}, separators=(",", ":"))
 
 
 def parse_route_description(description: str | None) -> tuple[str, ...] | None:
@@ -1308,12 +1314,26 @@ def parse_route_description(description: str | None) -> tuple[str, ...] | None:
     return tuple(requires)
 
 
+def parse_route_tools(description: str | None) -> tuple[str, ...]:
+    """The ``tools`` list of a route queue's description; empty if it names none."""
+    if parse_route_description(description) is None:
+        return ()
+    tools = json.loads(description or "")[ROUTE_KEY].get("tools")
+    return tuple(t for t in tools if isinstance(t, str)) if isinstance(tools, list) else ()
+
+
 def _route_info(queue: WorkQueue) -> RouteInfo | None:
     requires = parse_route_description(queue.description)
     if requires is None:
         return None
     route, _ = parse_queue(queue.name)
-    return RouteInfo(name=route, requires=requires, priority=queue.priority, queues=(queue.name,))
+    return RouteInfo(
+        name=route,
+        requires=requires,
+        priority=queue.priority,
+        queues=(queue.name,),
+        tools=parse_route_tools(queue.description),
+    )
 
 
 def _merge_routes(infos: Iterable[RouteInfo]) -> dict[str, RouteInfo]:
@@ -1424,7 +1444,7 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
         _QueueSpec(
             name=queue_for(name, runner),
             priority=route.priority,
-            description=route_description(route.requires),
+            description=route_description(route.requires, route.tools),
         )
         for name, route in sorted(cfg.routes.items())
         for runner in sorted(cfg.runners)
@@ -1519,7 +1539,9 @@ def _queue_diff(want: _QueueSpec, have: WorkQueue) -> list[str]:
     diff = []
     if have.priority != want.priority:
         diff.append(f"priority {have.priority} -> {want.priority}")
-    if parse_route_description(have.description) != parse_route_description(want.description):
+    if parse_route_description(have.description) != parse_route_description(
+        want.description
+    ) or parse_route_tools(have.description) != parse_route_tools(want.description):
         diff.append(f"description {have.description!r} -> {want.description!r}")
     return diff
 
