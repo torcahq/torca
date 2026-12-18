@@ -100,6 +100,9 @@ def test_guards_table(tmp_path: Path) -> None:
     assert not mem.ok
     assert mem.hard
     assert not MemoryFreeGuard(lambda: "MemTotal: 1 kB\n").check(ctx(cfg, scratch)).ok
+    # What ZFS gives back from its cache counts as available.
+    arc = f"c_min 4 {2 * GB}\nsize 4 {12 * GB}\n"
+    assert MemoryFreeGuard(lambda: meminfo(1), arcstats=lambda: arc).check(ctx(cfg, scratch)).ok
 
     assert PauseGuard().check(ctx(cfg, scratch)).ok
     assert not PauseGuard().check(ctx(cfg, scratch, pauses=[pause("all")])).ok

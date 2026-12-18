@@ -95,7 +95,12 @@ class TeamStack(ReposStack):
         ]
         doc["allowed_repos"] = entries + [f"file://{entry}" for entry in entries]
         # A small CI machine must not make the host decline.
-        doc["guards"] = {"min_free_disk_gb": 0, "min_free_ram_gb": 0, "max_load_per_cpu": "off"}
+        doc["guards"] = {
+            "min_free_disk_gb": 0,
+            "min_free_ram_gb": 0,
+            "max_load_per_cpu": "off",
+            "busy_above_pct": "off",
+        }
         path = host / "host.toml"
         path.write_text(tomli_w.dumps(doc), encoding="utf-8")
         return path

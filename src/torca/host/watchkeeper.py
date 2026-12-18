@@ -82,6 +82,7 @@ from torca.contracts.hostreport import (
     DiskInfo,
     GuardStatus,
     HostReport,
+    MemoryInfo,
     RunnerStatus,
     RunningJob,
     SlotInfo,
@@ -97,7 +98,13 @@ from torca.host.checks import (
     host_checks,
     route_tools,
 )
+from torca.host.load import BusyState, LoadReading, LoadSampler
+from torca.host.load_gate import ENV_VAR as LOAD_GATE_ENV
+from torca.host.load_gate import GateSettings
 from torca.host.process import kill_group as _kill_group
+from torca.host.slots import ENV_VAR as SLOTS_ENV
+from torca.host.slots import Settings as SlotsSettings
+from torca.host.slots_io import make_slots
 from torca.model import JobPhase, Pause
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
@@ -127,9 +134,12 @@ __all__ = [
     "child_env",
     "clear_auth_flag",
     "credential_file",
+    "load_gate_env",
     "read_jobs",
     "select_routes",
     "set_auth_flag",
+    "slots_env",
+    "slots_settings",
     "spawn_child",
     "worker_command",
     "worker_queues",
@@ -386,6 +396,39 @@ def child_env(
     return _prefect_io.isolated_env(api_url, prefect_home, parent, api_key=api_key)
 
 
+def load_gate_env(host: HostConfig) -> dict[str, str]:
+    """The child's load gate settings (LOAD-GATE, :mod:`torca.host.load_gate`) from
+    ``[guards]``; none (gate off) when ``busy_above_pct`` is ``"off"``."""
+    g = host.guards
+    if g.busy_above_pct is None:
+        return {}
+    settings = GateSettings(
+        busy_above_pct=g.busy_above_pct,
+        resume_below_pct=g.resume_below_pct,
+        start_step=g.start_step,
+        start_settle_s=float(g.start_settle_s),
+    )
+    return {LOAD_GATE_ENV: settings.to_env()}
+
+
+def slots_settings(host: HostConfig, scratch: Path, state_dir: Path) -> SlotsSettings | None:
+    """The SLOTS-AUTO settings (:mod:`torca.host.slots`); ``None`` with ``slots = "fixed"``."""
+    if host.slots != "auto":
+        return None
+    return SlotsSettings(
+        limit=host.limit,
+        min_free_ram_gb=host.guards.min_free_ram_gb,
+        scratch=str(scratch),
+        state_dir=str(state_dir),
+    )
+
+
+def slots_env(host: HostConfig, scratch: Path, state_dir: Path) -> dict[str, str]:
+    """The child's SLOTS-AUTO settings; none (it uses ``limit``) with ``slots = "fixed"``."""
+    settings = slots_settings(host, scratch, state_dir)
+    return {} if settings is None else {SLOTS_ENV: settings.to_env()}
+
+
 # ------------------------------------------------------------------------------------ job metas
 
 
@@ -637,6 +680,7 @@ class Watchkeeper:
         check_interval_s: float = CHECK_INTERVAL_S,
         cleanup_interval_s: float = CLEANUP_INTERVAL_S,
         boot_time: Callable[[], float | None] = _boot_time,
+        load: LoadSampler | None = None,
         api_key: str | None = None,
     ) -> None:
         self.host = host
@@ -673,6 +717,16 @@ class Watchkeeper:
         self.check_interval_s = check_interval_s
         self.cleanup_interval_s = cleanup_interval_s
         self._boot_time = boot_time
+        self._load = load or LoadSampler()
+        self._busy = BusyState(host.guards.busy_above_pct, host.guards.resume_below_pct)
+        self.load_reading = LoadReading()
+        """The last CPU and memory measurement, for the host report. The worker child measures for
+        itself before it takes a run (LOAD-GATE, :mod:`torca.host.load_gate`)."""
+        slots = slots_settings(host, self.scratch, self.state_dir)
+        self._slots = None if slots is None else make_slots(slots, lambda: self.load_reading)
+        """SLOTS-AUTO: the same rule the worker child applies; ``None`` with fixed slots."""
+        self.slots_limit = host.limit
+        """The effective number of slots, updated by :meth:`measure_load`."""
 
         self.routes: list[str] = []
         self.queues: list[str] = []
@@ -934,6 +988,7 @@ class Watchkeeper:
 
     def check(self) -> bool:
         """Run the host checks and decide whether the child should run; returns that."""
+        self.measure_load()
         self.update_auth_flags()
         running = len(self.running_jobs())
         try:
@@ -1033,6 +1088,12 @@ class Watchkeeper:
             return None
         argv = worker_command(self.host, self.queues, pool=self.pool, prefect=self._prefect)
         env = child_env(self.api_url, self.prefect_home, self._environ, api_key=self._api_key)
+        env.pop(LOAD_GATE_ENV, None)
+        env.update(load_gate_env(self.host))
+        # A stray TORCA_SLOTS (service unit, or a worker started from a job) must not turn on
+        # auto slots in the child when this host says slots = "fixed".
+        env.pop(SLOTS_ENV, None)
+        env.update(slots_env(self.host, self.scratch, self.state_dir))
         child = self._spawn(argv, env)
         self.child = child
         self._child_started = self.clock.monotonic()
@@ -1161,12 +1222,34 @@ class Watchkeeper:
 
     # ---------------------------------------------------------------------------------- report
 
+    def measure_load(self) -> None:
+        """Read CPU and memory use and update the busy state; a failure means unknown."""
+        try:
+            self.load_reading = self._load.sample()
+        except Exception:
+            log.exception("cannot measure the host load")
+            self.load_reading = LoadReading()
+        self._busy.update(self.load_reading.cpu_pct, self.load_reading.mem_pct)
+        if self._slots is not None:
+            before = self.slots_limit
+            self.slots_limit = self._slots.update(self.clock.monotonic())
+            if self._slots.error:
+                log.debug("slots: using limit %d: %s", self.host.limit, self._slots.error)
+            if self.slots_limit != before:
+                log.info("slots: %d of at most %d", self.slots_limit, self.host.limit)
+
+    def _memory(self) -> MemoryInfo | None:
+        r = self.load_reading
+        if r.mem_free_gb is None or r.mem_total_gb is None:
+            return None
+        return MemoryInfo(free_gb=round(r.mem_free_gb, 2), total_gb=round(r.mem_total_gb, 2))
+
     def build_report(self) -> HostReport:
         """The host report (SPEC §4.4) from the last check."""
         running = self.running_jobs()
         draining = self.draining()
         # No free slot while draining: every slot counts as used.
-        used = max(self.host.limit, len(running)) if draining else len(running)
+        used = max(self.slots_limit, len(running)) if draining else len(running)
         jobs: list[RunningJob] = []
         for job in running:
             with contextlib.suppress(ValueError):
@@ -1198,11 +1281,16 @@ class Watchkeeper:
             routes=list(self.routes),
             capabilities=list(self.capabilities),
             running=jobs,
-            slots=SlotInfo(limit=self.host.limit, used=used),
+            slots=SlotInfo(limit=self.slots_limit, used=used, max=self.host.limit),
             guards=guards,
             runners=runners,
             scratch=self._disk(),
             disk_pressure=self.disk_pressure,
+            memory=self._memory(),
+            cpu_pct=self.load_reading.cpu_pct,
+            mem_pct=self.load_reading.mem_pct,
+            busy=self._busy.busy if self.host.guards.busy_above_pct is not None else None,
+            busy_reason=(self._busy.reason[:64] or None) if self._busy.busy else None,
         )
 
     def _probe(self, name: str) -> RunnerProbe:

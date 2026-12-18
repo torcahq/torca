@@ -39,3 +39,35 @@ def spread(gate: str) -> str:
     while not Path(gate).exists():
         time.sleep(0.2)
     return host
+
+
+@flow(name="torca-it-burst")
+def burst(marks: str, seconds: float) -> str:
+    """Stand-in for a job run of a burst (LOAD-SHOW): tags itself with its host, holds a marker
+    file in ``<marks>/running/<host>/`` while it runs (the test turns the markers into the
+    host's load reading) and leaves its start and end time in ``<marks>/done/<run id>.json``."""
+    import json
+
+    from prefect.runtime import flow_run
+
+    from torca import prefect_io
+
+    host = os.environ["TORCA_IT_HOST"]
+    prefect_io.add_tags_self([prefect_io.host_tag(host)])
+    run_id = str(flow_run.id)
+    root = Path(marks)
+    running = root / "running" / host
+    running.mkdir(parents=True, exist_ok=True)
+    mark = running / run_id
+    started = time.time()
+    mark.write_text(str(started))
+    try:
+        time.sleep(seconds)
+    finally:
+        ended = time.time()
+        mark.unlink(missing_ok=True)
+        done = root / "done"
+        done.mkdir(exist_ok=True)
+        record = {"host": host, "start": started, "end": ended}
+        (done / f"{run_id}.json").write_text(json.dumps(record))
+    return host

@@ -17,9 +17,12 @@ from torca.config.schema import HostConfig, RunnerConfig
 from torca.contracts.hostreport import HostReport
 from torca.host import watchkeeper as wk_mod
 from torca.host.checks import HostCheck
+from torca.host.load import LoadReading
 from torca.host.watchkeeper import (
     BACKOFF_MAX_S,
     BACKOFF_START_S,
+    CHECK_INTERVAL_S,
+    DRAIN_FILE,
     STABLE_AFTER_S,
     AlreadyRunning,
     Watchkeeper,
@@ -144,11 +147,14 @@ def make(
     runners: Mapping[str, RunnerConfig] | None = None,
     environ: Mapping[str, str] | None = None,
     boot_time: float | None = None,
+    slots: str = "fixed",
+    load: Any = None,
 ) -> Watchkeeper:
     host = HostConfig.model_validate(
         {
             "name": HOST,
             "limit": 2,
+            "slots": slots,
             "scratch": str(tmp_path / "scratch"),
             "capabilities": list(capabilities),
             "routes": routes,
@@ -179,6 +185,7 @@ def make(
         environ=environ if environ is not None else {"PATH": "/usr/bin", "HOME": str(tmp_path)},
         prefect=["prefect"],
         boot_time=lambda: boot_time,
+        load=load,
     )
 
 
@@ -714,6 +721,38 @@ def test_report_lists_running_jobs_and_fits(
     assert fake.read_variable("torca_host_host-a") == json.loads(report.compact_json())
 
 
+def test_report_carries_load_and_memory(keeper: Watchkeeper) -> None:
+    from torca.host.load import LoadReading
+
+    class Fixed:
+        def sample(self) -> LoadReading:
+            return LoadReading(cpu_pct=72.0, mem_pct=40.0, mem_free_gb=6.0, mem_total_gb=10.0)
+
+    keeper._load = Fixed()  # type: ignore[assignment]
+    keeper.check()
+    report = keeper.build_report()
+    assert (report.cpu_pct, report.mem_pct) == (72.0, 40.0)
+    assert report.memory is not None
+    assert report.memory.free_gb == 6.0
+    assert report.busy is True
+    assert report.busy_reason == "CPU 72 %"
+
+
+def test_report_without_a_reading_has_unknowns(keeper: Watchkeeper) -> None:
+
+    class Broken:
+        def sample(self) -> LoadReading:
+            raise OSError("no /proc")
+
+    keeper._load = Broken()  # type: ignore[assignment]
+    keeper.check()
+    report = keeper.build_report()
+    assert report.memory is None
+    assert report.cpu_pct is None
+    assert report.busy is False
+    assert report.busy_reason is None
+
+
 def test_check_that_raises_is_a_hard_failure(keeper: Watchkeeper) -> None:
     def broken(running: int) -> list[CheckResult]:
         raise RuntimeError("boom")
@@ -767,3 +806,70 @@ def test_default_host_checks_use_the_flag_and_prefect(
     fake.unavailable = False
     report = keeper.build_report()
     assert report.runners["fake"].available is True
+
+
+# ------------------------------------------------------------------------- slots (SLOTS-AUTO)
+
+
+class _Memory:
+    def __init__(self, free_gb: float | None, total_gb: float | None) -> None:
+        self.reading = LoadReading(
+            cpu_pct=5.0, mem_pct=5.0, mem_free_gb=free_gb, mem_total_gb=total_gb
+        )
+
+    def sample(self) -> LoadReading:
+        return self.reading
+
+
+def test_report_shows_the_effective_slots_and_the_limit(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    # min_free_ram_gb 4: (8.6 - 4) / (4 GB default + torca process) = 1 new job.
+    memory = _Memory(8.6, 16.0)
+    keeper = make(tmp_path, fake, clock, spawner, checks, killed, slots="auto", load=memory)
+    keeper.start()
+    keeper.tick()
+    report = keeper.publish()
+    assert report is not None
+    assert (report.slots.limit, report.slots.max, report.slots.used) == (1, 2, 0)
+    assert "TORCA_SLOTS" in spawner.calls[-1][1]
+    # Unreadable memory: the limit.
+    memory.reading = LoadReading()
+    clock.advance(CHECK_INTERVAL_S)
+    keeper.tick()
+    report = keeper.publish()
+    assert report is not None
+    assert report.slots.limit == 2
+    # Draining: every slot counts as used.
+    memory.reading = _Memory(8.6, 16.0).reading
+    clock.advance(CHECK_INTERVAL_S)
+    keeper.tick()
+    (keeper.state_dir / DRAIN_FILE).write_text("x")
+    report = keeper.publish()
+    assert report is not None
+    assert report.slots.limit == 1
+    assert report.slots.used == 1
+
+
+def test_fixed_slots_report_the_limit(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    # A stray TORCA_SLOTS in the Watchkeeper's own environment must not reach the child.
+    stray = {"PATH": os.environ.get("PATH", ""), "TORCA_SLOTS": '{"limit": 9}'}
+    keeper = make(tmp_path, fake, clock, spawner, checks, killed, environ=stray)
+    keeper.start()
+    keeper.tick()
+    report = keeper.publish()
+    assert report is not None
+    assert (report.slots.limit, report.slots.max) == (2, 2)
+    assert all("TORCA_SLOTS" not in env for _, env in spawner.calls)

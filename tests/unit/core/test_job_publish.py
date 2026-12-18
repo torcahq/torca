@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 from torca.config.schema import HostConfig
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
+from torca.core import job as job_mod
 from torca.core.job import (
     JobFenced,
     RunnerSetup,
@@ -23,6 +25,7 @@ from torca.core.job import (
 )
 from torca.core.verify_pause import signature
 from torca.host.guards import GuardResult, auth_failed_at
+from torca.host.verify_turns import Turn, VerifyTurns
 from torca.host.workspace import job_dir_name
 from torca.model import JobPhase, Outcome
 from torca.plugins import (
@@ -645,3 +648,44 @@ def test_workflow_push_refused_is_task_failed_and_keeps_the_branch(
     assert result.outcome is Outcome.TASK_FAILED
     assert result.detail == "workflow_push_refused: .github/workflows/ci.yml"
     assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()
+
+
+# ---------------------------------------------------------------------------------- VERIFY-TURNS
+
+
+def _hold_turn_on_busy_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Turn:
+    """Make the host look busy to the job and hold the verify turn, as another job would."""
+    monkeypatch.setattr(job_mod, "HostBusy", lambda *_a, **_k: lambda: "CPU 97 %")
+    turn = VerifyTurns(tmp_path / "state", busy=lambda: "").wait()
+    assert turn.held
+    return turn
+
+
+def test_verify_waits_for_its_turn_beyond_the_timeout(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = _hold_turn_on_busy_host(tmp_path, monkeypatch)
+    threading.Timer(3.0, holder.release).start()
+    ports = Ports()
+    spec = make_spec(publisher, verify={"commands": ["true"], "timeout_s": 1, "on_fail": "fail"})
+    result = run(spec, ports, publisher, tmp_path, env, sleep=time.sleep)
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert result.verify.passed
+    assert "for a verify turn (host busy: CPU 97 %)" in result.verify.tail
+    log_text = (job_root(tmp_path, spec) / "logs" / "verify.log").read_text()
+    assert "[torca] waiting for a verify turn: the host is busy (CPU 97 %)" in log_text
+
+
+def test_cancel_while_waiting_for_a_verify_turn(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = _hold_turn_on_busy_host(tmp_path, monkeypatch)
+    ports = Ports()
+    threading.Timer(1.0, ports.cancel.set).start()
+    spec = make_spec(publisher, verify={"commands": ["true"], "on_fail": "fail"})
+    started = time.monotonic()
+    result = run(spec, ports, publisher, tmp_path, env, sleep=time.sleep)
+    assert result.outcome is Outcome.CANCELLED
+    assert time.monotonic() - started < 15
+    assert remote_ref(publisher, BRANCH) is None
+    holder.release()

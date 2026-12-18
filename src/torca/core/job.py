@@ -39,6 +39,19 @@ Steps:
 8. Always: kill a surviving agent group, run ``after_job``, clean-up stage 1, write the final phase
    to ``meta.json``, set the runner's sticky auth flag on ``auth_expired`` (SPEC §9.1), release the
    slot.
+
+Usage (JOB-USAGE): once the slot is taken, a :class:`~torca.host.usage.UsageMeter` samples every
+descendant of this process (the job runs in its own process: under Prefect, one flow-run process per
+job), plus the agent's process group recorded in ``meta.json`` (an agent process that moved to
+another parent). It thus covers the clone, the agent and the verify commands, never another job's
+processes, and not the job process itself. It is stopped on every way out, before step 8 kills the
+agent's survivors. If the agent was started (``runner.run`` was called, whatever it returned or
+raised, including a cancel or a fenced publish), one record goes to
+:class:`~torca.host.usage.UsageStore` ``(state_dir)`` under ``JobSpec.project`` (the project's
+name, known to the worker before the job starts), with the time from the slot to its release. A
+declined job or one that ended before the agent (a failed clone, a cancel while preparing) is not
+recorded, nor one of which no sample succeeded. Errors while measuring or writing are logged and
+never change the outcome.
 """
 
 from __future__ import annotations
@@ -76,6 +89,8 @@ from torca.host.guards import GuardResult, mark_auth_failed
 from torca.host.process import ProcessHost, ProcessResult, kill_group, scrub_env
 from torca.host.sandbox import Bind, SandboxError, SandboxPlan, wrap
 from torca.host.size_watch import GB, SizeWatch
+from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore, write_now
+from torca.host.verify_turns import HostBusy, VerifyTurns
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     CredentialLeak,
@@ -153,6 +168,8 @@ _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
 VERIFY_LOG = "verify.log"
 """File in the job's ``logs/`` that receives the output of the ``verify`` commands."""
+USAGE_INTERVAL_S = DEFAULT_INTERVAL_S
+"""How often the job's process tree is sampled for its usage record (JOB-USAGE)."""
 AFTER_PUSH_FAULT = "job.after_push"
 """Fault point right after the push, before the pull request (SPEC §12.2)."""
 
@@ -450,11 +467,16 @@ def run_verify(
     pass_env: Sequence[str] = (),
     process_host: ProcessHost | None = None,
     clock: Callable[[], float] = time.monotonic,
+    turns: VerifyTurns | None = None,
 ) -> VerifyResult:
     """Run ``spec.verify.commands`` in the clone, one ``sh -c`` each, until the first failure.
 
     ``verify.timeout_s`` is the budget for all commands together; a command stopped by it fails.
     Output goes to ``logs/verify.log``; the result's ``tail`` keeps the end of it (redacted).
+
+    With ``turns`` each command first waits for its turn while the host is busy (VERIFY-TURNS);
+    that wait does not count towards ``verify.timeout_s`` and whatever ``turns`` raises (a cancel)
+    goes through. A command that started is never held back.
     """
     commands = [c for c in spec.verify.commands if c.strip()]
     if not commands:
@@ -470,13 +492,29 @@ def run_verify(
             chunks.append(f"$ {cmd}\n[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
             break
-        res = host.run(
-            ["/bin/sh", "-c", cmd],
-            timeout_s=left,
-            log_path=ws.logs / VERIFY_LOG,
-            env=env,
-            cwd=ws.repo,
-        )
+        turn = None
+        if turns is not None:
+            before = clock()
+            turn = turns.wait()
+            # The wait (and measuring the load) is not part of verify.timeout_s.
+            deadline += clock() - before
+        try:
+            if turn is not None and turn.reason:
+                how = "starting anyway" if turn.gave_up else "then went on"
+                chunks.append(
+                    f"[torca] waited {turn.waited_s:.0f} s for a verify turn "
+                    f"(host busy: {turn.reason}); {how}"
+                )
+            res = host.run(
+                ["/bin/sh", "-c", cmd],
+                timeout_s=left,
+                log_path=ws.logs / VERIFY_LOG,
+                env=env,
+                cwd=ws.repo,
+            )
+        finally:
+            if turn is not None:
+                turn.release()
         out = "\n".join(t.rstrip("\n") for t in (res.stdout_tail, res.stderr_tail) if t.strip())
         # Leave room for the "$ <cmd>" line and the status line: the tail keeps only the end, and
         # the verify-failure pause reads the failing command from it.
@@ -559,6 +597,7 @@ def publish(
     environ: Mapping[str, str] | None = None,
     pass_env: Sequence[str] = (),
     process_host: ProcessHost | None = None,
+    verify_turns: VerifyTurns | None = None,
 ) -> PublishOutcome:
     """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
 
@@ -566,6 +605,7 @@ def publish(
        in ``spec.git.allowed_emails``, is ``task_failed`` (nothing is pushed).
     2. ``verify`` runs; on failure ``on_fail`` decides: ``fail`` → ``task_failed`` with no push,
        ``draft_pr`` → a draft pull request carrying the test output, ``ignore`` → as if it passed.
+       With ``verify_turns`` each command waits its turn while the host is busy (VERIFY-TURNS).
     3. ``ports.fence()`` right before the push, then the push through ``publisher`` (the run
        branch, or a fast-forward onto ``publish.push_to``, which opens no pull request), the
        ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
@@ -589,6 +629,7 @@ def publish(
         environ=os.environ if environ is None else environ,
         pass_env=pass_env,
         process_host=process_host,
+        turns=verify_turns,
     )
     draft = spec.publish.draft
     if verify.ran and not verify.passed:
@@ -752,6 +793,9 @@ class _Job:
     changed_files: list[str] = field(default_factory=list)
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
+    meter: UsageMeter | None = None
+    meter_started: float = 0.0
+    agent_ran: bool = False
 
     # ----------------------------------------------------------------------------------- driver
 
@@ -790,6 +834,7 @@ class _Job:
                 spec.job_key, f"no free slot on this host (limit {self.host_cfg.limit})"
             )
         log.info("job %s accepted in slot %d", spec.job_key, self.slot.index)
+        self._start_meter()
         self._phase(JobPhase.ACCEPTED)
 
         outcome, detail, runner_result = Outcome.INFRA_FAILURE, "job did not finish", None
@@ -821,7 +866,11 @@ class _Job:
                     "job %s fenced before the %s: nothing reported", spec.job_key, fenced.where
                 )
         finally:
-            self._finish(spec, outcome, delivered, detail=detail, fenced=fenced is not None)
+            usage = self._stop_meter()
+            try:
+                self._finish(spec, outcome, delivered, detail=detail, fenced=fenced is not None)
+            finally:
+                self._record_usage(spec, usage)
         if fenced is not None:
             raise JobFenced(spec.job_key, fenced.where)
         if result is None:  # pragma: no cover - set whenever the job was not fenced
@@ -928,6 +977,7 @@ class _Job:
         try:
             if watch is not None:
                 watch.start()
+            self.agent_ran = True
             res = runner.run(req, ctx)
         except Exception:
             if watch is None or not watch.exceeded:
@@ -958,12 +1008,44 @@ class _Job:
                 environ=self.environ,
                 pass_env=self.host_cfg.pass_env,
                 process_host=ProcessHost(wrap=sandbox),
+                verify_turns=self._verify_turns(ws, spec),
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
             if self.published is not None and self.published.commit:
                 self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
+
+    def _verify_turns(self, ws: Workspace, spec: JobSpec) -> VerifyTurns:
+        """The verify turns of this host for this job (VERIFY-TURNS): a waiting command still
+        stops on a cancel, refreshes ``meta.json`` and writes to ``verify.log``."""
+        guards = self.host_cfg.guards
+        verify_log = ws.logs / VERIFY_LOG
+
+        def alive() -> None:
+            try:
+                ws.update_meta()  # refreshes updated_at
+            except OSError as exc:
+                log.warning("could not refresh meta.json while waiting: %s", exc)
+
+        def say(text: str) -> None:
+            log.info("job %s: %s", spec.job_key, text)
+            try:
+                verify_log.parent.mkdir(parents=True, exist_ok=True)
+                with verify_log.open("a", encoding="utf-8") as f:
+                    f.write(f"[torca] {text}\n")
+            except OSError as exc:
+                log.warning("could not write %s: %s", VERIFY_LOG, exc)
+
+        return VerifyTurns(
+            self.state_dir,
+            busy=HostBusy(guards.busy_above_pct, guards.resume_below_pct, sleep=self.sleep),
+            max_wait_s=guards.verify_wait_max_s,
+            check_cancel=self._check_cancel,
+            alive=alive,
+            say=say,
+            sleep=self.sleep,
+        )
 
     def _sandbox_wrap(
         self, ws: Workspace, spec: JobSpec, creds: CredentialPlan | None
@@ -1195,6 +1277,69 @@ class _Job:
             if self.spec is not None:
                 self._phase(JobPhase.REPORTED)
             return True
+
+    # ------------------------------------------------------------------------------------ usage
+
+    def _start_meter(self) -> None:
+        """Start sampling this process's descendants and the recorded agent group (JOB-USAGE)."""
+        self.meter_started = time.monotonic()
+        try:
+            meter = UsageMeter(
+                os.getpid(),
+                interval_s=USAGE_INTERVAL_S,
+                groups=self._recorded_groups,
+                on_sample=self._write_now,
+            )
+            meter.start()
+        except Exception as exc:
+            log.warning("could not start the usage meter: %s", exc)
+            return
+        self.meter = meter
+
+    def _write_now(self, mem_bytes: int) -> None:
+        """Keep the tree's present memory use in the job folder, for SLOTS-AUTO."""
+        if self.ws is not None:
+            write_now(self.ws.root, mem_bytes)
+
+    def _recorded_groups(self) -> list[int]:
+        """The agent's process group from ``meta.json`` (the one the clean-up kills), if any."""
+        ws = self.ws
+        if ws is None:
+            return []
+        try:
+            pgid = ws.read_meta().get("pgid")
+        except Exception:
+            return []
+        return [pgid] if isinstance(pgid, int) and pgid > 1 else []
+
+    def _stop_meter(self) -> tuple[int, float] | None:
+        meter, self.meter = self.meter, None
+        if meter is None:
+            return None
+        try:
+            usage = meter.stop()
+            if meter.samples == 0:
+                log.warning("no usage sample of the job succeeded; nothing recorded")
+                return None
+            return usage
+        except Exception as exc:
+            log.warning("could not stop the usage meter: %s", exc)
+            return None
+
+    def _record_usage(self, spec: JobSpec, usage: tuple[int, float] | None) -> None:
+        """Write the job's usage record when its agent ran; never raises."""
+        if usage is None or not self.agent_ran:
+            return
+        peak, cpu = usage
+        try:
+            UsageStore(self.state_dir).record_job(
+                spec.project,
+                peak_bytes=peak,
+                cpu_seconds=cpu,
+                duration_s=max(0.0, time.monotonic() - self.meter_started),
+            )
+        except Exception as exc:
+            log.warning("could not record the usage of %s: %s", spec.job_key, exc)
 
     # ---------------------------------------------------------------------------------- finally
 

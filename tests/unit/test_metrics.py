@@ -72,7 +72,17 @@ def prefect() -> FakePrefectIO:
             work_queue_name=None,
             scheduled_time=None,
         )
-    fake.publish_host_report(_host("host-a", 5))
+    fake.publish_host_report(
+        _host(
+            "host-a",
+            5,
+            slots=SlotInfo(limit=3, used=1, max=8),
+            cpu_pct=72.5,
+            mem_pct=40.0,
+            busy=True,
+            busy_reason="CPU 72 %",
+        )
+    )
     fake.publish_host_report(_host("host-b", 5, draining=True))
     fake.publish_host_report(_host("host-c", 3600))
     held = [_pause("project:api"), _pause("all", until=NOW - timedelta(hours=1))]
@@ -115,6 +125,36 @@ torca_hosts{state="stale"} 1
 # TYPE torca_host_free_slots gauge
 torca_host_free_slots{host="host-a"} 2
 torca_host_free_slots{host="host-b"} 0
+# HELP torca_host_slots Job slots of a host: used, effective (what fits now) and max (the limit).
+# TYPE torca_host_slots gauge
+torca_host_slots{host="host-a",kind="effective"} 3
+torca_host_slots{host="host-a",kind="max"} 8
+torca_host_slots{host="host-a",kind="used"} 1
+torca_host_slots{host="host-b",kind="effective"} 3
+torca_host_slots{host="host-b",kind="used"} 1
+# HELP torca_host_cpu_percent CPU use of the whole host.
+# TYPE torca_host_cpu_percent gauge
+torca_host_cpu_percent{host="host-a"} 72.5
+# HELP torca_host_memory_percent Memory use of the whole host.
+# TYPE torca_host_memory_percent gauge
+torca_host_memory_percent{host="host-a"} 40.0
+# HELP torca_host_busy 1 if the host is busy and takes no new job, else 0.
+# TYPE torca_host_busy gauge
+torca_host_busy{host="host-a"} 1
+# HELP torca_host_state 1 for the state a host is in: free, full, busy, paused, draining or broken.
+# TYPE torca_host_state gauge
+torca_host_state{host="host-a",state="broken"} 0
+torca_host_state{host="host-a",state="busy"} 1
+torca_host_state{host="host-a",state="draining"} 0
+torca_host_state{host="host-a",state="free"} 0
+torca_host_state{host="host-a",state="full"} 0
+torca_host_state{host="host-a",state="paused"} 0
+torca_host_state{host="host-b",state="broken"} 0
+torca_host_state{host="host-b",state="busy"} 0
+torca_host_state{host="host-b",state="draining"} 1
+torca_host_state{host="host-b",state="free"} 0
+torca_host_state{host="host-b",state="full"} 0
+torca_host_state{host="host-b",state="paused"} 0
 # HELP torca_pauses_active Pauses in force.
 # TYPE torca_pauses_active gauge
 torca_pauses_active{scope_kind="account"} 0

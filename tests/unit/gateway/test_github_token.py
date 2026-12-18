@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import logging
@@ -338,6 +339,55 @@ def test_gateway_records_the_host_whose_claim_prefect_accepted(
         assert store.run_claim(RUN_ID) == "worker-1"
         # A second host's move later does not take the run over.
         client.post(path, json={"state": {"type": "PENDING"}}, headers=auth("torca_h_two"))
+    assert store.run_claim(RUN_ID) == "worker-1"
+
+
+def test_claim_is_recorded_before_the_worker_has_the_answer(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client hangs up once it has the whole body, which cancels what is left of the answer."""
+    store = Store(tmp_path / DB_NAME)
+    app = gateway(store, upstream, None, monkeypatch).app
+    body = json.dumps({"state": {"type": "PENDING"}}).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": f"/api/flow_runs/{RUN_ID}/set_state",
+        "raw_path": f"/api/flow_runs/{RUN_ID}/set_state".encode(),
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer torca_h_one"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+    }
+    seen: list[str | None] = []
+
+    async def call() -> None:
+        gone = asyncio.Event()
+        asked = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal asked
+            if not asked:
+                asked = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            if message["type"] == "http.response.body" and message.get("body"):
+                seen.append(store.run_claim(RUN_ID))
+                gone.set()
+                await asyncio.sleep(0)
+
+        async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
+            await app(scope, receive, send)
+
+    asyncio.run(call())
+    assert seen == ["worker-1"]
     assert store.run_claim(RUN_ID) == "worker-1"
 
 
