@@ -56,7 +56,8 @@ GitHub App endpoints (seed with ``add_app``, ``install_app`` and ``add_manifest_
   https://docs.github.com/en/rest/apps/apps#create-a-github-app-from-a-manifest
 
 An installation token acts as the user ``<slug>[bot]`` with ``write`` on the repositories it was
-minted for and sees no other repository. JWTs are checked for their RS256 signature, ``iss`` and
+minted for and sees no other repository; a ``permissions`` body is echoed back as the token's
+permissions (not enforced). JWTs are checked for their RS256 signature, ``iss`` and
 a lifetime of at most ten minutes, not against the clock; token expiry is not enforced.
 
 Pagination: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
@@ -536,6 +537,9 @@ class GithubEmulator:
         expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         permissions = {"contents": "write", "pull_requests": "write", "issues": "write"}
         permissions["metadata"] = "read"
+        requested = body.get("permissions")
+        if isinstance(requested, dict):  # a reduced set: GitHub grants exactly what was asked
+            permissions = {str(k): str(v) for k, v in requested.items()}
         return httpx.Response(
             201, json={"token": token, "expires_at": expires, "permissions": permissions}
         )

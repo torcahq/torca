@@ -63,6 +63,33 @@ A worker on the Bridge machine reaches Prefect directly, without a token. If it 
 jobs can also read the store and the Bridge's secrets. Keep agent jobs off the Bridge machine, or run that worker
 as a separate user and accept that it can still reach the loopback API.
 
+### What a host token gets from GitHub
+
+With a project whose own publisher is a [GitHub App](github-app.md#workers-without-a-github-token) publisher, the
+worker holds no GitHub token: the gateway lends one per job ([rules](gateway.md#github-tokens-for-jobs)). By
+default the agent runs as the worker's user, so it can read the host token file and call that endpoint itself.
+What that gives it:
+
+- tokens **only for the repositories of jobs this host runs now**: the job's project repository (*Contents* and
+  *Pull requests* write) and its context repositories on the app's GitHub (*Contents* read), for one hour each, and
+  only while the job's run is Running and was taken by this host;
+- that is what the job's own push could do anyway: push branches (the deny-globs and commit checks of the worker do
+  not apply to a push the agent makes itself) and open or change pull requests of that repository.
+
+What it does **not** give:
+
+- no token for another project's repository, for a repository of a finished job, or for a job another host runs;
+  the answer is the same `403` in all these cases, so it cannot probe which jobs exist;
+- no *Workflows*, *Issues* or administration permission, and no token that outlives its hour;
+- no long-lived secret: nothing GitHub-related is stored on the worker, and taking a host out of service is one
+  `torca hosts token revoke`.
+
+But a host token can still take a *Scheduled* job of any project through the Prefect API, and then borrow that
+job's tokens like any worker that runs it; see [what rule 4 does not cover](gateway.md#github-tokens-for-jobs).
+Keep the sandbox and the user boundary of [the sections below](#sandbox-modes) in mind, and revoke a token you no
+longer trust. Lends are limited to 60 a minute per host and logged on the Bridge with job, host, repository and
+access level.
+
 ## Secrets
 
 Configuration files hold references, never secrets:
@@ -78,7 +105,9 @@ Configuration files hold references, never secrets:
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the
-  forge ([promote](promote.md)). A worker needs a forge token only for a project whose own publisher is the forge.
+  forge ([promote](promote.md)). A worker needs a forge token only for a project whose own publisher is the forge,
+  and not even then with a GitHub App publisher: the Bridge lends each job a token for one hour
+  ([above](#what-a-host-token-gets-from-github)).
 - `torca backup` archives the config folder, **including secret files in clear text**. It is not encrypted.
 - The environment of agent and verify processes is an allow list: `PATH`, `LANG`, `TERM`, a job `TMPDIR` and
   `HOME`, and what the runner or project passes on purpose.
@@ -118,6 +147,7 @@ it only the repositories it needs, no admin rights, and no right to change CI wo
 | Forge | Use | Scopes |
 |---|---|---|
 | GitHub App (recommended) | short-lived tokens, one repository each | Contents and Pull requests: read and write; Issues: read and write; Metadata: read ([permissions](github-app.md#permissions-and-why)) |
+| GitHub App, lent to a worker | one job's repository for one hour | Contents and Pull requests: write (project repository); Contents: read (context repositories) |
 | GitHub fine-grained token | `token` of the `promote_via` publisher | Contents and Pull requests: read and write ([connect](connect-github.md)) |
 | GitHub `read_token` | reading pull requests, fetching the base | Contents and Pull requests: read |
 | GitHub, merge gate | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |

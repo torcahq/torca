@@ -135,6 +135,10 @@ class PublishSpec(WireModel):
     """The worker's token may change CI workflow files; added within major 1."""
     title: str | None = None
     """The pull request's title; ``None`` is the item's title. Added within major 1."""
+    credentials: Literal["bridge"] | None = None
+    """``"bridge"``: the worker asks the Bridge's gateway for a short-lived GitHub token for each
+    repository of the job (``auth = "app"``); ``None``: the host's own ``[secrets]``, as before.
+    Never a token. Added within major 1."""
 
 
 class CleanupPolicy(WireModel):

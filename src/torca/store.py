@@ -49,6 +49,8 @@ __all__ = [
 
 DB_NAME = "torca.db"
 BUSY_TIMEOUT_MS = 5000
+RUN_CLAIM_KEEP = timedelta(days=7)
+"""How long a ``run_claims`` row is kept: jobs run for hours, never for days."""
 _TOUCHES: TypeAdapter[list[str]] = TypeAdapter(Touches)
 
 TicketEventKind = Literal["comment", "claim", "release", "state", "link", "reset", "flag"]
@@ -881,6 +883,59 @@ class Store:
                 db.execute("SELECT * FROM host_tokens WHERE id = ?", (i,)).fetchone() for i in ids
             ]
         return [_host_token(r) for r in rows]
+
+    # -------------------------------------------------------------------------------- run claims
+
+    def claim_run(self, flow_run_id: str, host: str, keep: timedelta = RUN_CLAIM_KEEP) -> str:
+        """Record that ``host`` took the flow run ``flow_run_id``, unless a host already did.
+
+        Returns the host that holds the run: the first one recorded, never replaced. Claims older
+        than ``keep`` are dropped on the way.
+        """
+        now = self.clock()
+        with self.transaction() as db:
+            db.execute("DELETE FROM run_claims WHERE claimed_at < ?", (_stamp(now - keep),))
+            db.execute(
+                "INSERT INTO run_claims (flow_run_id, host, claimed_at) VALUES (?, ?, ?)"
+                " ON CONFLICT (flow_run_id) DO NOTHING",
+                (flow_run_id, host, _stamp(now)),
+            )
+            row = db.execute(
+                "SELECT host FROM run_claims WHERE flow_run_id = ?", (flow_run_id,)
+            ).fetchone()
+        return str(row["host"])
+
+    def run_claim(self, flow_run_id: str) -> str | None:
+        """The host that took the flow run ``flow_run_id``, as the gateway saw it."""
+        with self.read() as db:
+            row = db.execute(
+                "SELECT host FROM run_claims WHERE flow_run_id = ?", (flow_run_id,)
+            ).fetchone()
+        return None if row is None else str(row["host"])
+
+    def job_project(self, job_key: str) -> str | None:
+        """The project the Bridge recorded when it claimed the item for ``job_key``."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT data_json FROM events WHERE job_key = ? AND type = 'item.claimed'"
+                " ORDER BY id DESC",
+                (job_key,),
+            ).fetchall()
+        for row in rows:
+            with contextlib.suppress(ValueError, TypeError):
+                project = json.loads(row["data_json"]).get("project")
+                if isinstance(project, str) and project:
+                    return project
+        return None
+
+    def job_finished(self, job_key: str) -> bool:
+        """True once the Bridge recorded the report of ``job_key`` (``job.finished``)."""
+        with self.read() as db:
+            row = db.execute(
+                "SELECT 1 FROM events WHERE job_key = ? AND type = 'job.finished' LIMIT 1",
+                (job_key,),
+            ).fetchone()
+        return row is not None
 
     def touch_host_token(self, token_id: int, now: datetime, interval: timedelta) -> bool:
         """Set ``last_used_at`` to ``now`` unless it is already later than ``now - interval``.

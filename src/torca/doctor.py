@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -27,7 +28,7 @@ from torca.core.intake import HOST_REPORT_INTERVAL_S
 from torca.plan import FRESH_INTERVALS
 from torca.plugins import CheckResult, PublisherError
 from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
-from torca.publishers.github_app import AppNotInstalled, GithubApp
+from torca.publishers.github_app import AppNotInstalled, GithubApp, web_url
 from torca.redact import redact
 
 __all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
@@ -304,6 +305,12 @@ def _publisher_rows(config: TorcaConfig, public: dict[str, bool]) -> list[Doctor
     repos: dict[str, list[str]] = {}
     for _name, project in sorted(config.projects.items()):
         repos.setdefault(project.publisher, []).append(project.repo)
+        own = config.publishers.get(project.publisher)
+        if own is not None and own.auth == "app":
+            # Workers borrow a token for each context repository on the app's GitHub too.
+            web = urlsplit(web_url(own.api_url or DEFAULT_API_URL)).hostname
+            lent = [c.url for c in project.context_repos if urlsplit(c.url).hostname == web]
+            repos[project.publisher] += lent
         via = config.publishers.get(project.promote_via or "")
         if via is not None and via.auth == "app":  # the app must reach the repos it promotes to
             repos.setdefault(project.promote_via or "", []).append(project.repo)
@@ -313,6 +320,25 @@ def _publisher_rows(config: TorcaConfig, public: dict[str, bool]) -> list[Doctor
         for name, urls in sorted(repos.items())
         if name in config.publishers
     ]
+
+
+def check_lending(config: TorcaConfig) -> CheckResult | None:
+    """Projects whose own publisher has ``auth = "app"`` get their tokens through the gateway,
+    so it should run. None when no project needs it."""
+    lent = sorted(
+        name
+        for name, project in config.projects.items()
+        if (own := config.publishers.get(project.publisher)) is not None and own.auth == "app"
+    )
+    if not lent:
+        return None
+    if not config.gateway.enabled:
+        return CheckResult(
+            ok=False,
+            detail=f"{', '.join(lent)}: workers borrow GitHub tokens through the gateway; "
+            "set [gateway] enabled = true (or run torca gateway run)",
+        )
+    return CheckResult(ok=True, detail=f"the gateway lends GitHub tokens for {', '.join(lent)}")
 
 
 def _host_rows(
@@ -358,6 +384,8 @@ def diagnose(
     rows.append(_row("pool", check_pool(config, prefect)) if prefect else _skipped("pool"))
     public: dict[str, bool] = {}
     rows += _publisher_rows(config, public)
+    if (lending := check_lending(config)) is not None:
+        rows.append(_row("lending", lending, hard=False))
     if prefect:
         rows += _host_rows(config, prefect, clock)
     else:

@@ -466,6 +466,11 @@ def resolve_job(
             ),
             push_to=item.push_to,
             workflow_push=proj.workflow_push,
+            credentials=(
+                "bridge"
+                if publisher is not None and publisher.type == "github" and publisher.auth == "app"
+                else None
+            ),
         ),
         cleanup=CleanupPolicy(
             rebuildable=list(proj.cleanup.rebuildable),

@@ -44,6 +44,7 @@ from torca.publishers.github_app import GithubApp, shared_app
 if TYPE_CHECKING:
     from torca.config.schema import PublisherConfig
     from torca.host.workspace import Workspace
+    from torca.publishers.bridge_tokens import BridgeTokens
 
 __all__ = ["GithubPublisher", "origin_auth"]
 
@@ -103,6 +104,10 @@ class GithubPublisher:
     With ``app_id`` and ``private_key`` (a secret reference to the app's PEM key), or ``app``,
     every call uses an installation token of the GitHub App scoped to the one repository
     (:mod:`torca.publishers.github_app`) and ``token`` and ``read_token`` are not used.
+
+    With ``lease`` (a worker whose job says ``publish.credentials = "bridge"``) every token is
+    borrowed from the Bridge for the one repository (:mod:`torca.publishers.bridge_tokens`), and
+    :attr:`context_auth` gives the token of each context repository on the same GitHub.
     """
 
     PLUGIN_NAME = "github"
@@ -129,6 +134,7 @@ class GithubPublisher:
         private_key: str = "",
         app: GithubApp | None = None,
         config: Config | None = None,
+        lease: BridgeTokens | None = None,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -140,7 +146,13 @@ class GithubPublisher:
         if app is None and app_id is not None:
             app = shared_app(app_id, private_key, self._api_url)
         self._app = app
+        self._lease = lease
         self._required_checks = (config or GithubPublisher.Config()).required_checks
+        self.context_auth: Callable[[str], SecretValue | None] | None = (
+            self._lent_context_token if lease is not None else None
+        )
+        """With ``lease``: the token for one context repository URL (None off this GitHub);
+        else None, and context repositories get the job's token as before."""
 
     # ------------------------------------------------------------------------------------ secrets
 
@@ -153,14 +165,23 @@ class GithubPublisher:
             raise _auth_error(f"cannot resolve {what}: {e}") from e
 
     def _write_secret(self, repo: RepoRef) -> SecretValue:
+        if self._lease is not None:
+            return self._lease.token(repo.url)
         if self._app is not None:
             return self._app.token(*self._owner_repo(repo))
         return self._secret(self._token_ref, "token")
 
     def _read_secret(self, repo: RepoRef) -> SecretValue:
+        if self._lease is not None:
+            return self._lease.token(repo.url)
         if self._app is not None:
             return self._app.token(*self._owner_repo(repo))
         return self._secret(self._read_ref, "read_token")
+
+    def _lent_context_token(self, url: str) -> SecretValue | None:
+        if self._lease is None or urlsplit(url).hostname != urlsplit(self._web_url()).hostname:
+            return None  # not on this GitHub: public, SSH or another forge; no token is sent
+        return self._lease.token(url)
 
     def git_auth(self, repo: RepoRef) -> SecretValue | None:
         """The write token for git over HTTPS (handed to git through the askpass helper)."""
