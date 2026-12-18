@@ -149,6 +149,9 @@ class Ticket:
     touches: tuple[str, ...] = ()
     #: Where the ticket came from; ``None`` when it does not say.
     source: TicketSource | None = None
+    #: The named set the ticket belongs to, such as a story; a set exists while a ticket names it.
+    group: str | None = None
+    release: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +240,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
         **{name: values.pop(f"source_{name}") for name in TicketSource.model_fields}
     )
     values["source"] = source or None
+    values["group"] = values.pop("grp")
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
     values["after"] = tuple(json.loads(values.pop("after_json")))
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
@@ -457,6 +461,8 @@ class Store:
         batch: str | None = None,
         touches: Sequence[str] = (),
         source: TicketSource | None = None,
+        group: str | None = None,
+        release: str | None = None,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -474,6 +480,7 @@ class Store:
 
         ``touches`` is checked and normalised as :data:`~torca.model.Touches`. ``source`` says
         where the ticket came from; it never decides whether a ticket exists already.
+        ``group`` and ``release`` name the sets the ticket belongs to; nothing declares a set.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -507,8 +514,9 @@ class Store:
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
                 " after_json, overrides_json, batch, touches_json, source_system, source_id,"
-                " source_key, source_type, source_parent, source_url, source_rev)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " source_key, source_type, source_parent, source_url, source_rev, grp, release)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -534,6 +542,8 @@ class Store:
                     came.parent,
                     came.url,
                     came.rev,
+                    group,
+                    release,
                 ),
             )
             if state is ItemState.HELD:
