@@ -3,7 +3,8 @@
 With a GitHub App the Bridge talks to GitHub without any personal token: no token per machine, nothing that expires
 and has to be renewed by hand. The Bridge holds the app's private key and asks GitHub for a short-lived token each
 time it needs one. Workers need nothing: on torca repos projects only the Bridge talks to GitHub (see
-[promote.md](promote.md)).
+[promote.md](promote.md)), and on projects that publish to GitHub directly the Bridge lends each job its tokens
+([workers without a GitHub token](#workers-without-a-github-token)).
 
 ## Set-up in 3 steps
 
@@ -22,7 +23,8 @@ time it needs one. Workers need nothing: on torca repos projects only the Bridge
 2. **Install it.** The command ends with the install link. Open it, choose the organization or account and pick the
    repositories: all, or only some.
 
-3. **Use it.** The command added the publisher to `torca.toml`; point projects at it with `promote_via`:
+3. **Use it.** The command added the publisher to `torca.toml`; point projects at it with `promote_via` (or make it
+   a project's own `publisher`, see [below](#workers-without-a-github-token)):
 
    ```toml
    [publishers.gh]
@@ -77,7 +79,9 @@ agent cannot change CI without a person reviewing it. The app has no webhook and
 
 For each repository the Bridge signs a JWT with the app's key (valid for under 10 minutes), looks up the app's
 installation on the repository's owner (remembered) and asks for a token limited to that one repository. The token is
-reused until 5 minutes before it expires (GitHub gives one hour). Tokens stay in the Bridge's memory, are never written
+reused until 5 minutes before it expires (GitHub gives one hour). A token lent to a worker is also limited to fewer
+permissions (see below) and has at least 15 minutes left; each permission set has its own cache entry, so a reduced
+token never stands in for a full one. Tokens stay in the Bridge's memory, are never written
 to disk and are hidden in logs and output like every other secret.
 
 The private key is a `0600` file in the Bridge's secrets folder. [`torca backup`](operations.md) includes it, so
@@ -103,8 +107,53 @@ app_id = 123456
 private_key = "file:/home/<user>/.config/torca/secrets/github-app-gh.pem"
 ```
 
+## Workers without a GitHub token
+
+A project may also use the app as its **own** publisher. Its workers then clone from GitHub, push the branch and
+open the pull request as with a token, but no GitHub token is ever put on a worker machine: the Bridge lends each job
+a short-lived one through the [gateway](gateway.md#github-tokens-for-jobs).
+
+```toml
+[publishers.gh]
+type = "github"
+auth = "app"
+app_id = 123456
+private_key = "file:/home/<user>/.config/torca/secrets/github-app-gh.pem"
+
+[projects.web]
+repo = "https://github.com/example-org/web.git"
+publisher = "gh"
+context_repos = [{ url = "https://github.com/example-org/docs", dest = "ctx/docs" }]
+```
+
+What a worker needs: its gateway host token (`torca worker join <gateway>/api --token -`), nothing in `[secrets]`.
+`promote_via` keeps working as before.
+
+- The JobSpec says only `publish.credentials = "bridge"`; it never carries a token.
+- The worker asks for a token each time it needs one: the clone, each context clone, the push and the pull request.
+  It reuses a token while it has more than 10 minutes left and asks again after that, so a two-hour job is fine.
+- Each token is for **one repository**, with GitHub's one-hour life. The project's repository gets *Contents* and
+  *Pull requests* write and nothing else (no *Workflows*, no *Issues*); each context repository on the same GitHub
+  gets *Contents* read only. A context repository on another server gets no token.
+- The token reaches git the same way a `[secrets]` token does: through the askpass helper, for that one git process.
+  It is never in `.git/config`, on a command line, in the agent's or verify commands' environment, in a file or in a
+  log; both the Bridge and the worker register it with the redactor.
+- The Bridge lends only to the host that runs the job, only while the job runs, and only for the project's
+  repositories: see [the rules](gateway.md#github-tokens-for-jobs). Every lend is logged on the Bridge.
+
+| Failure | What the job reports |
+|---|---|
+| no `[bridge] token` in `host.toml` | `infra_failure`: the detail says that the token comes from the Bridge |
+| the app is not installed on a repository | `auth_expired`, `publisher auth: …` with the install link |
+| the Bridge cannot be reached (after 4 tries) | `infra_failure`: retried with the infra back-off; no task attempt is counted |
+| the Bridge refuses (`403`) | `infra_failure`; the reason is in the gateway's log, not in the answer |
+
+`torca worker check` does not ask a host with a gateway token to hold GitHub tokens, and `torca doctor` checks that
+the app can mint a token for every GitHub context repository too, and warns when `[gateway] enabled` is off.
+
+Older workers ignore `publish.credentials` and use their `[secrets]` as before; give them a token or upgrade them.
+
 ## Tokens still work
 
-`auth = "token"` (the default) keeps the token form of [connect-github.md](connect-github.md). A publisher with
-`auth = "app"` is used on the Bridge only, as `promote_via`; a project whose own `publisher` has `auth = "app"` is
-refused, because workers have no key.
+`auth = "token"` (the default) keeps the token form of [connect-github.md](connect-github.md): a worker with
+`[secrets]` and a project with `auth = "token"` behave exactly as before.

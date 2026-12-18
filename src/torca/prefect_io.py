@@ -112,6 +112,7 @@ __all__ = [
     "configure",
     "delete_variable",
     "delete_worker",
+    "find_job_run",
     "find_runs",
     "get_run",
     "get_run_history",
@@ -861,6 +862,30 @@ def submit_job(spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo
         scheduled_time=scheduled_time,
         op="submit_job",
     )
+
+
+def find_job_run(job_key: str) -> RunInfo | None:
+    """The run of the ``job`` flow whose idempotency key is ``job_key``, or None.
+
+    The idempotency key is set when the run is created and cannot be changed afterwards, unlike
+    tags, name and parameters; Prefect keeps it unique per flow, so there is at most one.
+    """
+    from prefect.client.schemas.filters import (
+        FlowFilter,
+        FlowFilterName,
+        FlowRunFilter,
+        FlowRunFilterIdempotencyKey,
+    )
+
+    flows = FlowFilter(name=FlowFilterName(any_=[JOB_DEPLOYMENT.split("/", 1)[0]]))
+    runs = FlowRunFilter(idempotency_key=FlowRunFilterIdempotencyKey(any_=[job_key]))
+
+    def read(client: SyncPrefectClient) -> list[RunInfo]:
+        found = client.read_flow_runs(flow_filter=flows, flow_run_filter=runs, limit=2)
+        return [_run_info(r) for r in found]
+
+    found = _call("find_job_run", read)
+    return found[0] if len(found) == 1 else None
 
 
 def submit_report(result: JobResult) -> RunInfo:

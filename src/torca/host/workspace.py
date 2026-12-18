@@ -739,11 +739,19 @@ class Workspace:
                 raise CredentialLeak(f"{where} sets a credential helper")
 
     def clone_context_repos(
-        self, entries: Iterable[ContextRepo], token: str | SecretValue | None = None
+        self,
+        entries: Iterable[ContextRepo],
+        token: str | SecretValue | None = None,
+        *,
+        token_for: Callable[[str], str | SecretValue | None] | None = None,
     ) -> None:
         """Clone each context repository (R16) by its git URL into ``repo/<dest>``, add ``/<dest>/``
         to ``.git/info/exclude``, and check it for credentials. A later :meth:`push` whose commit
-        range touches ``dest`` is refused."""
+        range touches ``dest`` is refused.
+
+        Each clone gets ``token``, or with ``token_for`` the token it returns for the entry's URL
+        (asked right before that clone)."""
+        used: list[str | SecretValue | None] = [token]
         for entry in entries:
             dest = entry.dest.strip("/")
             target = self.repo / dest
@@ -755,11 +763,14 @@ class Workspace:
                 self._context_dests.append(dest)
             self._exclude(dest)
             target.parent.mkdir(parents=True, exist_ok=True)
+            entry_token = token_for(entry.url) if token_for is not None else token
+            used.append(entry_token)
             self._git(
                 "clone", "--quiet", "--", entry.url, str(target),
-                cwd=self.root, token=token, timeout_s=CLONE_TIMEOUT_S, network=True,
+                cwd=self.root, token=entry_token, timeout_s=CLONE_TIMEOUT_S, network=True,
             )  # fmt: skip
-        self.check_no_credentials(token)
+        for value in used:
+            self.check_no_credentials(value)
 
     def _exclude(self, dest: str) -> None:
         exclude = self.repo / ".git" / "info" / "exclude"
