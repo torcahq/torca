@@ -88,7 +88,13 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.host import guards as _guards
 from torca.host import janitor
 from torca.host.capabilities import capabilities_of, satisfies
-from torca.host.checks import HostCheck, accepting, blocked_runners, host_checks
+from torca.host.checks import (
+    HostCheck,
+    accepting,
+    blocked_runners,
+    host_checks,
+    route_tools,
+)
 from torca.host.process import kill_group as _kill_group
 from torca.model import JobPhase, Pause
 from torca.plugins import CheckResult, RunnerProbe
@@ -670,6 +676,8 @@ class Watchkeeper:
         self.runner_set: list[str] = []
         """The runners whose queues the child polls: configured here and available."""
         self._bare: set[str] = set()
+        self._tools: dict[str, tuple[str, ...]] = {}
+        """The commands each route of this host needs (``[routes.<r>] tools``)."""
         self._runners_pending: list[str] | None = None
         self.child: Child | None = None
         self.healthy = False
@@ -743,6 +751,7 @@ class Watchkeeper:
             available = {}
         self.routes = select_routes(self.host, self.capabilities, available)
         self._bare = bare_queues(available)
+        self._tools = {n: i.tools for n, i in available.items() if n in self.routes}
         self.runner_set = self.available_runners()
         self.queues = worker_queues(self.routes, self.runner_set, self._bare)
         if not self.routes:
@@ -930,6 +939,8 @@ class Watchkeeper:
             log.exception("host checks raised")
             results = [HostCheck(name="checks", ok=False, detail=f"checks raised: {exc}")]
         self.results = self._with_auth_flags(results)
+        if (tools := route_tools(self._tools, self._environ.get("PATH"))) is not None:
+            self.results.append(tools)
         if self.version_refusal is not None:
             self.results.append(HostCheck(name="version", ok=False, detail=self.version_refusal))
         blocked = blocked_runners(self.results)
@@ -977,9 +988,12 @@ class Watchkeeper:
         return [name for name in self.runners if self._probe(name).available]
 
     def _refresh_bare_queues(self) -> None:
-        """Read the pool's queues again: the bare ``<route>`` queues ``bridge apply`` keeps."""
+        """Read the pool's queues again: the bare ``<route>`` queues ``bridge apply`` keeps, and
+        the tools each route needs."""
         try:
-            self._bare = bare_queues(self._read_routes())
+            available = self._read_routes()
+            self._bare = bare_queues(available)
+            self._tools = {n: i.tools for n, i in available.items() if n in self.routes}
         except _prefect_io.PrefectError as exc:
             log.warning("cannot read the queues, keeping the last list: %s", exc)
         self.queues = worker_queues(self.routes, self.runner_set, self._bare)

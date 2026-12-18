@@ -43,6 +43,7 @@ __all__ = [
     "code_store",
     "forge_tokens",
     "host_checks",
+    "route_tools",
 ]
 
 _GITHUB_ID = "https:github.com/"
@@ -93,6 +94,25 @@ def _git() -> HostCheck:
     if found is None:
         return HostCheck(name="git", ok=False, detail="git is not on PATH")
     return _ok("git", found)
+
+
+def route_tools(tools: Mapping[str, Iterable[str]], path: str | None = None) -> HostCheck | None:
+    """Whether the commands the host's routes need (route name -> ``tools``) are on ``path``, the
+    ``PATH`` its jobs get. A missing one warns: the host keeps taking work. ``None`` when no route
+    names a tool."""
+    wanted = {route: list(dict.fromkeys(names)) for route, names in tools.items() if names}
+    if not wanted:
+        return None
+    every = sorted({name for names in wanted.values() for name in names})
+    gone = {name for name in every if shutil.which(name, path=path) is None}
+    if not gone:
+        return HostCheck(name="tools", ok=True, detail=f"present: {', '.join(every)}", hard=False)
+    lines = [
+        f"{', '.join(lacks)} (route {route})"
+        for route, names in wanted.items()
+        if (lacks := [n for n in names if n in gone])
+    ]
+    return HostCheck(name="tools", ok=False, detail=f"missing: {'; '.join(lines)}", hard=False)
 
 
 def _from_guard(result: GuardResult, runner: str | None = None) -> HostCheck:
