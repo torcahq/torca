@@ -6,6 +6,15 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.1.0 (2026-12-18)
+
+## Added
+
+- A ticket can name a `group` (such as a story) and a `release`: in `ticket add`, JSON lines, story files, `ticket list --group/--release`, `ticket show`, `--json` and cloud records. `torca group list|show` and `torca release list|show` give progress ("7 of 9 done", counting only tickets torca has), cost and open pull requests. (KBO-PARENT)
+- A ticket can say where it came from: an optional `source` with `system`, `id`, `key`, `type`, `parent`, `url` and `rev`, in `ticket add` (`--source`, JSON lines, story files), `ticket list --source/--source-type`, `ticket show`, `--json` and cloud records. Imported GitHub issues fill it in, older tickets get what their `external_ref` says, and `[projects.<p>] pr_title` and `branch_slug` may use `{source_key}`. `external_ref` is still the only thing that keeps a ticket unique. (KBO-SOURCE)
+- `[routes.<name>] tools` lists the commands a route's jobs need. Each worker on the route reports the ones it lacks as the check `tools` ("missing: bun, psql (route web)"), a warning that does not stop intake. (worker-tools)
+
+
 # torca 1.0.1 (2026-12-18)
 
 ## Added
