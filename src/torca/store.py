@@ -28,7 +28,7 @@ from typing import Any, Literal
 from pydantic import TypeAdapter
 
 from torca import store_migrations
-from torca.model import ItemState, TicketOverrides, Touches, check_item_transition
+from torca.model import ItemState, TicketOverrides, TicketSource, Touches, check_item_transition
 from torca.paths import data_dir
 from torca.redact import redact
 
@@ -147,6 +147,8 @@ class Ticket:
     batch: str | None = None
     #: The files, folders and globs the ticket says it will change.
     touches: tuple[str, ...] = ()
+    #: Where the ticket came from; ``None`` when it does not say.
+    source: TicketSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +232,11 @@ def _redacted(value: Any) -> Any:  # noqa: ANN401 - walks arbitrary JSON data
 
 def _ticket(row: sqlite3.Row) -> Ticket:
     values = dict(row)
+    # Not validated again: a stored ticket must stay readable whatever the rules become.
+    source = TicketSource.model_construct(
+        **{name: values.pop(f"source_{name}") for name in TicketSource.model_fields}
+    )
+    values["source"] = source or None
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
     values["after"] = tuple(json.loads(values.pop("after_json")))
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
@@ -449,6 +456,7 @@ class Store:
         state: ItemState = ItemState.READY,
         batch: str | None = None,
         touches: Sequence[str] = (),
+        source: TicketSource | None = None,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -464,7 +472,8 @@ class Store:
         :class:`DependencyCycle`; neither adds anything. ``overrides`` holds the fields of
         :class:`~torca.model.TicketOverrides`.
 
-        ``touches`` is checked and normalised as :data:`~torca.model.Touches`.
+        ``touches`` is checked and normalised as :data:`~torca.model.Touches`. ``source`` says
+        where the ticket came from; it never decides whether a ticket exists already.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -482,6 +491,7 @@ class Store:
         if isinstance(touches, str):
             raise ValueError("touches must be a list of paths, not one string")
         paths = _TOUCHES.validate_python(list(touches))
+        came = source or TicketSource()
         if state not in (ItemState.READY, ItemState.HELD):
             raise ValueError(f"a new ticket is ready or held, not {state!r}")
         with self.transaction() if db is None else contextlib.nullcontext(db) as db:
@@ -496,8 +506,9 @@ class Store:
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
-                " after_json, overrides_json, batch, touches_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " after_json, overrides_json, batch, touches_json, source_system, source_id,"
+                " source_key, source_type, source_parent, source_url, source_rev)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -516,6 +527,13 @@ class Store:
                     own.model_dump_json(exclude_none=True),
                     batch,
                     json.dumps(paths) if paths else None,
+                    came.system,
+                    came.id,
+                    came.key,
+                    came.type,
+                    came.parent,
+                    came.url,
+                    came.rev,
                 ),
             )
             if state is ItemState.HELD:

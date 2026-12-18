@@ -29,7 +29,7 @@ from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.core.report import FINISHED_EVENT
 from torca.forges import Forge
-from torca.model import ItemState
+from torca.model import ItemState, ticket_title
 from torca.plugins import ItemRef, PublishRequest, TrackerAdapter
 from torca.store import Store, Ticket
 
@@ -91,6 +91,8 @@ class PromoteTarget:
     pusher: BranchPusher
     has_verify: bool
     """The project has verify commands; without them a result counts as verified."""
+    pr_title: str = "{title}"
+    """The project's ``pr_title``."""
 
 
 @dataclass(frozen=True)
@@ -206,7 +208,7 @@ def promote(
             repo=target.forge_repo,
             branch=branch,
             base=target.forge_repo.base_branch,
-            title=ticket.title,
+            title=ticket_title(target.pr_title, ticket.title, ticket.source),
             body_md=_body(ticket, data, target.has_verify),
             draft=draft,
             labels=list(target.labels),
