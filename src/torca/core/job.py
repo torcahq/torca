@@ -611,7 +611,7 @@ def publish(
         repo=spec.repo,
         branch=spec.branch,
         base=spec.repo.base_branch,
-        title=redact(spec.item.title),
+        title=redact(spec.publish.title or spec.item.title),
         body_md=pr_body(spec, summary_md, verify),
         draft=draft,
         labels=list(spec.publish.pr_labels),

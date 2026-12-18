@@ -161,6 +161,7 @@ def promote_target(config: TorcaConfig, project: str) -> PromoteTarget:
             repos_dir(config.bridge.data_dir, config.repos.path), installation=installation
         ),
         has_verify=bool(proj.verify.commands),
+        pr_title=proj.pr_title,
     )
 
 

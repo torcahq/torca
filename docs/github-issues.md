@@ -55,7 +55,7 @@ When a `github_issues` tracker is configured, `torca bridge run` also serves the
   cannot slip an edit in right after the label. A skipped issue is logged as a warning by the `github_issues` flow,
   with the reason;
 - adds the ticket, with the issue's title and body as they are at that moment, `created_by = "github:<labeller>"`
-  and the issue URL in the ticket's history, posts one comment on the issue that names the ticket and adds the label
+  and the issue URL in the ticket's history and [source](writing-tickets.md#where-a-ticket-came-from), posts one comment on the issue that names the ticket and adds the label
   `torca:queued`. If that comment or label fails, the next pass finishes it.
 
 The token needs to read issues and to comment on and label them, and to read collaborator permissions (which takes

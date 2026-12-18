@@ -65,7 +65,7 @@
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "dd22b70c6b41d966a4c153fec5c0a39448909d9cee071fa754c3bf1c766e6a86",
+      "rev": "7b18a224032a4ab324ed93265112761fcc7283b9d821e6aab5175e012f1a5949",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -89,7 +89,14 @@
         "pr_url": null,
         "touches": [
           "src/theme.ts"
-        ]
+        ],
+        "source_system": "example-tracker",
+        "source_type": "task",
+        "source_id": "10042",
+        "source_key": "APP-12.1",
+        "source_parent": "APP-12",
+        "source_url": "https://tracker.example.org/APP-12.1",
+        "source_rev": "7"
       }
     },
     {
