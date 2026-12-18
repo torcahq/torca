@@ -1,1 +1,0 @@
-On a busy host verify commands now take turns: one goes on, the others wait (longest waiting first) and all go on once the machine is no longer busy. The wait does not count towards `verify.timeout_s`; new `[guards] verify_wait_max_s` (default `20m`) caps it, after which the command runs anyway. (VERIFY-TURNS)

@@ -1,1 +1,0 @@
-On Linux hosts with ZFS, the part of the ZFS cache that ZFS gives back under memory pressure now counts as available memory, so a full cache no longer makes an idle host decline jobs (`min_free_ram_gb`) or count as busy (`busy_above_pct`). (ZFS-CACHE)
