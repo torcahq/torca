@@ -19,12 +19,19 @@ pytestmark = [
 ]
 
 
+class PauseStack(Stack):
+    """The e2e stack with a long infra backoff: the run after a crash starts late enough for the
+    test to set a pause before it, also on a busy CI machine (6 s was not always enough)."""
+
+    INFRA_BACKOFF = (30, 30, 30)
+
+
 @pytest.fixture(scope="module")
 def stack(
     prefect_server: PrefectServer, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[Stack]:
     root = tmp_path_factory.mktemp("e2e")
-    with running_stack(prefect_server, root) as running:
+    with running_stack(prefect_server, root, PauseStack) as running:
         yield running
 
 
@@ -49,7 +56,7 @@ def test_pause_resume_and_dry_run_e2e(stack: Stack) -> None:
 
 def test_scheduled_run_of_a_paused_project_waits_e2e(stack: Stack) -> None:
     """A worker declines the run scheduled before the pause; nothing counts against the ticket."""
-    # r1 crashes, so r2 is scheduled 6 s later: time enough to pause the project before it.
+    # r1 crashes, so r2 is scheduled 30 s later (PauseStack): time to pause the project first.
     ticket = stack.add("scheduled before the pause", script="crash(exit=137, runs=1)")
     stack.wait_for(ticket, lambda t: t["runs"] == 2, "the second run to be scheduled")
     stack.cli("pause", "project:web", "--reason", "e2e test")

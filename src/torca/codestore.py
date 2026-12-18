@@ -20,12 +20,13 @@ This module reads no configuration: the caller passes the root folder, entry nam
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import logging
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,10 @@ ASKPASS_NAME = ".torca-askpass.sh"
 """``GIT_ASKPASS`` helper in the store root. It holds no secret."""
 
 _LOG_NAME = ".torca-git.log"
+_FETCH_LOCK = ".{name}.fetch.lock"
+"""Lock file in the store root that serialises the fetches into one entry: the Bridge's landing
+step and a ``torca review --merged`` may refresh the same base branch at the same moment, and
+git refuses the second ref update (``cannot lock ref``)."""
 _TOKEN_VAR = "TORCA_GIT_TOKEN"  # noqa: S105 - the variable name, not a token
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -391,20 +396,21 @@ class CodeStore:
         ):
             raise _error(f"base branch {base_branch!r} is inside the result prefix {prefix!r}")
         ref = f"refs/heads/{base_branch}"
-        self._git(
-            name,
-            "fetch",
-            "--no-prune",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--quiet",
-            "origin",
-            f"+{ref}:{ref}",
-            token=token,
-            network=True,
-        )
-        self._git(name, "symbolic-ref", "HEAD", ref)
-        sha = self._commit(name, ref)
+        with self._fetch_lock(name):
+            self._git(
+                name,
+                "fetch",
+                "--no-prune",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--quiet",
+                "origin",
+                f"+{ref}:{ref}",
+                token=token,
+                network=True,
+            )
+            self._git(name, "symbolic-ref", "HEAD", ref)
+            sha = self._commit(name, ref)
         if sha is None:
             raise _error(f"{ref} is missing in entry {name!r} after the fetch")
         return sha
@@ -495,6 +501,18 @@ class CodeStore:
         if len(result.stdout_tail) >= self.process_host.tail_chars:
             raise _error(f"output of git {args[0]} is too long for entry {name!r}")
         return result.stdout_tail
+
+    @contextlib.contextmanager
+    def _fetch_lock(self, name: str) -> Iterator[None]:
+        """Hold the entry's fetch lock (an ``flock``: a crashed process frees it). A second
+        caller waits for the first fetch, at most its network timeout."""
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(self.root / _FETCH_LOCK.format(name=name), "a+b") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
     def _write_atomic(self, path: Path, content: str, mode: int) -> None:
         fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)

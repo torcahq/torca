@@ -126,6 +126,10 @@ def test_c1_orphan_sweep(chaos_stack: ChaosStack) -> None:
     assert stack.hosts_of(ticket)[0] == victim
     log = restarted.log()
     assert "killed surviving process group" in log, log[-3000:]
-    assert "orphan sweep: 1 run(s) set to Crashed" in log, log[-3000:]
+    # r1 ends Crashed either way (checked in `_requeued_and_done`): by the restarted Watchkeeper's
+    # orphan sweep, or by Prefect's process worker, which can end its run itself on the SIGTERM
+    # before the sweep looks; then the sweep finds nothing and logs nothing.
+    if "orphan sweep:" in log:
+        assert "orphan sweep: 1 run(s) set to Crashed" in log, log[-3000:]
     # The restart path, not the lease: the host never went silent.
     assert stack.events(f"reconcile.{RepairKind.LEASE}") == []

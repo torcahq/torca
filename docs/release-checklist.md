@@ -62,6 +62,8 @@ Do these once, before the first tag that should be published:
 - [ ] In **Settings → Environments**, create `pypi` and `testpypi`. Protect `pypi` with required reviewers, and limit
       both to tags matching `v*` (**Deployment branches and tags**).
 - [ ] In **Settings → Rules → Rulesets**, restrict who can create `v*` tags.
+- [ ] Last: in **Settings → Secrets and variables → Actions → Variables**, set `PYPI_PUBLISH` to `true`. Without it the
+      `publish` job is skipped and a tag makes only the GitHub release with its wheelhouses.
 
 For each release, after pushing the tag:
 

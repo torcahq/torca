@@ -91,10 +91,13 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --locked
-      # This `-m` replaces the one in pyproject.toml, as in `unit`.
+      # This `-m` replaces the one in pyproject.toml, as in `unit`. A test stuck for 2 minutes is
+      # stopped with every thread's stack in the log, and xdist names the test, instead of the
+      # job hanging until its time limit (which leaves no log).
       - run: >-
           uv run --no-sync pytest -n auto
           -m "not integration and not chaos and not live and not quarantine"
+          --timeout 120 --timeout-method thread
           tests/unit
 
   integration:
@@ -102,7 +105,8 @@ jobs:
     # Slow: runs in the merge queue and on main, and on a pull request only with the `full-ci` label.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # About 25 minutes of test time, most of it waiting on Prefect: 4 workers on the 4-CPU runner.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -134,8 +138,8 @@ jobs:
       # Each test module starts its own Prefect server (own port, own temp dir), so modules can
       # run in parallel. `-m` replaces the one in pyproject.toml.
       - run: >-
-          uv run --no-sync $PREFECT_WITH pytest -n 2 -m "integration and not chaos and not quarantine"
-          tests/integration
+          uv run --no-sync $PREFECT_WITH pytest -n 4 -m "integration and not chaos and not quarantine"
+          --durations 15 tests/integration
       # Server and worker logs of every module with a failed test (see tests/integration/conftest.py).
       - name: Upload server and worker logs
         if: failure()
@@ -278,9 +282,8 @@ jobs:
   # The only check that branch protection requires. Every other job must be listed in `needs`.
   ci-ok:
     if: always()
-    # integration, chaos and unit-macos still run and report, but do not gate merges until their
-    # known failures (pause/resume in chaos c4/c12, integration time limit, macOS hang) are fixed.
-    needs: [lint, types, unit, plugin-example, secrets, changelog]
+    needs:
+      [lint, types, unit, unit-macos, integration, chaos, plugin-example, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

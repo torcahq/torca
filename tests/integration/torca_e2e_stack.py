@@ -64,6 +64,9 @@ def git(cwd: Path, *args: str) -> str:
 class Stack:
     """The running installation. Build it with :func:`running_stack`."""
 
+    INFRA_BACKOFF: tuple[int, ...] = (6, 6, 6)
+    """``[retry] infra_backoff``: seconds before the next run after an infra failure."""
+
     def __init__(self, server: PrefectServer, root: Path) -> None:
         self.server = server
         self.root = root
@@ -114,7 +117,7 @@ class Stack:
                             "runner": CODEX,
                         },
                     },
-                    "retry": {"infra_backoff": [6, 6, 6]},
+                    "retry": {"infra_backoff": list(self.INFRA_BACKOFF)},
                     "intake": {"poll_interval_s": 2, "lookahead": 4},
                     "reconcile": {"interval_s": 30},
                 }
@@ -302,8 +305,10 @@ class Stack:
 
 
 @contextmanager
-def running_stack(server: PrefectServer, root: Path) -> Iterator[Stack]:
-    stack = Stack(server, root)
+def running_stack(
+    server: PrefectServer, root: Path, stack_cls: type[Stack] = Stack
+) -> Iterator[Stack]:
+    stack = stack_cls(server, root)
     prefect_io.configure(server.api_url, root / "prefect-client", state_dir=root / "client-state")
     try:
         stack.start()

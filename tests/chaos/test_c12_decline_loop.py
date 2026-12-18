@@ -1,10 +1,12 @@
 """Chaos C12 (SPEC §12.2, §9.1 ``declined`` row): a worker that always declines.
 
-One worker; its job pre-flight always fails the pause guard: a ``project:web`` pause is set while
-intake is between the claim and the submit of the first run (``intake.after_claim`` sleeps a few
-seconds). Intake checks pauses only before a claim; the report flow's requeue of a declined run
-does not, and the Watchkeeper's own guards ignore project pauses (they check no job), so the host
-stays accepting and every run of the ticket reaches the job's guards and is declined.
+One worker; its job pre-flight always refuses the job: its ``allowed_repos`` names another
+repository than the project's. The Watchkeeper checks no job, so the host stays accepting, intake
+keeps offering it the ticket, and every run is declined with a counted reason.
+
+A decline because of a pause is not used here: since Release 2 it counts nowhere and parks the
+ticket in ``ready`` until the pause is lifted (``policy.decide``; unit tests in ``test_policy.py``
+and ``test_report.py``), so it can never reach ``max_declines``.
 
 Expected (``[retry] max_declines = 3``, ``decline_delay_s = 6``): exactly three declined runs, each
 next run scheduled ``decline_delay_s`` ± 30 % after the previous decline (no busy loop). The third
@@ -22,7 +24,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +34,7 @@ import tomli_w
 from tests.chaos.conftest import ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
 from torca import prefect_io
-from torca.contracts.pauses import PausesEnvelope
-from torca.core.intake import AFTER_CLAIM
-from torca.model import Pause, PauseReason, PauseScope, job_key
-from torca.pauses import add_pause
-from torca.testing import faults
+from torca.model import job_key
 from torca.testing.prefect_harness import PrefectServer, wait_until
 
 pytestmark = [
@@ -47,8 +45,8 @@ pytestmark = [
 
 MAX_DECLINES = 3
 DECLINE_DELAY_S = 6
-CLAIM_SLEEP_S = 3
-"""Time between intake's claim and its submit, in which the test sets the pause."""
+OTHER_REPO = "/nonexistent/c12-other-repo"
+"""The only repository the worker allows: not the project's, so its pre-flight declines."""
 WORKER = WORKERS[0]
 
 
@@ -65,6 +63,13 @@ class OneWorkerStack(ChaosStack):
         }
         self.config.write_text(tomli_w.dumps(data), encoding="utf-8")
 
+    def write_host(self, name: str) -> Path:
+        path = super().write_host(name)
+        data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+        data["allowed_repos"] = [OTHER_REPO]
+        path.write_text(tomli_w.dumps(data), encoding="utf-8")
+        return path
+
     def start(self) -> None:
         self.seed_repo_if_needed()
         self.write_config()
@@ -80,24 +85,6 @@ class OneWorkerStack(ChaosStack):
         return any(h["host"] == WORKER and h["accepting"] and not h["stale"] for h in hosts)
 
 
-def _pause_project(project: str) -> None:
-    now = datetime.now(UTC)
-    pause = Pause(
-        scope=PauseScope("project", project),
-        reason=PauseReason.MANUAL,
-        since=now,
-        until=None,
-        set_by="test",
-        auto_resume=False,
-        note="C12: the job guard always declines",
-    )
-
-    def add(envelope: PausesEnvelope) -> PausesEnvelope:
-        return envelope.model_copy(update={"pauses": add_pause(envelope.pauses, pause)})
-
-    prefect_io.update_pauses(add)
-
-
 def _runs(ticket: int, run: int) -> list[prefect_io.RunInfo]:
     return prefect_io.find_runs([prefect_io.key_tag(job_key("e2e", "tickets", str(ticket), run))])
 
@@ -106,11 +93,8 @@ def _runs(ticket: int, run: int) -> list[prefect_io.RunInfo]:
 def one_worker_stack(
     prefect_server: PrefectServer, prefect_api_env: None, tmp_path: Path
 ) -> Iterator[OneWorkerStack]:
-    """As ``chaos_stack``, with one worker; intake sleeps between its claim and its submit."""
+    """As ``chaos_stack``, with one worker that allows no repository of the projects."""
     stack = OneWorkerStack(prefect_server, tmp_path)
-    stack.process_env["bridge"] = {
-        faults.ENV_VAR: json.dumps({AFTER_CLAIM: f"sleep:{CLAIM_SLEEP_S}"})
-    }
     prefect_io.configure(
         prefect_server.api_url, tmp_path / "prefect-client", state_dir=tmp_path / "client-state"
     )
@@ -125,11 +109,6 @@ def test_c12_max_declines_released_no_busy_loop(one_worker_stack: OneWorkerStack
     stack = one_worker_stack
     stack.start()
     ticket = stack.add("declined on every run")
-    stack.wait_for(ticket, lambda t: t["runs"] >= 1, "the first claim")
-    # Intake sleeps between the claim and the submit: the first run starts after the pause.
-    _pause_project("web")
-    assert _runs(ticket, 1) == [], "the first run was submitted before the pause"
-
     stack.wait_state([ticket], "blocked", timeout=240)
     blocked_at = time.monotonic()
     shown = stack.show(ticket)
@@ -137,7 +116,7 @@ def test_c12_max_declines_released_no_busy_loop(one_worker_stack: OneWorkerStack
     assert shown["attempts"] == 0, shown
     assert shown["infra_failures"] == 1, shown
 
-    # Exactly `max_declines` runs, each ended Cancelled/Declined by the job's guards.
+    # Exactly `max_declines` runs, each ended Cancelled/Declined by the job's pre-flight.
     declined_at: list[datetime] = []
     for run in range(1, MAX_DECLINES + 1):
         found = _runs(ticket, run)
@@ -156,6 +135,7 @@ def test_c12_max_declines_released_no_busy_loop(one_worker_stack: OneWorkerStack
     finished = [e for e in stack.events("job.finished") if e["ticket_id"] == ticket]
     data = [json.loads(e["data_json"]) for e in finished]
     assert [d["outcome"] for d in data] == ["declined"] * MAX_DECLINES, data
+    assert not [d for d in data if d.get("decline_reason")], data  # counted, not a pause
     assert [d["decided"] for d in data] == ["declined", "declined", "infra_failure"], data
     assert [d["target"] for d in data][-1] == "blocked", data
 

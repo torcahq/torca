@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import shutil
@@ -158,6 +159,34 @@ def test_bad_branch_prefix_and_credential_origin_refused(store: CodeStore, origi
 
 
 # ----------------------------------------------------------------------------------- refresh
+
+
+def test_refresh_base_fetches_under_the_entry_lock(
+    store: CodeStore, origin: Origin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two processes refreshing one entry take turns (git refuses a concurrent ref update)."""
+    store.ensure_entry("app", origin.url)
+    real_git = store._git
+    held: list[bool] = []
+
+    def git_spy(name: str, *args: str, **kwargs: Any) -> ProcessResult:
+        if args and args[0] == "fetch":
+            with open(store.root / ".app.fetch.lock", "a+b") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held.append(True)
+                else:
+                    fcntl.flock(other, fcntl.LOCK_UN)
+                    held.append(False)
+        return real_git(name, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_git", git_spy)
+    assert store.refresh_base("app", "main") == origin.main()
+    assert held == [True]
+    # Released afterwards: another process can take it at once.
+    with open(store.root / ".app.fetch.lock", "a+b") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_refresh_base_fetches_base_only(store: CodeStore, origin: Origin) -> None:
