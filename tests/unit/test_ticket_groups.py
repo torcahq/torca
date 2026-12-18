@@ -125,8 +125,13 @@ def test_unknown_and_empty(store: Store) -> None:
     assert (only["done"], only["total"], only["cost_usd"]) == (0, 0, None)
 
 
-def test_cloud_record_always_has_group_and_release(store: Store) -> None:
+def test_cloud_record_has_group_and_release_only_with_tickets(store: Store) -> None:
     ticket = store.get_ticket(seed(store))
     assert ticket is not None
-    record: dict[str, Any] = restrict(ticket_data(ticket, b"k" * 32), ("state",)).model_dump()
-    assert (record["group"], record["release"], record["title"]) == ("APP-3", "2.0", None)
+
+    def sent(*shared: str) -> tuple[Any, Any]:
+        record = restrict(ticket_data(ticket, b"k" * 32), shared).model_dump()
+        return record["group"], record["release"]
+
+    assert sent("state") == (None, None)  # a group is often the source's parent key
+    assert sent("state", "tickets") == ("APP-3", "2.0")

@@ -77,8 +77,6 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
                 "updated_at",
                 "source_system",
                 "source_type",
-                "group",
-                "release",
             ),
             STATE,
         ),
@@ -91,6 +89,9 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "source_parent": TICKETS,
         "source_url": TICKETS,
         "source_rev": TICKETS,
+        # A group is often the key of the source's parent, so it is shared no wider than that.
+        "group": TICKETS,
+        "release": TICKETS,
     },
     "ticket_text": dict.fromkeys(("ticket_id", "body", "summary_md", "digest"), TICKETS),
     "run": dict.fromkeys(

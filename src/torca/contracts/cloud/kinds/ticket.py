@@ -13,13 +13,12 @@ from torca.contracts.cloud.base import KindData
 class TicketData(KindData):
     """A ticket. Key: the ticket id as a decimal string.
 
-    ``title``, ``branch``, ``pr_url``, ``touches`` and every ``source_*`` field but
-    ``source_system`` and ``source_type`` belong to the shared section ``tickets``
+    ``title``, ``branch``, ``pr_url``, ``touches``, ``group``, ``release`` and every ``source_*``
+    field but ``source_system`` and ``source_type`` belong to the shared section ``tickets``
     (SPEC-R3-UI §4.3); they are ``null`` when the Bridge does not share it. ``source_*`` names the
-    item of another tracker the ticket came from, in that tracker's own words. ``group`` and
-    ``release`` name the sets the ticket belongs to, and are always shared. ``digest`` is a
-    hash of the ticket text that an approval must name (SPEC-R3-UI §6.4); it reveals nothing of
-    the text.
+    item of another tracker the ticket came from, in that tracker's own words; ``group`` and
+    ``release`` name the sets the ticket belongs to. ``digest`` is a hash of the ticket text that
+    an approval must name (SPEC-R3-UI §6.4); it reveals nothing of the text.
     ``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,
     ``in_review``, ``done`` …); a receiver keeps a state it does not know.
     """
