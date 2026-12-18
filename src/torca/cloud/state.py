@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 __all__ = [
+    "MAX_TAILED",
     "STATE_FILE",
     "STATE_VERSION",
     "ConnectorState",
@@ -40,6 +41,9 @@ STATE_FILE = "cloud-state.json"
 """The state file, in the state folder."""
 
 STATE_VERSION = 1
+
+MAX_TAILED = 1000
+"""Most job keys kept in :attr:`ConnectorState.tailed`."""
 
 
 def new_epoch(now: datetime | None = None) -> str:
@@ -89,6 +93,11 @@ class ConnectorState(_Model):
     revs: dict[str, dict[str, str]] = Field(default_factory=dict)
     """``kind`` to ``key`` to the ``rev`` the service has."""
     stopped: Stop | None = None
+    tail_mark: int | None = Field(default=None, ge=0)
+    """The ``events`` id up to which runs that ended badly were looked at; ``None``: not yet
+    (the connector then starts at the newest event, so older failures are not sent)."""
+    tailed: list[str] = Field(default_factory=list)
+    """Job keys whose log tail was sent, newest last (at most :data:`MAX_TAILED`)."""
 
     @classmethod
     def fresh(cls, url: str | None = None) -> ConnectorState:
