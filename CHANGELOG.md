@@ -6,6 +6,21 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.2.0 (2026-12-18)
+
+## Added
+
+- A `type = "github"`, `auth = "app"` publisher may now be a project's own `publisher`: workers hold no GitHub token, and the Bridge's gateway lends each job a one-hour token per repository (`POST /torca/v1/github-token`; contents and pull requests write for the project's repository, contents read for its context repositories) only to the host that runs the job, while it runs. `torca worker check` and `torca doctor` know the new mode; every lend is logged on the Bridge. (GH-LEASE)
+
+## Changed
+
+- Waiting jobs are shared between free workers: when several workers serve a queue, each one takes only its share of a batch (the least busy worker first), instead of the first worker to poll taking all of it. A run left for a worker that does not take it is taken by any free worker after about two poll intervals (20 s by default). Nothing to configure; workers of an older torca keep taking what they see. (SPREAD)
+
+## Fixed
+
+- An overloaded host no longer pauses a project: a verify step that timed out or was killed (out of memory) does not count as a broken base branch. (PAUSE-TIMEOUT)
+
+
 # torca 1.1.0 (2026-12-18)
 
 ## Added
