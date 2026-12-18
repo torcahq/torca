@@ -48,6 +48,7 @@ __all__ = [
 _GB = 1024**3
 AUTH_FAILED_FILE = "auth_failed.json"
 PROBE_CACHE_FILE = "runner_probes.json"
+ARCSTATS_PATH = "/proc/spl/kstat/zfs/arcstats"
 
 
 class GuardContext(BaseModel):
@@ -140,6 +141,30 @@ def mem_available_gb(meminfo: str) -> float | None:
     return None
 
 
+def zfs_reclaimable_gb(arcstats: str) -> float:
+    """What ZFS gives back under memory pressure, in GiB, from its ``arcstats`` text: the size of
+    its cache (ARC) above the minimum it keeps. ``0.0`` if the text lacks either value.
+
+    Linux counts the ARC as used memory, unlike the page cache, and ``MemAvailable`` leaves it
+    out. It may grow to nearly all of the memory (a scrub, a large read) on an idle machine."""
+    values: dict[str, int] = {}
+    for line in arcstats.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] in ("size", "c_min") and parts[2].isdigit():
+            values[parts[0]] = int(parts[2])
+    if len(values) < 2:
+        return 0.0
+    return max(0, values["size"] - values["c_min"]) / _GB
+
+
+def read_arcstats() -> str:
+    """The ``arcstats`` text of this machine; empty without ZFS or when it cannot be read."""
+    try:
+        return Path(ARCSTATS_PATH).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
 def vm_stat_available_gb(vm_stat: str) -> float | None:
     """Free plus inactive pages of a macOS ``vm_stat`` output in GiB, or ``None`` if the text
     lacks the page size or either count."""
@@ -160,8 +185,10 @@ def _run_vm_stat() -> str:
 class MemoryFreeGuard:
     """Available memory must be at least ``min_free_ram_gb`` (the WSL2 out-of-memory crash, F7).
 
-    Linux reads ``MemAvailable``; macOS counts the free and inactive pages of ``vm_stat``.
+    Linux reads ``MemAvailable`` and adds what the ZFS cache gives back
+    (:func:`zfs_reclaimable_gb`); macOS counts the free and inactive pages of ``vm_stat``.
     Passing ``meminfo`` or ``vm_stat`` picks that reader; with neither, the platform does.
+    ``arcstats`` is this machine's only when ``meminfo`` is too.
     """
 
     name = "memory_free"
@@ -171,7 +198,9 @@ class MemoryFreeGuard:
         meminfo: Callable[[], str] | None = None,
         *,
         vm_stat: Callable[[], str] | None = None,
+        arcstats: Callable[[], str] | None = None,
     ) -> None:
+        self._arcstats = arcstats or (read_arcstats if meminfo is None else lambda: "")
         if meminfo is None and vm_stat is None and sys.platform == "darwin":
             vm_stat = _run_vm_stat
         self._vm_stat = vm_stat
@@ -183,6 +212,8 @@ class MemoryFreeGuard:
         try:
             if self._vm_stat is None:
                 available = mem_available_gb(self._meminfo())
+                if available is not None:
+                    available += zfs_reclaimable_gb(self._arcstats())
             else:
                 available = vm_stat_available_gb(self._vm_stat())
         except (OSError, subprocess.SubprocessError) as exc:

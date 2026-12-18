@@ -528,13 +528,15 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 |---|---|---|---|
 | `min_free_disk_gb` | number | `20` | free space needed to take a job |
 | `extra_disk_paths` | list of strings | `[]` | more paths that need that space, such as the Windows drive under WSL2 |
-| `min_free_ram_gb` | number | `4` | available memory needed to take a job |
+| `min_free_ram_gb` | number | `4` | available memory needed to take a job; the part of a ZFS cache that ZFS gives back counts as available, here and for `busy_above_pct` |
 | `probe_ttl_s` | duration | `600` | how long a runner check is cached |
 | `max_load_per_cpu` | number or `"off"` | `2.0` | highest 5-minute load average per CPU to take a job |
 | `max_clock_skew_s` | duration | `120` | largest clock difference to the Prefect server to take a job |
 | `max_workspace_gb` | number | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure`; measured every 30 s |
-| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. It is shown in the host report and `torca status`, and on a busy host verify commands take turns ([hosts.md](hosts.md#verify-turns)); it does not change which jobs are taken |
+| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. A busy host takes no new job, except one when it runs none (see [queues.md](queues.md#a-busy-machine-takes-no-new-job)); its host report says `busy`. On a busy host verify commands take turns ([hosts.md](hosts.md#verify-turns)). `"off"` turns all of this off, together with `start_step` |
 | `resume_below_pct` | number | `60` | a busy host is not busy again until both CPU and memory use are below this; must be below `busy_above_pct` (not checked when that is `"off"`) |
+| `start_step` | integer ≥ 1 | `2` | at most this many new jobs start at once on a host that is not busy; more start only once these have settled |
+| `start_settle_s` | duration | `60` | how long a started job counts as settling (not heavy yet, not in the 30-s CPU average yet); keep it at 30 s or more |
 | `verify_wait_max_s` | duration | `20m` | the longest a job's verify commands wait for their turn on a busy host, all commands together; after it the command runs anyway. The wait does not count towards `verify.timeout_s`. `0` never waits |
 
 ### host.toml: `[secrets]`
