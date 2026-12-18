@@ -126,7 +126,8 @@ def is_claim_path(path: str) -> bool:
 def claim_request(method: str, path: str, body: bytes) -> str | None:
     """The flow run id if this request asks Prefect to move a run to Pending.
 
-    A forced transition is not a claim: Prefect skips its rules for it.
+    A forced transition is not a claim: Prefect skips its rules for it. Prefect also reads
+    ``1`` or ``"true"`` as true, so anything but a plain ``false`` counts as forced.
     """
     match = _SET_STATE.fullmatch(path) if method == "POST" else None
     if match is None:
@@ -136,7 +137,7 @@ def claim_request(method: str, path: str, body: bytes) -> str | None:
         kind = data["state"]["type"]
     except (ValueError, KeyError, TypeError):
         return None
-    if kind != _CLAIM_STATE or data.get("force") is True:
+    if kind != _CLAIM_STATE or data.get("force", False) is not False:
         return None
     return match.group(1).lower()
 

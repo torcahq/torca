@@ -255,13 +255,15 @@ def test_first_host_keeps_the_claim(tmp_path: Path) -> None:
 def test_claim_request_reads_pending_only() -> None:
     path = f"/api/flow_runs/{RUN_ID}/set_state"
 
-    def body(kind: str, force: bool = False) -> bytes:
+    def body(kind: str, force: object = False) -> bytes:
         return json.dumps({"state": {"type": kind}, "force": force}).encode()
 
     assert claim_request("POST", path, body("PENDING")) == RUN_ID
     assert claim_request("POST", path, body("RUNNING")) is None
     assert claim_request("POST", path, body("COMPLETED")) is None
-    assert claim_request("POST", path, body("PENDING", force=True)) is None
+    assert claim_request("POST", path, b'{"state": {"type": "PENDING"}}') == RUN_ID
+    for forced in (True, 1, "true", "1", "yes", "on", "t", None, 0, "false"):
+        assert claim_request("POST", path, body("PENDING", force=forced)) is None, forced
     assert claim_request("GET", path, body("PENDING")) is None
     assert claim_request("POST", "/api/flow_runs/x/set_state", body("PENDING")) is None
     assert claim_request("POST", path, b"{not json") is None
