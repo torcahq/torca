@@ -69,11 +69,13 @@ from torca.model import JobPhase, Outcome, Pause
 from torca.plugins import Publisher, PublisherError, RunnerProbe, load
 from torca.policy import decline_backoff
 from torca.prefect_io import host_tag
+from torca.publishers.bridge_tokens import BridgeTokens
 from torca.redact import get_redactor
 
 __all__ = [
     "FAKE_PUBLISHER_ROOT_VAR",
     "PrefectJobPorts",
+    "bridge_tokens",
     "host_tag",
     "job",
     "publisher_factory",
@@ -143,11 +145,26 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
             return cls(root)  # type: ignore[return-value]
         if kind not in (None, "github"):
             raise PublisherError(f"unknown publish.type {kind!r} for publisher {name!r}")
-        token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
         cls = load("publisher", "github")
+        if spec.publish.credentials == "bridge":
+            lease = bridge_tokens(host_cfg, spec.job_key)
+            return cls(lease=lease, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
+        token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
         return cls(token=token, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
 
     return build
+
+
+def bridge_tokens(host_cfg: HostConfig, job_key: str) -> BridgeTokens:
+    """The client that borrows the GitHub tokens of ``job_key`` from the Bridge's gateway, with
+    ``[bridge] token``. Without one: a :class:`~torca.plugins.PublisherError` that says so."""
+    found = _gateway(host_cfg)
+    if not found:
+        raise PublisherError(
+            'this job\'s GitHub token comes from the Bridge (auth = "app"), but host.toml has '
+            "no [bridge] token; join the host through the gateway (torca worker join --token)"
+        )
+    return BridgeTokens(found["gateway_url"], found["gateway_token"], job_key)
 
 
 def _gateway(host_cfg: HostConfig) -> dict[str, str]:

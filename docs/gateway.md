@@ -69,6 +69,9 @@ What it does:
 - A verified token is trusted for at most 10 seconds without asking the store again, so a revoked
   token stops working within 10 seconds.
 - `/healthz` answers `ok` without a token, and says nothing else.
+- `POST /torca/v1/github-token` lends a job a GitHub token ([below](#github-tokens-for-jobs)). To know which host
+  runs which job, the gateway reads the body of `POST /api/flow_runs/<id>/set_state` and Prefect's answer to it;
+  it changes neither.
 - Limits: a request body (or a websocket message) may be 10 MB (`413` above); the Prefect server
   must answer within 60 seconds (`504`; `502` when it cannot be reached); a websocket with no
   message either way for 5 minutes is closed (code 1001).
@@ -91,6 +94,65 @@ Checked with the pinned Prefect, 3.9.8 (`tests/integration/test_gateway_prefect.
   `PREFECT_CLIENT_CUSTOM_HEADERS='{"Authorization": "Bearer <token>"}'`; with it, the events
   client connects through the gateway. Setting this on workers is part of joining a worker through
   the gateway, not of the gateway itself.
+
+## GitHub tokens for jobs
+
+For a project whose own publisher is a [GitHub App](github-app.md#workers-without-a-github-token) publisher, the
+gateway lends a worker a short-lived GitHub token for one repository of one job. Workers call it themselves; it is
+not meant for people.
+
+```text
+POST /torca/v1/github-token
+Authorization: Bearer <host token>
+Content-Type: application/json
+
+{"job_key": "torca:<installation>:<tracker>:<id>:r<run>", "repo": "https://github.com/<owner>/<name>.git"}
+```
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"token", "expires_at", "repo": "<owner>/<name>", "access": "write" \| "read"}` | lent; `expires_at` is ISO 8601 |
+| `400` | `{"error": "bad_request"}` | the body is not that JSON object (at most 4 kB) |
+| `401` | none | no, wrong or revoked host token |
+| `403` | `{"error": "forbidden"}` | any rule below fails; always the same body |
+| `404` | `{"error": "not_found"}` | this gateway does not lend tokens |
+| `409` | `{"error": "app_not_installed", "repo", "install_url"}` | the app cannot reach the repository |
+| `429` | none, `Retry-After: 10` | more than 60 requests from this host in a minute |
+| `502` | `{"error": "github_unavailable"}` | GitHub did not answer |
+| `503` | `{"error": "bridge_unavailable"}` | the Prefect server did not answer |
+
+Every answer has `Cache-Control: no-store`. The Bridge lends only if **all** of these hold:
+
+1. **The project.** When the Bridge claims an item and submits its run it records the project with the job key in its
+   store (`item.claimed`). That project's own publisher must be `type = "github"`, `auth = "app"`. The run's
+   parameters, tags and name are never used: any host can change those through the Prefect API.
+2. **The repository** is the project's `repo` (*Contents* and *Pull requests* write) or one of its `context_repos`
+   (*Contents* read), on the app's GitHub. Anything else is refused.
+3. **The job is unfinished:** the Bridge has not recorded its report (`job.finished`), and its run, found by its
+   idempotency key (the job key, which nobody can change after the run is created), is **Running**.
+4. **The host runs it.** The gateway sees every Prefect call of a remote worker, with the host its token belongs to.
+   When a host's own request moves a run to *Pending* (the Prefect worker taking it) or *Running* (the flow
+   starting), and Prefect accepts it, the gateway records that host for the run in the store (`run_claims`). The
+   first host recorded keeps the run; a later move by another host, or a forced one, changes nothing. The asking
+   host must be the recorded one.
+
+Each lend is logged on the `torca.gateway` logger as `github-token lent job=… host=… repo=<owner>/<name>
+access=write|read`, never the token; each refusal as `github-token refused job=… host=… repo=…: <reason>`, so the
+reason is on the Bridge and not in the answer. GitHub is asked at most once per repository and access level while the
+Bridge's token has more than 15 minutes left.
+
+What rule 4 does **not** cover:
+
+- **A worker that does not reach Prefect through this gateway** (for example one on the Bridge machine with the
+  Prefect API on loopback): the gateway never sees it take a run, so it is refused. Give such a host a token and point
+  its `[bridge] api_url` at the gateway, or give it its own `[secrets]` token and a `auth = "token"` project.
+- **A host that takes a run it should not have.** Any host token may move a *Scheduled* run to *Pending* through the
+  Prefect API, so a host can take a job of a queue it does not serve, or create a run with a job key the Bridge has
+  not submitted yet. It then really holds that job, and gets tokens for that job's project repositories: the
+  same as a worker that serves that queue. Host tokens are powerful ([security](security.md#host-tokens-and-revocation)).
+- **The first seconds of a job:** the Bridge records the project right after Prefect accepts the run. A worker that
+  asks in between is refused (`infra_failure`, and the job is retried).
+- **Claims are kept 7 days**, longer than any job.
 
 ## `torca up` with the gateway
 

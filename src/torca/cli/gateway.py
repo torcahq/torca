@@ -53,6 +53,7 @@ def run(
         import uvicorn
 
         from torca.gateway.app import create_app, store_verifier
+        from torca.gateway.github_token import Lender
         from torca.gateway.metrics_route import metrics_text
         from torca.gateway.proxy import MAX_BODY_BYTES
     except ImportError as error:
@@ -69,6 +70,8 @@ def run(
             prefect_url,
             repos_root=paths.repos_dir(config.bridge.data_dir, config.repos.path),
             metrics=metrics_text(config, store, pauses.connect(config)),
+            claims=store,
+            lender=Lender(config, store),
         ),
         host=host,
         port=port,

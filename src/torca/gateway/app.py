@@ -2,7 +2,8 @@
 
 ``/api/...`` requests and websockets need ``Authorization: Bearer <token>`` (a token of
 :mod:`torca.gateway.tokens`) and go to the Prefect server; ``/metrics`` needs the
-same token; ``/healthz`` needs nothing. A missing
+same token; ``/healthz`` needs nothing. ``POST /torca/v1/github-token`` lends a job a GitHub
+token (:mod:`torca.gateway.github_token`). A missing
 or wrong token gets a 401 without a body. The token and the ``Authorization`` header are never
 logged; access log lines (logger ``torca.gateway``) name the host the token belongs to.
 """
@@ -25,7 +26,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
-from torca.gateway import git_http, proxy, tokens
+from torca.gateway import git_http, github_token, proxy, tokens
 from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
@@ -112,13 +113,17 @@ def create_app(
     max_body_bytes: int = proxy.MAX_BODY_BYTES,
     repos_root: Path | None = None,
     metrics: Callable[[], str] | None = None,
+    claims: Store | None = None,
+    lender: github_token.Lender | None = None,
 ) -> Starlette:
     """The gateway app, forwarding to ``prefect_url`` (the Prefect API URL, ending in ``/api``).
 
     ``verify`` maps a token to its host, or None (:func:`store_verifier` in production);
     ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
     With ``repos_root``, ``/git/...`` serves the torca repos in it over git smart HTTP
-    (:mod:`torca.gateway.git_http`).
+    (:mod:`torca.gateway.git_http`). With ``claims``, the store records which host took each
+    job run (a host's accepted move to Pending or Running); ``lender`` answers
+    ``POST /torca/v1/github-token`` (404 without one).
     """
     cache = TokenCache(verify, clock=clock)
     clients: list[httpx.AsyncClient] = []
@@ -150,8 +155,20 @@ def create_app(
         if host is None:
             log.info("%s %s 401 host=-", request.method, request.url.path)
             return _unauthorized()
+        observe = None
+        if claims is not None and request.method == "POST":
+            length = request.headers.get("content-length")
+            if length is not None and length.isdigit() and int(length) <= max_body_bytes:
+                path = request.url.path
+                run_id = (
+                    github_token.claim_request("POST", path, await request.body())
+                    if github_token.is_claim_path(path)
+                    else None
+                )
+                if run_id is not None:
+                    observe = github_token.observe_claim(claims, run_id, host)
         response = await proxy.forward_http(
-            clients[0], request, prefect_url, max_body=max_body_bytes
+            clients[0], request, prefect_url, max_body=max_body_bytes, observe=observe
         )
         log.info("%s %s %d host=%s", request.method, request.url.path, response.status_code, host)
         return response
@@ -183,6 +200,11 @@ def create_app(
         routes=[
             Route("/healthz", healthz, methods=["GET", "HEAD"]),
             Route("/metrics", metrics_endpoint(authorize, metrics, clock=clock), methods=["GET"]),
+            Route(
+                github_token.PATH,
+                github_token.endpoint(authorize, lender, clock=clock),
+                methods=["POST"],
+            ),
             Route("/api/{path:path}", forward, methods=_METHODS),
             WebSocketRoute("/api/{path:path}", forward_ws),
             *([] if repos_root is None else [git_http.route(repos_root, authorize_headers)]),

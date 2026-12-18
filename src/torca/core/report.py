@@ -624,7 +624,13 @@ def _requeue(
         index = first_step(events, len(specs))
     spec = specs[index]
     run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
-    _event(deps, ticket_id, "item.claimed", next_key, {"claim_id": claim_id, "run": next_run})
+    _event(
+        deps,
+        ticket_id,
+        "item.claimed",
+        next_key,
+        {"claim_id": claim_id, "run": next_run, "project": spec.project},
+    )
     data: dict[str, Any] = {
         "run_id": run.id,
         "scheduled_at": None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),

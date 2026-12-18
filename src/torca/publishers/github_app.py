@@ -6,6 +6,11 @@ owner) and mints an installation token scoped to that one repository. The token 
 :data:`TOKEN_MARGIN_S` before it expires (GitHub gives one hour), registered with the redactor and
 never written anywhere.
 
+A token may be asked for with fewer permissions than the app has (:data:`PROJECT_PERMISSIONS`,
+:data:`CONTEXT_PERMISSIONS`); each permission set has its own cache entry, so a reduced token never
+stands in for a full one or the other way round. :meth:`GithubApp.lend` is what the gateway lends
+to workers (``docs/github-app.md``).
+
 :func:`app_manifest` is the JSON of GitHub's app manifest flow that ``torca connect github --app``
 posts, and :func:`convert_manifest_code` turns the code GitHub sends back into the app id and key.
 
@@ -34,6 +39,9 @@ from torca.redact import Redactor, get_redactor
 
 __all__ = [
     "APP_PERMISSIONS",
+    "CONTEXT_PERMISSIONS",
+    "LEND_MIN_LIFE_S",
+    "PROJECT_PERMISSIONS",
     "AppCredentials",
     "AppNotInstalled",
     "GithubApp",
@@ -55,6 +63,8 @@ JWT_SKEW_S = 60
 JWT_LIFETIME_S = 9 * 60
 #: A cached installation token is replaced this long before it expires.
 TOKEN_MARGIN_S = 5 * 60
+#: A token lent to a worker has at least this long left, so the worker can use it for a while.
+LEND_MIN_LIFE_S = 15 * 60
 #: Exactly what the app may do. No ``workflows``: agents must not change CI unreviewed.
 APP_PERMISSIONS: Mapping[str, str] = {
     "contents": "write",
@@ -62,6 +72,14 @@ APP_PERMISSIONS: Mapping[str, str] = {
     "issues": "write",
     "metadata": "read",
 }
+#: What a worker's lent token for the job's own repository may do: push and open the pull request.
+PROJECT_PERMISSIONS: Mapping[str, str] = {
+    "contents": "write",
+    "pull_requests": "write",
+    "metadata": "read",
+}
+#: What a worker's lent token for a context repository may do: read it.
+CONTEXT_PERMISSIONS: Mapping[str, str] = {"contents": "read", "metadata": "read"}
 _REPO_URL = "https://github.com/torcahq/torca"
 
 
@@ -158,7 +176,8 @@ class GithubApp:
         self._redactor = redactor or get_redactor()
         self._lock = threading.RLock()
         self._installations: dict[str, int] = {}
-        self._tokens: dict[str, _Token] = {}
+        # Keyed by repository and permission set, so a reduced token never serves a full one.
+        self._tokens: dict[tuple[str, frozenset[tuple[str, str]] | None], _Token] = {}
         self._install_url: str | None = None
 
     # ---------------------------------------------------------------------------------- requests
@@ -235,23 +254,40 @@ class GithubApp:
             self._installations[key] = installation
         return installation
 
-    def _cached(self, slug: str) -> _Token | None:
+    @staticmethod
+    def _key(
+        slug: str, permissions: Mapping[str, str] | None
+    ) -> tuple[str, frozenset[tuple[str, str]] | None]:
+        return slug.casefold(), None if permissions is None else frozenset(permissions.items())
+
+    def _cached(
+        self, slug: str, permissions: Mapping[str, str] | None, margin_s: float
+    ) -> _Token | None:
         with self._lock:
-            token = self._tokens.get(slug.casefold())
-        if token is not None and self._clock() < token.expires_at - TOKEN_MARGIN_S:
+            token = self._tokens.get(self._key(slug, permissions))
+        if token is not None and self._clock() < token.expires_at - margin_s:
             return token
         return None
 
-    def _mint(self, owner: str, repo: str) -> _Token:
+    def _mint(
+        self,
+        owner: str,
+        repo: str,
+        permissions: Mapping[str, str] | None = None,
+        margin_s: float = TOKEN_MARGIN_S,
+    ) -> _Token:
         slug = f"{owner}/{repo}"
-        token = self._cached(slug)
+        token = self._cached(slug, permissions, margin_s)
         if token is not None:
             return token
         installation = self.installation_id(owner, repo)
+        body: dict[str, Any] = {"repositories": [repo]}
+        if permissions is not None:
+            body["permissions"] = dict(permissions)
         resp = self._request(
             "POST",
             f"/app/installations/{installation}/access_tokens",
-            json_body={"repositories": [repo]},
+            json_body=body,
             ok=(404, 422),
         )
         if resp.status_code in (404, 422):
@@ -263,20 +299,37 @@ class GithubApp:
             data = resp.json()
             value = str(data["token"])
             expires = datetime.fromisoformat(str(data["expires_at"])).timestamp()
-            permissions = {str(k): str(v) for k, v in (data.get("permissions") or {}).items()}
+            granted = {str(k): str(v) for k, v in (data.get("permissions") or {}).items()}
         except (ValueError, KeyError, TypeError):
             raise PublisherError(
                 "GitHub sent an installation token answer torca cannot read"
             ) from None
         self._redactor.register(value)
-        token = _Token(SecretValue(value, f"github-app:{self.app_id}/{slug}"), expires, permissions)
+        token = _Token(SecretValue(value, f"github-app:{self.app_id}/{slug}"), expires, granted)
         with self._lock:
-            self._tokens[slug.casefold()] = token
+            self._tokens[self._key(slug, permissions)] = token
         return token
 
-    def token(self, owner: str, repo: str) -> SecretValue:
-        """An installation token for ``owner/repo`` only, from the cache while it is fresh."""
-        return self._mint(owner, repo).value
+    def token(
+        self, owner: str, repo: str, permissions: Mapping[str, str] | None = None
+    ) -> SecretValue:
+        """An installation token for ``owner/repo`` only, from the cache while it is fresh.
+
+        Without ``permissions`` the token has all of the app's permissions; with them (for
+        example :data:`PROJECT_PERMISSIONS`) GitHub limits it to those. Each set has its own
+        cache entry.
+        """
+        return self._mint(owner, repo, permissions).value
+
+    def lend(
+        self, owner: str, repo: str, permissions: Mapping[str, str]
+    ) -> tuple[SecretValue, float]:
+        """A token for ``owner/repo`` limited to ``permissions``, and when it expires (epoch s).
+
+        For a worker: the token has at least :data:`LEND_MIN_LIFE_S` left.
+        """
+        token = self._mint(owner, repo, permissions, LEND_MIN_LIFE_S)
+        return token.value, token.expires_at
 
     def permissions(self, owner: str, repo: str) -> dict[str, str]:
         """What the installation token for ``owner/repo`` may do, as GitHub reported it."""

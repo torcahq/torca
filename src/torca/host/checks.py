@@ -133,18 +133,35 @@ def _tokens(refs: Mapping[str, str], resolver: SecretResolver) -> dict[str, Secr
     return tokens
 
 
+_LENT = (
+    "no GitHub token on this host; the Bridge lends one per job for projects whose "
+    'publisher has auth = "app"'
+)
+
+
+def _github_secret_names(refs: Mapping[str, str]) -> list[str]:
+    return [name for name in refs if name.startswith(_GITHUB_SECRET_PREFIX)]
+
+
 def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None) -> HostCheck:
     """Soft check: each GitHub repository in ``allowed_repos`` is readable with some secret.
 
     Every ``[secrets]`` value whose name starts with ``github`` (``github_token``, or named like
     a ``github`` publisher) is sent to ``api.github.com``; other secrets never are. Only read
     access is checked. The detail names secrets, never their values.
+
+    A host with ``[bridge] token`` needs no GitHub token for projects whose publisher has
+    ``auth = "app"``: the Bridge lends one per job. There a repository no secret can read is not
+    a failure; the detail says the Bridge lends its token.
     """
 
     def result(ok: bool, detail: str) -> HostCheck:
         return HostCheck(name="forge_tokens", ok=ok, detail=detail, hard=False)
 
     repos = _github_repos(host_cfg.allowed_repos)
+    lent = bool(host_cfg.bridge.token)
+    if lent and not _github_secret_names(host_cfg.secrets):
+        return result(True, _LENT)
     if not repos or not host_cfg.secrets:
         return result(True, "nothing to check")
     tokens = _tokens(host_cfg.secrets, resolver or SecretResolver())
@@ -181,6 +198,9 @@ def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None
                 continue
             if unanswered is not None:
                 return result(False, f"could not reach GitHub (HTTP {unanswered})")
+            if lent:
+                lines.append(f"{repo}: no token here; the Bridge lends it for app projects")
+                continue
             ok = False
             lines.append(f"{repo}: no token can read it")
     return result(ok, "; ".join(lines))
