@@ -190,23 +190,22 @@ async def _submit(
     server: PrefectServer, deployment: uuid.UUID, n: int, marks: Path, seconds: float
 ) -> list[str]:
     async with server.client() as client:
-        runs = await asyncio.gather(
-            *(
-                client.create_flow_run_from_deployment(
-                    deployment,
-                    parameters={"marks": str(marks), "seconds": seconds},
-                    tags=["torca"],
-                )
-                for _ in range(n)
+        # One after another: the test server's SQLite answers 503 to many writes at once.
+        runs = [
+            await client.create_flow_run_from_deployment(
+                deployment,
+                parameters={"marks": str(marks), "seconds": seconds},
+                tags=["torca"],
             )
-        )
+            for _ in range(n)
+        ]
     return [str(r.id) for r in runs]
 
 
 async def _histories(server: PrefectServer, ids: list[str]) -> dict[str, list[tuple[str, float]]]:
     """``(state name, unix time)`` of every state of each run, oldest first."""
     async with server.client() as client:
-        found = await asyncio.gather(*(client.read_flow_run_states(uuid.UUID(i)) for i in ids))
+        found = [await client.read_flow_run_states(uuid.UUID(i)) for i in ids]
     out: dict[str, list[tuple[str, float]]] = {}
     for run_id, states in zip(ids, found, strict=True):
         stamps = [(s.name or s.type.value, _ts(s.timestamp)) for s in states]
