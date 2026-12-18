@@ -533,8 +533,10 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 | `max_load_per_cpu` | number or `"off"` | `2.0` | highest 5-minute load average per CPU to take a job |
 | `max_clock_skew_s` | duration | `120` | largest clock difference to the Prefect server to take a job |
 | `max_workspace_gb` | number | none (no limit) | a job whose workspace grows past this is stopped as `infra_failure`; measured every 30 s |
-| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. For now this is only measured and shown in the host report and `torca status`; it does not change which jobs are taken |
+| `busy_above_pct` | number or `"off"` | `70` | the host counts as busy when CPU use or memory use (percent of the whole machine, other programs included; CPU averaged over about 30 s) is above this. A busy host takes no new job, except one when it runs none (see [queues.md](queues.md#a-busy-machine-takes-no-new-job)); its host report says `busy`. `"off"` turns this off, together with `start_step` |
 | `resume_below_pct` | number | `60` | a busy host is not busy again until both CPU and memory use are below this; must be below `busy_above_pct` (not checked when that is `"off"`) |
+| `start_step` | integer ≥ 1 | `2` | at most this many new jobs start at once on a host that is not busy; more start only once these have settled |
+| `start_settle_s` | duration | `60` | how long a started job counts as settling (not heavy yet, not in the 30-s CPU average yet); keep it at 30 s or more |
 
 ### host.toml: `[secrets]`
 

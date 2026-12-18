@@ -195,6 +195,7 @@ class LandingStack(Stack):
                         "min_free_disk_gb": 0,
                         "min_free_ram_gb": 0,
                         "max_load_per_cpu": "off",
+                        "busy_above_pct": "off",
                     },
                 }
             ),

@@ -6,10 +6,10 @@ worker child (:mod:`torca.host.worker_child`) asks the same way but passes the a
 :func:`choose` first, which keeps only this worker's share:
 
 - **Who else could take a run.** The other hosts with a fresh host report (at most
-  :data:`FRESH_S` old) that is ``accepting`` and not ``draining``, whose routes include the run's
-  route and whose runner for the run's queue is available and logged in (:func:`peers`). A host
-  with a stale, missing or unreadable report does not count, so this worker takes the run as it
-  did before SPREAD.
+  :data:`FRESH_S` old) that is ``accepting``, not ``draining`` and not ``busy`` (LOAD-GATE),
+  whose routes include the run's route and whose runner for the run's queue is available and
+  logged in (:func:`peers`). A host with a stale, missing or unreadable report does not count, so
+  this worker takes the run as it did before SPREAD.
 - **How busy each one is.** This worker counts its own runs exactly (the runs its Prefect worker
   holds a slot for). Another host's runs are the Running runs that carry its host tag (the job
   flow adds it when it starts) plus its share of the Pending runs that are not this worker's (a
@@ -21,6 +21,9 @@ worker child (:mod:`torca.host.worker_child`) asks the same way but passes the a
   is **overdue**: whoever is meant for it did not take it (it died, paused, filled up or is an old
   torca), so this worker takes it like before SPREAD, if it has a free slot. That is the longest
   extra wait SPREAD adds: the grace plus one poll.
+- **Load gate.** The worker child also asks :mod:`torca.host.load_gate` how many new runs its own
+  machine may start now (``take``); :func:`choose` takes no more, overdue runs included, so a busy
+  worker takes nothing. A busy peer is not a peer, so no run is held back for it.
 
 Nothing is bound to a host: a run left for another worker stays Scheduled in its queue, and
 Prefect's move to Pending still lets only one worker start it.
@@ -95,12 +98,13 @@ class _Load:
 
 
 def peers(reports: Iterable[HostReport], me: str, now: datetime) -> list[Peer]:
-    """The other hosts that may take runs now: a fresh report that is accepting and not draining.
-    A report from the future by less than :data:`FRESH_S` (clock skew) counts."""
+    """The other hosts that may take runs now: a fresh report that is accepting, not draining and
+    not busy (LOAD-GATE: a busy host takes no new run, so none is left to it). A report from the
+    future by less than :data:`FRESH_S` (clock skew) counts."""
     fresh = timedelta(seconds=FRESH_S)
     found: list[Peer] = []
     for r in reports:
-        if r.host == me or not r.accepting or r.draining:
+        if r.host == me or not r.accepting or r.draining or r.busy:
             continue
         if abs(now - r.ts) > fresh or r.slots.limit <= 0:
             continue
@@ -157,11 +161,14 @@ def choose(
     limit: int,
     others: Sequence[Peer],
     loads: Mapping[str, int],
+    take: int | None = None,
 ) -> list[str]:
     """The ids of the runs in ``waiting`` this worker takes now, in order.
 
     ``load`` and ``limit`` are this worker's runs and slots, ``others`` the peers (:func:`peers`)
-    and ``loads`` their runs (:func:`peer_loads`). See the module docstring for the rule.
+    and ``loads`` their runs (:func:`peer_loads`). ``take`` is the most new runs this worker may
+    start now (the load gate; ``None`` is no limit): it binds overdue runs too. See the module
+    docstring for the rule.
     """
     state = {p.name: _Load(p) for p in others}
     for name, runs in loads.items():
@@ -171,7 +178,7 @@ def choose(
     taken: list[str] = []
     own = load
     for run in waiting:
-        if own >= limit:
+        if own >= limit or (take is not None and len(taken) >= take):
             break
         able = [x for x in state.values() if x.free and x.peer.serves(run.queue)]
         least = min(able, key=lambda x: x.runs) if able else None

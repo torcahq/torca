@@ -69,7 +69,36 @@ leaves their share to them and takes the rest once it is overdue, so a mixed poo
 How it is done: the Watchkeeper runs its worker as `python -m torca.host.worker_child worker start …`, which is
 Prefect's own `prefect worker start` with torca's subclass of the process worker. Each poll that finds runs reads the
 host reports and, if another worker counts, the Pending and Running job runs: two more Prefect calls per such poll.
-Nothing is configured.
+Nothing is configured for the sharing itself; how many runs a worker may start depends on its machine (below).
+
+## A busy machine takes no new job
+
+Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a
+worker looks at its machine before it takes any run, at every poll, and measures for itself (the Watchkeeper's
+30-s checks are too rare for a burst):
+
+- **Busy: take nothing.** The machine is busy when CPU or memory use of the whole machine (other programs included;
+  CPU averaged over about 30 s) is above `busy_above_pct` (default 70 %), and stays busy until both are below
+  `resume_below_pct` (default 60 %) ([configuration.md](configuration.md#hosttoml-guards)). A busy worker takes no
+  run, not even an overdue one: the runs stay Scheduled in their queue and any other worker can take them. Nothing
+  is taken and declined, so waiting for a free machine is not an attempt, not a decline and not an infra failure.
+- **One job always runs.** A worker that runs no job takes one run even when its machine is busy because of other
+  programs, so that no ticket waits forever. It takes no second one while the machine stays busy.
+- **Gradually.** A machine that is not busy starts at most `start_step` new runs at once (default 2). A started run
+  counts as *settling* for `start_settle_s` (default 60 s): it may not be heavy yet, and the 30-s CPU average does
+  not show it yet. The worker starts no more than `start_step` minus the runs still settling, so the next step comes
+  once a CPU and memory window has been measured after the last one. Sixteen runs on an idle machine start in
+  eight steps over about seven minutes.
+- **Sharing knows.** A host whose report says `busy` gets no share of the waiting runs, and no run is held back for
+  it; the free workers take them, a step at a time.
+
+So with two workers, one of them busy, every waiting run starts on the other one. 8 runs on two idle workers still
+go 4 and 4, two per step on each.
+
+If the load cannot be measured, it is unknown, and unknown is never busy. If anything else goes wrong while working
+this out, the worker takes work as it did before, so the gate never stops it from taking work. `busy_above_pct =
+"off"` turns the whole gate off (steps included); the Watchkeeper passes the settings to its worker child, so a
+change takes effect when the worker child next starts.
 
 ## Tools a route needs
 

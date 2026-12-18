@@ -158,7 +158,12 @@ class AcceptanceStack(Stack):
         path = self.host_dir / "host.toml"
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         data["allowed_repos"] = [self.git_url]
-        data["guards"] = {"min_free_disk_gb": 0, "min_free_ram_gb": 0, "max_load_per_cpu": "off"}
+        data["guards"] = {
+            "min_free_disk_gb": 0,
+            "min_free_ram_gb": 0,
+            "max_load_per_cpu": "off",
+            "busy_above_pct": "off",
+        }
         path.write_text(tomli_w.dumps(data), encoding="utf-8")
         return path
 
