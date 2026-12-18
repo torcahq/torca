@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from torca.config.schema import GuardsConfig
 from torca.contracts.hostreport import HOSTREPORT_MAX_BYTES, HostReport, SlotInfo
-from torca.host.load import BusyState, LoadSampler
+from torca.host.load import BusyState, LoadReading, LoadSampler
 
 MEMINFO = "MemTotal:       16000000 kB\nMemFree:  100 kB\nMemAvailable:   {avail} kB\n"
 
@@ -88,6 +88,32 @@ def test_memory_percent_uses_memavailable() -> None:
     assert reading.mem_pct == 75.0
     assert reading.mem_free_gb == pytest.approx(4000000 / 1024**2)
     assert reading.mem_total_gb == pytest.approx(16000000 / 1024**2)
+
+
+def arcstats(size: int, c_min: int) -> str:
+    return (
+        "13 1 0x01 147 39984 5 6\nname                            type data\n"
+        f"c_min                           4    {c_min}\n"
+        f"size                            4    {size}\n"
+        "compressed_size                 4    999999999999\n"
+    )
+
+
+def test_a_full_zfs_cache_is_not_used_memory() -> None:
+    gib = 1024**3
+    meminfo = f"MemTotal: {125 * 1024**2} kB\nMemAvailable: {20 * 1024**2} kB\n"
+
+    def read(text: str) -> LoadReading:
+        return LoadSampler(stat=lambda: "", meminfo=lambda: meminfo, arcstats=lambda: text).sample()
+
+    assert read("").mem_pct == 84.0  # no ZFS
+    full = read(arcstats(84 * gib, 4 * gib))
+    assert full.mem_pct == 20.0
+    assert full.mem_free_gb == pytest.approx(100)
+    assert BusyState(70, 60).update(None, full.mem_pct) is False
+    assert read(arcstats(1 * gib, 4 * gib)).mem_pct == 84.0  # below its minimum: nothing to give
+    assert read(arcstats(500 * gib, 4 * gib)).mem_pct == 0.0  # never more than the machine has
+    assert read("garbage\nsize 4 x\n").mem_pct == 84.0
 
 
 def test_unreadable_files_are_unknown() -> None:

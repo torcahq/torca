@@ -528,7 +528,7 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 |---|---|---|---|
 | `min_free_disk_gb` | number | `20` | free space needed to take a job |
 | `extra_disk_paths` | list of strings | `[]` | more paths that need that space, such as the Windows drive under WSL2 |
-| `min_free_ram_gb` | number | `4` | available memory needed to take a job |
+| `min_free_ram_gb` | number | `4` | available memory needed to take a job; the part of a ZFS cache that ZFS gives back counts as available, here and for `busy_above_pct` |
 | `probe_ttl_s` | duration | `600` | how long a runner check is cached |
 | `max_load_per_cpu` | number or `"off"` | `2.0` | highest 5-minute load average per CPU to take a job |
 | `max_clock_skew_s` | duration | `120` | largest clock difference to the Prefect server to take a job |
