@@ -39,6 +39,11 @@ def _data(report: HostReport) -> HostData:
             for name, r in sorted(report.runners.items())
         ],
         capabilities=sorted(report.capabilities),
+        slots_max=report.slots.max,
+        cpu_pct=report.cpu_pct,
+        mem_pct=report.mem_pct,
+        busy=report.busy,
+        busy_reason=report.busy_reason,
     )
 
 

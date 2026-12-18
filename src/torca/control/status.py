@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -14,6 +14,8 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
 from torca.control.pauses import PauseView, pause_view
 from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_usages
+from torca.hoststate import host_state
+from torca.model import Pause
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import RunInfo, StateType
 from torca.redact import redact_model
@@ -92,13 +94,25 @@ class RunnerView(ViewModel):
 
 
 class HostView(ViewModel):
-    """The last report of one host. ``stale`` means intake no longer counts its slots."""
+    """The last report of one host. ``stale`` means intake no longer counts its slots.
+
+    ``state`` and ``reason`` say whether the host takes new jobs and if not why
+    (:mod:`torca.hoststate`). ``slots_limit`` is the effective number of slots, ``slots_max`` the
+    configured ``limit``. ``cpu_pct``, ``mem_pct``, ``busy``, ``busy_reason`` and ``slots_max`` are
+    ``None`` for an older worker that does not report them (LOAD-SHOW)."""
 
     host: str
     accepting: bool
     draining: bool
+    state: str
+    reason: str
     slots_used: int
     slots_limit: int
+    slots_max: int | None
+    cpu_pct: float | None
+    mem_pct: float | None
+    busy: bool | None
+    busy_reason: str | None
     scratch_free_gb: float | None
     memory_free_gb: float | None
     report_age_s: int
@@ -177,14 +191,22 @@ def _job_view(run: RunInfo, reports: list[HostReport], now: datetime) -> JobView
     )
 
 
-def _host_view(report: HostReport, now: datetime) -> HostView:
+def _host_view(report: HostReport, held: Sequence[Pause], now: datetime) -> HostView:
     age = now - report.ts
+    verdict = host_state(report, held, now=now)
     return HostView(
         host=report.host,
         accepting=report.accepting,
         draining=report.draining,
+        state=verdict.state,
+        reason=verdict.reason,
         slots_used=report.slots.used,
         slots_limit=report.slots.limit,
+        slots_max=report.slots.max,
+        cpu_pct=report.cpu_pct,
+        mem_pct=report.mem_pct,
+        busy=report.busy,
+        busy_reason=report.busy_reason,
         scratch_free_gb=report.scratch.free_gb if report.scratch else None,
         memory_free_gb=report.memory.free_gb if report.memory else None,
         report_age_s=max(0, int(age.total_seconds())),
@@ -237,7 +259,7 @@ def status(
             pauses=[pause_view(p, now) for p in held],
             routes=[RouteView(route=r, unstarted=n) for r, n in sorted(unstarted.items())],
             jobs=jobs,
-            hosts=[_host_view(r, now) for r in sorted(reports, key=lambda r: r.host)],
+            hosts=[_host_view(r, held, now) for r in sorted(reports, key=lambda r: r.host)],
             truncated=truncated,
         )
     )

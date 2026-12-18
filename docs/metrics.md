@@ -58,17 +58,24 @@ scrape_configs:
 | `torca_runs_unfinished` | gauge | `route`, `state` | job runs that are scheduled, pending, running, paused or cancelling |
 | `torca_hosts` | gauge | `state` | hosts with a `fresh` or `stale` report |
 | `torca_host_free_slots` | gauge | `host` | free job slots; 0 while the host is draining or not accepting |
+| `torca_host_slots` | gauge | `host`, `kind` | job slots: `used`, `effective` (what fits now, [hosts.md](hosts.md#how-many-jobs-at-once)) and `max` (`host.toml` `limit`) |
+| `torca_host_cpu_percent` | gauge | `host` | CPU use of the whole host, other programs included |
+| `torca_host_memory_percent` | gauge | `host` | memory use of the whole host |
+| `torca_host_busy` | gauge | `host` | 1 while the host is busy and takes no new job, else 0 |
+| `torca_host_state` | gauge | `host`, `state` | 1 for the state the host is in (`free`, `full`, `busy`, `paused`, `draining`, `broken`), 0 for the others; as `torca status` shows it |
 | `torca_pauses_active` | gauge | `scope_kind` | pauses in force: `all`, `project`, `host`, `runner`, `account` |
 
 Notes:
 
 - **Prefect outage:** `torca_up{component="prefect"}` is 0 and `torca_runs_unfinished`, `torca_hosts`,
-  `torca_host_free_slots` and `torca_pauses_active` are left out. The others, which come from the store, are still
+  the `torca_host_*` metrics and `torca_pauses_active` are left out. The others, which come from the store, are still
   printed, and the command exits with code 0. It can take a while, because torca retries the server first.
 - A series exists only while there is something to count, except `torca_hosts` and `torca_pauses_active`, which
   also show 0.
 - `torca_runs_unfinished` counts at most 200 runs per state (one page of the Prefect API).
-- A host whose report is stale has no `torca_host_free_slots` series.
+- A host whose report is stale has no `torca_host_*` series. An older worker that does not report its load has no
+  `torca_host_cpu_percent`, `torca_host_memory_percent`, `torca_host_busy` or `kind="max"` series; neither has a host
+  whose load could not be measured (`torca_host_busy` is also left out when `busy_above_pct = "off"`).
 - A quota window whose reset time has passed is left out until a run reports it again. The `account` is the runner
   name in the configuration.
 

@@ -9,6 +9,8 @@ This module only measures; nothing here changes which jobs are taken.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 import sys
@@ -20,12 +22,19 @@ from pathlib import Path
 from torca.host.guards import read_arcstats, vm_stat_available_gb, zfs_reclaimable_gb
 
 __all__ = [
+    "TEST_READING_ENV",
     "BusyState",
     "LoadReading",
     "LoadSampler",
     "cpu_ticks",
     "mem_usage",
 ]
+
+TEST_READING_ENV = "TORCA_TEST_LOAD_FILE"
+"""For tests only: a :class:`LoadSampler` built without readers reads its measurement from this
+JSON file (the fields of :class:`LoadReading`) at every :meth:`LoadSampler.sample`, instead of
+from the machine, so a test with real workers can make a host busy without loading the machine.
+A missing or unreadable file is an unknown reading."""
 
 WINDOW_S = 30.0
 """The span CPU use is averaged over."""
@@ -133,6 +142,9 @@ class LoadSampler:
         clock: Callable[[], float] = time.monotonic,
         window_s: float = WINDOW_S,
     ) -> None:
+        injected = os.environ.get(TEST_READING_ENV)
+        no_readers = all(r is None for r in (stat, meminfo, arcstats, top, vm_stat, memsize))
+        self._injected = Path(injected) if injected and no_readers else None
         mac = (
             sys.platform == "darwin"
             and stat is None
@@ -157,6 +169,8 @@ class LoadSampler:
 
     def sample(self) -> LoadReading:
         """Read the machine now; never raises."""
+        if self._injected is not None:
+            return _injected_reading(self._injected)
         now = self._clock()
         cpu = self._cpu_mac(now) if self._mac else self._cpu_linux(now)
         mem = self._mem_mac() if self._mac else self._mem_linux()
@@ -215,6 +229,19 @@ class LoadSampler:
         if available is None or total <= 0 or available > total:
             return None
         return 100.0 * (total - available) / total, available, total
+
+
+def _injected_reading(path: Path) -> LoadReading:
+    """The reading in ``path`` (:data:`TEST_READING_ENV`); unknown when it cannot be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        values = {
+            name: None if data.get(name) is None else float(data[name])
+            for name in ("cpu_pct", "mem_pct", "mem_free_gb", "mem_total_gb")
+        }
+    except (OSError, ValueError, TypeError, AttributeError):
+        return LoadReading()
+    return LoadReading(**values)
 
 
 class BusyState:

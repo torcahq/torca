@@ -281,6 +281,33 @@ def test_host_and_run_phase(home: Path, prefect: FakePrefectIO, store: Store) ->
     assert data["report_at"] == NOW - timedelta(seconds=5)  # a time, so it is stable
 
 
+def test_host_load_facts_are_sent(home: Path, prefect: FakePrefectIO) -> None:
+    # LOAD-SHOW: torca.cloud/1 receivers ignore fields they do not know, so they go out as they are.
+    prefect.publish_host_report(
+        report(
+            slots=SlotInfo(limit=3, used=1, max=8),
+            cpu_pct=72.5,
+            mem_pct=40.0,
+            busy=True,
+            busy_reason="CPU 72 %",
+        )
+    )
+    prefect.publish_host_report(report("host-old"))
+    hosts = [r for r in collect_all(ctx(home)).records if r.KIND == "host"]
+    new, old = (h.to_record(NOW).data for h in hosts)
+    assert {k: new[k] for k in ("slots_limit", "slots_max", "cpu_pct", "mem_pct", "busy")} == {
+        "slots_limit": 3,
+        "slots_max": 8,
+        "cpu_pct": 72.5,
+        "mem_pct": 40.0,
+        "busy": True,
+    }
+    assert new["busy_reason"] == "CPU 72 %"
+    assert [old[k] for k in ("slots_max", "cpu_pct", "mem_pct", "busy", "busy_reason")] == [
+        None
+    ] * 5
+
+
 def test_host_records_are_stable_between_syncs(home: Path, prefect: FakePrefectIO) -> None:
     prefect.publish_host_report(report())
     a = [r.to_record(NOW) for r in collect_all(ctx(home)).records]

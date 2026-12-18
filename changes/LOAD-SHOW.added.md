@@ -1,0 +1,1 @@
+`torca status` shows each host's CPU and memory use, its slots as used/effective/max and why it takes no job (`busy: CPU 72 %`, `full`, `paused`, `draining`, `broken`); `status --json`, new `torca_host_*` metrics and the cloud `host` record carry the same facts, and `docs/hosts.md` explains each load setting and how to turn it off. (LOAD-SHOW)

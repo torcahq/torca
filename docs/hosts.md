@@ -68,6 +68,46 @@ Installs and builds that the agent runs itself are not held back: torca does not
 cannot pause them. Starting jobs gradually, and none on a busy host, covers them
 ([queues.md](queues.md#a-busy-machine-takes-no-new-job)).
 
+## Why a worker takes no job
+
+A worker can be up and still take no new job. `torca status` says why, one host per line:
+
+```text
+Hosts:
+  HOST      ACCEPTING  CPU  MEM  SLOTS U/E/M  SCRATCH FREE  MEM FREE  REPORT AGE  AUTH         STATE
+  worker-1  yes        31%  40%  2/6/8        120.5G        9.5G      12s         claude:ok    free
+  worker-2  yes        72%  55%  3/5/8        80.0G         6.1G      8s          claude:ok    busy: CPU 72 %
+  worker-3  no         12%  20%  0/8/8        200.0G        28.0G     20s         claude:ok    paused (host:worker-3): manual
+  worker-4  draining   40%  35%  2/2/8        150.0G        12.0G     5s          claude:ok    draining
+  worker-5  yes        -    -    1/4/-        90.0G         7.0G      15s         claude:ok    free
+```
+
+- **CPU** and **MEM**: use of the whole machine, other programs included (CPU averaged over about 30 s).
+- **SLOTS U/E/M**: jobs running, the effective number of slots (what fits now, see above) and `limit`.
+- **STATE**: `free`, or why no new job starts, checked in this order: `draining` (`torca worker drain`), `paused`
+  (a pause of `all` or of this host), `broken: <guard>: <detail>` (not accepting for another reason: a failed guard,
+  a worker child that does not run), `busy: CPU 72 %` (or `memory 91 %`), and `full: 4 of 4 slots used`.
+- A worker older than these facts shows `-` for CPU, MEM and the maximum of slots; it is never shown as busy.
+
+`torca status --json` has the same facts per host: `state`, `reason`, `cpu_pct`, `mem_pct`, `busy`, `busy_reason`,
+`slots_used`, `slots_limit` (effective) and `slots_max` (`null` when the worker does not report it). `torca metrics`
+has `torca_host_state`, `torca_host_busy`, `torca_host_cpu_percent`, `torca_host_memory_percent` and
+`torca_host_slots` ([metrics.md](metrics.md)), and the cloud `host` record carries `cpu_pct`, `mem_pct`, `busy`,
+`busy_reason` and `slots_max`.
+
+Four mechanisms hold a worker back on purpose. Each one is set in `host.toml` and can be turned off on its own:
+
+| Mechanism | What it does | Settings | Turn it off |
+|---|---|---|---|
+| Automatic slots | runs only as many jobs as fit in memory and CPUs ([above](#how-many-jobs-at-once)) | `slots`, `limit`, `[guards] min_free_ram_gb` | `slots = "fixed"`: always `limit` |
+| Busy limit | takes no new job while CPU or memory use is above `busy_above_pct` (default 70), until both are below `resume_below_pct` (default 60); a worker with no job still takes one ([queues.md](queues.md#a-busy-machine-takes-no-new-job)) | `[guards] busy_above_pct`, `resume_below_pct` | `busy_above_pct = "off"` (also turns off gradual starts and verify turns) |
+| Gradual starts | starts at most `start_step` new jobs (default 2), then waits `start_settle_s` (default `60`) before the next step | `[guards] start_step`, `start_settle_s` | `start_step` as large as `limit` and `start_settle_s = 1`; or `busy_above_pct = "off"` |
+| Verify turns | verify commands wait for their turn while the host is busy ([above](#verify-turns)) | `[guards] verify_wait_max_s` (default `20m`) | `verify_wait_max_s = 0` |
+
+The worker child gets these settings when it starts, so a change takes effect once the worker child starts again
+(restart `torca worker run` or its service); `verify_wait_max_s` applies to the jobs that start after that. None of them declines a job: a run that
+waits stays Scheduled in its queue for any worker, and waiting is not an attempt and not a failure.
+
 ## Forgetting a host
 
 A host that left for good is forgotten on its own after `[reconcile] host_forget_after_s` (default `7d`, set in
