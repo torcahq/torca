@@ -132,9 +132,9 @@ Every answer has `Cache-Control: no-store`. The Bridge lends only if **all** of 
    idempotency key (the job key, which nobody can change after the run is created), is **Running**.
 4. **The host runs it.** The gateway sees every Prefect call of a remote worker, with the host its token belongs to.
    When a host's own request moves a run to *Pending* (the Prefect worker taking it) and Prefect accepts it, the
-   gateway records that host for the run in the store (`run_claims`). The first host recorded keeps the run; a
-   later move by another host, or a forced one, changes nothing. A move to *Running* does not count: Prefect
-   accepts it again for a run that already runs. The asking host must be the recorded one.
+   gateway records that host for the run in the store (`run_claims`) before it passes the answer on. The first host
+   recorded keeps the run; a later move by another host, or a forced one, changes nothing. A move to *Running* does
+   not count: Prefect accepts it again for a run that already runs. The asking host must be the recorded one.
 
 Each lend is logged on the `torca.gateway` logger as `github-token lent job=… host=… repo=<owner>/<name>
 access=write|read`, never the token; each refusal as `github-token refused job=… host=… repo=…: <reason>`, so the

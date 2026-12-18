@@ -32,7 +32,11 @@ class SlotInfo(WireModel):
     """Job slots of the host."""
 
     limit: int = Field(ge=0)
+    """The slots in effect now: with ``slots = "auto"`` what fits on the machine (SLOTS-AUTO),
+    never more than ``max``."""
     used: int = Field(ge=0)
+    max: int | None = Field(default=None, ge=0)
+    """``host.toml`` ``limit``, the most slots this host ever has; absent from older hosts."""
 
 
 class RunningJob(WireModel):
@@ -102,6 +106,13 @@ class HostReport(Contract):
     memory: MemoryInfo | None = None
     #: The disk guard failed, or scratch has less than twice ``min_free_disk_gb`` free.
     disk_pressure: bool = False
+    #: CPU and memory use of the whole host in percent (LOAD-MEASURE); ``None`` is unknown or an
+    #: older worker. All four fields are optional, so older readers ignore them and older reports
+    #: still parse.
+    cpu_pct: float | None = Field(default=None, ge=0, le=100)
+    mem_pct: float | None = Field(default=None, ge=0, le=100)
+    busy: bool | None = None
+    busy_reason: str | None = Field(default=None, max_length=64)
 
     def compact_json(self) -> str:
         """The report as compact JSON with non-ASCII escaped (the larger, safe measure, V6)."""

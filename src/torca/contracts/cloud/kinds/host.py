@@ -52,6 +52,16 @@ class HostData(KindData):
     guards: list[HostGuard] = Field(default_factory=list)
     runners: list[HostRunner] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
+    slots_max: int | None = Field(default=None, ge=0)
+    """``host.toml`` ``limit``; ``slots_limit`` is the effective number (SLOTS-AUTO)."""
+    cpu_pct: float | None = Field(default=None, ge=0, le=100)
+    """CPU use of the whole host in percent; ``None`` is unknown or an older worker."""
+    mem_pct: float | None = Field(default=None, ge=0, le=100)
+    """Memory use of the whole host in percent; ``None`` is unknown or an older worker."""
+    busy: bool | None = None
+    """The host is busy and takes no new job (LOAD-GATE); ``None``: not measured or older."""
+    busy_reason: str | None = None
+    """Why it is busy, such as ``CPU 72 %``."""
 
     def record_key(self) -> str:
         return self.host

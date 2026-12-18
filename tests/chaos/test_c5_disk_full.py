@@ -156,6 +156,7 @@ class DiskStack(ChaosStack):
         data["scratch"] = str(self.disk / name)
         data["guards"]["min_free_disk_gb"] = MIN_FREE_MIB / 1024
         data["guards"]["max_workspace_gb"] = MAX_WORKSPACE_MIB / 1024
+        data["guards"]["busy_above_pct"] = "off"
         path.write_text(tomli_w.dumps(data), encoding="utf-8")
         return path
 

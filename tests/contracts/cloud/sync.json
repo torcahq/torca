@@ -10,7 +10,7 @@
     {
       "kind": "host",
       "key": "worker-1",
-      "rev": "18f8e1b0345ebf23765c4ee00c2ca5d2a3a47ef1ed300bd34b8b3bf9fdd6572e",
+      "rev": "a0967aaf24af3e8aa5971628582e8c00261031a12ada673771ca52594325da3a",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "host": "worker-1",
@@ -44,7 +44,12 @@
         "capabilities": [
           "git",
           "python3.12"
-        ]
+        ],
+        "slots_max": 4,
+        "cpu_pct": 72.5,
+        "mem_pct": 41.0,
+        "busy": true,
+        "busy_reason": "CPU 72 %"
       }
     },
     {

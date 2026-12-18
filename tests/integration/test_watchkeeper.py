@@ -52,6 +52,7 @@ def _setup(tmp_path: Path, server: PrefectServer, *, routes: str = '"auto"') -> 
         f'name = "{HOST}"\n'
         f'scratch = "{tmp_path / "scratch"}"\n'
         "limit = 1\n"
+        'slots = "fixed"\n'
         f"routes = {routes}\n"
         "[bridge]\n"
         f'api_url = "{server.api_url}"\n'
@@ -59,6 +60,7 @@ def _setup(tmp_path: Path, server: PrefectServer, *, routes: str = '"auto"') -> 
         "min_free_disk_gb = 0\n"
         "min_free_ram_gb = 0\n"
         'max_load_per_cpu = "off"\n'
+        'busy_above_pct = "off"\n'
     )
     (config / "torca.toml").write_text('[runners.fake]\ntype = "fake"\n')
     # Not this process's Prefect settings, nor the state folder `prefect_io.configure` exported.

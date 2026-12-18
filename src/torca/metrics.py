@@ -18,6 +18,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
 from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_limits, budget_usages
 from torca.core.report import FINISHED_EVENT
+from torca.hoststate import STATES, host_state
 from torca.model import _PAUSE_KINDS
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import PrefectError, RunInfo, StateType
@@ -167,19 +168,39 @@ def _prefect_metrics(prefect: MetricsPort, now: datetime) -> list[Metric]:
         for run in runs.values()
     )
 
+    held = prefect.read_pauses().pauses
     hosts: dict[tuple[str, ...], float] = {("fresh",): 0, ("stale",): 0}
     free_slots: dict[tuple[str, ...], float] = {}
+    slots: dict[tuple[str, ...], float] = {}
+    cpu: dict[tuple[str, ...], float] = {}
+    mem: dict[tuple[str, ...], float] = {}
+    busy: dict[tuple[str, ...], float] = {}
+    states: dict[tuple[str, ...], float] = {}
     for report in prefect.read_host_reports().values():
         if (now - report.ts).total_seconds() > FRESH_INTERVALS * HOST_REPORT_INTERVAL_S:
             hosts[("stale",)] += 1
             continue
         hosts[("fresh",)] += 1
+        name = report.host
         takes_jobs = report.accepting and not report.draining
         free = max(0, report.slots.limit - report.slots.used) if takes_jobs else 0
-        free_slots[(report.host,)] = free
+        free_slots[(name,)] = free
+        slots[(name, "used")] = report.slots.used
+        slots[(name, "effective")] = report.slots.limit
+        if report.slots.max is not None:
+            slots[(name, "max")] = report.slots.max
+        if report.cpu_pct is not None:
+            cpu[(name,)] = report.cpu_pct
+        if report.mem_pct is not None:
+            mem[(name,)] = report.mem_pct
+        if report.busy is not None:
+            busy[(name,)] = int(report.busy)
+        verdict = host_state(report, held, now=now).state
+        for one in STATES:
+            states[(name, one)] = int(one == verdict)
 
     pauses: dict[tuple[str, ...], float] = {(kind,): 0 for kind in _SCOPE_KINDS}
-    for pause in prefect.read_pauses().pauses:
+    for pause in held:
         if pause.active_at(now):
             pauses[(pause.scope.kind,)] += 1
 
@@ -191,6 +212,23 @@ def _prefect_metrics(prefect: MetricsPort, now: datetime) -> list[Metric]:
             "Free job slots of a host; 0 if it takes no new jobs.",
             ("host",),
             free_slots,
+        ),
+        _metric(
+            "host_slots",
+            "Job slots of a host: used, effective (what fits now) and max (the limit).",
+            ("host", "kind"),
+            slots,
+        ),
+        _metric("host_cpu_percent", "CPU use of the whole host.", ("host",), cpu),
+        _metric("host_memory_percent", "Memory use of the whole host.", ("host",), mem),
+        _metric(
+            "host_busy", "1 if the host is busy and takes no new job, else 0.", ("host",), busy
+        ),
+        _metric(
+            "host_state",
+            "1 for the state a host is in: free, full, busy, paused, draining or broken.",
+            ("host", "state"),
+            states,
         ),
         _metric("pauses_active", "Pauses in force.", ("scope_kind",), pauses),
     ]

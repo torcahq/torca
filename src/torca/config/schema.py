@@ -990,6 +990,30 @@ class GuardsConfig(_Table):
     max_clock_skew_s: PositiveDuration = 120
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    #: The host is "busy" when CPU or memory use (percent of the whole machine) is above this;
+    #: ``"off"`` in TOML (``None``) means never busy. A busy host takes no new job
+    #: (LOAD-GATE) and makes verify commands take turns (VERIFY-TURNS).
+    busy_above_pct: Annotated[
+        Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] | None, BeforeValidator(_off)
+    ] = 70.0
+    #: A busy host is not busy again until both CPU and memory use are below this.
+    resume_below_pct: Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] = 60.0
+    #: At most this many new jobs start at once on a host that is not busy (LOAD-GATE).
+    start_step: Annotated[int, Field(ge=1)] = 2
+    #: A started job counts against ``start_step`` for this long: it is not heavy yet.
+    start_settle_s: PositiveDuration = 60
+    #: The longest a job's verify commands wait for a turn on a busy host, all together; after it
+    #: the command runs anyway (VERIFY-TURNS). ``0`` never waits.
+    verify_wait_max_s: Duration = 1200
+
+    @model_validator(mode="after")
+    def _resume_below_busy(self) -> Self:
+        if self.busy_above_pct is not None and self.resume_below_pct >= self.busy_above_pct:
+            raise ValueError(
+                f"resume_below_pct ({self.resume_below_pct:g}) must be below "
+                f"busy_above_pct ({self.busy_above_pct:g})"
+            )
+        return self
 
 
 class HostReposConfig(_Table):
@@ -1044,7 +1068,11 @@ class HostConfig(_Table):
     name: Name = Field(default_factory=_default_host_name)
     #: Unset means ``<data>/work``.
     scratch: Name | None = None
+    #: The most jobs at once. With ``slots = "auto"`` the host runs fewer when they would not fit.
     limit: PositiveInt = Field(default_factory=_default_limit)
+    #: ``"auto"``: work out how many jobs fit from memory, CPUs and what jobs used (SLOTS-AUTO),
+    #: at most ``limit``. ``"fixed"``: always ``limit``.
+    slots: Literal["auto", "fixed"] = "auto"
     capabilities: list[Name] = []
     routes: Annotated[Literal["auto"] | list[str], PlainValidator(_host_routes)] = "auto"
     #: Empty means any repository.

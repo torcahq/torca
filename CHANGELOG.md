@@ -6,6 +6,27 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.3.0 (2026-12-18)
+
+## Added
+
+- Each worker now records the peak memory, CPU time and duration of every job its agent ran (agent and verify commands, per project) in `usage.json` in its state folder; `slots = "auto"` sizes a worker from these records. (JOB-USAGE)
+- Workers measure the CPU and memory use of their whole machine and put both in the host report, so `torca status` shows free memory. New `[guards]` settings `busy_above_pct` (default 70, or `"off"`) and `resume_below_pct` (default 60) say when a machine counts as busy. (LOAD-MEASURE)
+- `torca status` shows each host's CPU and memory use, its slots as used/effective/max and why it takes no job (`busy: CPU 72 %`, `full`, `paused`, `draining`, `broken`, `stale`); `status --json`, new `torca_host_*` metrics and the cloud `host` record carry the same facts, and `docs/hosts.md` explains each load setting and how to turn it off. (LOAD-SHOW)
+- New `host.toml` setting `slots = "auto"` (the default): a worker runs as many jobs as fit in its memory and CPUs, from the memory the jobs of each project really used, never more than `limit`; the host report's `slots.limit` is that number and the new `slots.max` is `limit`. `slots = "fixed"` always uses `limit`, as before. (SLOTS-AUTO)
+- On a busy host verify commands now take turns: one goes on, the others wait (longest waiting first) and all go on once the machine is no longer busy. The wait does not count towards `verify.timeout_s`; new `[guards] verify_wait_max_s` (default `20m`) caps it, after which the command runs anyway. (VERIFY-TURNS)
+
+## Changed
+
+- A worker now looks at its machine before it takes a job: while CPU or memory use is above `busy_above_pct` it takes none (the jobs wait in their queue for another worker; a worker that runs nothing still takes one), and otherwise it starts at most `start_step` jobs at once (default 2), each counting for `start_settle_s` (60 s) before more start. A busy host gets no share of the waiting jobs. `busy_above_pct = "off"` turns this off. (LOAD-GATE)
+- Measuring what a job uses costs the worker far less: the exact memory count, which makes the kernel walk every page of every process, is read only when a job's memory grew, not at every sample. On a worker with 12 jobs it went from 44 % to 7 % of one CPU core. (USAGE-CHEAP)
+
+## Fixed
+
+- The gateway records which host took a job before it passes Prefect's answer on. It did so afterwards, and a worker that hung up at once could cancel the record; the Bridge then refused that job its GitHub tokens. (CLAIM-FIRST)
+- On Linux hosts with ZFS, the part of the ZFS cache that ZFS gives back under memory pressure now counts as available memory, so a full cache no longer makes an idle host decline jobs (`min_free_ram_gb`) or count as busy (`busy_above_pct`). (ZFS-CACHE)
+
+
 # torca 1.2.0 (2026-12-18)
 
 ## Added

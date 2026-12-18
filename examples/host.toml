@@ -3,7 +3,8 @@
 
 name         = "worker-1"                  # Worker 2: "worker-2"
 scratch      = "/var/tmp/torca"            # per-job workspaces
-limit        = 4                           # jobs at once; Worker 2: 2
+limit        = 4                           # most jobs at once; Worker 2: 2
+slots        = "auto"                      # fewer when they do not fit in memory; "fixed": always limit
 capabilities = ["large-ram"]               # Worker 2: []
 routes       = "auto"                      # every route whose requirements this host meets
 allowed_repos = ["https://example.com/example-org/api.git"]   # empty: any repository
