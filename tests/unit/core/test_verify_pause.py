@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import JobResult, VerifyResult
@@ -150,6 +152,15 @@ def test_two_failures_no_pause(tmp_path: Path) -> None:
     assert env.pauses() == []
 
 
+@pytest.mark.parametrize("status", ["verify timed out after 1200 s", "exit 137"])
+def test_overloaded_host_does_not_pause(tmp_path: Path, status: str) -> None:
+    env = Env(tmp_path)
+    for ticket in [env.ticket() for _ in range(4)]:
+        env.fail_verify(ticket, tail=f"$ uv sync\n$ uv run pytest\n[torca] {status}")
+    assert env.pauses() == []
+    assert env.notices() == []
+
+
 def test_different_base_commit_not_counted(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.finished(1, base_commit=BASE, verify_signature=SIG)
@@ -215,14 +226,12 @@ def test_signature_parsing() -> None:
         return verify_pause.signature(VerifyResult(ran=ran, passed=passed, tail=tail))
 
     assert sig(TAIL) == SIG
-    assert sig("$ make check\n[torca] signal 9") == "$ make check\n[torca] signal 9"
-    # Timed out before the command started, and while it ran.
-    assert sig("$ ok\n$ slow\n[torca] verify timed out after 600 s") == (
-        "$ slow\n[torca] verify timed out after 600 s"
-    )
-    assert sig("$ slow\npartial output\n[torca] verify timed out after 600 s") == (
-        "$ slow\n[torca] verify timed out after 600 s"
-    )
+    assert sig("$ make check\n[torca] signal 11") == "$ make check\n[torca] signal 11"
+    # Timed out (before the command started, and while it ran) or killed: the host, not the base.
+    assert sig("$ ok\n$ slow\n[torca] verify timed out after 600 s") is None
+    assert sig("$ slow\npartial output\n[torca] verify timed out after 600 s") is None
+    for status in ("signal 9", "signal 15", "exit 137", "exit 143"):
+        assert sig(f"$ make check\n[torca] {status}") is None
     # Passed, did not run, or the tail lost a line: no signature.
     assert sig("$ uv run pytest\n5 passed", passed=True) is None
     assert sig("", ran=False) is None
