@@ -121,6 +121,8 @@ jobs:
         shard: [1, 2, 3]
     env:
       TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+      # Shared runners are slower and busier than a workstation: every wait limit counts double.
+      TORCA_TEST_TIME_SCALE: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,6 +174,8 @@ jobs:
         shard: [1, 2, 3]
     env:
       TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+      # Shared runners are slower and busier than a workstation: every wait limit counts double.
+      TORCA_TEST_TIME_SCALE: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

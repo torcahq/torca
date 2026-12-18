@@ -19,7 +19,7 @@ import pytest
 from torca import paths, prefect_io
 from torca.contracts.hostreport import HOSTREPORT_MAX_BYTES, HostReport, host_variable_name
 from torca.prefect_io import StateType
-from torca.testing.prefect_harness import PrefectServer, pid_alive, wait_until
+from torca.testing.prefect_harness import PrefectServer, pid_alive, scaled, wait_until
 
 HOST = "host-it"
 
@@ -238,7 +238,7 @@ def test_run_starts_worker_child_and_stops_on_sigterm(
 
         keeper.send_signal(signal.SIGTERM)
         assert keeper.wait(timeout=60) == 0
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + scaled(30)
         while pid_alive(child_pid) and time.monotonic() < deadline:
             time.sleep(0.2)
         assert not pid_alive(child_pid)

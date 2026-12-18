@@ -18,7 +18,7 @@ import pytest
 
 from torca import prefect_server as ps
 from torca.control.up import torca_command
-from torca.testing.prefect_harness import PrefectServer, descendants, free_port, pid_alive
+from torca.testing.prefect_harness import PrefectServer, descendants, free_port, pid_alive, scaled
 
 TIMEOUT_S = 240
 
@@ -52,7 +52,7 @@ class Home:
             env=self.env,
             capture_output=True,
             text=True,
-            timeout=TIMEOUT_S,
+            timeout=scaled(TIMEOUT_S),
             check=False,
         )
 

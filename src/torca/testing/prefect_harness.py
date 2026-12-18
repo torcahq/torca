@@ -442,6 +442,24 @@ class PrefectServer:
 
 # ---------------------------------------------------------------------------- polling
 
+TIME_SCALE_ENV = "TORCA_TEST_TIME_SCALE"
+"""Stretches every wait limit of the slow tests (``wait_until``, the test deadlines and pytest's
+per-test limits) by this factor; CI sets 2 because its runners are slower and busier than a
+workstation. Values below 1 or not a number count as 1."""
+
+
+def time_scale() -> float:
+    """The factor from :data:`TIME_SCALE_ENV` (at least 1)."""
+    try:
+        return max(1.0, float(os.environ.get(TIME_SCALE_ENV, "1")))
+    except ValueError:
+        return 1.0
+
+
+def scaled(seconds: float) -> float:
+    """A wait limit stretched by :func:`time_scale`."""
+    return seconds * time_scale()
+
 
 def wait_until[T](
     predicate: Callable[[], T],
@@ -453,8 +471,10 @@ def wait_until[T](
     """Poll ``predicate`` until it returns a truthy value and return it.
 
     On timeout, raises ``TimeoutError`` that shows the last observed value (or exception), so a
-    failing wait says what the state was, not only that it did not change.
+    failing wait says what the state was, not only that it did not change. ``timeout`` is
+    stretched by :func:`time_scale`.
     """
+    timeout = scaled(timeout)
     deadline = time.monotonic() + timeout
     last = "<predicate never ran>"
     while True:

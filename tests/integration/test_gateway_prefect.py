@@ -30,7 +30,7 @@ from websockets.exceptions import InvalidStatus
 from torca.gateway import tokens
 from torca.gateway.app import create_app, store_verifier
 from torca.store import DB_NAME, Store
-from torca.testing.prefect_harness import PrefectServer, free_port
+from torca.testing.prefect_harness import PrefectServer, free_port, scaled
 
 
 @flow(name="gateway-probe")
@@ -52,7 +52,7 @@ def gateway_url(prefect_server: PrefectServer, store: Store) -> Iterator[str]:
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + scaled(15)
     while not server.started:
         assert time.monotonic() < deadline, "gateway did not start"
         time.sleep(0.05)

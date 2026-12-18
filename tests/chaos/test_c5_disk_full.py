@@ -37,7 +37,7 @@ from tests.chaos.conftest import ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
 from torca import prefect_io
 from torca.model import job_key
-from torca.testing.prefect_harness import PrefectServer
+from torca.testing.prefect_harness import PrefectServer, scaled
 
 pytestmark = [
     pytest.mark.chaos,
@@ -242,7 +242,7 @@ def test_c5_infra_failure_host_stops_then_recovers(disk_stack: DiskStack) -> Non
     ticket = stack.add("fills the scratch disk", script="hang(110)")
 
     found: tuple[str, Path] | None = None
-    deadline = time.monotonic() + WATCH_S
+    deadline = time.monotonic() + scaled(WATCH_S)
     while found is None:
         assert time.monotonic() < deadline, stack.diagnose([ticket])
         found = _running_job(stack)
@@ -257,7 +257,7 @@ def test_c5_infra_failure_host_stops_then_recovers(disk_stack: DiskStack) -> Non
     # Watch the host reports and the ticket until the host has declined and recovered. This phase
     # (stop, decline, recover, retry run) gets its own WATCH_S: on a busy CI runner the shared
     # deadline ran out with the retry already claimed. pytest's 600 s limit still bounds the test.
-    deadline = time.monotonic() + WATCH_S
+    deadline = time.monotonic() + scaled(WATCH_S)
     declined = recovered = False
     infra_seen = False
     while not (recovered and stack.tickets()[ticket]["state"] == "in_review"):

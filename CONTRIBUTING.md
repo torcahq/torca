@@ -78,6 +78,14 @@ Every job runs on every pull request; `integration` and `chaos` run in shards (b
 takes about 7 minutes. They use the Prefect version that `uv.lock` resolves. The lowest Prefect that
 `pyproject.toml` allows (`floor`) is tested nightly and with **Run workflow** (`workflow_dispatch`).
 
+### Slow machines
+
+The integration and chaos tests wait for real processes, so their wait limits are tuned for a workstation.
+`TORCA_TEST_TIME_SCALE` stretches all of them at once: `wait_until`, the tests' own deadlines and each test's
+`@pytest.mark.timeout`. CI sets it to `2`. Set it on a slow or busy machine too
+(`TORCA_TEST_TIME_SCALE=2 uv run pytest -m integration`); a new wait in a test should use `wait_until` or
+`torca.testing.prefect_harness.scaled(seconds)` so that it follows the setting.
+
 ### CI shards
 
 `scripts/ci_shard.py` spreads the test modules of `tests/integration` and `tests/chaos` over 3 jobs each, balanced
