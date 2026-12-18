@@ -89,32 +89,33 @@ def test_every_way_in_and_the_filters(store: Store, tmp_path: Path) -> None:
 
 
 def test_progress_and_cost(store: Store) -> None:
-    seed(store, "done", cost=1.5)
+    seed(store, "done", cost=1.5, pr="https://github.com/o/api/pull/5")
     seed(store, "done", project="web", cost=2.0)
     seed(store, "in_review", pr="https://github.com/o/api/pull/7")
+    seed(store, "blocked", pr="https://github.com/o/api/pull/8")
     seed(store, "cancelled", cost=0.5)
     seed(store, "ready", group=None)
 
     shown = json.loads(ok("group", "show", "APP-3", "--json"))
-    assert (shown["done"], shown["total"], shown["cancelled"]) == (2, 3, 1)
-    assert shown["states"] == {"in_review": 1, "done": 2, "cancelled": 1}
+    assert (shown["done"], shown["total"], shown["cancelled"]) == (2, 4, 1)
+    assert shown["states"] == {"in_review": 1, "blocked": 1, "done": 2, "cancelled": 1}
     assert (shown["cost_usd"], shown["costed"]) == (4.0, 3)  # the cancelled one cost money too
-    assert shown["open_prs"] == ["https://github.com/o/api/pull/7"]
+    assert [url[-1] for url in shown["open_prs"]] == ["7", "8"]
     assert shown["projects"] == ["api", "web"]
-    assert [t["id"] for t in shown["tickets"]] == [1, 2, 3, 4]
+    assert [t["id"] for t in shown["tickets"]] == [1, 2, 3, 4, 5]
 
     text = ok("group", "show", "APP-3")
-    assert "group APP-3: 2 of 3 done" in text
-    assert "cost: $4.00 (3 of 4 tickets have a cost)" in text
+    assert "group APP-3: 2 of 4 done" in text
+    assert "cost: $4.00 (3 of 5 tickets have a cost)" in text
     assert NOTE in text
     listed = ok("group", "list")
-    assert "2 of 3 done" in listed
+    assert "2 of 4 done" in listed
     assert NOTE in listed
 
     one = json.loads(ok("group", "list", "--project", "web", "--json"))["sets"]
     assert [(s["key"], s["done"], s["total"]) for s in one] == [("APP-3", 1, 1)]
     release = json.loads(ok("release", "list", "--json"))["sets"]
-    assert [(s["kind"], s["key"], s["total"]) for s in release] == [("release", "2.0", 4)]
+    assert [(s["kind"], s["key"], s["total"]) for s in release] == [("release", "2.0", 5)]
 
 
 def test_unknown_and_empty(store: Store) -> None:

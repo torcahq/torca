@@ -18,6 +18,8 @@ from torca.store import Store, Ticket
 
 SetKind = Literal["group", "release"]
 
+_ENDED = (ItemState.DONE, ItemState.CANCELLED)
+
 
 class SetView(ViewModel):
     """One group or release. ``done`` of ``total`` tickets are done; ``cancelled`` ones are apart
@@ -35,7 +37,7 @@ class SetView(ViewModel):
     cost_usd: float | None
     #: How many tickets have a known cost.
     costed: int
-    #: Pull requests of the tickets in review.
+    #: Pull requests of the tickets that are neither done nor cancelled.
     open_prs: list[str]
     updated_at: datetime
 
@@ -62,7 +64,7 @@ def _view(kind: SetKind, key: str, tickets: list[Ticket]) -> SetView:
         states=states,
         cost_usd=sum(costs) if costs else None,
         costed=len(costs),
-        open_prs=sorted({t.pr_url for t in tickets if t.pr_url and t.state is ItemState.IN_REVIEW}),
+        open_prs=sorted({t.pr_url for t in tickets if t.pr_url and t.state not in _ENDED}),
         updated_at=max(t.updated_at for t in tickets),
     )
 
