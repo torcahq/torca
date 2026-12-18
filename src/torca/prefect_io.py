@@ -73,6 +73,7 @@ __all__ = [
     "JOB_DEPLOYMENT",
     "JOB_ENTRYPOINT",
     "KEY_TAG_PREFIX",
+    "LOG_OVERLAP",
     "MIN_WORKER_VERSION",
     "OUTCOME_PREFECT_STATE",
     "PAUSES_LOCK",
@@ -125,6 +126,7 @@ __all__ = [
     "read_host_reports",
     "read_pauses",
     "read_routes",
+    "read_run_log_tail",
     "read_run_logs",
     "read_variable",
     "report_key",
@@ -956,8 +958,21 @@ def get_run_history(run_id: str) -> list[StateInfo]:
     return _call("get_run_history", read)
 
 
-def read_run_logs(run_id: str) -> list[LogLine]:
-    """Every log record of a flow run, oldest first."""
+LOG_OVERLAP = 50
+"""Lines a reader that follows a log re-reads before its offset (see :func:`read_run_logs`)."""
+
+
+def read_run_logs(run_id: str, offset: int = 0, limit: int | None = None) -> list[LogLine]:
+    """The log records of a flow run, oldest first: from line ``offset``, at most ``limit``.
+
+    With the defaults this is every line. Prefect orders lines by their time, and its client sends
+    them in batches, so a line that arrives late with an older time is put **before** lines
+    already read and shifts their offsets by one. A reader that follows a growing log must
+    therefore re-read a small overlap (:data:`LOG_OVERLAP` lines before its offset) and drop the
+    lines it already has, or it skips the late line.
+    """
+    if offset < 0 or (limit is not None and limit < 0):
+        raise ValueError("offset and limit must not be negative")
     from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
     from prefect.client.schemas.sorting import LogSort
 
@@ -965,15 +980,41 @@ def read_run_logs(run_id: str) -> list[LogLine]:
 
     def read(client: SyncPrefectClient) -> list[LogLine]:
         lines: list[LogLine] = []
-        while True:
+        while limit is None or len(lines) < limit:
+            size = _LOG_PAGE if limit is None else min(_LOG_PAGE, limit - len(lines))
             page = client.read_logs(
-                log_filter=flt, limit=_LOG_PAGE, offset=len(lines), sort=LogSort.TIMESTAMP_ASC
+                log_filter=flt, limit=size, offset=offset + len(lines), sort=LogSort.TIMESTAMP_ASC
             )
             lines += [LogLine(log.timestamp, log.level, log.message) for log in page]
-            if len(page) < _LOG_PAGE:
-                return lines
+            if len(page) < size:
+                break
+        return lines
 
     return _call("read_run_logs", read)
+
+
+def read_run_log_tail(run_id: str, lines: int) -> list[LogLine]:
+    """The last ``lines`` log records of a flow run, oldest first (fewer if the log is shorter)."""
+    if lines < 0:
+        raise ValueError("lines must not be negative")
+    from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
+    from prefect.client.schemas.sorting import LogSort
+
+    flt = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[_uuid(run_id)]))
+
+    def read(client: SyncPrefectClient) -> list[LogLine]:
+        newest: list[LogLine] = []
+        while len(newest) < lines:
+            size = min(_LOG_PAGE, lines - len(newest))
+            page = client.read_logs(
+                log_filter=flt, limit=size, offset=len(newest), sort=LogSort.TIMESTAMP_DESC
+            )
+            newest += [LogLine(log.timestamp, log.level, log.message) for log in page]
+            if len(page) < size:
+                break
+        return newest[::-1]
+
+    return _call("read_run_log_tail", read)
 
 
 def set_run_state(
