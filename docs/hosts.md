@@ -96,6 +96,15 @@ has `torca_host_state`, `torca_host_busy`, `torca_host_cpu_percent`, `torca_host
 `torca_host_slots` ([metrics.md](metrics.md)), and the cloud `host` record carries `cpu_pct`, `mem_pct`, `busy`,
 `busy_reason` and `slots_max`.
 
+Each worker also reports its settings, read-only, in `settings` (in `torca status --json` per host and in the
+cloud `host` record): `limit`, `slots_mode` (`auto` or `fixed`), `busy_above_pct`, `resume_below_pct`,
+`min_free_disk_gb`, `min_free_ram_gb`, `start_step`, `start_settle_s` (`null` where a setting is off),
+`capabilities` (only those declared in `host.toml`; the detected ones are in the report's own `capabilities`),
+`allowed_repos` and `from_file`, the names of the settings that `host.toml` sets (every other one is the default).
+`settings` is `null` for a worker older than 1.4, and is left out of a report that would not fit otherwise.
+It never holds a secret: `allowed_repos` shows each entry reduced to its id (such as `https:github.com/acme/api`;
+no user, password, token, query or fragment), a local path only as `file:`, and leaves out entries that allow nothing.
+
 Four mechanisms hold a worker back on purpose. Each one is set in `host.toml` and can be turned off on its own:
 
 | Mechanism | What it does | Settings | Turn it off |

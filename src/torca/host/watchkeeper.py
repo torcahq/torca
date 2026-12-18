@@ -89,6 +89,7 @@ from torca.contracts.hostreport import (
     SlotInfo,
 )
 from torca.contracts.pauses import PausesEnvelope
+from torca.core.repo_allow import public_entries
 from torca.host import guards as _guards
 from torca.host import janitor
 from torca.host.capabilities import capabilities_of, satisfies
@@ -1324,8 +1325,10 @@ class Watchkeeper:
             min_free_ram_gb=guards.min_free_ram_gb,
             start_step=guards.start_step,
             start_settle_s=int(guards.start_settle_s),
-            capabilities=list(self.capabilities),
-            allowed_repos=list(host.allowed_repos),
+            # Only what host.toml declares: the detected ones are in the report's capabilities.
+            capabilities=list(host.capabilities),
+            # Never as written: an entry may carry a token (user:token@) or a personal path.
+            allowed_repos=public_entries(host.allowed_repos),
             from_file=from_file,
         )
 

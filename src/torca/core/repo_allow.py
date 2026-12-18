@@ -100,6 +100,30 @@ def entry_ids(entry: str) -> set[str]:
     return {f"https:{path}", f"ssh:{path}"}
 
 
+def public_entries(entries: Iterable[str]) -> list[str]:
+    """``allowed_repos`` entries as they may be shown outside the host (WORKER-CONFIG-SHOW).
+
+    A URL or scp-like entry becomes its canonical id, which has no user, password, token, query or
+    fragment; a local path becomes just ``file:`` (no personal path); ``owner/name`` and
+    ``host/owner/name`` stay as written (they cannot hold ``@``). An entry that allows nothing is
+    left out.
+    """
+    shown: list[str] = []
+    for entry in entries:
+        ids = entry_ids(entry)
+        if not ids:
+            continue
+        entry = entry.strip()
+        if "://" in entry or entry.startswith(("/", "~")) or ":" in entry:
+            (rid,) = ids
+            text = "file:" if rid.startswith("file:") else rid
+        else:
+            text = _clean_path(entry).lower()
+        if text not in shown:
+            shown.append(text)
+    return shown
+
+
 def allowed_ids(entries: Iterable[str]) -> set[str]:
     return {i for e in entries for i in entry_ids(e)}
 
