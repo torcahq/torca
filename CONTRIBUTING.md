@@ -57,7 +57,7 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to `main`, and nightly:
+`.github/workflows/ci.yml` runs on every pull request, on every push to `main`, and nightly:
 
 | Job | Checks |
 |---|---|
@@ -74,8 +74,8 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
 only people with triage access can set. Adding or removing a label starts a new run.
 
-`integration` and `chaos` are slow, so a pull request skips them unless it has the label `full-ci`; the merge
-queue and `main` always run them. They run on the Prefect version that `uv.lock` resolves. The lowest Prefect that
+Every job runs on every pull request; `integration` and `chaos` run in shards (below) so that a pull request's CI
+takes about 7 minutes. They use the Prefect version that `uv.lock` resolves. The lowest Prefect that
 `pyproject.toml` allows (`floor`) is tested nightly and with **Run workflow** (`workflow_dispatch`).
 
 ### CI shards
@@ -104,7 +104,10 @@ Do this once, after the workflow is on `main`:
 4. Enable **Require status checks to pass** and, under it, **Require branches to be up to date before merging**.
 5. Add the check `ci-ok` with GitHub Actions as its source and make it the only required check. The search only
    offers checks that ran recently.
-6. Leave the bypass list empty and save.
+6. Leave **Require merge queue** off and the bypass list empty, and save.
+
+There is no merge queue: a pull request whose `ci-ok` is green on the current `main` merges at once (squash). If
+`main` moved in the meantime, press **Update branch**; CI runs again on top of the new `main`.
 
 Do not require the other jobs one by one: `ci-ok` covers them, so the rule never changes when jobs are added.
 
