@@ -306,7 +306,9 @@ def test_a_burst_of_heavy_jobs_never_overloads_a_worker(
         # With two effective slots host-a never exceeds two runs, gate or no gate: the burst
         # would pass without testing the load gate (one job per CPU, so fewer than 3 CPUs).
         pytest.skip(f"host-a needs at least 3 effective slots, has {models['host-a'].slots(limit)}")
-    runs = _burst(configured, tmp_path, models, limit=limit, settle_s=10, seconds=25)
+    # settle_s is well above the time a slow CI runner needs to start a run (about 10 s seen): a
+    # run that starts after its settling time is not in the reading yet and the gate takes another.
+    runs = _burst(configured, tmp_path, models, limit=limit, settle_s=20, seconds=35)
 
     assert len(runs) == BURST
     for host, model in models.items():
