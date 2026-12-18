@@ -8,6 +8,19 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 # torca 1.0.1 (2026-12-18)
 
+## Added
+
+- `prefect_io.read_run_logs(run_id, offset=0, limit=None)` reads a run's log from a line offset, and
+  `prefect_io.read_run_log_tail(run_id, lines)` reads its last lines (the fake Prefect double has both). With the
+  defaults `read_run_logs` returns every line, as before. Prefect orders lines by time, so a line that arrives late
+  can shift later offsets; a reader that follows a log re-reads `LOG_OVERLAP` lines and drops those it has. (R3-LOGPAGE)
+- `torca cloud run` answers `log:<run key>` topics: with `logs` shared, it sends the Prefect log of a run someone
+  watches in the UI from the offset the service asks for, in chunks of at most 64 KB and at most four calls per run and
+  sync, and marks the end of a finished run. It also sends the last 200 lines of each run that ends badly, once (the
+  runs sent are kept in `cloud-state.json`). Runs of another installation are refused, every line passes the stream
+  redactor (secrets split across lines or chunks included), and without `logs` shared topics are logged once and
+  ignored. Requests are still never run. (R3-LOGS)
+
 ## Changed
 
 - The release workflow publishes to PyPI only when the repository variable `PYPI_PUBLISH` is `true`; without it a tag still makes the GitHub release and its wheelhouses. (release-publish-optional)
