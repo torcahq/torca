@@ -118,7 +118,8 @@ def public_entries(entries: Iterable[str]) -> list[str]:
             (rid,) = ids
             text = "file:" if rid.startswith("file:") else rid
         else:
-            text = _clean_path(entry).lower()
+            # A query or fragment can carry a token and is never part of the name.
+            text = _clean_path(entry.split("?")[0].split("#")[0]).lower()
         if text not in shown:
             shown.append(text)
     return shown

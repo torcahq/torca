@@ -948,3 +948,12 @@ def test_settings_never_carry_repo_credentials_or_local_paths(
         assert token not in text
         assert "bob" not in text
         assert "private" not in text
+
+
+def test_public_entries_drop_a_query_or_fragment_of_a_shorthand_entry() -> None:
+    from torca.core.repo_allow import public_entries
+
+    assert public_entries(["github.com/acme/api?token=ghp_x", "acme/web#ghp_x"]) == [
+        "github.com/acme/api",
+        "acme/web",
+    ]
