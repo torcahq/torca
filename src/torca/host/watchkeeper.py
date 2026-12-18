@@ -82,6 +82,7 @@ from torca.contracts.hostreport import (
     DiskInfo,
     GuardStatus,
     HostReport,
+    MemoryInfo,
     RunnerStatus,
     RunningJob,
     SlotInfo,
@@ -97,6 +98,7 @@ from torca.host.checks import (
     host_checks,
     route_tools,
 )
+from torca.host.load import BusyState, LoadReading, LoadSampler
 from torca.host.process import kill_group as _kill_group
 from torca.model import JobPhase, Pause
 from torca.plugins import CheckResult, RunnerProbe
@@ -637,6 +639,7 @@ class Watchkeeper:
         check_interval_s: float = CHECK_INTERVAL_S,
         cleanup_interval_s: float = CLEANUP_INTERVAL_S,
         boot_time: Callable[[], float | None] = _boot_time,
+        load: LoadSampler | None = None,
         api_key: str | None = None,
     ) -> None:
         self.host = host
@@ -673,6 +676,10 @@ class Watchkeeper:
         self.check_interval_s = check_interval_s
         self.cleanup_interval_s = cleanup_interval_s
         self._boot_time = boot_time
+        self._load = load or LoadSampler()
+        self._busy = BusyState(host.guards.busy_above_pct, host.guards.resume_below_pct)
+        self.load_reading = LoadReading()
+        """The last CPU and memory measurement (reported; it does not change intake)."""
 
         self.routes: list[str] = []
         self.queues: list[str] = []
@@ -934,6 +941,7 @@ class Watchkeeper:
 
     def check(self) -> bool:
         """Run the host checks and decide whether the child should run; returns that."""
+        self.measure_load()
         self.update_auth_flags()
         running = len(self.running_jobs())
         try:
@@ -1161,6 +1169,21 @@ class Watchkeeper:
 
     # ---------------------------------------------------------------------------------- report
 
+    def measure_load(self) -> None:
+        """Read CPU and memory use and update the busy state; a failure means unknown."""
+        try:
+            self.load_reading = self._load.sample()
+        except Exception:
+            log.exception("cannot measure the host load")
+            self.load_reading = LoadReading()
+        self._busy.update(self.load_reading.cpu_pct, self.load_reading.mem_pct)
+
+    def _memory(self) -> MemoryInfo | None:
+        r = self.load_reading
+        if r.mem_free_gb is None or r.mem_total_gb is None:
+            return None
+        return MemoryInfo(free_gb=round(r.mem_free_gb, 2), total_gb=round(r.mem_total_gb, 2))
+
     def build_report(self) -> HostReport:
         """The host report (SPEC §4.4) from the last check."""
         running = self.running_jobs()
@@ -1203,6 +1226,11 @@ class Watchkeeper:
             runners=runners,
             scratch=self._disk(),
             disk_pressure=self.disk_pressure,
+            memory=self._memory(),
+            cpu_pct=self.load_reading.cpu_pct,
+            mem_pct=self.load_reading.mem_pct,
+            busy=self._busy.busy if self.host.guards.busy_above_pct is not None else None,
+            busy_reason=(self._busy.reason[:64] or None) if self._busy.busy else None,
         )
 
     def _probe(self, name: str) -> RunnerProbe:

@@ -990,6 +990,22 @@ class GuardsConfig(_Table):
     max_clock_skew_s: PositiveDuration = 120
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    #: The host is "busy" when CPU or memory use (percent of the whole machine) is above this;
+    #: ``"off"`` in TOML (``None``) means never busy. Only measured and reported for now.
+    busy_above_pct: Annotated[
+        Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] | None, BeforeValidator(_off)
+    ] = 70.0
+    #: A busy host is not busy again until both CPU and memory use are below this.
+    resume_below_pct: Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] = 60.0
+
+    @model_validator(mode="after")
+    def _resume_below_busy(self) -> Self:
+        if self.busy_above_pct is not None and self.resume_below_pct >= self.busy_above_pct:
+            raise ValueError(
+                f"resume_below_pct ({self.resume_below_pct:g}) must be below "
+                f"busy_above_pct ({self.busy_above_pct:g})"
+            )
+        return self
 
 
 class HostReposConfig(_Table):
