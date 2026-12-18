@@ -447,6 +447,7 @@ class TicketsTracker:
             push_to=t.push_to,
             overrides=t.overrides,
             touches=list(t.touches),
+            source=t.source,
             extra={
                 "claim_id": t.claim_id,
                 "branch": t.branch,

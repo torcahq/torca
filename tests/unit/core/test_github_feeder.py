@@ -90,6 +90,16 @@ def test_trusted_issue_imported_once(gh: GithubEmulator, feeder: Feeder, store: 
     assert (ticket.title, ticket.body, ticket.project) == ("Fix the parser", "It breaks.", "app")
     assert ticket.external_ref == f"gh:{REPO}#{number}"
     assert ticket.created_by == f"github:{MAINTAINER}"
+    assert ticket.source is not None
+    assert ticket.source.model_dump(exclude={"rev"}) == {
+        "system": "github",
+        "id": f"{REPO}#{number}",
+        "key": f"#{number}",
+        "type": "issue",
+        "parent": None,
+        "url": f"https://github.com/{REPO}/issues/{number}",
+    }
+    assert ticket.source.rev
     events = store.ticket_events(ticket.id)
     assert any(e.data.get("url") == f"https://github.com/{REPO}/issues/{number}" for e in events)
     [comment] = comments(gh)

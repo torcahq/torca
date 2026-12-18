@@ -56,7 +56,7 @@ from torca.config.resolve import _repo_slug
 from torca.config.schema import TorcaConfig, TrackerConfig
 from torca.config.secrets import SecretResolver
 from torca.control.tickets import LineInput, _add, _Context
-from torca.model import ItemState
+from torca.model import ItemState, TicketSource
 from torca.plugins import TrackerError, TrackerUnavailable
 from torca.publishers.github_app import shared_app
 from torca.store import Store, Ticket
@@ -470,6 +470,14 @@ def _import(it: _Issue, actor: str, after: Sequence[int]) -> tuple[int, bool]:
         repo=it.project,
         body=issue.body,
         external_ref=it.ref,
+        source=TicketSource(
+            system="github",
+            id=it.ref.removeprefix("gh:"),
+            key=f"#{issue.number}",
+            type="issue",
+            url=issue.html_url,
+            rev=issue.updated_at.isoformat(),
+        ),
         after=list(after),
     )
     view = _add(it.ctx, line, created_by=f"github:{actor}")

@@ -133,6 +133,19 @@ PositiveInt = Annotated[int, Field(gt=0)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
 
+
+def _title_template(value: str) -> str:
+    if not value.strip() or not value.isprintable():
+        raise ValueError("must be one line of text")
+    for name in re.findall(r"\{([^{}]*)\}", value):
+        if name not in ("title", "source_key"):
+            raise ValueError(f"unknown placeholder {{{name}}}; use {{title}} and {{source_key}}")
+    return value
+
+
+TitleTemplate = Annotated[str, AfterValidator(_title_template)]
+"""A line with ``{title}`` and ``{source_key}`` (:func:`torca.model.ticket_title`)."""
+
 RepoSettings = Literal["ignore", "instructions_only", "allow"]
 JobOutcome = Annotated[Outcome, Field(strict=False)]
 """An outcome name (:class:`torca.model.Outcome`); TOML gives a string, so not strict."""
@@ -368,11 +381,14 @@ class ProjectConfig(_Table):
     repo: RepoUrl
     base_branch: Name = "main"
     branch_prefix: Name = "torca"
+    #: The readable part of the result branch, ``<prefix>/<id>-<slug>/r<run>``, before it is cut.
+    branch_slug: TitleTemplate = "{title}"
     publisher: Name
     verify: VerifyConfig = Field(default_factory=VerifyConfig)
     on_no_changes: Literal["blocked", "done"] = "blocked"
     open_pr: bool = True
     draft: bool = False
+    pr_title: TitleTemplate = "{title}"
     pr_labels: list[Name] = ["agent"]
     #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
     workflow_push: bool = False

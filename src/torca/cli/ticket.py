@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import re
 import sys
 from collections.abc import Iterator
 from datetime import datetime
@@ -13,7 +14,7 @@ import typer
 from torca.cli.common import CliOptions, emit_json, options
 from torca.control import PartialSuccess, storyimport
 from torca.control import tickets as control
-from torca.model import ItemState
+from torca.model import ItemState, TicketSource
 from torca.redact import redact
 from torca.storyfile import StoryFileError
 
@@ -84,6 +85,26 @@ def _after(values: list[str]) -> list[int | str]:
                     f"--after takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
                 ) from None
     return wanted
+
+
+_SOURCE_FIELDS = tuple(TicketSource.model_fields)
+# A comma separates fields only where a field name follows, so that a URL may contain one.
+_SOURCE_COMMA = re.compile(rf",(?=(?:{'|'.join(_SOURCE_FIELDS)})=)")
+
+
+def _source(values: list[str]) -> dict[str, str] | None:
+    """``--source`` values: ``FIELD=VALUE``, several separated by commas."""
+    found: dict[str, str] = {}
+    for part in (p for value in values for p in _SOURCE_COMMA.split(value)):
+        name, equals, text = part.partition("=")
+        if not equals or name not in _SOURCE_FIELDS:
+            raise typer.BadParameter(
+                f"--source takes FIELD=VALUE with {', '.join(_SOURCE_FIELDS)}, not {part!r}"
+            )
+        if name in found:
+            raise typer.BadParameter(f"--source gives {name} twice")
+        found[name] = text
+    return found or None
 
 
 def _body(body: str | None, body_file: str | None) -> str | None:
@@ -195,6 +216,13 @@ def add(
         str | None,
         typer.Option(metavar="X", help="Your own id; adding it twice makes one ticket."),
     ] = None,
+    source: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="FIELD=VALUE",
+            help=f"Where it came from: {', '.join(_SOURCE_FIELDS)}. Commas or repeated.",
+        ),
+    ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
     ] = False,
@@ -237,6 +265,7 @@ def add(
         "start_ref": start_ref,
         "push_to": push_to,
         "external_ref": external_ref,
+        "source": _source(source or []),
         "held": held or None,
     }
     if from_file is not None:
@@ -302,13 +331,24 @@ def list_command(
     attention: Annotated[
         bool, typer.Option("--attention", help="Only blocked or flagged tickets.")
     ] = False,
+    source: Annotated[
+        str | None, typer.Option(metavar="SYSTEM", help="Only tickets from this tracker.")
+    ] = None,
+    source_type: Annotated[
+        str | None, typer.Option(metavar="T", help="Only this type in the tracker, such as bug.")
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
     """List tickets."""
     chosen = options(ctx)
     with _failures():
         view = control.list_tickets(
-            _config(chosen), states=state or (), since=_since(since), attention=attention
+            _config(chosen),
+            states=state or (),
+            since=_since(since),
+            attention=attention,
+            source=source,
+            source_type=source_type,
         )
     if json_output or chosen.json_output:
         emit_json(view)
@@ -322,6 +362,20 @@ def list_command(
                 f"{t.id:>5}  {t.state.value:<9}  {t.priority:>3}  {_clean(t.project):<12}  "
                 f"{_clean(t.title)}"
             )
+
+
+def _source_text(source: TicketSource | None) -> str | None:
+    """``github issue #12, parent …, rev …, https://…``, with what the source has."""
+    if source is None:
+        return None
+    key = source.key or source.id
+    parts = [
+        " ".join(p for p in (source.system, source.type, key) if p),
+        source.parent and f"parent {source.parent}",
+        source.rev and f"rev {source.rev}",
+        source.url,
+    ]
+    return ", ".join(p for p in parts if p)
 
 
 def _resolved_lines(resolved: dict[str, Any]) -> list[str]:
@@ -355,6 +409,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("labels", ", ".join(view.labels) or None),
         ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
+        ("source", _source_text(view.source)),
         ("after", ", ".join(str(i) for i in view.after) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         ("start ref", view.start_ref),

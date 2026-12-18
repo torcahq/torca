@@ -149,6 +149,18 @@
           "maxItems": 50,
           "title": "Touches",
           "type": "array"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TicketSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the ticket came from, when another tracker has it."
         }
       },
       "required": [
@@ -157,6 +169,118 @@
         "body"
       ],
       "title": "StoryTicket",
+      "type": "object"
+    },
+    "TicketSource": {
+      "additionalProperties": false,
+      "description": "Where a ticket came from. torca stores and shows it and never interprets it.\n\n``external_ref``, not this, keeps a ticket unique. The words are the other tracker's own.",
+      "properties": {
+        "system": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The kind of tracker, such as 'github'.",
+          "title": "System"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own id, which survives a rename.",
+          "title": "Id"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The key people use, such as 'APP-12'.",
+          "title": "Key"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own word, such as 'task' or 'bug'.",
+          "title": "Type"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The key of the item's parent.",
+          "title": "Parent"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A link to the item (http or https).",
+          "title": "Url"
+        },
+        "rev": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The version of the item's text that the ticket holds.",
+          "title": "Rev"
+        }
+      },
+      "title": "TicketSource",
       "type": "object"
     }
   },

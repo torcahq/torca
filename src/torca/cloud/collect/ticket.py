@@ -10,10 +10,12 @@ from torca.cloud.collect._tickets import digest, digest_key
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.ticket import TicketData
+from torca.model import TicketSource
 from torca.store import Ticket
 
 
 def ticket_data(ticket: Ticket, key: bytes) -> TicketData:
+    source = ticket.source or TicketSource()
     # `waiting_reason` and `touches` stay empty: the store keeps neither yet.
     return TicketData(
         id=ticket.id,
@@ -32,6 +34,13 @@ def ticket_data(ticket: Ticket, key: bytes) -> TicketData:
         title=ticket.title,
         branch=ticket.branch,
         pr_url=ticket.pr_url,
+        source_system=source.system,
+        source_type=source.type,
+        source_id=source.id,
+        source_key=source.key,
+        source_parent=source.parent,
+        source_url=source.url,
+        source_rev=source.rev,
     )
 
 

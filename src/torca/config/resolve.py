@@ -28,7 +28,7 @@ from torca.contracts.jobspec import (
     VerifySpec,
 )
 from torca.contracts.parts import Limits
-from torca.model import Outcome, WorkItem, branch_name, job_key
+from torca.model import Outcome, WorkItem, branch_name, job_key, ticket_title
 
 DEFAULT_TEMPLATE = """\
 You are working on ticket {item.id}: {item.title}
@@ -431,7 +431,8 @@ def resolve_job(
         url=item.url,
     )
     repo = _repo_ref(item, project, proj, cfg)
-    branch = branch_name(proj.branch_prefix, item.ref.id, item.title, run)
+    slug = ticket_title(proj.branch_slug, item.title, item.source)
+    branch = branch_name(proj.branch_prefix, item.ref.id, slug, run)
     # ``job_item.body`` is already cut, so the renderer does not cut (or mark) it a second time.
     prompt = render_prompt(proj.prompt.template, job_item, repo, branch, append=proj.prompt.append)
     return JobSpec(
@@ -458,6 +459,11 @@ def resolve_job(
             open_pr=proj.open_pr and item.push_to is None,
             draft=proj.draft,
             pr_labels=list(proj.pr_labels),
+            title=(
+                None
+                if proj.pr_title == "{title}"
+                else ticket_title(proj.pr_title, item.title, item.source)
+            ),
             push_to=item.push_to,
             workflow_push=proj.workflow_push,
         ),

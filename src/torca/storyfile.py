@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import Touches, WorkItem
+from torca.model import TicketSource, Touches, WorkItem
 from torca.plugins import ItemRef
 
 SCHEMA_NAME = "torca.tickets/1"
@@ -69,6 +69,9 @@ class StoryTicket(_Model):
     touches: Touches = Field(
         default=[],
         description="Files, folders (ending in '/') or globs this ticket will change.",
+    )
+    source: TicketSource | None = Field(
+        default=None, description="Where the ticket came from, when another tracker has it."
     )
 
 

@@ -16,6 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -271,6 +272,61 @@ Touches = Annotated[list[Annotated[str, AfterValidator(_touched_path)]], Field(m
 """The repo-relative files, folders (ending in ``/``) and globs a ticket says it will change."""
 
 
+def _one_line(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be empty")
+    if not value.isprintable():
+        raise ValueError("must be one line of printable text")
+    return value
+
+
+def _web_url(value: str) -> str:
+    """Only a plain web address: it is shown as a link to people who did not write it."""
+    try:
+        parts = urlsplit(value)
+        ok = parts.scheme in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
+    except ValueError:
+        ok = False
+    if not ok or " " in value:
+        raise ValueError("must be an http(s) address without a user name or password")
+    return value
+
+
+ShortText = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_one_line)]
+"""One line of printable text."""
+
+
+class TicketSource(BaseModel):
+    """Where a ticket came from. torca stores and shows it and never interprets it.
+
+    ``external_ref``, not this, keeps a ticket unique. The words are the other tracker's own.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
+
+    system: ShortText | None = Field(
+        default=None, description="The kind of tracker, such as 'github'."
+    )
+    id: ShortText | None = Field(
+        default=None, description="The tracker's own id, which survives a rename."
+    )
+    key: ShortText | None = Field(default=None, description="The key people use, such as 'APP-12'.")
+    type: ShortText | None = Field(
+        default=None, description="The tracker's own word, such as 'task' or 'bug'."
+    )
+    parent: ShortText | None = Field(default=None, description="The key of the item's parent.")
+    url: Annotated[str, Field(max_length=2000), AfterValidator(_web_url)] | None = Field(
+        default=None, description="A link to the item (http or https)."
+    )
+    rev: ShortText | None = Field(
+        default=None, description="The version of the item's text that the ticket holds."
+    )
+
+    def __bool__(self) -> bool:
+        """Whether it says anything."""
+        return any(value is not None for value in self.__dict__.values())
+
+
 class WorkItem(BaseModel):
     """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
 
@@ -294,6 +350,7 @@ class WorkItem(BaseModel):
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)
+    source: TicketSource | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -453,6 +510,21 @@ def _safe_id(id: str) -> str:
     # Changed ids get a short hash of the raw id, so that `a/b` and `a-b` never share a branch.
     digest = hashlib.sha256(id.encode("utf-8")).hexdigest()[:8]
     return f"{safe}-{digest}" if safe else digest
+
+
+_TITLE_FIELD = re.compile(r"\{(title|source_key)\}")
+
+
+def ticket_title(template: str, title: str, source: TicketSource | None) -> str:
+    """``template`` with ``{title}`` and ``{source_key}`` filled in, in one pass.
+
+    A ticket without a source key gives its plain title when the template asks for one.
+    """
+    key = source.key if source else None
+    if key is None and "{source_key}" in template:
+        return title
+    values = {"title": title, "source_key": key or ""}
+    return _TITLE_FIELD.sub(lambda match: values[match[1]], template)
 
 
 def branch_name(prefix: str, id: str, title: str, run: int) -> str:

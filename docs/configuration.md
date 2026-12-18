@@ -120,11 +120,13 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `repo` | string | **required** | repository URL, without a user name or token |
 | `base_branch` | string | `main` | where work starts and pull requests go |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
+| `branch_slug` | string | `{title}` | the readable part of the result branch; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `publisher` | string | **required** | a `[publishers.<name>]` |
 | `verify` | table | empty | tests and lint run after the agent |
 | `on_no_changes` | `blocked` or `done` | `blocked` | ticket state if the agent changes nothing |
 | `open_pr` | boolean | `true` | open a pull request |
 | `draft` | boolean | `false` | open it as a draft |
+| `pr_title` | string | `{title}` | title of the pull request; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `pr_labels` | list of strings | `["agent"]` | labels of the pull request |
 | `workflow_push` | boolean | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | `prompt` | table | empty | the prompt of the agent |
@@ -142,6 +144,13 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `landing` | table | empty | how results land |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share) |
 | `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once |
+
+#### The tracker key in titles and branches
+
+Trackers often find a pull request by the item's key in its title or branch. For a ticket that has a
+[source](writing-tickets.md#where-a-ticket-came-from), `pr_title = "{source_key}: {title}"` gives
+`APP-12: Add CSV export`, and `branch_slug = "{source_key} {title}"` gives `torca/42-app-12-add-csv-export/r1` (lower
+case, cut at 40 characters). A ticket without a source key keeps its plain title in both.
 
 ### torca.toml: `[projects.<name>.verify]`
 

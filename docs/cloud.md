@@ -56,11 +56,12 @@ workers.
 
 ### What is shared
 
-`state` (hosts, queues, runs, outcomes, costs, pauses, ids) is always shared. On top of it:
+`state` (hosts, queues, runs, outcomes, costs, pauses, ids, the name of the tracker a ticket came from and the item's
+type there) is always shared. On top of it:
 
 | Section | Contains |
 |---|---|
-| `tickets` | titles, bodies, labels, agent summaries, branch names, PR links, changed file names |
+| `tickets` | titles, bodies, labels, agent summaries, branch names, PR links, changed file names, and which item of another tracker a ticket came from (id, key, parent, link, version) |
 | `logs` | a run's log while someone looks at it, and the last 200 lines of a failed run |
 | `config` | the configuration without secret values |
 | `prefect` | Prefect objects |

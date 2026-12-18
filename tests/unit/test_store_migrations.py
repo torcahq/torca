@@ -11,6 +11,7 @@ from types import ModuleType
 import pytest
 
 import torca.store as store_module
+from torca.model import TicketSource
 from torca.store import DB_NAME, Store, Ticket
 
 #: ``iterdump`` of a database written when the migrations were still one tuple in ``store.py``.
@@ -103,5 +104,6 @@ def test_discovered_migrations_build_the_schema_the_code_reads(tmp_path: Path) -
         columns = {row[1] for row in db.execute("PRAGMA table_info(tickets)")}
     finally:
         db.close()
-    fields = {stored_as.get(f.name, f.name) for f in dataclasses.fields(Ticket)}
+    fields = {stored_as.get(f.name, f.name) for f in dataclasses.fields(Ticket)} - {"source"}
+    fields |= {f"source_{name}" for name in TicketSource.model_fields}
     assert fields - columns == set()

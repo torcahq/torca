@@ -89,9 +89,35 @@ tickets:
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |
 | `touches` | files, folders or globs the ticket will change ([rules](landing.md)) |
+| `source` | where the ticket came from ([fields](#where-a-ticket-came-from)) |
 
 Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
 Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.
 
 The JSON schema is [`schemas/tickets-1.json`](schemas/tickets-1.json), for editors and agents that check as they write.
 It covers the shape only, not what depends on your configuration.
+
+## Where a ticket came from
+
+A ticket made from an item of another tracker can say so. Every field is optional text; torca stores and shows them and
+does not interpret them.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `system` | the kind of tracker | `github` |
+| `id` | the tracker's own id, which survives a rename | `10042` |
+| `key` | the key people use | `APP-12` |
+| `type` | the tracker's own word | `task` |
+| `parent` | the key of the item's parent | `APP-3` |
+| `url` | a link to the item, `http` or `https`, without a user name or password | `https://tracker.example.org/APP-12` |
+| `rev` | the version of the text that the ticket holds | `7` |
+
+```sh
+torca ticket add "Add CSV export" --repo app --external-ref example-tracker:10042 \
+  --source system=example-tracker,id=10042,key=APP-12,type=task,parent=APP-3
+torca ticket list --source example-tracker --source-type task
+```
+
+In a story file and in a line of `torca ticket add --json -`, `source` is an object with these keys; quote values that
+look like numbers (`rev: "7"`). `external_ref` alone decides whether a ticket exists already: two tickets may have the
+same source. Imported [GitHub issues](github-issues.md) have their source filled in.

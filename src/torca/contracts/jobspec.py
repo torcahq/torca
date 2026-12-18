@@ -133,6 +133,8 @@ class PublishSpec(WireModel):
     push_to: str | None = None
     workflow_push: bool = False
     """The worker's token may change CI workflow files; added within major 1."""
+    title: str | None = None
+    """The pull request's title; ``None`` is the item's title. Added within major 1."""
 
 
 class CleanupPolicy(WireModel):

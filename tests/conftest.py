@@ -28,6 +28,13 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's ``TORCA_BRIDGE`` would send the commands under test to a live Bridge."""
+    monkeypatch.delenv("TORCA_BRIDGE", raising=False)
+    monkeypatch.delenv("TORCA_REMOTE_CMD", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _store_writable_again() -> object:
     """``torca cloud run`` switches the process's stores to read-only; no test leaks that."""
     from torca import store

@@ -31,7 +31,7 @@ from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
-from torca.model import ItemState, TicketOverrides, Touches
+from torca.model import ItemState, TicketOverrides, TicketSource, Touches
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
@@ -94,6 +94,8 @@ class LineInput(BaseModel):
     push_to: GitRef | None = None
     #: Create the ticket ``held``: it does not run until it is approved.
     held: bool | None = None
+    #: Where the ticket came from; ``external_ref`` alone keeps it unique.
+    source: TicketSource | None = None
 
 
 class NewTicket(LineInput):
@@ -151,6 +153,7 @@ class TicketView(ViewModel):
     runs: int
     attempts: int
     external_ref: str | None
+    source: TicketSource | None
     after: list[int]
     branch: str | None
     pr_url: str | None
@@ -333,6 +336,7 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         external_ref=ticket.external_ref,
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,
+        source=ticket.source,
         after=ticket.after or (),
         state=ItemState.HELD if ticket.held else ItemState.READY,
         overrides=TicketOverrides(
@@ -426,6 +430,7 @@ def _fields(ticket: Ticket, flags: list[str]) -> dict[str, Any]:
         "runs": ticket.runs,
         "attempts": ticket.attempts,
         "external_ref": ticket.external_ref,
+        "source": ticket.source,
         "after": list(ticket.after),
         "branch": ticket.branch,
         "pr_url": ticket.pr_url,
@@ -444,11 +449,14 @@ def list_tickets(
     attention: bool = False,
     project: str | None = None,
     batch: str | None = None,
+    source: str | None = None,
+    source_type: str | None = None,
 ) -> TicketListView:
     """Tickets by priority, or with ``since`` those changed from then on, oldest change first.
 
     The filters combine. A ``since`` without a time zone is read as UTC. ``batch`` is the id
-    that ``ticket add --from`` gave.
+    that ``ticket add --from`` gave; ``source`` and ``source_type`` are the ``system`` and
+    ``type`` of the ticket's source.
     """
     ctx = _open(config_path)
     with _errors():
@@ -469,6 +477,10 @@ def list_tickets(
             tickets = [t for t in tickets if t.project == project]
         if batch is not None:
             tickets = [t for t in tickets if t.batch == batch]
+        if source is not None:
+            tickets = [t for t in tickets if t.source and t.source.system == source]
+        if source_type is not None:
+            tickets = [t for t in tickets if t.source and t.source.type == source_type]
         views = [
             TicketView(**_fields(t, _current_flags(t.state, ctx.store.ticket_events(t.id))))
             for t in tickets
