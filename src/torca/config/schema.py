@@ -991,7 +991,8 @@ class GuardsConfig(_Table):
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: The host is "busy" when CPU or memory use (percent of the whole machine) is above this;
-    #: ``"off"`` in TOML (``None``) means never busy. A busy host takes no new job (LOAD-GATE).
+    #: ``"off"`` in TOML (``None``) means never busy. A busy host takes no new job
+    #: (LOAD-GATE) and makes verify commands take turns (VERIFY-TURNS).
     busy_above_pct: Annotated[
         Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] | None, BeforeValidator(_off)
     ] = 70.0
@@ -1001,6 +1002,9 @@ class GuardsConfig(_Table):
     start_step: Annotated[int, Field(ge=1)] = 2
     #: A started job counts against ``start_step`` for this long: it is not heavy yet.
     start_settle_s: PositiveDuration = 60
+    #: The longest a job's verify commands wait for a turn on a busy host, all together; after it
+    #: the command runs anyway (VERIFY-TURNS). ``0`` never waits.
+    verify_wait_max_s: Duration = 1200
 
     @model_validator(mode="after")
     def _resume_below_busy(self) -> Self:
