@@ -254,7 +254,10 @@ def test_c5_infra_failure_host_stops_then_recovers(disk_stack: DiskStack) -> Non
     assert written > MAX_WORKSPACE_MIB * MIB, written
     assert _free(stack.disk) < MIN_FREE_MIB * MIB
 
-    # Watch the host reports and the ticket until the host has declined and recovered.
+    # Watch the host reports and the ticket until the host has declined and recovered. This phase
+    # (stop, decline, recover, retry run) gets its own WATCH_S: on a busy CI runner the shared
+    # deadline ran out with the retry already claimed. pytest's 600 s limit still bounds the test.
+    deadline = time.monotonic() + WATCH_S
     declined = recovered = False
     infra_seen = False
     while not (recovered and stack.tickets()[ticket]["state"] == "in_review"):
