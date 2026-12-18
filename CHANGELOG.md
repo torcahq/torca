@@ -6,6 +6,21 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.0.1 (2026-12-18)
+
+## Changed
+
+- The release workflow publishes to PyPI only when the repository variable `PYPI_PUBLISH` is `true`; without it a tag still makes the GitHub release and its wheelhouses. (release-publish-optional)
+- `torca cloud run` now opens the Bridge's store read-only (SQLite `mode=ro` and `query_only`): it never creates,
+  migrates or writes it. A missing store, or one with another schema version, is a clear error; run the same torca
+  version as the Bridge. (R3-CONNECTOR-READ-ONLY)
+
+## Fixed
+
+- Two fetches into the same torca repos entry (the landing step and `torca review --merged`, for example) now take turns instead of failing with "cannot lock ref". (codestore-fetch-lock)
+- `torca cloud connect` says bye after its token check, so `torca cloud run` started right after it is not refused as another connector. (R3-CONNECT-BYE)
+
+
 # torca 1.0.0 (2026-12-17)
 
 ## Added
@@ -154,6 +169,13 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - Tiers and sizes: `[tiers.<name>]` maps a tier to a runner and model, `[sizes.<name>]` maps a size to limits, and `[defaults]`, projects and tickets may name them (one-step chains only; see `docs/configuration.md`). (R11-TIERSa)
 - `torca ticket add` takes `--tier` and `--size` (also as `--json -` keys), `ticket show` prints the resolved tier, size, runner, model and limits, and `ticket list --json` includes `tier` and `size`. (R11-TIERSb)
 - A project is paused (until `torca resume project:<name>`) with one `verify_pause` notice when 3 of its tickets fail verify with the same failing command on the same base commit; `JobResult` now carries the job's `base_commit`. (R11-VERIFYPAUSE)
+- Documentation: operations runbooks for every Release 2 command and a new security guide. (M2-E10-S1a)
+- Added a team quickstart, an example team configuration in `examples/team/`, and a README for v1.0 with the install paths and the supported agents and forges. (M2-E10-S1b)
+- `[cloud]` table and `torca cloud connect`, `status`, `accept`, `share` and `disconnect`: check a torca Cloud connection token, store it in `cloud-token` (0600) with a `file:` reference in `torca.toml`, pin the service's signing keys, and decide on the Bridge alone what the service may do and see. Connection tokens (`torca_c_…`) and host tokens (`torca_h_…`) are redacted (see `docs/cloud.md`). (R3-CLOUDCFG)
+- `torca.testing.fake_cloud`: an in-memory fake torca Cloud for connector tests. It speaks `torca.cloud/1` with tokens, scopes, positions, signed requests, topics, logs and rotation, checks every message against the JSON Schema, and fails on demand with 401, 409, 426, 429, 500, a slow answer or an answer dropped after storing. `docs/cloud-protocol.md` shows how to write another receiver. (R3-FAKECLOUD)
+- Collectors for the push-only torca Cloud connector (`torca.cloud.collect`): one per record kind (host, project, ticket, ticket_text, run, pause, budget, quota) plus event reduction, read through `torca.control` and the store only. `torca.cloud.allowlist` lists the fields each kind and event type may send; ticket texts need the `tickets` share, unknown event types are reduced to type, time and ids, and everything is redacted before it leaves. Without Prefect, tickets, projects and quota still collect. (R3-ONE-COLLECT)
+- `torca cloud run`: the push-only connector. It says `hello`, sends only the records whose `rev` changed and the events of `torca.db` after the last stored position at the interval the service sets, and says `bye` when stopped. One instance per state folder; state (epoch, position, revs) in `cloud-state.json` (0600); a lost state file or a restored store starts a new epoch. Retries with back-off, honours `429`, stops on `401` until `torca cloud connect` runs again, on `409` and on `426`. HTTPS only (http for loopback), no redirects, and nothing the service sends back is ever run (see `docs/cloud.md`). (R3-ONE-RUN)
+- Protocol `torca.cloud/1` for the torca Cloud connector: message models, one module per record kind, canonical JSON and signed bytes, the JSON Schema `docs/schemas/cloud-1.json`, golden examples and the plug-in seams in `torca.cloud.registry` (see `docs/cloud-protocol.md`). (R3-PROTO)
 
 ## Changed
 
@@ -170,6 +192,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - A worker whose gateway token is revoked now stops at once and says why: the Watchkeeper checks the host as soon as the worker child exits on its first 401, its `prefect` check reports "the gateway refuses this host's token (401); is it revoked?", and the child is not started again (before, it was restarted with backoff until the next 30 s check called the refusal "Prefect unreachable"). The Watchkeeper keeps one round of calls per check interval, all refused. (R2-FIX-REVOKE)
 - A run declined because of a pause no longer counts toward blocking its ticket: the ticket waits and starts when the pause is lifted. (R2-PAUSEDECL)
 - A result that changes `.github/workflows/` now blocks its ticket after one run with a clear reason, instead of being retried; set the project's `workflow_push = true` only if the worker's token may push such files. (R2-WFPUSH)
+- A worker built from a shallow clone without tags (version `0.0.1.devN`, as in CI) is treated as an untagged build: it warns about the Bridge's minimum worker version instead of refusing to start. (fix-untagged-shallow)
 
 ## Security
 
