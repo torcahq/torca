@@ -20,7 +20,7 @@ from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import landing_detect
 from torca.model import ItemState, WorkItem, job_key
-from torca.plugins import ItemRef, MergeCheck, Notification
+from torca.plugins import ItemRef, Landed, MergeCheck, Notification
 from torca.publishers.github import GithubPublisher
 from torca.store import Store
 
@@ -545,3 +545,276 @@ def test_blocked_other_outcome_is_left_alone(tmp_path: Path, repos: Repos) -> No
     _blocked_rebuild(run, outcome="task_failed")
     run.run()
     assert run.tracker.states == []
+
+
+# ----------------------------------------------- a batch that resolved a conflict (review of #215)
+
+
+class MergedPulls:
+    """A ``promote_via`` forge that knows which commits a merged pull request contained."""
+
+    def __init__(self, merged: dict[str, str]) -> None:
+        self.merged = merged  # commit -> pull request URL
+        self.asked: list[str] = []
+        self.closed: list[str] = []
+
+    def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Any:
+        raise AssertionError("not called for a repos project")
+
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        self.asked.append(sha)
+        if sha in self.merged:
+            return Landed.yes(self.merged[sha], f"merged into {base}")
+        return Landed.no("no merged pull request")
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        self.closed.append(pr_url)
+
+
+def _with_promote_via(repos: Repos) -> TorcaConfig:
+    return TorcaConfig.model_validate(
+        {
+            "publishers": {"store": {"type": "repos"}, "gh": {"type": "github"}},
+            "projects": {
+                "app": {
+                    "repo": f"file://{repos.origin}",
+                    "publisher": "store",
+                    "promote_via": "gh",
+                }
+            },
+        }
+    )
+
+
+def _squashed_batch(repos: Repos) -> str:
+    """Tickets A (``BRANCH``) and B edit adjacent lines of ``a.txt``; a batch of both is squashed
+    into ``main``. Returns the head commit of A's result branch."""
+    repos.move_base({"a.txt": "1\n2\n3\n4\n"})
+    repos.code.refresh_base("app", "main")
+    git(repos.work, "checkout", "-q", "-B", BRANCH, "main")
+    repos.commit({"a.txt": "1\nA\n3\n4\n"})
+    git(repos.work, "push", "-q", str(repos.entry), f"HEAD:refs/heads/{BRANCH}")
+    head = git(repos.work, "rev-parse", "HEAD")
+    git(repos.work, "checkout", "-q", "-B", "batch", BRANCH)
+    repos.commit({"a.txt": "1\nA\nB\n4\n"})  # B's change on top, conflict resolved in the batch
+    git(repos.work, "checkout", "-q", "main")
+    git(repos.work, "merge", "-q", "--squash", "batch")
+    git(repos.work, "commit", "-q", "-m", "batch (squashed)")
+    git(repos.work, "push", "-q", "origin", "main")
+    return head
+
+
+def test_repos_squashed_batch_with_real_conflict_is_done(tmp_path: Path, repos: Repos) -> None:
+    """No monkeypatched merge check: git really reports the conflict, and the merged pull
+    request that contains the head is the proof."""
+    head = _squashed_batch(repos)
+    batch_pr = "https://github.com/example-org/app/pull/40"
+    forge = MergedPulls({head: batch_pr})
+    run = Pass(
+        tmp_path,
+        _with_promote_via(repos),
+        [item("app", pr_url=PR_URL)],
+        code_store=repos.code,
+        publisher=forge,
+    )
+    run.run()
+
+    assert run.events("landing.conflict") == []
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {batch_pr}")]
+    assert forge.asked == [head]
+    assert forge.closed == [PR_URL]
+    assert run.notices == []
+
+
+def test_repos_real_conflict_not_in_a_merged_pull_request_is_a_conflict(
+    tmp_path: Path, repos: Repos
+) -> None:
+    _squashed_batch(repos)
+    forge = MergedPulls({})
+    run = Pass(
+        tmp_path,
+        _with_promote_via(repos),
+        [item("app", pr_url=PR_URL)],
+        code_store=repos.code,
+        publisher=forge,
+    )
+    run.run()
+
+    assert run.tracker.states == []
+    assert len(run.events("landing.conflict")) == 1
+    assert [n.kind for n in run.notices] == ["merge_conflict"]
+    assert forge.closed == []
+
+
+def test_blocked_rebuild_of_squashed_batch_is_done(tmp_path: Path, repos: Repos) -> None:
+    head = _squashed_batch(repos)
+    batch_pr = "https://github.com/example-org/app/pull/40"
+    run = Pass(
+        tmp_path,
+        _with_promote_via(repos),
+        [_blocked_item("app")],
+        code_store=repos.code,
+        publisher=MergedPulls({head: batch_pr}),
+    )
+    _blocked_rebuild(run)
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {batch_pr}")]
+    assert len(run.events("landing.landed_checked")) == 1  # settled: not read again
+
+
+def _merged_pull_mocks(router: respx.Router, pulls: Any, files: Any = None) -> None:
+    repo_api = f"{API}/repos/example-org/web"
+    _mock_github(
+        router,
+        "b" * 40,
+        {
+            "state": "open",
+            "mergeable": False,
+            "mergeable_state": "dirty",
+            "changed_files": 1,
+            "head": {"sha": "d" * 40},
+        },
+    )
+    router.get(f"{repo_api}/compare/main...{BRANCH.replace('/', '%2F')}").mock(
+        return_value=httpx.Response(200, json={"status": "diverged"})
+    )
+    router.get(f"{repo_api}/commits/{'d' * 40}/pulls").mock(
+        return_value=httpx.Response(200, json=pulls)
+    )
+    router.get(f"{repo_api}/pulls/12/files").mock(
+        return_value=httpx.Response(
+            200,
+            json=files
+            if files is not None
+            else [{"filename": "a.txt", "sha": "s1", "status": "modified"}],
+        )
+    )
+    router.get(f"{repo_api}/contents/a.txt").mock(
+        return_value=httpx.Response(200, json={"sha": "other"})
+    )
+
+
+def test_github_head_in_merged_batch_pull_request_is_done(tmp_path: Path) -> None:
+    pub = _github(tmp_path)
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=pub)
+    batch = "https://github.com/example-org/web/pull/40"
+    pulls = [
+        {"number": 12, "merged_at": None, "base": {"ref": "main"}, "html_url": PR_URL},
+        {"number": 39, "merged_at": "2026-12-17T10:00:00Z", "base": {"ref": "dev"}},
+        {
+            "number": 40,
+            "merged_at": "2026-12-17T11:00:00Z",
+            "base": {"ref": "main"},
+            "html_url": batch,
+        },
+    ]
+    with respx.mock(assert_all_called=False) as router:
+        _merged_pull_mocks(router, pulls)
+        router.post(f"{API}/repos/example-org/web/issues/12/comments").mock(
+            return_value=httpx.Response(201, json={})
+        )
+        router.patch(f"{API}/repos/example-org/web/pulls/12").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {batch}")]
+    assert run.events("landing.conflict") == []
+
+
+@pytest.mark.parametrize(
+    "pulls",
+    [
+        [],  # only in open pull requests
+        [{"number": 12, "merged_at": None, "base": {"ref": "main"}, "html_url": PR_URL}],
+        [{"number": 39, "merged_at": "2026-12-17T10:00:00Z", "base": {"ref": "dev"}}],
+    ],
+)
+def test_github_head_not_in_merged_pull_request_into_base_is_a_conflict(
+    tmp_path: Path, pulls: Any
+) -> None:
+    pub = _github(tmp_path)
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        _merged_pull_mocks(router, pulls)
+        run.run()
+    assert run.tracker.states == []
+    assert len(run.events("landing.conflict")) == 1
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        [{"sha": "s1", "status": "modified"}],  # no filename
+        [{"filename": "a.txt", "sha": "s1", "status": "renamed"}],  # no previous_filename
+        ["a.txt"],
+    ],
+)
+def test_github_odd_answer_is_unknown_not_a_failure(tmp_path: Path, files: Any) -> None:
+    pub = _github(tmp_path)
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        _merged_pull_mocks(router, [], files)
+        run.run()  # does not raise
+    assert run.tracker.states == []
+    assert len(run.events("landing.conflict")) == 1
+
+
+def test_github_bad_json_is_unknown(tmp_path: Path) -> None:
+    pub = _github(tmp_path)
+    repo = RepoRef(url="https://github.com/example-org/web.git", base_branch="main")
+    with respx.mock(assert_all_called=False) as router:
+        router.get(url__regex=rf"{API}/repos/example-org/web/compare/.*").mock(
+            return_value=httpx.Response(200, content=b"<html>not json")
+        )
+        assert pub.landed(repo, BRANCH, "main", pr_url=PR_URL).status == "unknown"
+        router.get(f"{API}/repos/example-org/web/commits/{'d' * 40}/pulls").mock(
+            return_value=httpx.Response(200, content=b"<html>not json")
+        )
+        assert pub.landed_commit(repo, "d" * 40, "main").status == "unknown"
+
+
+def test_settled_rebuilds_are_not_read_again(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    repos.move_base({"b.txt": "other\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _blocked_rebuild(run)
+    gets: list[str] = []
+    real = run.tracker.get
+
+    def counted(ref: ItemRef) -> WorkItem | None:
+        gets.append(ref.id)
+        return real(ref)
+
+    run.tracker.get = counted  # type: ignore[method-assign]
+    run.run()
+    repos.move_base({"c.txt": "moved again\n"})
+    run.run()
+    run.run()
+    assert gets == ["7"]  # checked once; a moved base does not ask again
+    assert len(run.events("landing.landed_checked")) == 1
+
+
+def test_rebuild_still_running_costs_no_tracker_call(tmp_path: Path, repos: Repos) -> None:
+    run = Pass(tmp_path, repos.config, [], code_store=repos.code)
+    run.store.append_event(
+        "landing.rebuild",
+        dedup_key="landing.rebuild:7:2",
+        ticket_id=7,
+        data={"run": 2, "pr_url": None, "previous_attempt": {"branch": BRANCH}},
+    )
+
+    def no_get(ref: ItemRef) -> WorkItem | None:
+        raise AssertionError("not asked before the rebuild finished")
+
+    run.tracker.get = no_get  # type: ignore[method-assign]
+    run.run()
+
+
+def test_other_outcome_is_settled(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _blocked_rebuild(run, outcome="task_failed")
+    run.run()
+    assert [e["skipped"] for e in run.events("landing.landed_checked")] == [
+        "the rebuild did not end with no_changes"
+    ]

@@ -457,8 +457,9 @@ def merge_check(
 class Landed(BaseModel):
     """Is a result's work already in the base branch? (``docs/landing.md``)
 
-    ``landed`` is proof: the result's head is an ancestor of the base, or every file the result
-    changed is identical in the base. ``ref`` then names the commit that carries the work.
+    ``landed`` is proof: the result's head is an ancestor of the base, a pull request merged into
+    the base contains the result's head commit, or every file the result changed is identical in
+    the base. ``ref`` then names the commit or pull request that carries the work.
     ``not_landed`` means the check ran and the base does not have all of it. ``unknown`` means
     it could not be told; callers treat it like ``not_landed``, never as proof.
     """
@@ -489,6 +490,10 @@ class LandedChecker(Protocol):
 
     def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Landed:
         """Is the work of branch ``head`` (pull request ``pr_url``) already in ``base``?"""
+        ...
+
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        """Is commit ``sha`` part of a pull request that was merged into ``base``?"""
         ...
 
     def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:

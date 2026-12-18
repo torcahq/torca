@@ -58,7 +58,8 @@ LANDED = "landing.landed"
 """The event that records proof that a result's work is already in the base (dedup key
 ``landing.landed:<ticket>:<branch>``)."""
 LANDED_CHECKED = "landing.landed_checked"
-"""A blocked rebuild was checked against the old result at a base commit."""
+"""A rebuild was settled: its old result was checked once after a ``no_changes`` run, or it
+needs no check (dedup key ``landing.landed_checked:<ticket>:<run>``)."""
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
 COMMENT_PATHS = 20
 """At most this many paths are named in the ticket comment."""
@@ -97,6 +98,8 @@ class _Detect:
         self.refresher: BaseRefresher | None = None
         self.failed: list[str] = []
         self.warned: set[str] = set()
+        self.broken: set[str] = set()
+        """Projects whose base could not be read this pass."""
 
     # ---------------------------------------------------------------------------- per project
 
@@ -130,6 +133,7 @@ class _Detect:
                 self.projects[name] = self._project(name, repo)
             except (CodeStoreError, PublisherError) as exc:
                 self.failed.append(f"base of {name}: {redact(str(exc))}")
+                self.broken.add(name)
                 self.projects[name] = None
         return self.projects[name]
 
@@ -282,6 +286,8 @@ class _Detect:
         try:
             if state.store is not None:
                 found = state.store.landed(project, branch, state.base)
+                if found.status != "landed":
+                    found = self._merged_elsewhere(project, branch, state.store) or found
             else:
                 checker = state.checker
                 if not isinstance(checker, LandedChecker) or state.repo is None:
@@ -296,6 +302,21 @@ class _Detect:
             return found
         _log.info("landing: ticket %s: not proven in the base: %s", item.ref, found.detail)
         return None
+
+    def _merged_elsewhere(self, project: str, branch: str, store: CodeStore) -> Landed | None:
+        """For a ``repos`` project: is the head of ``branch`` in a pull request that the
+        ``promote_via`` forge merged into the base (a batch pull request, also squashed)?"""
+        proj = self.deps.config.projects[project]
+        if proj.promote_via is None:
+            return None
+        publisher = self._publisher(proj.promote_via)
+        if not isinstance(publisher, LandedChecker):
+            return None
+        head = store.commit(project, branch)
+        if head is None:
+            return None
+        repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+        return publisher.landed_commit(repo, head, proj.base_branch)
 
     def _record_landed(
         self,
@@ -361,59 +382,79 @@ class _Detect:
 
     def blocked_rebuilds(self) -> None:
         """A rebuild that found nothing to do (``no_changes``) left its ticket blocked: check the
-        old result again. Proof: done. Otherwise the block stays, with a note."""
+        old result again, once per rebuild. Proof: done. Otherwise the block stays, with a note.
+
+        Only rebuilds not yet settled are read: a ``landing.landed_checked`` event after the
+        ticket's last ``landing.rebuild`` settles it (written once the ticket is done, kept
+        blocked with a note, or needs no check). A rebuild whose run has not finished costs no
+        tracker call.
+        """
         with self.deps.store.read() as db:
             rows = db.execute(
-                "SELECT DISTINCT ticket_id FROM events WHERE type = ? AND ticket_id IS NOT NULL",
-                (REBUILD,),
+                "SELECT r.ticket_id FROM events r WHERE r.type = ? AND r.ticket_id IS NOT NULL"
+                " GROUP BY r.ticket_id HAVING MAX(r.id) > COALESCE((SELECT MAX(d.id) FROM events d"
+                " WHERE d.ticket_id = r.ticket_id AND d.type = ?), 0)",
+                (REBUILD, LANDED_CHECKED),
             ).fetchall()
         for (tid,) in rows:
-            item = self.deps.tracker.get(ItemRef(tracker="tickets", id=str(tid)))
-            if item is None or item.state is not ItemState.BLOCKED:
-                continue
             try:
-                self._blocked(item)
+                self._blocked(str(tid))
             except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
-                self.failed.append(f"ticket {item.ref}: {redact(str(exc))}")
+                self.failed.append(f"ticket {tid}: {redact(str(exc))}")
 
-    def _blocked(self, item: WorkItem) -> None:
-        tid = item.ref.id
+    def _settle(self, tid: str, run: int, data: Mapping[str, object]) -> None:
+        """Record that the rebuild ``run`` of ticket ``tid`` needs no more checks."""
+        self.deps.store.append_event(
+            LANDED_CHECKED,
+            dedup_key=f"{LANDED_CHECKED}:{tid}:{run}",
+            ticket_id=int(tid),
+            data={"run": run, **data},
+        )
+
+    def _blocked(self, tid: str) -> None:
         events = self.deps.store.list_events(int(tid))
         rebuild = next((e for e in reversed(events) if e.type == REBUILD), None)
-        if rebuild is None or item.runs != int(rebuild.data.get("run", -1)):
-            return  # the operator requeued it since, or it was blocked by something else
-        key = job_key(self.deps.installation_id(), item.ref.tracker, tid, item.runs)
+        if rebuild is None:
+            return
+        run = int(rebuild.data.get("run", -1))
+        tracker = self.deps.tracker.name
+        key = job_key(self.deps.installation_id(), tracker, tid, run)
         finished = next((e for e in events if e.type == FINISHED_EVENT and e.job_key == key), None)
-        if finished is None or finished.data.get("outcome") != "no_changes":
+        if finished is None:
+            return  # the rebuild has not finished yet
+        if finished.data.get("outcome") != "no_changes":
+            self._settle(tid, run, {"skipped": "the rebuild did not end with no_changes"})
+            return
+        item = self.deps.tracker.get(ItemRef(tracker=tracker, id=tid))
+        if item is not None and item.state is ItemState.RUNNING and item.runs == run:
+            return  # the outcome is recorded, the state change not yet
+        if item is None or item.state is not ItemState.BLOCKED or item.runs != run:
+            self._settle(tid, run, {"skipped": "the ticket moved on"})
             return
         prev = rebuild.data.get("previous_attempt") or {}
-        branch = str(prev.get("branch") or "")
+        branch = str(prev.get("branch") or "") if isinstance(prev, Mapping) else ""
         project = project_for(item, self.deps.config)
         if not branch or project is None:
+            self._settle(tid, run, {"skipped": "no old result to check"})
             return
         pr_url = rebuild.data.get("pr_url")
         done = self._landed_event(tid, branch)
         if done is not None:  # recorded, but the ticket is still blocked
             self._finish(item, project, branch, done.data, pr_url)
+            self._settle(tid, run, {"branch": branch, "landed": done.data.get("ref")})
             return
-        if project not in {n for n in self.deps.config.projects if self.checkable(n)}:
-            return
-        repo = self.repo(item, project)
-        state = self.project(project, repo) if repo is not None else None
-        if state is None or state.head is None:
-            return
-        if _seen(self.deps.store, f"{LANDED_CHECKED}:{tid}:{branch}:{state.head}"):
-            return
-        proof = self._prove(item, project, state, branch, pr_url)
-        if proof is not None:
-            self._record_landed(item, project, branch, state, proof, pr_url)
-            return
-        self.deps.store.append_event(
-            LANDED_CHECKED,
-            dedup_key=f"{LANDED_CHECKED}:{tid}:{branch}:{state.head}",
-            ticket_id=int(tid),
-            data={"branch": branch, "base": state.head},
-        )
+        state = None
+        if self.checkable(project):
+            repo = self.repo(item, project)
+            state = self.project(project, repo) if repo is not None else None
+            if project in self.broken:
+                return  # the base could not be read this pass: asked again next pass
+        if state is not None and state.head is not None:
+            proof = self._prove(item, project, state, branch, pr_url)
+            if proof is not None:
+                self._record_landed(item, project, branch, state, proof, pr_url)
+                self._settle(tid, run, {"branch": branch, "landed": proof.ref})
+                return
         self.deps.tracker.comment(
             ItemRef(tracker=item.ref.tracker, id=tid),
             f"Run r{item.runs} found nothing to change, so the work of `{branch}` may already be "
@@ -421,6 +462,7 @@ class _Detect:
             f"or `torca ticket requeue {tid}`.",
             f"{LANDED_CHECKED}:{branch}",
         )
+        self._settle(tid, run, {"branch": branch, "base": state.head if state else None})
 
 
 def step(ctx: StepContext) -> None:

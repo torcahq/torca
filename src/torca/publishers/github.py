@@ -545,9 +545,15 @@ class GithubPublisher:
         """Is the work of ``head`` already in ``base``? Read token only; never a guess.
 
         Proof one: ``GET /compare/<base>...<head>`` says ``behind`` or ``identical`` (the head is
-        in the base). Proof two, with ``pr_url``: every file of the pull request has, in the base,
-        the very blob the pull request has (a removed file is absent; a renamed one has moved).
-        A pull request of more than :data:`LANDED_MAX_FILES` files is not compared.
+        in the base). With ``pr_url``, proof two: a merged pull request into ``base`` contains the
+        pull request's head commit (:meth:`landed_commit`; a batch pull request, also squashed).
+        Proof three: every file of the pull request has, in the base, the very blob the pull
+        request has (a removed file is absent; a renamed one has moved). A pull request of more
+        than :data:`LANDED_MAX_FILES` files is not compared. Blob shas do not see a change of the
+        file mode alone; that is harmless here, because the check only runs on a conflict, and a
+        result whose files all equal the base cannot conflict with it.
+
+        A failed call or an answer of an unexpected shape is ``unknown``.
         """
         secret = self._secret(self._read_ref, "read_token")
         owner, name = self._owner_repo(repo)
@@ -564,12 +570,61 @@ class GithubPublisher:
             found = _PULL_NUMBER.search(pr_url or "")
             if found is None:
                 return Landed.unknown("no pull request to compare files with")
-            return self._files_landed(root, found.group(1), base, secret)
+            number = found.group(1)
+            pr = self._request("GET", f"{root}/pulls/{number}", secret).json()
+            head_sha = (pr.get("head") or {}).get("sha")
+            if head_sha:
+                merged = self._merged_pull(root, str(head_sha), base, secret)
+                if merged.status == "landed":
+                    return merged
+            return self._files_landed(root, number, pr, base, secret)
         except PublisherError as exc:
             return Landed.unknown(str(exc)[:200])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return Landed.unknown(f"unexpected answer from GitHub: {type(exc).__name__}")
 
-    def _files_landed(self, root: str, number: str, base: str, secret: SecretValue) -> Landed:
-        pr = self._request("GET", f"{root}/pulls/{number}", secret).json()
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        """Is commit ``sha`` part of a pull request that was merged into ``base``? Read token only.
+
+        ``GET /commits/<sha>/pulls`` lists the pull requests that contain the commit; GitHub keeps
+        that link when the pull request is squashed or rebased. A failed call or an answer of an
+        unexpected shape is ``unknown``.
+        """
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        try:
+            return self._merged_pull(f"/repos/{owner}/{name}", sha, base, secret)
+        except PublisherError as exc:
+            return Landed.unknown(str(exc)[:200])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return Landed.unknown(f"unexpected answer from GitHub: {type(exc).__name__}")
+
+    def _merged_pull(self, root: str, sha: str, base: str, secret: SecretValue) -> Landed:
+        resp = self._request(
+            "GET",
+            f"{root}/commits/{quote(sha, safe='')}/pulls",
+            secret,
+            params={"per_page": "100"},
+            ok_statuses=(404, 422),
+        )
+        if resp.status_code >= 300:
+            return Landed.unknown(f"GitHub does not know commit {sha[:12]}")
+        pulls = resp.json()
+        if not isinstance(pulls, list):
+            return Landed.unknown("odd answer for the pull requests of a commit")
+        for pull in pulls:
+            if pull.get("merged_at") and (pull.get("base") or {}).get("ref") == base:
+                where = pull.get("html_url") or pull.get("merge_commit_sha")
+                if where:
+                    number = pull.get("number")
+                    return Landed.yes(
+                        str(where), f"merged into {base} in pull request #{number} ({sha[:12]})"
+                    )
+        return Landed.no(f"no merged pull request into {base} contains {sha[:12]}")
+
+    def _files_landed(
+        self, root: str, number: str, pr: dict[str, Any], base: str, secret: SecretValue
+    ) -> Landed:
         if int(pr.get("changed_files") or 0) in range(1, LANDED_MAX_FILES + 1):
             listed = self._request(
                 "GET", f"{root}/pulls/{number}/files", secret, params={"per_page": "100"}
