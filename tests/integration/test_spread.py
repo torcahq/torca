@@ -9,6 +9,11 @@ job flow does, and waits for a gate file.
    first worker to poll took all eight.
 2. Then ``host-b`` is killed (SIGKILL, so its host report still says ``accepting`` for a while)
    and six more runs arrive: ``host-a`` runs all of them to the end.
+
+The load gate (LOAD-GATE) is off there (``busy_above_pct = "off"``), so a loaded test machine
+does not change the shares. A second test makes ``host-b`` busy (a limit far below its memory
+use): it still runs one job, as a worker with nothing to do, and every other run starts on
+``host-a``, a step at a time, without a decline.
 """
 
 from __future__ import annotations
@@ -62,7 +67,12 @@ def _torca() -> list[str]:
     return [str(exe)] if exe.exists() else [sys.executable, "-m", "torca.cli.main"]
 
 
-def _host_env(root: Path, server: PrefectServer, host: str) -> dict[str, str]:
+NO_GATE = 'busy_above_pct = "off"\n'
+
+
+def _host_env(
+    root: Path, server: PrefectServer, host: str, guards: str = NO_GATE
+) -> dict[str, str]:
     """A private ``host.toml``/``torca.toml`` for ``host``; the environment of its Watchkeeper."""
     root.mkdir()
     config = root / "config"
@@ -77,7 +87,7 @@ def _host_env(root: Path, server: PrefectServer, host: str) -> dict[str, str]:
         "[guards]\n"
         "min_free_disk_gb = 0\n"
         "min_free_ram_gb = 0\n"
-        'max_load_per_cpu = "off"\n'
+        'max_load_per_cpu = "off"\n' + guards
     )
     (config / "torca.toml").write_text('[runners.fake]\ntype = "fake"\n')
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PREFECT_", "TORCA_"))}
@@ -247,6 +257,80 @@ def test_batch_is_shared_and_survives_a_dead_worker(
         assert {h for _, h in seen} == {"host-a"}
         # Two poll intervals of grace and one more poll, with room for a slow machine.
         assert took < scaled(60), took
+    finally:
+        for keeper in keepers.values():
+            _stop(keeper)
+
+
+ALLOWED_STATES = {"Scheduled", "Late", "Submitting", "Pending", "Running"}
+"""What a run may have been through while it waits for a free machine: never declined, retried
+or failed."""
+
+
+async def _state_names(server: PrefectServer, ids: list[str]) -> set[str]:
+    async with server.client() as client:
+        histories = await asyncio.gather(*(client.read_flow_run_states(uuid.UUID(i)) for i in ids))
+    return {s.name or s.type.value for states in histories for s in states}
+
+
+def _busy(host: str) -> bool:
+    value = prefect_io.read_variable(host_variable_name(host))
+    return value is not None and HostReport.model_validate(value).busy is True
+
+
+def test_a_busy_worker_leaves_the_runs_to_the_other(
+    configured: PrefectServer, tmp_path: Path
+) -> None:
+    deployment = asyncio.run(_setup_queue_and_deployment(configured))
+    guards = {
+        # Memory use is always above 0.2 %: busy from the first measurement.
+        "host-b": "busy_above_pct = 0.2\nresume_below_pct = 0.1\n",
+        # CPU and memory never go above 100 %: never busy, but runs start a step at a time.
+        "host-a": "busy_above_pct = 100\nresume_below_pct = 99\nstart_settle_s = 5\n",
+    }
+    envs = {h: _host_env(tmp_path / h, configured, h, guards[h]) for h in HOSTS}
+    logs = {h: configured.home / f"load-gate-{h}.log" for h in HOSTS}
+    keepers: dict[str, subprocess.Popen[bytes]] = {}
+    gate = tmp_path / "gate"
+    try:
+        # host-b alone and busy, but idle: it still takes one run (one job always runs).
+        keepers["host-b"] = _start_keeper(envs["host-b"], logs["host-b"])
+        wait_until(
+            lambda: _accepting("host-b") and _busy("host-b"),
+            timeout=120,
+            interval=1,
+            what="host-b up and busy",
+        )
+        first = asyncio.run(_submit(configured, deployment, 1, gate))
+        seen = wait_until(
+            lambda: _all_in(configured, first, "RUNNING"),
+            timeout=120,
+            interval=0.5,
+            what="the busy idle host to take one run",
+        )
+        assert [h for _, h in seen] == ["host-b"]
+
+        # host-a comes up; host-b, busy and running a job, takes nothing more.
+        keepers["host-a"] = _start_keeper(envs["host-a"], logs["host-a"])
+        wait_until(lambda: _accepting("host-a"), timeout=120, interval=1, what="host-a up")
+        batch = asyncio.run(_submit(configured, deployment, BATCH, gate))
+        seen = wait_until(
+            lambda: _all_in(configured, batch, "RUNNING"),
+            timeout=180,
+            interval=0.5,
+            what="the batch to run on host-a",
+        )
+        print(f"LOAD-GATE batch: {dict(Counter(h for _, h in seen))}")
+        assert {h for _, h in seen} == {"host-a"}
+        names = asyncio.run(_state_names(configured, batch + first))
+        assert names <= ALLOWED_STATES, names
+
+        gate.touch()
+        wait_until(
+            lambda: _all_in(configured, batch + first, "COMPLETED"),
+            timeout=60,
+            what="every run to complete",
+        )
     finally:
         for keeper in keepers.values():
             _stop(keeper)

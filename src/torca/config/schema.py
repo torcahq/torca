@@ -991,12 +991,16 @@ class GuardsConfig(_Table):
     #: A job whose workspace grows past this is stopped as ``infra_failure``; unset means no limit.
     max_workspace_gb: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     #: The host is "busy" when CPU or memory use (percent of the whole machine) is above this;
-    #: ``"off"`` in TOML (``None``) means never busy. Only measured and reported for now.
+    #: ``"off"`` in TOML (``None``) means never busy. A busy host takes no new job (LOAD-GATE).
     busy_above_pct: Annotated[
         Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] | None, BeforeValidator(_off)
     ] = 70.0
     #: A busy host is not busy again until both CPU and memory use are below this.
     resume_below_pct: Annotated[float, Field(gt=0, le=100, allow_inf_nan=False)] = 60.0
+    #: At most this many new jobs start at once on a host that is not busy (LOAD-GATE).
+    start_step: Annotated[int, Field(ge=1)] = 2
+    #: A started job counts against ``start_step`` for this long: it is not heavy yet.
+    start_settle_s: PositiveDuration = 60
 
     @model_validator(mode="after")
     def _resume_below_busy(self) -> Self:
