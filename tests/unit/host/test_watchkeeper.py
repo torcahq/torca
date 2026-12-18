@@ -714,6 +714,39 @@ def test_report_lists_running_jobs_and_fits(
     assert fake.read_variable("torca_host_host-a") == json.loads(report.compact_json())
 
 
+def test_report_carries_load_and_memory(keeper: Watchkeeper) -> None:
+    from torca.host.load import LoadReading
+
+    class Fixed:
+        def sample(self) -> LoadReading:
+            return LoadReading(cpu_pct=72.0, mem_pct=40.0, mem_free_gb=6.0, mem_total_gb=10.0)
+
+    keeper._load = Fixed()  # type: ignore[assignment]
+    keeper.check()
+    report = keeper.build_report()
+    assert (report.cpu_pct, report.mem_pct) == (72.0, 40.0)
+    assert report.memory is not None
+    assert report.memory.free_gb == 6.0
+    assert report.busy is True
+    assert report.busy_reason == "CPU 72 %"
+
+
+def test_report_without_a_reading_has_unknowns(keeper: Watchkeeper) -> None:
+    from torca.host.load import LoadReading
+
+    class Broken:
+        def sample(self) -> LoadReading:
+            raise OSError("no /proc")
+
+    keeper._load = Broken()  # type: ignore[assignment]
+    keeper.check()
+    report = keeper.build_report()
+    assert report.memory is None
+    assert report.cpu_pct is None
+    assert report.busy is False
+    assert report.busy_reason is None
+
+
 def test_check_that_raises_is_a_hard_failure(keeper: Watchkeeper) -> None:
     def broken(running: int) -> list[CheckResult]:
         raise RuntimeError("boom")

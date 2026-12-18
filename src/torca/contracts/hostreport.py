@@ -102,6 +102,13 @@ class HostReport(Contract):
     memory: MemoryInfo | None = None
     #: The disk guard failed, or scratch has less than twice ``min_free_disk_gb`` free.
     disk_pressure: bool = False
+    #: CPU and memory use of the whole host in percent (LOAD-MEASURE); ``None`` is unknown or an
+    #: older worker. All four fields are optional, so older readers ignore them and older reports
+    #: still parse.
+    cpu_pct: float | None = Field(default=None, ge=0, le=100)
+    mem_pct: float | None = Field(default=None, ge=0, le=100)
+    busy: bool | None = None
+    busy_reason: str | None = Field(default=None, max_length=64)
 
     def compact_json(self) -> str:
         """The report as compact JSON with non-ASCII escaped (the larger, safe measure, V6)."""
