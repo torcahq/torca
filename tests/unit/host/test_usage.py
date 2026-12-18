@@ -36,12 +36,14 @@ CHILD = textwrap.dedent(
         return b
     kind = sys.argv[1]
     if kind == "grand":
-        hold(60)
+        h = hold(60)
+        print("grand", flush=True)
         time.sleep(30)
     else:
         a = hold(60)
         # grandchild that outlives this parent
-        subprocess.Popen([sys.executable, sys.argv[0], "grand"])
+        g = subprocess.Popen([sys.executable, sys.argv[0], "grand"], stdout=subprocess.PIPE)
+        g.stdout.readline()  # the grandchild holds its memory now
         print("ready", flush=True)
         time.sleep(1)
     """
