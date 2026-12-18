@@ -283,10 +283,9 @@ def test_service_requests_are_never_run(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     def forbidden(*_: object, **__: object) -> object:
-        raise AssertionError("the push-only connector must not look up handlers or topics")
+        raise AssertionError("the connector must not look up request handlers")
 
     monkeypatch.setattr(registry, "handlers", forbidden)
-    monkeypatch.setattr(registry, "topic_sources", forbidden)
 
     def ask(round_: int) -> None:
         if round_ == 1:
@@ -306,6 +305,8 @@ def test_service_requests_are_never_run(
     assert [c.call for c in fake.calls if c.call in ("logs", "rotate")] == []
     dropped = [r for r in caplog.records if "dropped request" in r.getMessage()]
     assert len(dropped) == 1  # logged once, not on every sync
+    ignored = [r for r in caplog.records if "ignored topic log:run-1" in r.getMessage()]
+    assert len(ignored) == 1  # `logs` is not shared: the topic is not answered
     assert not hasattr(loop, "Executor")
 
 

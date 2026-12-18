@@ -324,12 +324,13 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     for kind, model in registry.kinds().items():
         assert model.__module__ == f"torca.contracts.cloud.kinds.{kind}"
 
-    # The shipped collectors are one per state kind (R3-ONE-COLLECT); the other seams are empty.
+    # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
+    # ``log:<run key>`` (R3-LOGS); no request handlers (this torca runs no requests).
     assert set(registry.collectors()) == {
         "budget", "host", "pause", "project", "quota", "run", "ticket", "ticket_text",
     }  # fmt: skip
     assert registry.handlers() == {}
-    assert registry.topic_sources() == {}
+    assert set(registry.topic_sources()) == {"log"}
     # A package that does not exist (yet) is an empty seam, not an error.
     assert registry.collectors("torca.cloud.no_such_package") == {}
 
