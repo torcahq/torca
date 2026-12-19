@@ -84,6 +84,8 @@ class JobView(ViewModel):
     host: str | None
     phase: str | None
     age_s: int | None
+    started_at: datetime | None = None
+    """When the run started; ``None`` while it has not (never the scheduled time)."""
 
 
 class RunnerView(ViewModel):
@@ -191,6 +193,7 @@ def _job_view(run: RunInfo, reports: list[HostReport], now: datetime) -> JobView
         host=host,
         phase=phase,
         age_s=_age(since, now),
+        started_at=run.start_time,
     )
 
 

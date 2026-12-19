@@ -70,6 +70,9 @@ class FakeRun:
             deployment_id=self.deployment,
             parameters=dict(self.parameters),
             expected_start_time=self.expected_start_time,
+            start_time=next(
+                (s.timestamp for s in self.history if s.type is StateType.RUNNING), None
+            ),
             run_count=sum(1 for s in self.history if s.type is StateType.RUNNING),
         )
 

@@ -104,7 +104,7 @@ def test_status_lists_every_job(fake: FakePrefectIO, tmp_path: Path) -> None:
     assert set(view["routes"][0]) == {"route", "unstarted"}
     assert set(view["jobs"][0]) == {
         "run_id", "job_key", "ticket", "project", "route", "runner", "state", "host", "phase",
-        "age_s",
+        "age_s", "started_at",
     }  # fmt: skip
     assert set(view["hosts"][0]) == {
         "host", "accepting", "draining", "state", "reason", "slots_used", "slots_limit",
