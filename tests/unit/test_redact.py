@@ -1,9 +1,18 @@
+from pathlib import Path
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import BaseModel
 
-from torca.redact import REDACTED, Redactor, StreamRedactor, get_redactor, redact_model
+from torca.redact import (
+    REDACTED,
+    Redactor,
+    StreamRedactor,
+    get_redactor,
+    redact_file,
+    redact_model,
+)
 
 # Fake tokens are built at run time so that secret scanners do not match the source.
 VALUE = "FAKE" + "-registered-value-42"
@@ -165,3 +174,73 @@ def test_redact_model(redactor: Redactor) -> None:
     assert out.maybe is None
     # The original is unchanged.
     assert m.title == f"t {VALUE}"
+
+
+NEW_SHAPES = {
+    "pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1FAKE\nAAAA\n"
+    "-----END OPENSSH PRIVATE KEY-----",
+    "pem-cut": "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEFAKE\nabc+/=",
+    "slack": "xoxb-" + "FAKE" + "1234567890-abcdef",
+    "slack-app": "xapp-1-" + "FAKE" + "A1B2C3D4E5F6",
+    "slack-hook": "https://hooks.slack.com/services/T0FAKE000/B0FAKE000/" + "x" * 24,
+    "google-key": "AIza" + "FAKE" + "B" * 31,
+    "google-oauth": "ya29." + "FAKE" + "c" * 30,
+    "stripe-sk": "sk_live_" + "FAKE" + "abcdefghijkl",
+    "stripe-rk": "rk_live_" + "FAKE" + "abcdefghijkl",
+}
+
+
+@pytest.mark.parametrize("secret", NEW_SHAPES.values(), ids=NEW_SHAPES.keys())
+def test_more_token_shapes(redactor: Redactor, secret: str) -> None:
+    out = redactor.redact(f"before {secret}\nafter")
+    assert "FAKE" not in out
+    assert "b3BlbnNz" not in out
+    assert out.startswith("before ")
+
+
+def test_password_in_url_keeps_the_rest(redactor: Redactor) -> None:
+    out = redactor.redact("clone https://bob:hunter2xyz@host.example/r.git and ssh://git@host:22/r")
+    assert out == f"clone https://bob:{REDACTED}@host.example/r.git and ssh://git@host:22/r"
+    assert redactor.redact("http://localhost:8080/a@b") == "http://localhost:8080/a@b"
+
+
+# ----------------------------------------------------------- redact_file and symlinks (PR 218)
+
+_FILE_SECRET = "FAKE" + "-file-secret-2718"
+
+
+def _file_redactor() -> Redactor:
+    r = Redactor()
+    r.register(_FILE_SECRET)
+    return r
+
+
+def test_redact_file_refuses_a_symlinked_source(tmp_path: Path) -> None:
+    secrets = tmp_path / "secrets.env"
+    secrets.write_text(f"DB_PASSWORD={_FILE_SECRET}\nOTHER=plain\n")
+    log = tmp_path / "console.log"
+    log.symlink_to(secrets)
+    with pytest.raises(OSError, match=r"symbolic links|regular file"):
+        redact_file(log, _file_redactor())
+    assert log.is_symlink()
+    assert secrets.read_text() == f"DB_PASSWORD={_FILE_SECRET}\nOTHER=plain\n"
+
+
+def test_redact_file_does_not_write_through_a_planted_tmp_symlink(tmp_path: Path) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("precious\n")
+    log = tmp_path / "console.log"
+    log.write_text(f"[out 1] {_FILE_SECRET}\n")
+    (tmp_path / "console.log.tmp").symlink_to(victim)
+    assert redact_file(log, _file_redactor()) is True
+    assert victim.read_text() == "precious\n"
+    assert log.read_text() == f"[out 1] {REDACTED}\n"
+    assert not log.is_symlink()
+    assert not (tmp_path / "console.log.tmp").exists()
+    assert oct(log.stat().st_mode & 0o777) == "0o600"
+
+
+def test_redactor_values() -> None:
+    r = _file_redactor()
+    r.register("b" * 8)
+    assert r.values() == sorted([_FILE_SECRET, "b" * 8])

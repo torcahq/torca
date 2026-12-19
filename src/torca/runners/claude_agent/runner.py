@@ -43,6 +43,7 @@ from torca.plugins import (
     SecretResolver,
     SecretValue,
 )
+from torca.redact import get_redactor
 from torca.runners.claude_agent.child import (
     EVENTS_FILE,
     FAKE_TRANSPORT_ENV,
@@ -373,7 +374,8 @@ class ClaudeAgentRunner(StreamRunner):
     ) -> RunnerRequest:
         """The request the child reads: ``req`` with :class:`ChildOptions` as its options.
 
-        Adds the credential mode and the budget to pass (F18, :func:`budget_to_pass`).
+        Adds the credential mode, the budget to pass (F18, :func:`budget_to_pass`) and the values
+        the job's redactor knows (the child redacts the console log with them).
         """
         opts = job_opts or ClaudeAgentJobOptions.model_validate(req.options)
         mode = self.credential_mode
@@ -383,6 +385,7 @@ class ClaudeAgentRunner(StreamRunner):
             max_budget_usd=budget_to_pass(
                 req.limits.budget_usd, credentials=mode, enforce_budget=self.config.enforce_budget
             ),
+            redact_values=get_redactor().values(),
         )
         return req.model_copy(update={"options": child_opts.model_dump(mode="json")})
 

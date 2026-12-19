@@ -102,6 +102,19 @@ Configuration files hold references, never secrets:
 
 - Each reference is read on the machine that uses it. torca redacts the values it resolves from logs and reports;
   that does not help against a job that reads a file and encodes it.
+- **The agent's console log** (`logs/console.log`, `claude_agent` runner) holds what the agent said, the tool calls
+  with their input and the tool output, capped (8 KiB per input or message, first and last 4 KiB of an output,
+  2 KiB per line, 2 MiB per run, then headers only). It is redacted in the child, before it is cut or split, with
+  every secret the job process resolved (handed to the child on its standard input, never in a file or the
+  environment), and again in the job process when the agent ends. If that second pass fails, or `console.log` is
+  not a regular file of the worker user (a symlink, say), it is replaced by a `[cut] not redacted` line. No
+  symlink is followed when the file is written. A failure to write the log never fails the job: the log stops and
+  `result.json` records `console_error`. Redaction knows registered values and token shapes (GitHub,
+  Anthropic and OpenAI-style keys, AWS, Slack, Google, Stripe live keys, JWTs, PEM private keys, `Bearer` tokens and
+  passwords in URLs). **A secret with no known shape can still get through**: a database password, a `.env` value
+  torca did not resolve, a secret the agent encoded or split on its own, a value split across two separate tool
+  results or messages. Treat `console.log` like the repository the agent could read, not like a clean log.
+  `result.json` has `console_bytes_seen` and `console_bytes_kept` to tune the caps.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the
