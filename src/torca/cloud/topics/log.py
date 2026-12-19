@@ -13,9 +13,12 @@ Rules (SPEC-R3-UI §3.4, §4.3):
 - Lines go out from the offset the service wants (``logs_answer.next_offset``), in chunks of at
   most ``max_log_chunk_bytes``, at most :data:`CHUNKS_PER_PASS` per topic and sync, so a long log
   never holds up the sync loop. The last chunk of a finished run says ``end``.
-- Every line passes the stream redactor, which keeps the last :data:`REDACT_HOLD` characters of a
-  running run back until more text arrives, so a secret split across lines or chunks is still
-  replaced. The rest is sent when the run ends.
+- Every line passes the stream redactor. While a pass is still reading, it keeps the last
+  :data:`REDACT_HOLD` characters back. When a pass has read to the current end of the log, every
+  complete line is released (:meth:`StreamRedactor.release_lines`), except what later lines could
+  still change: a match that reaches the end (an unfinished PEM key), the lines from where they end
+  with the first part of a registered value (line breaks ignored), and a last line that ends in
+  ``Bearer``. The rest is sent when the run ends.
 - Where each run stands is kept in memory between syncs (for :data:`MAX_FOLLOWED` runs), so a
   watched run goes on where it was. After a restart the connector first asks the service which
   offset it wants (an empty ``logs`` call).
@@ -234,7 +237,9 @@ class LogSource(TopicSource):
             text = "".join(f"{line.message}\n" for line in new)
             follow.emit(follow.stream.feed(text), self.chunk_bytes)
             if at_end:  # the end of the log as it is now
-                if final:
+                if not final:  # every complete line goes out now; a possible secret is held
+                    follow.emit(follow.stream.release_lines(), self.chunk_bytes)
+                else:
                     follow.emit(follow.stream.flush(), self.chunk_bytes)
                     if follow.partial:
                         follow.emit("\n", self.chunk_bytes)
