@@ -816,6 +816,9 @@ class CloudConfig(_Table):
     share: Annotated[
         list[Literal["tickets", "logs", "config", "prefect"]], AfterValidator(_unique)
     ] = []
+    #: Run ``pause_host`` and ``resume_host`` requests from the service (needs ``tickets`` in
+    #: ``accept``); off unless the owner turns it on.
+    host_actions: bool = False
 
 
 #: Entries that exist even when the file does not mention them.

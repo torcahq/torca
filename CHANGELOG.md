@@ -6,6 +6,18 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.1 (2026-12-19)
+
+## Added
+
+- The web app can stop new work reaching one worker and resume it (`pause_host` and `resume_host`, the same code as `torca pause host:H` and `torca resume host:H`). It is off unless the Bridge's owner sets `host_actions = true` in `[cloud]` (and accepts the `tickets` scope). Each request is signed, checked against the Bridge, the epoch and an expiry, runs at most once (also after a restart), is reported in the next `sync`, and writes a `cloud.host_paused` or `cloud.host_resumed` event naming who asked. `resume_host` lifts only the pause on that host. Nothing else the service sends is run. The messages are in `docs/cloud-protocol.md`. (HOST-ACTIONS)
+- The agent's console is sent to the run log while the job runs (second redaction pass, batched records), so `torca logs <ticket> --follow` (which reads once more after the run has ended, for the last batch) and, with `logs` shared, the web show it; the web log no longer skips a late burst larger than its 50-line overlap. With `logs` shared the console, and so source code, reaches the web. If forwarding stops early (not for a full run log), the run log says so and `result.json` records `console_forward_error`. (SESSION-LOG-SEND)
+
+## Fixed
+
+- A running run's log lines are sent to the web at once: every complete line read to the end of the log goes out in the same sync pass, not held back until the run ends. What later lines could still complete is held: lines that end with the first part of a registered secret (also wrapped over several lines, or cut after one or two characters at the start of a word or after a space or line start), an unfinished private key, a `Bearer` followed only by blank lines. A secret wrapped over several lines keeps one line break for each in its `[REDACTED]`, so the log keeps its line count. (RUN-LOG-LIVE)
+
+
 # torca 1.5.0 (2026-12-18)
 
 ## Added
