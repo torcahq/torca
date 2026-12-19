@@ -165,3 +165,31 @@ def test_redact_model(redactor: Redactor) -> None:
     assert out.maybe is None
     # The original is unchanged.
     assert m.title == f"t {VALUE}"
+
+
+NEW_SHAPES = {
+    "pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1FAKE\nAAAA\n"
+    "-----END OPENSSH PRIVATE KEY-----",
+    "pem-cut": "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEFAKE\nabc+/=",
+    "slack": "xoxb-" + "FAKE" + "1234567890-abcdef",
+    "slack-app": "xapp-1-" + "FAKE" + "A1B2C3D4E5F6",
+    "slack-hook": "https://hooks.slack.com/services/T0FAKE000/B0FAKE000/" + "x" * 24,
+    "google-key": "AIza" + "FAKE" + "B" * 31,
+    "google-oauth": "ya29." + "FAKE" + "c" * 30,
+    "stripe-sk": "sk_live_" + "FAKE" + "abcdefghijkl",
+    "stripe-rk": "rk_live_" + "FAKE" + "abcdefghijkl",
+}
+
+
+@pytest.mark.parametrize("secret", NEW_SHAPES.values(), ids=NEW_SHAPES.keys())
+def test_more_token_shapes(redactor: Redactor, secret: str) -> None:
+    out = redactor.redact(f"before {secret}\nafter")
+    assert "FAKE" not in out
+    assert "b3BlbnNz" not in out
+    assert out.startswith("before ")
+
+
+def test_password_in_url_keeps_the_rest(redactor: Redactor) -> None:
+    out = redactor.redact("clone https://bob:hunter2xyz@host.example/r.git and ssh://git@host:22/r")
+    assert out == f"clone https://bob:{REDACTED}@host.example/r.git and ssh://git@host:22/r"
+    assert redactor.redact("http://localhost:8080/a@b") == "http://localhost:8080/a@b"

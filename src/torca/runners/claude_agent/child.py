@@ -3,11 +3,13 @@
 Started by :class:`~torca.runners.claude_agent.runner.ClaudeAgentRunner` through ``ProcessHost``
 (own process group, scrubbed environment, timeout). It reads a ``RunnerRequest`` as JSON on stdin,
 whose ``options`` are :class:`~torca.runners.claude_agent.options.ChildOptions`, runs the SDK's
-``query()`` and writes three files into ``RunnerRequest.log_dir``:
+``query()`` and writes four files into ``RunnerRequest.log_dir``:
 
 * ``events.jsonl``: one redacted summary line per SDK message;
 * ``progress.jsonl``: one short redacted line per agent turn (and one per rate-limit warning), read
   by the runner while the session runs;
+* ``console.log``: what the agent said and did, capped and redacted
+  (:mod:`~torca.runners.claude_agent.console`);
 * ``result.json``: the evidence :func:`~torca.runners.claude_agent.mapping.map_evidence` maps
   (the last ``ResultMessage``, the last assistant error, the last rate-limit event, any exception).
 
@@ -33,6 +35,7 @@ from typing import IO, Any
 
 from torca.plugins import RunnerRequest
 from torca.redact import get_redactor
+from torca.runners.claude_agent.console import ConsoleLog, result_blocks
 from torca.runners.claude_agent.instructions import build_instructions
 from torca.runners.claude_agent.mapping import EVIDENCE_SCHEMA
 from torca.runners.claude_agent.options import ChildOptions
@@ -155,6 +158,7 @@ class _Recorder:
         self._redactor = get_redactor()
         self._events: IO[str] = self._open(EVENTS_FILE)
         self._progress: IO[str] = self._open(PROGRESS_FILE)
+        self._console = ConsoleLog(out, self._redactor)
         self.turn = 0
         self.evidence: dict[str, Any] = {
             "schema": EVIDENCE_SCHEMA,
@@ -169,6 +173,8 @@ class _Recorder:
             "exception": None,
             "result_error": None,
             "turns": 0,
+            "console_bytes_seen": 0,
+            "console_bytes_kept": 0,
         }
 
     def _open(self, name: str) -> IO[str]:
@@ -198,8 +204,11 @@ class _Recorder:
         elif name == "AssistantMessage":
             self._on_assistant(msg, record)
         elif name == "UserMessage":
-            blocks = msg.content if isinstance(msg.content, list) else []
-            results = [b for b in blocks if type(b).__name__ == "ToolResultBlock"]
+            results = result_blocks(msg)
+            for b in results:
+                self._console.tool_result(
+                    b.tool_use_id, b.content, is_error=bool(getattr(b, "is_error", False))
+                )
             record["tool_results"] = len(results)
             record["tool_errors"] = sum(1 for b in results if getattr(b, "is_error", False))
         elif name == "RateLimitEvent":
@@ -229,6 +238,12 @@ class _Recorder:
 
     def _on_assistant(self, msg: Any, record: dict[str, Any]) -> None:  # noqa: ANN401
         texts = [b.text for b in msg.content if type(b).__name__ == "TextBlock"]
+        for b in msg.content:  # in order; thinking blocks and anything else are not written
+            kind = type(b).__name__
+            if kind == "TextBlock":
+                self._console.agent_text(b.text)
+            elif kind == "ToolUseBlock":
+                self._console.tool_use(b.id, b.name, b.input)
         tools = [b.name for b in msg.content if type(b).__name__ == "ToolUseBlock"]
         record.update(
             {
@@ -296,6 +311,9 @@ class _Recorder:
     def finish(self) -> None:
         self._events.close()
         self._progress.close()
+        self._console.close()
+        self.evidence["console_bytes_seen"] = self._console.seen
+        self.evidence["console_bytes_kept"] = self._console.kept
         path = self._out / RESULT_FILE
         tmp = path.with_suffix(".tmp")
         text = self._redactor.redact(json.dumps(self.evidence, default=repr, ensure_ascii=False))

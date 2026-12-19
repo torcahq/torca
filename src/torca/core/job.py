@@ -123,7 +123,7 @@ from torca.plugins import (
     load,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
-from torca.redact import get_redactor, redact_model
+from torca.redact import get_redactor, redact_file, redact_model
 from torca.testing import faults
 
 __all__ = [
@@ -167,6 +167,7 @@ SIZE_WATCH_S = 30.0
 _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
 VERIFY_LOG = "verify.log"
+CONSOLE_LOG = "console.log"
 """File in the job's ``logs/`` that receives the output of the ``verify`` commands."""
 USAGE_INTERVAL_S = DEFAULT_INTERVAL_S
 """How often the job's process tree is sampled for its usage record (JOB-USAGE)."""
@@ -983,6 +984,12 @@ class _Job:
             if watch is None or not watch.exceeded:
                 raise
         finally:
+            # The child redacted the agent's console log with what it knew; this process knows every
+            # resolved secret.
+            try:
+                redact_file(ws.logs / CONSOLE_LOG)
+            except OSError as exc:
+                log.warning("cannot redact %s: %s", CONSOLE_LOG, get_redactor().redact(str(exc)))
             if watch is not None:
                 watch.stop()
         if watch is not None and watch.exceeded:
