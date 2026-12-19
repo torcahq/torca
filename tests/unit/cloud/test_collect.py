@@ -17,6 +17,7 @@ from torca.contracts.hostreport import GuardStatus, HostReport, RunnerStatus, Ru
 from torca.control import pauses
 from torca.core.report import FINISHED_EVENT
 from torca.model import ItemState, JobPhase
+from torca.prefect_io import JOB_DEPLOYMENT, StateType
 from torca.store import Event, Store, TicketEvent
 from torca.testing.fake_prefect_io import FakePrefectIO
 
@@ -470,3 +471,48 @@ def test_host_settings_are_sent_and_older_hosts_have_none(
     assert hosts["host-new"]["settings"]["from_file"] == ["limit"]
     assert hosts["host-new"]["settings"]["busy_above_pct"] == 70
     assert hosts["host-old"]["settings"] is None
+
+
+def test_runs_carry_their_start_time(home: Path, prefect: FakePrefectIO, store: Store) -> None:
+    # RUN-STARTED: a running run has Prefect's start, a finished one the start its result recorded
+    # (or, for an event from before that, the flow run's); a run that has not started has none.
+    t = [NOW - timedelta(hours=3)]
+    prefect.clock = lambda: t[0]
+    running_key, old_key, new_key, waiting_key = (
+        f"torca:inst01:tickets:{n}:r1" for n in (1, 2, 3, 4)
+    )
+
+    def flow(key: str) -> str:
+        return prefect._create(
+            JOB_DEPLOYMENT,
+            parameters={},
+            idempotency_key=key,
+            name=key,
+            tags=["torca", f"torca-key:{key}", "torca-ticket:tickets/1"],
+            work_queue_name=None,
+            scheduled_time=None,
+        ).id
+
+    prefect.deployments.add(JOB_DEPLOYMENT)
+    running, old = flow(running_key), flow(old_key)
+    flow(waiting_key)
+    for run in (running, old):
+        prefect.set_run_state(run, StateType.RUNNING)
+    prefect.set_run_state(old, StateType.COMPLETED)
+    started = t[0]
+    for key, run in ((old_key, old),):
+        store.append_event("job.submitted", job_key=key, ticket_id=1, data={"flow_run_id": run})
+        store.append_event(FINISHED_EVENT, job_key=key, ticket_id=1, data={"outcome": "success"})
+    new_start = NOW - timedelta(hours=2)
+    store.append_event(
+        FINISHED_EVENT, job_key=new_key, ticket_id=1,
+        data={"outcome": "success", "started_at": new_start.isoformat()},
+    )  # fmt: skip
+
+    runs = {r.record_key(): r for r in collect_all(ctx(home)).records if r.KIND == "run"}
+
+    assert runs[running_key].model_dump()["started_at"] == started
+    assert runs[running_key].model_dump()["state"] == "running"
+    assert runs[new_key].model_dump()["started_at"] == new_start
+    assert runs[old_key].model_dump()["started_at"] == started
+    assert runs[waiting_key].model_dump()["started_at"] is None

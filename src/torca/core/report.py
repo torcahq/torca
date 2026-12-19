@@ -277,6 +277,7 @@ class _Plan:
             "project": self.project,
             "account": self.account,
             "host": result.host,
+            "started_at": None if result.started_at is None else result.started_at.isoformat(),
             "cost_usd": result.usage.cost_usd,
             "pr_url": result.pr_url,
             "branch": result.branch,

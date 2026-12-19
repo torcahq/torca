@@ -311,6 +311,8 @@ class RunInfo:
     deployment_id: str | None = None
     parameters: Mapping[str, Any] = field(default_factory=dict)
     expected_start_time: datetime | None = None
+    start_time: datetime | None = None
+    """When the run really started (Prefect's ``start_time``); ``None`` while it has not."""
     run_count: int = 0
 
 
@@ -792,6 +794,7 @@ def _run_info(run: FlowRun) -> RunInfo:
         deployment_id=str(run.deployment_id) if run.deployment_id else None,
         parameters=dict(run.parameters),
         expected_start_time=run.expected_start_time,
+        start_time=run.start_time,
         run_count=run.run_count,
     )
 
