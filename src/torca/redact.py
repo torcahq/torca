@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -106,6 +107,11 @@ class Redactor:
                 self._values.add(value)
                 self._pattern = None
         return True
+
+    def values(self) -> list[str]:
+        """The registered values (to hand to a child process that must redact them too)."""
+        with self._lock:
+            return sorted(self._values)
 
     def clear(self) -> None:
         """Forget every registered value (the token shapes stay). Meant for tests."""
@@ -215,20 +221,34 @@ def redact(text: str) -> str:
 def redact_file(path: Path, redactor: Redactor | None = None) -> bool:
     """Redact the text file ``path`` in place (atomically, mode 0600); False if it is not there.
 
-    Meant for files written by a child process that did not know every resolved secret.
+    Meant for files written by a child process that did not know every resolved secret. The path
+    may be writable by that child, so no symlink is followed: ``path`` must be a regular file owned
+    by this user (else :class:`OSError`), and the temporary file is created exclusively.
     """
     r = redactor or _DEFAULT
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except FileNotFoundError:
         return False
+    with os.fdopen(fd, "rb") as src:
+        st = os.fstat(src.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(f"{path.name}: not a regular file owned by this user")
+        text = src.read().decode("utf-8", errors="replace")
     new = r.redact(text)
     if new != text:
         tmp = path.with_name(path.name + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(new)
-        os.replace(tmp, path)
+        tmp.unlink(missing_ok=True)  # a stale file or a planted link; unlink does not follow it
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(new)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return True
 
 

@@ -222,3 +222,126 @@ def test_finished_file_is_redacted_again_with_resolved_secrets(tmp_path: Path) -
     assert redact_file(f, r) is True
     assert VALUE not in f.read_text()
     assert redact_file(tmp_path / "missing.log", r) is False
+
+
+# --------------------------------------------------------------------------- review fixes (PR 218)
+
+JOB_ONLY = "FAKE" + "-job0nly-pw-31415"
+"""A secret only the job process knows (no known shape, not an API key variable)."""
+
+
+def test_job_only_secret_is_redacted_by_the_child_across_line_split_and_cut(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_redactor = Redactor()
+    job_redactor.register(JOB_ONLY)
+    monkeypatch.setattr("torca.redact._DEFAULT", job_redactor)
+    msgs = [
+        _assistant(_use("t1", command="cat a"), _use("t2", command="cat b")),
+        _user(
+            _res("t1", "z" * (con.LINE_MAX - 5) + JOB_ONLY),
+            _res("t2", "x" * (con.OUTPUT_HEAD - 5) + JOB_ONLY + "y" * 20000),
+        ),
+    ]
+    lines, _ = _run(h, msgs)
+    text = "\n".join(lines)  # as the child wrote it, before the job's second pass
+    assert "[cut]" in text
+    assert JOB_ONLY[:6] not in text
+    assert JOB_ONLY[-6:] not in text
+    assert text.count("[REDA") == 2  # the marker itself may be split or cut
+
+
+def test_child_request_carries_the_job_redactor_values_but_not_in_repr(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_redactor = Redactor()
+    job_redactor.register(JOB_ONLY)
+    monkeypatch.setattr("torca.redact._DEFAULT", job_redactor)
+    from torca.runners.claude_agent.options import ChildOptions
+
+    opts = ChildOptions.model_validate(h.runner().child_request(h.request()).options)
+    assert opts.redact_values == [JOB_ONLY]
+    assert JOB_ONLY not in repr(opts)
+
+
+def test_tool_input_secret_with_json_escaped_characters(tmp_path: Path) -> None:
+    secret = "FAKE" + '"pass\\word\n77'
+    r = Redactor()
+    r.register(secret)
+    log = ConsoleLog(tmp_path, r)
+    log.tool_use("1", "Bash", {"command": f"psql -p '{secret}'", "env": [secret]})
+    log.close()
+    text = (tmp_path / "console.log").read_text()
+    assert "pass" not in text
+    assert "word" not in text
+    assert text.count("[REDACTED]") == 2
+
+
+class _BrokenFile:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def write(self, data: str) -> int:
+        raise OSError(28, "No space left on device")
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_write_failure_stops_the_log_but_never_raises(tmp_path: Path) -> None:
+    log = ConsoleLog(tmp_path, Redactor())
+    broken = _BrokenFile()
+    log._f = broken  # type: ignore[assignment]
+    log.agent_text("hello")
+    assert log.disabled
+    assert broken.closed
+    assert log.error is not None
+    assert "No space left" in log.error
+    log.tool_use("1", "Bash", {"command": "ls"})
+    log.tool_result("1", "out", is_error=False)
+    log.close()
+    assert log.kept == 0
+
+
+def test_unexpected_exception_in_an_entry_is_contained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = ConsoleLog(tmp_path, Redactor())
+
+    def boom(*_a: object, **_k: object) -> str:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(con, "_result_text", boom)
+    log.tool_result("1", "x", is_error=False)
+    assert log.disabled
+    assert log.error == "RuntimeError: bug"
+
+
+def test_console_that_cannot_be_opened_does_not_fail_the_session(h: Harness) -> None:
+    h.log_dir.mkdir(parents=True)
+    (h.log_dir / "console.log").mkdir()  # open() fails with EISDIR
+    lines_dir = h.log_dir / "console.log"
+    base = read_stream("success")
+    res = h.run(write_stream(h.tmp / "s.jsonl", base))
+    ev = json.loads((h.log_dir / "result.json").read_text())
+    assert res.outcome.value == "success"
+    assert ev["exception"] is None
+    assert ev["console_error"]
+    assert lines_dir.is_dir()
+
+
+def test_console_log_does_not_follow_a_symlink(tmp_path: Path) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "console.log").symlink_to(victim)
+    log = ConsoleLog(logs, Redactor())
+    log.agent_text("planted")
+    log.close()
+    assert log.disabled
+    assert log.error
+    assert victim.read_text() == "keep\n"

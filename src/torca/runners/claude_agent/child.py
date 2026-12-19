@@ -114,6 +114,10 @@ def build_options(req: RunnerRequest, opts: ChildOptions) -> dict[str, Any]:
 
 def _prepare_environ(opts: ChildOptions) -> None:
     """Last line of defence for the agent's environment (the runner already scrubbed it)."""
+    # Every value the job's redactor knows, so that the console log is redacted with them before
+    # it is cut or split (the job process redacts the finished file again).
+    for value in opts.redact_values:
+        get_redactor().register(value)
     for name in list(os.environ):
         if name.startswith(_DROP_PREFIXES):
             del os.environ[name]
@@ -175,6 +179,7 @@ class _Recorder:
             "turns": 0,
             "console_bytes_seen": 0,
             "console_bytes_kept": 0,
+            "console_error": None,
         }
 
     def _open(self, name: str) -> IO[str]:
@@ -314,6 +319,7 @@ class _Recorder:
         self._console.close()
         self.evidence["console_bytes_seen"] = self._console.seen
         self.evidence["console_bytes_kept"] = self._console.kept
+        self.evidence["console_error"] = self._console.error
         path = self._out / RESULT_FILE
         tmp = path.with_suffix(".tmp")
         text = self._redactor.redact(json.dumps(self.evidence, default=repr, ensure_ascii=False))
