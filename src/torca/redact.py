@@ -8,9 +8,12 @@ that arrives in chunks, so that a value split across two reads is still found.
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 import threading
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -22,6 +25,7 @@ __all__ = [
     "StreamRedactor",
     "get_redactor",
     "redact",
+    "redact_file",
     "redact_model",
 ]
 
@@ -49,9 +53,26 @@ _SHAPES: tuple[str, ...] = (
     r"(?<![A-Za-z0-9_-])torca_(?:c|h|dk)_[A-Za-z0-9_-]{16,}",
     # JSON Web Tokens (seen in recorded agent output).
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+    # PEM private keys: the whole block when its END line is there, else the header and the
+    # base64 / header lines after it (a block that was cut off).
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:[\s\S]{0,16384}?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    r"|[A-Za-z0-9+/=\s:,._-]{0,4096})",
+    # Slack bot, user, app and refresh tokens, and incoming-webhook URLs.
+    r"(?<![A-Za-z0-9_-])xox[abeoprs]-[A-Za-z0-9-]{10,}",
+    r"(?<![A-Za-z0-9_-])xapp-\d-[A-Za-z0-9-]{10,}",
+    r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{10,}",
+    # Google API keys, OAuth access tokens and OAuth client secrets.
+    r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}",
+    r"(?<![A-Za-z0-9_-])ya29\.[0-9A-Za-z_-]{20,}",
+    r"(?<![A-Za-z0-9_-])GOCSPX-[0-9A-Za-z_-]{20,}",
+    # Stripe live secret and restricted keys.
+    r"(?<![A-Za-z0-9_])[sr]k_live_[A-Za-z0-9]{10,}",
 )
 # `Bearer <token>`: the word is kept, the token replaced.
 _BEARER = r"(?P<bearer>\b[Bb]earer\s+)[A-Za-z0-9._~+/=-]{8,}"
+# `scheme://user:password@host`: the scheme, user and `@host` are kept, the password replaced.
+_URL_PASSWORD = r"(?P<urlpre>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+(?=@)"  # noqa: S105 - a pattern
 # A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
 # into lines).
 _LINE_BREAK = r"(?:\r?\n)?"
@@ -87,6 +108,11 @@ class Redactor:
                 self._pattern = None
         return True
 
+    def values(self) -> list[str]:
+        """The registered values (to hand to a child process that must redact them too)."""
+        with self._lock:
+            return sorted(self._values)
+
     def clear(self) -> None:
         """Forget every registered value (the token shapes stay). Meant for tests."""
         with self._lock:
@@ -100,7 +126,9 @@ class Redactor:
             if self._pattern is None:
                 # Longest first, so that a value that contains another one is replaced as a whole.
                 values = sorted(self._values, key=lambda v: (-len(v), v))
-                parts = [_value_pattern(v) for v in values] + list(_SHAPES) + [_BEARER]
+                parts = (
+                    [_value_pattern(v) for v in values] + list(_SHAPES) + [_BEARER, _URL_PASSWORD]
+                )
                 self._pattern = re.compile("|".join(f"(?:{p})" for p in parts))
             return self._pattern
 
@@ -135,8 +163,8 @@ class Redactor:
 
 
 def _replacement(m: re.Match[str]) -> str:
-    bearer = m.group("bearer")
-    return f"{bearer}{REDACTED}" if bearer else REDACTED
+    keep = m.group("bearer") or m.group("urlpre")
+    return f"{keep}{REDACTED}" if keep else REDACTED
 
 
 class StreamRedactor:
@@ -188,6 +216,40 @@ def get_redactor() -> Redactor:
 def redact(text: str) -> str:
     """Redact ``text`` with the process-wide redactor."""
     return _DEFAULT.redact(text)
+
+
+def redact_file(path: Path, redactor: Redactor | None = None) -> bool:
+    """Redact the text file ``path`` in place (atomically, mode 0600); False if it is not there.
+
+    Meant for files written by a child process that did not know every resolved secret. The path
+    may be writable by that child, so no symlink is followed: ``path`` must be a regular file owned
+    by this user (else :class:`OSError`), and the temporary file is created exclusively.
+    """
+    r = redactor or _DEFAULT
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "rb") as src:
+        st = os.fstat(src.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(f"{path.name}: not a regular file owned by this user")
+        text = src.read().decode("utf-8", errors="replace")
+    new = r.redact(text)
+    if new != text:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.unlink(missing_ok=True)  # a stale file or a planted link; unlink does not follow it
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(new)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    return True
 
 
 def redact_model[M: BaseModel](model: M, redactor: Redactor | None = None) -> M:

@@ -71,6 +71,9 @@ class ChildOptions(ClaudeAgentJobOptions):
 
     credentials: CredentialMode = "host_login"
     max_budget_usd: float | None = Field(default=None, gt=0)
+    redact_values: list[str] = Field(default_factory=list, repr=False)
+    """Every secret value the job process's redactor knows; the child registers them with its own
+    redactor. Passed on the child's stdin only, never in a file or the environment."""
 
 
 def budget_to_pass(
