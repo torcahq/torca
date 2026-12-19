@@ -947,7 +947,7 @@ def test_settings_never_carry_repo_credentials_or_local_paths(
     for text in shown:
         assert token not in text
         assert "bob" not in text
-        assert "private" not in text
+        assert local not in text  # not "private": macOS temp paths start with /private
 
 
 def test_public_entries_drop_a_query_or_fragment_of_a_shorthand_entry() -> None:
