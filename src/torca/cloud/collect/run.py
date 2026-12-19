@@ -8,9 +8,10 @@ installation is not sent.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 
 from torca.cloud.allowlist import restrict
-from torca.cloud.collect._common import config_of, open_store, prefect_errors
+from torca.cloud.collect._common import config_of, open_store, prefect_errors, prefect_for
 from torca.cloud.registry import Collector, Context
 from torca.config.schema import TorcaConfig
 from torca.contracts.cloud.base import KindData
@@ -19,6 +20,7 @@ from torca.control import status
 from torca.core.intake import EVENT_SUBMITTED
 from torca.core.report import FINISHED_EVENT, parse_job_key
 from torca.paths import data_dir, installation_id
+from torca.prefect_io import StateType
 
 MAX_FINISHED = 1000
 """Most finished runs sent; older ones are no longer listed."""
@@ -51,6 +53,7 @@ class RunCollector(Collector):
         own = _own(config)
         with prefect_errors():
             view = status.status(ctx.config_path, clock=ctx.now)
+            started = _prefect_starts(config)
 
         out: dict[str, RunData] = {}
         submitted: dict[str, str] = {}
@@ -67,14 +70,16 @@ class RunCollector(Collector):
             if installation != own:
                 continue
             d = event.data
+            run_id = submitted.get(str(event.job_key))
             out[str(event.job_key)] = RunData(
                 job_key=str(event.job_key),
-                run_id=submitted.get(str(event.job_key)),
+                run_id=run_id,
                 ticket_id=event.ticket_id,
                 run_number=number,
                 state="finished",
                 host=d.get("host"),
                 runner=d.get("runner"),
+                started_at=_moment(d.get("started_at")) or started.get(run_id or ""),
                 ended_at=event.ts,
                 outcome=d.get("outcome"),
                 cost_usd=d.get("cost_usd"),
@@ -94,6 +99,7 @@ class RunCollector(Collector):
                 host=job.host,
                 runner=job.runner,
                 route=job.route,
+                started_at=job.started_at,
             )
         return [restrict(run, ctx.shared) for _, run in sorted(out.items())]
 
@@ -102,3 +108,28 @@ def _verify(data: dict[str, object]) -> str | None:
     if not data.get("verify_ran"):
         return "skipped" if "verify_ran" in data else None
     return "passed" if data.get("verify_passed") else "failed"
+
+
+def _moment(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _prefect_starts(config: TorcaConfig) -> dict[str, datetime]:
+    """Real start times of the newest ended flow runs, by flow run id.
+
+    Fills runs whose ``job.finished`` event predates ``started_at`` there; the server holds no
+    more than one page of them, so older runs stay without a start time.
+    """
+    found = prefect_for(config).find_runs(
+        ["torca"],
+        [StateType.COMPLETED, StateType.FAILED, StateType.CRASHED, StateType.CANCELLED],
+        limit=status.RUNS_PER_STATE,
+        newest_first=True,
+    )
+    return {run.id: run.start_time for run in found if run.start_time is not None}
