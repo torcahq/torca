@@ -1,0 +1,1 @@
+The agent's console is sent to the run log while the job runs (second redaction pass, batched records), so `torca logs <ticket> --follow` and, with `logs` shared, the web show it; the web log no longer skips a late burst larger than its 50-line overlap. With `logs` shared the console, and so source code, reaches the web.

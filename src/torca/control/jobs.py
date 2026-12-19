@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
@@ -22,10 +23,11 @@ from torca.contracts.hostreport import HostReport
 from torca.control import NotFound, ViewModel, tickets
 from torca.core.report import FINISHED_EVENT, parse_job_key
 from torca.host.workspace import job_dir_name
+from torca.logcursor import LogCursor
 from torca.model import ItemState
 from torca.paths import data_dir, installation_id
 from torca.prefect_io import LogLine, RunInfo, StateType
-from torca.redact import redact_model
+from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
 from torca.trackers.tickets import tracker_name
 
@@ -365,3 +367,58 @@ def cancel(config_path: str | None, job_key: str, *, release: bool = False) -> J
         state=state,
         cancelled_runs=cancelled.cancelled_runs,
     )
+
+
+FOLLOW_POLL_S = 2.0
+"""How often ``logs --follow`` asks Prefect for new lines."""
+
+
+def _newest_run(cfg: TorcaConfig, port: JobsPort, target: str) -> RunInfo:
+    """The run of a job key, or the newest run of a ticket (a number)."""
+    if not target.isdecimal():
+        return _find(cfg, port, target)
+    found = [
+        run
+        for run in port.find_runs([f"torca-ticket:{tracker_name(cfg)}/{int(target)}"])
+        if _is_own_job(run, _own_prefix(cfg))
+    ]
+    if not found:
+        raise NotFound(f"no job run of ticket {target}")
+    return found[-1]
+
+
+def follow_logs(
+    cfg: TorcaConfig,
+    target: str,
+    *,
+    poll_s: float = FOLLOW_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[LogView]:
+    """The Prefect log lines of a run as they appear; ends once the run is final and read.
+
+    ``target`` is a job key or a ticket number (its newest run). Every line is redacted. Lines that
+    Prefect sorts in front of lines already shown (a late batch) are shown when they arrive.
+    """
+    with _errors():
+        port = _connect(cfg)
+        run = _newest_run(cfg, port, target)
+    cursor = LogCursor()
+    while True:
+        with _errors():
+            state = port.get_run(run.id).state
+            final = state is not None and state.type.is_final  # read before the lines
+            batch: list[LogLine] = []
+            while True:
+                lines, at_end = cursor.next_lines(port, run.id)
+                batch += lines
+                if at_end:
+                    break
+        for line in batch:
+            yield LogView(
+                timestamp=line.timestamp,
+                level=logging.getLevelName(line.level),
+                message=redact(line.message),
+            )
+        if final:
+            return
+        sleep(poll_s)

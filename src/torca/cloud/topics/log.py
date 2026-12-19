@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass, field
-from datetime import datetime
 from types import ModuleType
 from typing import ClassVar
 
@@ -39,6 +38,7 @@ from torca.contracts.cloud.base import Topic
 from torca.contracts.cloud.messages import Logs, LogsAnswer
 from torca.control.jobs import _is_own_job
 from torca.core.report import FINISHED_EVENT
+from torca.logcursor import LogCursor
 from torca.model import Outcome
 from torca.prefect_io import LogLine, RunInfo
 from torca.redact import StreamRedactor, get_redactor
@@ -48,7 +48,6 @@ __all__ = [
     "BAD_OUTCOMES",
     "CHUNKS_PER_PASS",
     "MAX_FOLLOWED",
-    "READ_LINES",
     "REDACT_HOLD",
     "TAIL_LINES",
     "LogSource",
@@ -59,9 +58,6 @@ __all__ = [
 
 CHUNKS_PER_PASS = 4
 """Most ``logs`` calls for one topic in one sync pass."""
-
-READ_LINES = 500
-"""Most new Prefect lines read for one chunk."""
 
 REDACT_HOLD = 256
 """Characters held back by the stream redactor while a run is still running."""
@@ -83,16 +79,10 @@ BAD_OUTCOMES = frozenset(
 )
 """Outcomes after which the tail of the run's log is sent."""
 
-_LineKey = tuple[datetime, int, str]
-
 
 def own_prefix(installation: str) -> str:
     """What the job keys of ``installation`` start with."""
     return f"torca:{installation}:"
-
-
-def _key(line: LogLine) -> _LineKey:
-    return line.timestamp, line.level, line.message
 
 
 def _split(line: str, limit: int) -> list[str]:
@@ -122,12 +112,8 @@ class _Follow:
     stream: StreamRedactor = field(
         default_factory=lambda: StreamRedactor(get_redactor(), hold=REDACT_HOLD)
     )
-    read: int = 0
-    """Prefect lines read so far (their index in Prefect's order)."""
-    recent: collections.deque[_LineKey] = field(
-        default_factory=lambda: collections.deque(maxlen=prefect_io.LOG_OVERLAP)
-    )
-    """The last lines read, to find late lines in the overlap."""
+    cursor: LogCursor = field(default_factory=LogCursor)
+    """Where the Prefect log was read to."""
     partial: str = ""
     """Redacted text after the last line break."""
     ready: list[str] = field(default_factory=list)
@@ -221,7 +207,7 @@ class LogSource(TopicSource):
 
     def _restart(self, follow: _Follow) -> None:
         fresh = _Follow(follow.job_key, follow.run_id, want=follow.want, probed=True)
-        for name in ("stream", "read", "recent", "partial", "ready", "base", "exhausted"):
+        for name in ("stream", "cursor", "partial", "ready", "base", "exhausted"):
             setattr(follow, name, getattr(fresh, name))
 
     def _chunk(self, follow: _Follow) -> list[str]:
@@ -244,38 +230,16 @@ class LogSource(TopicSource):
         for _ in range(CHUNKS_PER_PASS):
             if sum(len(x.encode("utf-8")) for x in follow.ready) >= self.chunk_bytes:
                 return
-            start = max(0, follow.read - prefect_io.LOG_OVERLAP)
-            asked = (follow.read - start) + READ_LINES
-            page: list[LogLine] = port.read_run_logs(follow.run_id, start, asked)
-            new = self._new_lines(follow, page)
-            follow.read = start + len(page)
-            follow.recent.extend(_key(line) for line in page)
+            new, at_end = follow.cursor.next_lines(port, follow.run_id)
             text = "".join(f"{line.message}\n" for line in new)
             follow.emit(follow.stream.feed(text), self.chunk_bytes)
-            if len(page) < asked:  # the end of the log as it is now
+            if at_end:  # the end of the log as it is now
                 if final:
                     follow.emit(follow.stream.flush(), self.chunk_bytes)
                     if follow.partial:
                         follow.emit("\n", self.chunk_bytes)
                     follow.exhausted = True
                 return
-
-    @staticmethod
-    def _new_lines(follow: _Follow, page: list[LogLine]) -> list[LogLine]:
-        """The lines of ``page`` not read before: past the offset, or late lines in the overlap.
-
-        A late line older than the whole overlap cannot be placed and is skipped.
-        """
-        known = collections.Counter(follow.recent)
-        oldest = follow.recent[0][0] if follow.recent else None
-        new: list[LogLine] = []
-        for line in page:
-            key = _key(line)
-            if known[key] > 0:
-                known[key] -= 1
-            elif oldest is None or line.timestamp >= oldest:
-                new.append(line)
-        return new
 
     # The tail ---------------------------------------------------------------------------------
 

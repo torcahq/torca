@@ -11,6 +11,7 @@ from torca.cli.common import CliOptions, emit_json, options
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import jobs as control
+from torca.control.jobs import LogView
 from torca.control.tickets import TicketError
 from torca.prefect_io import StateType
 from torca.redact import redact
@@ -184,20 +185,53 @@ def cancel(
         typer.echo(f"ticket {view.ticket_id} is {view.state.value}{stopped}")
 
 
-@app.command()
-def logs(ctx: typer.Context, job_key: JobKeyArg, json_output: JsonFlag = False) -> None:
-    """Print a job run's Prefect logs and the path of its log files on the host."""
-    chosen = options(ctx)
+FollowFlag = Annotated[
+    bool,
+    typer.Option("--follow", "-f", help="Keep printing new lines until the run has ended."),
+]
+
+
+def show_logs(chosen: CliOptions, target: str, *, json_output: bool, follow: bool = False) -> None:
+    """``torca jobs logs`` and ``torca logs``: the run's log, once or followed."""
+    if follow:
+        if json_output or chosen.json_output:
+            raise typer.BadParameter("--follow cannot be combined with --json")
+        with _failures():
+            try:
+                for line in control.follow_logs(_config(chosen), target):
+                    _print_line(line)
+            except KeyboardInterrupt:
+                raise typer.Exit(130) from None
+        return
     with _failures():
-        view = control.logs(_config(chosen), job_key)
+        view = control.logs(_config(chosen), target)
     if json_output or chosen.json_output:
         emit_json(view)
         return
     for line in view.lines:
-        # Keep the line breaks of tracebacks; drop what would drive the terminal.
-        message = "".join(c for c in line.message if c.isprintable() or c in "\n\t")
-        typer.echo(f"{_time(line.timestamp)} {line.level:<7} {message}")
+        _print_line(line)
     if not view.lines:
         typer.echo("no log lines in Prefect")
     typer.echo(f"host: {_clean(view.host)}")
     typer.echo(f"host log path: {_clean(view.host_log_path)}")
+
+
+def _print_line(line: LogView) -> None:
+    # Keep the line breaks of tracebacks; drop what would drive the terminal.
+    message = "".join(c for c in line.message if c.isprintable() or c in "\n\t")
+    typer.echo(f"{_time(line.timestamp)} {line.level:<7} {message}")
+
+
+@app.command()
+def logs(
+    ctx: typer.Context,
+    job_key: JobKeyArg,
+    json_output: JsonFlag = False,
+    follow: FollowFlag = False,
+) -> None:
+    """Print a job run's Prefect logs and the path of its log files on the host.
+
+    With --follow, print new lines until the run ends; JOB_KEY may then be a ticket number (its
+    newest run).
+    """
+    show_logs(options(ctx), job_key, json_output=json_output, follow=follow)

@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import signal
+import stat
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -33,12 +34,15 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult
+from torca.redact import Redactor, get_redactor
 
 __all__ = [
     "AGENT_LOG",
     "CANCEL_GRACE_S",
+    "CONSOLE_FILE",
     "POLL_S",
     "PROGRESS_INTERVAL_S",
+    "ConsoleForwarder",
     "ProgressForwarder",
     "SetupFailed",
     "StreamEnd",
@@ -120,6 +124,175 @@ class ProgressForwarder:
             self._emit(kind, data)
 
 
+CONSOLE_FILE = "console.log"
+"""The agent's console file in the job's log folder (``docs/security.md``)."""
+CONSOLE_HOLD = 512
+"""Characters at the end of the console text that are held back, so a secret that was written in
+two pieces is still caught by the second redaction pass."""
+CONSOLE_IDLE_S = 1.0
+"""A held tail is released after this long without new text, so that a quiet agent is seen."""
+CONSOLE_INTERVAL_S = 1.0
+"""At most one run-log record per this many seconds (while the record budget lasts)."""
+CONSOLE_RECORD_BUDGET = 1000
+"""Run-log records sent at the interval above; after that a record is sent only once
+:data:`CONSOLE_BATCH_BYTES` are ready. This bounds the rows one run adds to Prefect's database."""
+CONSOLE_BATCH_BYTES = 16 * 1024
+CONSOLE_RECORD_MAX = 64 * 1024
+"""Bytes of one run-log record (a record holds many lines)."""
+CONSOLE_SEND_MAX = 3 * 1024 * 1024
+"""Bytes sent per run, at most; the console file itself is capped at 2.5 MiB."""
+_CONSOLE_READ_MAX = 256 * 1024
+_CONSOLE_PENDING_MAX = 1024 * 1024
+_CONSOLE_CONTEXT = 64
+_CONSOLE_LINE_MAX = 8 * 1024
+
+
+class ConsoleForwarder:
+    """Tails the agent's console file and sends its new complete lines to the run log.
+
+    The child already redacted the file with what it knew. This is a second pass with the job's
+    redactor, which knows every resolved secret: the newest :data:`CONSOLE_HOLD` characters stay
+    unsent (and are redacted with the text that follows them) so that a secret written in two
+    pieces is replaced; the tail is released after :data:`CONSOLE_IDLE_S` without new text and at
+    the end. The file is read without following a symlink and only if it is a regular file of this
+    user. Every failure is swallowed: the run log is a convenience, never a reason to end a job.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        send: Callable[[str], None],
+        *,
+        redactor: Redactor | None = None,
+        interval_s: float = CONSOLE_INTERVAL_S,
+        idle_s: float = CONSOLE_IDLE_S,
+        hold: int = CONSOLE_HOLD,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._path = path
+        self._send = send
+        self._redactor = redactor or get_redactor()
+        self._interval_s = interval_s
+        self._idle_s = idle_s
+        self._hold = hold
+        self._clock = clock
+        self._offset = self._size()  # what an earlier attempt of this job left is not ours
+        self._raw = b""
+        self._pending = ""  # complete lines read, not yet redacted for good
+        self._context = ""  # the raw text just before ``_pending``, for look-behinds
+        self._ready: list[str] = []  # redacted lines, not yet sent
+        self._ready_bytes = 0
+        self._grown = clock()
+        self._last_send: float | None = None
+        self._records = 0
+        self._sent_bytes = 0
+        self._stopped = False
+
+    def _size(self) -> int:
+        try:
+            return self._path.lstat().st_size if self._path.is_file() else 0
+        except OSError:
+            return 0
+
+    def poll(self, *, final: bool = False) -> None:
+        """Read what is new and send what is due; ``final`` releases everything."""
+        if self._stopped:
+            return
+        try:
+            self._read()
+            self._release(final)
+            self._flush(final)
+        except Exception:
+            self._stopped = True
+
+    def _read(self) -> None:
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(self._path, flags)
+        except OSError:
+            return  # not there yet (or a symlink: never followed)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                self._stopped = True
+                return
+            if st.st_size < self._offset:  # replaced under us: the old text is not this file's
+                self._stopped = True
+                return
+            f.seek(self._offset)
+            data = f.read(_CONSOLE_READ_MAX)
+        self._offset += len(data)
+        if data:
+            self._grown = self._clock()
+        data = self._raw + data
+        cut = data.rfind(b"\n") + 1
+        self._raw = data[cut:][:_CONSOLE_PENDING_MAX]
+        self._pending += data[:cut].decode("utf-8", "replace")
+
+    def _release(self, final: bool) -> None:
+        """Redact the part of ``_pending`` that later text can no longer change."""
+        text = self._pending
+        if final:
+            text += self._raw.decode("utf-8", "replace")
+            self._raw = b""
+        if not text:
+            return
+        idle = self._clock() - self._grown >= self._idle_s
+        if final or idle or len(text) > _CONSOLE_PENDING_MAX:
+            end = len(text)
+        else:
+            end = text.rfind("\n", 0, max(0, len(text) - self._hold)) + 1
+        buf = self._context + text
+        base = len(self._context)
+        end += base
+        out: str | None = None
+        while end > base:
+            piece, used = self._redactor.redact_prefix(buf, end, base)
+            if used >= end:
+                out = piece
+                break
+            end = buf.rfind("\n", base, used) + 1  # a match crosses the end: stop before it
+        if not out:
+            return
+        self._context = (self._context + buf[base:end])[-_CONSOLE_CONTEXT:]
+        self._pending = buf[end:]
+        lines = out.removesuffix("\n").split("\n")
+        self._ready += (line[:_CONSOLE_LINE_MAX] for line in lines)
+        self._ready_bytes += len(out.encode("utf-8", "replace"))
+
+    def _flush(self, final: bool) -> None:
+        if not self._ready:
+            return
+        now = self._clock()
+        if self._records < CONSOLE_RECORD_BUDGET:
+            due = self._last_send is None or now - self._last_send >= self._interval_s
+        else:
+            due = self._ready_bytes >= CONSOLE_BATCH_BYTES
+        if not (due or final):
+            return
+        lines, self._ready, self._ready_bytes = self._ready, [], 0
+        record: list[str] = []
+        size = 0
+        for line in [*lines, None]:
+            width = 0 if line is None else len(line.encode("utf-8", "replace")) + 1
+            if record and (line is None or size + width > CONSOLE_RECORD_MAX):
+                self._emit("\n".join(record))
+                record, size = [], 0
+            if line is not None:
+                record.append(line)
+                size += width
+        self._last_send = now
+
+    def _emit(self, text: str) -> None:
+        if self._sent_bytes >= CONSOLE_SEND_MAX:
+            return
+        self._sent_bytes += len(text.encode("utf-8", "replace")) + 1
+        self._records += 1
+        if self._sent_bytes >= CONSOLE_SEND_MAX:
+            text += "\n[console not sent any further: the run log is full]"
+        self._send(text)
+
+
 @dataclass(frozen=True)
 class StreamEnd:
     """How the child process ended; given to :meth:`StreamRunner.map_events` with the evidence."""
@@ -160,6 +333,8 @@ class StreamRunner(ABC):
     """Progress lines the child appends while it runs, in ``req.log_dir``."""
     EVENTS_FILE: ClassVar[str] = "events.jsonl"
     """The child's raw event stream, kept for debugging; deleted before each run."""
+    CONSOLE_FILE: ClassVar[str | None] = None
+    """The agent's console file in ``req.log_dir`` (:class:`ConsoleForwarder`); ``None``: none."""
 
     progress_interval_s: float = PROGRESS_INTERVAL_S
     last_pgid: int | None = None
@@ -225,6 +400,11 @@ class StreamRunner(ABC):
         forwarder = ProgressForwarder(
             log_dir / self.PROGRESS_FILE, ctx.emit, interval_s=self.progress_interval_s
         )
+        console = (
+            ConsoleForwarder(log_dir / self.CONSOLE_FILE, ctx.log_lines)
+            if self.CONSOLE_FILE and ctx.log_sink is not None
+            else None
+        )
         stop = threading.Event()
         cancelled = threading.Event()
         pgid_box: list[int] = []
@@ -239,6 +419,8 @@ class StreamRunner(ABC):
             cancel_sent: float | None = None
             while not stop.wait(POLL_S):
                 forwarder.poll()
+                if console is not None:
+                    console.poll()
                 if not pgid_box:
                     continue
                 if cancel_sent is None and _cancel_requested(ctx):
@@ -273,6 +455,8 @@ class StreamRunner(ABC):
             stop.set()
             watcher.join(timeout=5)
             forwarder.poll()
+            if console is not None:
+                console.poll(final=True)
 
         end = StreamEnd(
             timed_out=proc.timed_out,
