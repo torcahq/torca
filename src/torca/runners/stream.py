@@ -516,16 +516,27 @@ def no_result(end: StreamEnd, **common: Any) -> RunnerResult:  # noqa: ANN401
 def read_evidence(path: Path) -> dict[str, Any] | None:
     """The JSON object in ``path``, or ``None`` if it is missing, broken or not an object.
 
-    A symlink is refused: the agent writes in the same folder, so it could point the file at any
-    JSON the worker can read.
+    The agent writes in the same folder, so the file may be a symlink, a FIFO, a hard link to some
+    other file or a huge file. Only a regular file with one link and at most 4 MiB is read, and
+    the open never blocks on a FIFO.
     """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
-        with os.fdopen(fd, "r", encoding="utf-8") as f:
-            value = json.loads(f.read())
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _EVIDENCE_MAX:
+                return None
+            value = json.loads(f.read(_EVIDENCE_MAX + 1).decode("utf-8"))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+_EVIDENCE_MAX = 4 * 1024 * 1024
 
 
 def _write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:

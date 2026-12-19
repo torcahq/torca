@@ -34,3 +34,17 @@ def test_read_still_reads_a_regular_file(tmp_path: Path) -> None:
     result = tmp_path / "result.json"
     result.write_text(json.dumps({"status": "ok"}), encoding="utf-8")
     assert read_evidence(result) == {"status": "ok"}
+
+
+def test_read_refuses_a_fifo_and_a_hard_link(tmp_path: Path) -> None:
+    import os
+
+    fifo = tmp_path / "result.json"
+    os.mkfifo(fifo)
+    assert read_evidence(fifo) is None  # returns at once: the open does not block
+
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"x": 1}), encoding="utf-8")
+    linked = tmp_path / "linked.json"
+    os.link(other, linked)
+    assert read_evidence(linked) is None  # a second link to a file outside the folder
