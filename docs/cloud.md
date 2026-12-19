@@ -160,8 +160,15 @@ With `logs` shared (and only then; otherwise a watched log is logged once and ig
 - **Redaction.** Every line goes through the stream redactor first, so a secret split across two
   lines or two chunks is still replaced. For that the last 256 characters of a running run wait
   until more lines arrive or the run ends; a secret longer than that may be missed at a border.
-- A line that reaches Prefect late with an older time is still sent (out of order) when it lands
-  within the last 50 lines read; older than that, it is skipped.
+- A line that reaches Prefect late with an older time is still sent (out of order), however many lines came
+  with it: the connector notices that the log moved in front of what it read and reads back until it finds its
+  place (up to 200,000 lines of a run are remembered; beyond that only the last 50 lines are checked).
+- **What the log holds.** The agent's console (`logs/console.log`: what it said, its tool calls with input and
+  output, so **source code**) is written to the run log while the job runs. With `logs` shared it reaches the web
+  in the live log and in the 200-line tail of a failed run. The target is a line on screen within about 5 s while
+  someone watches; torca's part is 3 to 4 s, the rest is the service's sync interval (see
+  [timing](jobs.md#how-fast-a-line-arrives)). Do not share `logs` if that code must not leave
+  the host.
 
 The service address must be `https://`. On the Bridge host the local app is reached as
 `http://127.0.0.1:<port>`; plain `http://` is refused for any other address. Redirects are never

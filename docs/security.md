@@ -115,6 +115,15 @@ Configuration files hold references, never secrets:
   torca did not resolve, a secret the agent encoded or split on its own, a value split across two separate tool
   results or messages. Treat `console.log` like the repository the agent could read, not like a clean log.
   `result.json` has `console_bytes_seen` and `console_bytes_kept` to tune the caps.
+  **While the job runs, the console is also sent to the run log** (Prefect), through a second redaction pass in
+  the job process that holds back the newest 512 characters until more text arrives (or 1 s of quiet, or the
+  end), so a secret written in two pieces is still replaced. The run log is what `torca logs` and
+  `torca jobs logs` print, what the Prefect UI shows and, with `logs` shared, what the web shows
+  ([cloud](cloud.md#run-logs)). So **with `logs` shared, the console, and with it source code and tool output,
+  leaves the host for the web**, also in the automatic tail of a failed run. Share `logs` only if that is
+  acceptable. The run log is not deleted: see [database growth](jobs.md#database-growth). If forwarding stops
+  early (other than for a full run log), it says so in the run log and `result.json` records
+  `console_forward_error`; the job goes on.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the

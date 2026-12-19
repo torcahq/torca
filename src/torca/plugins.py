@@ -25,6 +25,7 @@ import ``torca.model`` or ``torca.config`` from a plug-in.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import importlib.util
 import inspect
@@ -299,12 +300,23 @@ class RunContext:
     ``process`` owns process groups, timeout, kill, log capture and redaction. ``emit(type, data)``
     reports a small event (for example a progress line or a quota warning); ``data`` holds no
     secrets. ``cancel_requested()`` is true once the job is to stop.
+
+    ``log_lines(text)`` writes ``text`` (one or more lines, already redacted by the caller) to the
+    job's run log, which the web and ``torca jobs logs --follow`` read while the job runs. It is
+    not a job event, and it never raises. Without a ``log_sink`` it does nothing.
     """
 
     process: ProcessHost
     emit: Callable[[str, Mapping[str, Any]], None]
     cancel_requested: Callable[[], bool]
     log_dir: Path
+    log_sink: Callable[[str], None] | None = None
+
+    def log_lines(self, text: str) -> None:
+        """Send ``text`` to the run log (see the class doc); errors are swallowed."""
+        if self.log_sink is not None and text:
+            with contextlib.suppress(Exception):  # a broken run log must not end the session
+                self.log_sink(text)
 
 
 @runtime_checkable

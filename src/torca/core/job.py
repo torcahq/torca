@@ -999,6 +999,7 @@ class _Job:
             emit=self._emit,
             cancel_requested=cancel_requested if watch is not None else self.ports.cancel_requested,
             log_dir=ws.logs,
+            log_sink=getattr(self.ports, "run_log", None),
         )
         self._phase(JobPhase.AGENT_RUNNING)
         res: RunnerResult | None = None
