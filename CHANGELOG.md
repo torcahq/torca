@@ -6,6 +6,17 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.4.0 (2026-12-18)
+
+## Added
+
+- The host report, `torca status --json` and the cloud `host` record now carry the worker's effective settings (`settings`: `limit`, slots mode, `busy_above_pct`, `resume_below_pct`, disk and memory reserves, `start_step`, `start_settle_s`, capabilities declared in `host.toml`, allowed repositories as ids without credentials or local paths) and `from_file`, the settings that `host.toml` sets (the others are defaults). Never secrets. Older workers have no `settings`. The web screen (torca-ui) is a separate change. (WORKER-CONFIG-SHOW)
+
+## Changed
+
+- A ticket whose result already reached the base branch another way (a batch pull request, also a squashed one, a cherry-pick, a squash) now ends as `done` instead of getting a merge run or a rebuild, and its old pull request is closed as superseded where the publisher can. A rebuild that ends in `no_changes` repeats the check against the old result once; if the work is not proven to be in the base, the ticket stays blocked with a note. Proof is only: the result's head is in the base, a pull request merged into the base contains the result's head commit, or every file the result changed is identical in the base. (LAND-ELSEWHERE)
+
+
 # torca 1.3.0 (2026-12-18)
 
 ## Added
