@@ -124,6 +124,14 @@ Configuration files hold references, never secrets:
   acceptable. The run log is not deleted: see [database growth](jobs.md#database-growth). If forwarding stops
   early (other than for a full run log), it says so in the run log and `result.json` records
   `console_forward_error`; the job goes on.
+- **A web account can do two things to a worker, and only if you allow it.** With `[cloud] host_actions = true`
+  (default `false`) and `tickets` accepted, the Bridge runs `pause_host` and `resume_host` for one named host,
+  nothing else ([cloud](cloud.md#host-actions)). Requests are signed by the service key you pinned at connect and
+  checked for this Bridge, its epoch, an expiry and a request id seen before; the host name must match a strict
+  pattern and be a worker that reported; the scope is built by torca, never read from the request; and
+  `resume_host` removes only the pause of that host. An `all`, project or runner pause is never lifted from the web.
+  The owner of the service, or anyone who can sign with its key, can still pause every host: the Bridge's own
+  limit is that it cannot be made to do more than that.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the

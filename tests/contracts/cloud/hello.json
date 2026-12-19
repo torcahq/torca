@@ -15,7 +15,8 @@
     "share": [
       "tickets",
       "logs"
-    ]
+    ],
+    "host_actions": true
   },
   "clock": "2026-12-16T10:00:00Z"
 }

@@ -1,0 +1,38 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX8D0TZ6H7V8W9X0Y1Z2A3B",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "host": "worker-1",
+        "paused": true,
+        "since": "2026-12-16T10:00:09Z"
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX8D1TA7J8W9X0Y1Z2A3B4C",
+      "state": "refused",
+      "refusal": {
+        "code": "scope_not_accepted",
+        "reason": "host actions are off on this Bridge",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:09Z"
+    }
+  ]
+}

@@ -46,6 +46,9 @@ class Policy(CloudModel):
 
     accept: list[str] = Field(default_factory=list, description="Scopes the Bridge accepts.")
     share: list[str] = Field(default_factory=list, description="Sections shared besides `state`.")
+    host_actions: bool = Field(
+        default=False, description="The Bridge runs `pause_host` and `resume_host` requests."
+    )
 
 
 class EventPosition(CloudModel):

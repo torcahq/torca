@@ -5,7 +5,7 @@ import os
 import signal
 import sys
 from types import FrameType
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import typer
@@ -18,7 +18,7 @@ from torca.config.schema import CLOUD_SCOPES, CLOUD_SHARES
 from torca.config.secrets import SecretError
 from torca.control import cloud as control
 from torca.redact import redact
-from torca.store import Store, StoreError, set_read_only
+from torca.store import Store, StoreError, is_read_only, set_read_only
 
 app = typer.Typer(help="Connect this Bridge to torca Cloud.", no_args_is_help=True)
 
@@ -124,6 +124,27 @@ def _print(view: control.CloudView, chosen: CliOptions, json_output: bool) -> No
 
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Print the result as JSON.")]
+
+
+def _event_writer(data_dir: str | None) -> loop.EventWriter:
+    """Writes the events of host actions to the Bridge's store, opened (writable) on first use.
+
+    The connector only reads the store otherwise. This is the one write: an event row naming who
+    asked, so it is opened only when a host action ran.
+    """
+    opened: list[Store] = []
+
+    def write(type_: str, data: dict[str, Any], dedup_key: str) -> None:
+        if not opened:
+            before = is_read_only()
+            set_read_only(False)
+            try:
+                opened.append(Store.in_data_dir(data_dir))
+            finally:
+                set_read_only(before)
+        opened[0].append_event(type_, data=data, dedup_key=dedup_key)
+
+    return write
 
 
 @app.command()
@@ -292,6 +313,9 @@ def run(ctx: typer.Context) -> None:
                     client=client,
                     store=store,
                     state_path=loop.state_path(prepared.state_dir),
+                    record_event=(
+                        _event_writer(prepared.data_dir) if prepared.settings.host_actions else None
+                    ),
                     event_filter=functools.partial(
                         allowlist.reduce_event_row,
                         shared=frozenset({"state", *prepared.settings.share}),

@@ -14,6 +14,7 @@ Errors are sorted for the loop: :class:`Transient` (retry with back-off), :class
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,6 +36,7 @@ from torca.contracts.cloud.messages import (
     SyncAnswer,
     parse_message,
 )
+from torca.contracts.cloud.signing import loads_strict
 from torca.redact import get_redactor, redact
 
 __all__ = [
@@ -126,6 +128,9 @@ class CloudClient:
     ) -> None:
         self.url = check_service_url(url)
         get_redactor().register(token)
+        self._requests: list[dict[str, Any]] = []
+        self.raw_requests: list[dict[str, Any]] = []
+        """``requests`` of the last ``sync_answer`` as received (signatures cover all members)."""
         self._http = httpx.Client(
             transport=transport,
             follow_redirects=False,
@@ -150,7 +155,10 @@ class CloudClient:
         return self._call("hello", message, HelloAnswer)
 
     def sync(self, message: Sync) -> SyncAnswer:
-        return self._call("sync", message, SyncAnswer)
+        self.raw_requests = []
+        answer = self._call("sync", message, SyncAnswer)
+        self.raw_requests = self._requests
+        return answer
 
     def logs(self, message: Logs) -> LogsAnswer:
         return self._call("logs", message, LogsAnswer)
@@ -186,7 +194,19 @@ class CloudClient:
             raise Transient(
                 f"{call}: unexpected answer {type(parsed).__name__} (HTTP {status})", status=status
             )
+        if call == "sync":
+            self._requests = _raw_requests(response.content)
         return parsed
+
+
+def _raw_requests(body: bytes) -> list[dict[str, Any]]:
+    """The request objects of a ``sync_answer`` as received. An answer with a member name twice
+    anywhere is read by no one: parsers disagree on which value wins (``loads_strict``)."""
+    try:
+        found = loads_strict(body).get("requests", [])
+    except ValueError:
+        return []
+    return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
 
 
 def _unauthorized(reason: str) -> Unauthorized:
