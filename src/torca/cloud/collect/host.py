@@ -8,7 +8,7 @@ from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import config_of, prefect_errors, prefect_for
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
-from torca.contracts.cloud.kinds.host import HostData, HostGuard, HostRunner
+from torca.contracts.cloud.kinds.host import HostData, HostGuard, HostRunner, HostSettingsData
 from torca.contracts.hostreport import HostReport
 
 
@@ -44,6 +44,11 @@ def _data(report: HostReport) -> HostData:
         mem_pct=report.mem_pct,
         busy=report.busy,
         busy_reason=report.busy_reason,
+        settings=(
+            HostSettingsData.model_validate(report.settings.model_dump())
+            if report.settings
+            else None
+        ),
     )
 
 

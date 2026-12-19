@@ -29,6 +29,23 @@ class HostRunner(CloudModel):
     version: str | None = None
 
 
+class HostSettingsData(CloudModel):
+    """Effective settings of the host; ``from_file`` names those ``host.toml`` sets, the rest are
+    defaults. No secrets (WORKER-CONFIG-SHOW)."""
+
+    limit: int = Field(ge=1)
+    slots_mode: str = ""
+    busy_above_pct: float | None = None
+    resume_below_pct: float | None = None
+    min_free_disk_gb: float | None = None
+    min_free_ram_gb: float | None = None
+    start_step: int | None = None
+    start_settle_s: int | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    allowed_repos: list[str] = Field(default_factory=list)
+    from_file: list[str] = Field(default_factory=list)
+
+
 class HostData(KindData):
     """A worker host. Key: the host name.
 
@@ -62,6 +79,8 @@ class HostData(KindData):
     """The host is busy and takes no new job (LOAD-GATE); ``None``: not measured or older."""
     busy_reason: str | None = None
     """Why it is busy, such as ``CPU 72 %``."""
+    settings: HostSettingsData | None = None
+    """Effective settings (WORKER-CONFIG-SHOW); ``None`` for an older worker."""
 
     def record_key(self) -> str:
         return self.host

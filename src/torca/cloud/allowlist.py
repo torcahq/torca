@@ -52,6 +52,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "mem_pct",
             "busy",
             "busy_reason",
+            "settings",
         ),
         STATE,
     ),

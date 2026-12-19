@@ -617,6 +617,17 @@
           ],
           "default": null,
           "title": "Busy Reason"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostSettingsData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -707,6 +718,119 @@
         "authenticated"
       ],
       "title": "HostRunner",
+      "type": "object"
+    },
+    "HostSettingsData": {
+      "description": "Effective settings of the host; ``from_file`` names those ``host.toml`` sets, the rest are\ndefaults. No secrets (WORKER-CONFIG-SHOW).",
+      "properties": {
+        "limit": {
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "slots_mode": {
+          "default": "",
+          "title": "Slots Mode",
+          "type": "string"
+        },
+        "busy_above_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Busy Above Pct"
+        },
+        "resume_below_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resume Below Pct"
+        },
+        "min_free_disk_gb": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Free Disk Gb"
+        },
+        "min_free_ram_gb": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Free Ram Gb"
+        },
+        "start_step": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Step"
+        },
+        "start_settle_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Settle S"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "allowed_repos": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Repos",
+          "type": "array"
+        },
+        "from_file": {
+          "items": {
+            "type": "string"
+          },
+          "title": "From File",
+          "type": "array"
+        }
+      },
+      "required": [
+        "limit"
+      ],
+      "title": "HostSettingsData",
       "type": "object"
     },
     "Intervals": {
