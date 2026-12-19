@@ -22,6 +22,7 @@ import json
 import os
 import signal
 import stat
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -513,19 +514,42 @@ def no_result(end: StreamEnd, **common: Any) -> RunnerResult:  # noqa: ANN401
 
 
 def read_evidence(path: Path) -> dict[str, Any] | None:
-    """The JSON object in ``path``, or ``None`` if it is missing, broken or not an object."""
+    """The JSON object in ``path``, or ``None`` if it is missing, broken or not an object.
+
+    The agent writes in the same folder, so the file may be a symlink, a FIFO, a hard link to some
+    other file or a huge file. Only a regular file with one link and at most 4 MiB is read, and
+    the open never blocks on a FIFO.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _EVIDENCE_MAX:
+                return None
+            value = json.loads(f.read(_EVIDENCE_MAX + 1).decode("utf-8"))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
 
 
+_EVIDENCE_MAX = 4 * 1024 * 1024
+
+
 def _write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:
-    """Write ``evidence`` back to ``path`` (atomically); a failure leaves the file as it was."""
-    tmp = path.with_name(path.name + ".tmp")
+    """Write ``evidence`` back to ``path`` (atomically); a failure leaves the file as it was.
+
+    The temporary file gets a random name and is created exclusively, so a symlink the agent may
+    have planted under a fixed name is never followed. ``os.replace`` then replaces ``path`` itself.
+    """
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(name)
     try:
-        tmp.write_text(json.dumps(evidence), encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(evidence))
         os.replace(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
