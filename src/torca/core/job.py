@@ -123,11 +123,13 @@ from torca.plugins import (
     load,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
-from torca.redact import get_redactor, redact_model
+from torca.redact import get_redactor, redact_file, redact_model
 from torca.testing import faults
 
 __all__ = [
     "CLONE_TRIES",
+    "CONSOLE_LOG",
+    "CONSOLE_NOT_REDACTED",
     "DEFAULT_API_GRACE_S",
     "JOB_ID_ENV",
     "SLOT_ENV",
@@ -144,6 +146,7 @@ __all__ = [
     "parse_spec",
     "pr_body",
     "publish",
+    "redact_console",
     "run_job",
     "run_verify",
     "scratch_path",
@@ -168,6 +171,10 @@ _NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
 _NO_SPACE_TEXT = "no space left on device"
 VERIFY_LOG = "verify.log"
 """File in the job's ``logs/`` that receives the output of the ``verify`` commands."""
+CONSOLE_LOG = "console.log"
+"""The agent's session in the job's ``logs/`` (written by the ``claude_agent`` child)."""
+CONSOLE_NOT_REDACTED = "[cut] not redacted: the file could not be redacted and was removed\n"
+"""What replaces ``console.log`` when the job process cannot redact it (it is kept forever)."""
 USAGE_INTERVAL_S = DEFAULT_INTERVAL_S
 """How often the job's process tree is sampled for its usage record (JOB-USAGE)."""
 AFTER_PUSH_FAULT = "job.after_push"
@@ -768,6 +775,27 @@ def with_user_runtime_dir(argv: list[str], runtime_dir: str, *, keep: bool = Fal
     return ["env", f"{_RUNTIME_DIR}={runtime_dir}", *argv[:cut], *inner]
 
 
+def redact_console(path: Path) -> None:
+    """Redact the agent's console log with every resolved secret; fail closed.
+
+    The child redacted it with what it knew. If this second pass fails, the file is replaced by
+    :data:`CONSOLE_NOT_REDACTED` (or removed), never kept as the child wrote it.
+    """
+    try:
+        redact_file(path)
+    except Exception as exc:  # any failure: the file must not be kept as it is
+        log.warning("cannot redact %s: %s", path.name, get_redactor().redact(str(exc)))
+        try:
+            path.unlink(missing_ok=True)
+            fd = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(CONSOLE_NOT_REDACTED)
+        except OSError as exc2:
+            log.warning("cannot remove %s: %s", path.name, get_redactor().redact(str(exc2)))
+
+
 @dataclass
 class _Job:
     ports: JobPorts
@@ -983,6 +1011,9 @@ class _Job:
             if watch is None or not watch.exceeded:
                 raise
         finally:
+            # The child redacted the agent's console log with what it knew; this process knows every
+            # resolved secret.
+            redact_console(ws.logs / CONSOLE_LOG)
             if watch is not None:
                 watch.stop()
         if watch is not None and watch.exceeded:
