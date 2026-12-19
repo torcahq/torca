@@ -1,0 +1,1 @@
+A running run's log lines are sent to the web at once: every complete line read to the end of the log goes out in the same sync pass, not held back until the run ends (a possible split secret, such as an unfinished private key, is still held).

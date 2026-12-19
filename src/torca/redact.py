@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 __all__ = [
     "MIN_SECRET_LEN",
+    "OPEN_MIN_PREFIX",
     "REDACTED",
     "Redactor",
     "StreamRedactor",
@@ -76,6 +77,14 @@ _URL_PASSWORD = r"(?P<urlpre>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+(?=@
 # A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
 # into lines).
 _LINE_BREAK = r"(?:\r?\n)?"
+
+_BEARER_OPEN = re.compile(r"\b[Bb]earer\s*$")
+
+OPEN_MIN_PREFIX = 3
+"""A last line is held as the first half of a registered value when it ends with at least this many
+of its first characters. Shorter ones would hold back every line that ends in a common letter
+(the connection token begins with ``t``); the most that can then leave is the first two
+characters of a value."""
 
 _MAX_PENDING = 1 << 20
 _CONTEXT = 16
@@ -141,18 +150,35 @@ class Redactor:
             return text
         return self.pattern.sub(_replacement, text)
 
-    def redact_prefix(self, text: str, end: int, start: int = 0) -> tuple[str, int]:
+    def open_tail(self, line: str) -> bool:
+        """True if ``line`` (no line break) could be the first half of a secret that goes on in the
+        next line: it ends with a proper prefix of a registered value (a value may be broken by one
+        line break), or with ``Bearer`` and white space (the token follows)."""
+        line = line.rstrip("\r")
+        if _BEARER_OPEN.search(line):
+            return True
+        with self._lock:
+            values = list(self._values)
+        return any(
+            line.endswith(value[:k]) for value in values for k in range(OPEN_MIN_PREFIX, len(value))
+        )
+
+    def redact_prefix(
+        self, text: str, end: int, start: int = 0, *, hold_touching: bool = False
+    ) -> tuple[str, int]:
         """Redact ``text[start:n]`` for the largest ``n <= end`` that no match crosses.
 
         Returns the redacted text and ``n``. ``text[:start]`` is only context for look-behinds.
         Used by :class:`StreamRedactor` to emit only text that later input can no longer change.
+        With ``hold_touching`` a match that ends exactly at ``end`` is held too: it may go on
+        (a PEM key whose next line is not read yet).
         """
         out: list[str] = []
         pos = start
         for m in self.pattern.finditer(text, start):
             if m.start() >= end:
                 break
-            if m.end() > end:
+            if m.end() > end or (hold_touching and m.end() >= end):
                 end = m.start()
                 break
             out.append(text[pos : m.start()])
@@ -195,6 +221,29 @@ class StreamRedactor:
         if len(self._pending) > _MAX_PENDING:
             # One match keeps growing (a huge token-like run): emit it rather than buffer it all.
             out += self.flush()
+        return out
+
+    def release_lines(self) -> str:
+        """Return the redacted text of every complete line now pending, without waiting for more.
+
+        For a stream that has been read to its current end (a running log). Held back, as in
+        :meth:`feed`, is what later text could still change: an unfinished line; a match that
+        reaches the end of the lines (the PEM key whose END line is not read yet); and a last line
+        that ends the first half of a secret (see :meth:`Redactor.open_tail`).
+        """
+        buf = self._context + self._pending
+        start = len(self._context)
+        end = buf.rfind("\n") + 1
+        if end <= start:
+            return ""
+        out, used = self._redactor.redact_prefix(buf, end, start, hold_touching=True)
+        if used == end:
+            last = buf.rfind("\n", start, end - 1) + 1  # start of the last complete line
+            last = max(last, start)
+            if self._redactor.open_tail(buf[last : end - 1]):
+                out, used = self._redactor.redact_prefix(buf, last, start, hold_touching=True)
+        self._context = buf[max(start, used - _CONTEXT) : used]
+        self._pending = buf[used:]
         return out
 
     def flush(self) -> str:

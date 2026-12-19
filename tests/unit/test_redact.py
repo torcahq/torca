@@ -244,3 +244,45 @@ def test_redactor_values() -> None:
     r = _file_redactor()
     r.register("b" * 8)
     assert r.values() == sorted([_FILE_SECRET, "b" * 8])
+
+
+def test_release_lines_sends_short_text_at_once() -> None:
+    stream = StreamRedactor(Redactor(), hold=256)
+    assert stream.feed("a\nb\n") == ""
+    assert stream.release_lines() == "a\nb\n"
+    assert stream.release_lines() == ""
+    assert stream.flush() == ""
+
+
+def test_release_lines_keeps_an_unfinished_line() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("one\ntwo")
+    assert stream.release_lines() == "one\n"
+    assert stream.flush() == "two"
+
+
+def test_release_lines_holds_a_value_split_across_records() -> None:
+    r = Redactor()
+    r.register("abcdefghij-secret")
+    stream = StreamRedactor(r)
+    stream.feed("ok\nkey abcdef\n")
+    assert stream.release_lines() == "ok\n"  # the last line may be the first half
+    stream.feed("ghij-secret end\n")
+    assert stream.release_lines() == f"key {REDACTED} end\n"
+
+
+def test_release_lines_holds_a_private_key_split_across_reads() -> None:
+    stream = StreamRedactor(Redactor())
+    key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n"
+    stream.feed("x\n" + key)
+    assert stream.release_lines() == "x\n"
+    stream.feed("kqhkiG9w0BAQEF\n-----END PRIVATE KEY-----\ny\n")
+    assert stream.release_lines() == f"{REDACTED}\ny\n"
+
+
+def test_release_lines_holds_a_bearer_token_on_the_next_line() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("Authorization: Bearer \n")
+    assert stream.release_lines() == ""
+    stream.feed("abcdefghijklmnop\n")
+    assert stream.release_lines() == f"Authorization: Bearer \n{REDACTED}\n"
