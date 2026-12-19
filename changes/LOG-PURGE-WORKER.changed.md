@@ -1,0 +1,1 @@
+The worker deletes `logs/console.log` of a finished job after 7 days (new `[janitor] console_keep_days` in `host.toml`) and leaves it out of the archive. Other job files keep their retention. (LOG-PURGE-WORKER)
