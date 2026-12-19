@@ -158,8 +158,12 @@ With `logs` shared (and only then; otherwise a watched log is logged once and ig
   are kept in `cloud-state.json`, so a restart does not send them again. Runs that ended before
   `logs` was first shared are not sent.
 - **Redaction.** Every line goes through the stream redactor first, so a secret split across two
-  lines or two chunks is still replaced. For that the last 256 characters of a running run wait
-  until more lines arrive or the run ends; a secret longer than that may be missed at a border.
+  lines or two chunks is still replaced. When a sync has read to the current end of a running run's
+  log, every complete line is sent at once, except what the next lines could still complete: the
+  lines from where they end with the first part of a registered secret (also when it is wrapped
+  over several lines), an unfinished private key, and a `Bearer` followed only by blank lines.
+  Those wait for more lines or the end of the run. While a sync is still reading, the last 256
+  characters wait.
 - A line that reaches Prefect late with an older time is still sent (out of order), however many lines came
   with it: the connector notices that the log moved in front of what it read and reads back until it finds its
   place (up to 200,000 lines of a run are remembered; beyond that only the last 50 lines are checked).
