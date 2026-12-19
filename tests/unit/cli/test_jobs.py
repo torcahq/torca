@@ -294,6 +294,41 @@ def test_logs_follow_a_finished_run_by_ticket_number(store: Store, prefect: Fake
     assert CliRunner().invoke(app, ["logs", "1", "--follow", "--json"]).exit_code != 0
 
 
+def test_logs_of_a_ticket_number_without_follow(store: Store, prefect: FakePrefectIO) -> None:
+    key, run_id = start(store, prefect)
+    prefect.logs[run_id] = [LogLine(WHEN, 20, "agent started")]
+    for argv in (["logs", "1"], ["jobs", "logs", "1"]):
+        result = CliRunner().invoke(app, argv)
+        assert result.exit_code == 0, result.output
+        assert "INFO    agent started" in result.stdout
+    shown = json.loads(CliRunner().invoke(app, ["logs", "1", "--json"]).stdout)
+    assert shown["job_key"] == key
+    assert shown["run_id"] == run_id
+    assert CliRunner().invoke(app, ["logs", "99"]).exit_code == 6
+
+
+def test_follow_logs_reads_once_more_after_the_run_is_final(
+    store: Store, prefect: FakePrefectIO
+) -> None:
+    """The run's last records can arrive after its final state (Prefect batches the log)."""
+    from torca.config.load import load_config
+    from torca.control import jobs
+
+    key, run_id = start(store, prefect)
+    prefect.logs[run_id] = [LogLine(WHEN, 20, "first")]
+    prefect.set_run_state(run_id, StateType.FAILED)
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        prefect.logs[run_id].append(LogLine(WHEN, 20, "the failed run's tail"))
+
+    seen = [x.message for x in jobs.follow_logs(load_config(None), key, sleep=sleep)]
+    assert seen == ["first", "the failed run's tail"]
+    assert sleeps == [jobs.FOLLOW_GRACE_S]
+    assert jobs.FOLLOW_GRACE_S >= 3  # Prefect's 2 s batch interval plus 1 s
+
+
 def test_follow_logs_shows_new_lines_while_the_run_goes_on(
     store: Store, prefect: FakePrefectIO
 ) -> None:

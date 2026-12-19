@@ -56,12 +56,19 @@ torca jobs logs torca:inst:tickets:7:r2 -f  # a given run
 ```
 
 `--follow` prints the run's log as it grows and ends when the run has ended and everything was printed (Ctrl-C
-stops it earlier). It asks Prefect every 2 seconds and shows a late line, however many came with it, once. It
-cannot be combined with `--json`. Without `--follow`, `torca logs` prints the log once, like `jobs logs`.
+stops it earlier). It asks Prefect every 2 seconds and shows a late line, however many came with it, once. Once
+the run has ended it waits 4 s more and reads a last time, because the run's last records (the end of a failed
+run's console, say) can still be in Prefect's 2 s log batch when the run's final state is set. It cannot be
+combined with `--json`. Without `--follow`, `torca logs` prints the log once, like `jobs logs`; both take a
+ticket number (its newest run) or a job key.
 
 While a `claude_agent` job runs, the lines of its console file (`logs/console.log`: what the agent said and did)
 are written to the run log, so you see them here, in the Prefect UI and, with `logs` shared, on the web. No job
-events are made for them. They go through a second redaction pass first ([security](security.md)).
+events are made for them. They go through a second redaction pass first ([security](security.md)). If
+forwarding stops early for any reason other than the run log being full (the console file shrank or was
+replaced by something that is not a regular file of the worker user, or the pass failed), the run log gets a
+`[console forwarding stopped] <reason>` line and the reason is kept as `console_forward_error` in the job's
+`logs/result.json`. The job itself goes on.
 
 ### How fast a line arrives
 

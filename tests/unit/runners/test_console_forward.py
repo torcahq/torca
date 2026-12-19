@@ -10,7 +10,12 @@ import pytest
 from torca.plugins import RunContext
 from torca.redact import Redactor
 from torca.runners import stream
-from torca.runners.stream import ConsoleForwarder
+from torca.runners.stream import (
+    CONSOLE_HOLD,
+    CONSOLE_IDLE_S,
+    CONSOLE_INTERVAL_S,
+    ConsoleForwarder,
+)
 
 SECRET = "tk-Zq9-4711-secretvalue-ABCDEF"  # noqa: S105 - fake, for these tests
 
@@ -48,10 +53,26 @@ def redactor() -> Redactor:
 
 
 def make(
-    tmp_path: Path, clock: Clock, redactor: Redactor, sink: Sink, **kw: float
+    tmp_path: Path,
+    clock: Clock,
+    redactor: Redactor,
+    sink: Sink,
+    *,
+    interval_s: float = CONSOLE_INTERVAL_S,
+    idle_s: float = CONSOLE_IDLE_S,
+    hold: int = CONSOLE_HOLD,
 ) -> tuple[ConsoleForwarder, Path]:
     path = tmp_path / "console.log"
-    return ConsoleForwarder(path, sink, redactor=redactor, clock=clock, **kw), path
+    forwarder = ConsoleForwarder(
+        path,
+        sink,
+        redactor=redactor,
+        clock=clock,
+        interval_s=interval_s,
+        idle_s=idle_s,
+        hold=hold,
+    )
+    return forwarder, path
 
 
 def append(path: Path, text: str) -> None:
@@ -271,3 +292,112 @@ def test_stream_runner_sends_the_console_while_the_child_runs(tmp_path: Path) ->
     assert Console().run(req, ctx).outcome is Outcome.SUCCESS
     assert [t for _, t in seen] == ["[agent] early line", "[agent] late line"]
     assert seen[0][0] < 3.5  # on its way within the idle time plus a poll, not at the end
+
+
+def test_an_early_stop_is_said_in_the_log_and_kept(
+    tmp_path: Path, clock: Clock, redactor: Redactor
+) -> None:
+    sink = Sink()
+    fwd, path = make(tmp_path, clock, redactor, sink, hold=0)
+    append(path, "[agent] one\n[agent] two\n")
+    fwd.poll()
+    path.write_text("[x]\n", encoding="utf-8")  # shrank under the forwarder
+    fwd.poll()
+    append(path, "[agent] never sent\n")
+    fwd.poll(final=True)
+    assert sink.lines == [
+        "[agent] one",
+        "[agent] two",
+        "[console forwarding stopped] console file shrank",
+    ]
+    assert fwd.error == "console file shrank"
+
+
+def test_a_failure_inside_the_forwarder_is_said_and_kept(
+    tmp_path: Path, clock: Clock, redactor: Redactor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> tuple[str, int]:
+        raise ValueError("bad pattern")
+
+    monkeypatch.setattr(redactor, "redact_prefix", broken)
+    sink = Sink()
+    fwd, path = make(tmp_path, clock, redactor, sink, hold=0)
+    append(path, "[agent] one\n")
+    fwd.poll(final=True)
+    assert sink.lines == ["[console forwarding stopped] ValueError: bad pattern"]
+    assert fwd.error == "ValueError: bad pattern"
+
+
+def test_a_full_run_log_is_not_an_error(
+    tmp_path: Path, clock: Clock, redactor: Redactor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stream, "CONSOLE_SEND_MAX", 10)
+    sink = Sink()
+    fwd, path = make(tmp_path, clock, redactor, sink, hold=0)
+    append(path, "[agent] a line longer than the cap\n")
+    fwd.poll(final=True)
+    assert fwd.error is None
+    assert sink.lines[-1] == "[console not sent any further: the run log is full]"
+    assert not any("forwarding stopped" in line for line in sink.lines)
+
+
+def test_stream_runner_records_why_forwarding_stopped_in_result_json(tmp_path: Path) -> None:
+    import json
+    import sys
+    from collections.abc import Mapping, Sequence
+    from typing import Any, ClassVar
+
+    from torca.contracts.parts import Limits
+    from torca.host.process import ProcessHost
+    from torca.model import Outcome
+    from torca.plugins import RunnerRequest, RunnerResult
+    from torca.runners.stream import StreamEnd, StreamRunner
+
+    script = (
+        "import json, sys, time\n"
+        "d = sys.argv[1]\n"
+        "open(d + '/console.log', 'a').write('[agent] a first line of the session\\n')\n"
+        "time.sleep(1.5)\n"
+        "open(d + '/console.log', 'w').write('[x]\\n')\n"
+        "json.dump({'ok': True}, open(d + '/result.json', 'w'))\n"
+    )
+    mapped: list[Mapping[str, Any] | None] = []
+
+    class Console(StreamRunner):
+        provider: ClassVar[str] = "example"
+        CONSOLE_FILE: ClassVar[str | None] = "console.log"
+
+        def argv(self, req: RunnerRequest) -> Sequence[str]:
+            return [sys.executable, "-I", "-c", script, str(req.log_dir)]
+
+        def env(self, req: RunnerRequest) -> dict[str, str]:
+            return {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+        def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+            mapped.append(events)
+            return RunnerResult(outcome=Outcome.SUCCESS, detail="ok")
+
+    log_dir = tmp_path / "logs"
+    (tmp_path / "repo").mkdir()
+    seen: list[str] = []
+    ctx = RunContext(
+        process=ProcessHost(term_grace_s=2),
+        emit=lambda k, d: None,
+        cancel_requested=lambda: False,
+        log_dir=log_dir,
+        log_sink=seen.append,
+    )
+    req = RunnerRequest(
+        job_key="inst:tickets:7:r1",
+        workspace=tmp_path / "repo",
+        prompt="x",
+        model="stub",
+        limits=Limits(timeout_s=30, max_turns=10),
+        options={},
+        log_dir=log_dir,
+    )
+    assert Console().run(req, ctx).outcome is Outcome.SUCCESS
+    assert seen[-1] == "[console forwarding stopped] console file shrank"
+    evidence = json.loads((log_dir / "result.json").read_text(encoding="utf-8"))
+    assert evidence == {"ok": True, "console_forward_error": "console file shrank"}
+    assert mapped == [evidence]

@@ -303,11 +303,15 @@ def _host_log(
     return host, str(PurePosixPath(report.scratch.path, "jobs", job_dir_name(job_key), "logs"))
 
 
-def logs(cfg: TorcaConfig, job_key: str) -> JobLogsView:
-    """The Prefect logs of a job run and where its log files are on the host."""
+def logs(cfg: TorcaConfig, target: str) -> JobLogsView:
+    """The Prefect logs of a job run and where its log files are on the host.
+
+    ``target`` is a job key or a ticket number (its newest run), as in :func:`follow_logs`.
+    """
     with _errors():
         port = _connect(cfg)
-        run = _find(cfg, port, job_key)
+        run = _newest_run(cfg, port, target)
+        job_key = _tag(run, prefect_io.KEY_TAG_PREFIX) or target
         lines = port.read_run_logs(run.id)
         host, path = _host_log(
             port,
@@ -371,6 +375,9 @@ def cancel(config_path: str | None, job_key: str, *, release: bool = False) -> J
 
 FOLLOW_POLL_S = 2.0
 """How often ``logs --follow`` asks Prefect for new lines."""
+FOLLOW_GRACE_S = 2 * FOLLOW_POLL_S
+"""How long ``logs --follow`` waits after the run is final before its last read: the run's last
+records can still be in Prefect's log batch (sent every 2 s) when the final state is set."""
 
 
 def _newest_run(cfg: TorcaConfig, port: JobsPort, target: str) -> RunInfo:
@@ -392,9 +399,13 @@ def follow_logs(
     target: str,
     *,
     poll_s: float = FOLLOW_POLL_S,
+    grace_s: float = FOLLOW_GRACE_S,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[LogView]:
     """The Prefect log lines of a run as they appear; ends once the run is final and read.
+
+    After the final state is seen, it waits ``grace_s`` and reads once more, for the records that
+    were still in flight.
 
     ``target`` is a job key or a ticket number (its newest run). Every line is redacted. Lines that
     Prefect sorts in front of lines already shown (a late batch) are shown when they arrive.
@@ -403,10 +414,13 @@ def follow_logs(
         port = _connect(cfg)
         run = _newest_run(cfg, port, target)
     cursor = LogCursor()
+    final = False
     while True:
         with _errors():
-            state = port.get_run(run.id).state
-            final = state is not None and state.type.is_final  # read before the lines
+            last = final  # the read after the grace period
+            if not final:
+                state = port.get_run(run.id).state
+                final = state is not None and state.type.is_final  # read before the lines
             batch: list[LogLine] = []
             while True:
                 lines, at_end = cursor.next_lines(port, run.id)
@@ -419,6 +433,6 @@ def follow_logs(
                 level=logging.getLevelName(line.level),
                 message=redact(line.message),
             )
-        if final:
+        if last:
             return
-        sleep(poll_s)
+        sleep(grace_s if final else poll_s)

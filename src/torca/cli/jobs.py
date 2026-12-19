@@ -231,7 +231,7 @@ def logs(
 ) -> None:
     """Print a job run's Prefect logs and the path of its log files on the host.
 
-    With --follow, print new lines until the run ends; JOB_KEY may then be a ticket number (its
-    newest run).
+    JOB_KEY may also be a ticket number (its newest run). With --follow, print new lines until the
+    run ends.
     """
     show_logs(options(ctx), job_key, json_output=json_output, follow=follow)

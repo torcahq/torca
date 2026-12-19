@@ -187,6 +187,9 @@ class ConsoleForwarder:
         self._records = 0
         self._sent_bytes = 0
         self._stopped = False
+        self.error: str | None = None
+        """Why forwarding stopped early (``console_forward_error`` in ``result.json``), else
+        ``None``. A full run log is not an error: it says so in the log itself."""
 
     def _size(self) -> int:
         try:
@@ -202,8 +205,16 @@ class ConsoleForwarder:
             self._read()
             self._release(final)
             self._flush(final)
-        except Exception:
-            self._stopped = True
+        except Exception as exc:
+            self._stop(f"{type(exc).__name__}: {exc}")
+
+    def _stop(self, reason: str) -> None:
+        """Stop for good; say so in the run log while it still takes lines."""
+        self._stopped = True
+        self.error = reason[:200]
+        if self._sent_bytes < CONSOLE_SEND_MAX:
+            with contextlib.suppress(Exception):
+                self._send(f"[console forwarding stopped] {self.error}")
 
     def _read(self) -> None:
         flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -214,10 +225,10 @@ class ConsoleForwarder:
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-                self._stopped = True
+                self._stop("console file is not a regular file of this user")
                 return
             if st.st_size < self._offset:  # replaced under us: the old text is not this file's
-                self._stopped = True
+                self._stop("console file shrank")
                 return
             f.seek(self._offset)
             data = f.read(_CONSOLE_READ_MAX)
@@ -466,7 +477,11 @@ class StreamRunner(ABC):
             signal=proc.signal,
             stderr_tail=proc.stderr_tail,
         )
-        return self.map_events(read_evidence(log_dir / self.RESULT_FILE), end)
+        evidence = read_evidence(log_dir / self.RESULT_FILE)
+        if evidence is not None and console is not None and console.error is not None:
+            evidence["console_forward_error"] = console.error
+            _write_evidence(log_dir / self.RESULT_FILE, evidence)
+        return self.map_events(evidence, end)
 
 
 # ----------------------------------------------------------------------------------------- helpers
@@ -504,6 +519,16 @@ def read_evidence(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:
+    """Write ``evidence`` back to ``path`` (atomically); a failure leaves the file as it was."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(evidence), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
 
 
 def signal_group(pgid: int, sig: signal.Signals) -> None:
