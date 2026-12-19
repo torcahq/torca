@@ -8,10 +8,13 @@ deleted. :class:`ConsoleLog` writes one line per piece of the session, each star
   the result of a call is matched by its id, so parallel calls and results out of order stay
   together;
 * ``[out N]`` / ``[err N]`` the result of call ``N`` (``err`` when the tool reported an error);
-* ``[cut]`` text was removed here, by one of the caps below.
+* ``[cut] <n> bytes of <what> not kept`` text was removed here, by one of the caps below. The
+  line has no ``[out N]`` tag, so it cannot be mistaken for output.
 
 Thinking blocks and images are not written. Every physical line carries its tag, so output that
-looks like a tag cannot forge one. Control characters are replaced.
+looks like a tag cannot forge one. Terminal escape sequences (colours, cursor moves) are removed
+whole, before the other control characters are replaced and before redaction, so a secret split by
+a colour code is still found.
 
 Caps (:data:`TEXT_MAX`, :data:`OUTPUT_HEAD` / :data:`OUTPUT_TAIL`, :data:`LINE_MAX`,
 :data:`RUN_MAX`): 8 KiB per tool input or message (the start is kept); 8 KiB per output (the first
@@ -69,7 +72,16 @@ RUN_MAX = 2 * 1024 * 1024
 FILE_HARD_MAX = RUN_MAX + 512 * 1024
 """Tag lines are never cut by :data:`RUN_MAX`, so something must bound them too."""
 
+_ANSI = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)"  # OSC (window title, hyperlinks), to BEL or ST
+    r"|[\x1b\x9b][\[]?[0-?]*[ -/]*[@-~]"  # CSI (colours, cursor moves) and two-byte escapes
+)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def strip_ansi(text: str) -> str:
+    """``text`` without terminal escape sequences."""
+    return _ANSI.sub("", text) if "\x1b" in text or "\x9b" in text else text
 
 
 def _size(text: str) -> int:
@@ -121,7 +133,7 @@ class ConsoleLog:
         if self._f is None:
             return
         try:
-            self._entry("[agent]", text, mode="head")
+            self._entry("[agent]", text, mode="head", what="agent text")
         except Exception as exc:  # logging must never fail the session
             self._fail(exc)
 
@@ -137,7 +149,12 @@ class ConsoleLog:
                 text = json.dumps(safe, ensure_ascii=False, default=repr)
             except (TypeError, ValueError):
                 text = repr(safe)
-            self._entry(f"[tool {n}] {_CONTROL.sub('?', str(name))[:80]}", text, mode="head")
+            self._entry(
+                f"[tool {n}] {_CONTROL.sub('?', strip_ansi(str(name)))[:80]}",
+                text,
+                mode="head",
+                what=f"input of tool {n}",
+            )
         except Exception as exc:  # logging must never fail the session
             self._fail(exc)
 
@@ -147,7 +164,7 @@ class ConsoleLog:
         try:
             n = self._number(tool_id)
             tag = f"[{'err' if is_error else 'out'} {n}]"
-            self._entry(tag, _result_text(content), mode="output")
+            self._entry(tag, _result_text(content), mode="output", what=f"output {n}")
         except Exception as exc:  # logging must never fail the session
             self._fail(exc)
 
@@ -176,13 +193,14 @@ class ConsoleLog:
             self._numbers[tool_id] = len(self._numbers) + 1
         return self._numbers[tool_id]
 
-    def _entry(self, tag: str, text: str, *, mode: str) -> None:
+    def _entry(self, tag: str, text: str, *, mode: str, what: str) -> None:
         self.seen += _size(text)
         if not text.strip():
             self._write(f"{tag}\n", body=False)
             return
-        # Redact everything first: a cut or a split must not leave half of a secret in view.
-        text = self._redactor.redact(text)
+        # Escape sequences go first (a colour code inside a secret hides it from the redactor),
+        # then redact everything: a cut or a split must not leave half of a secret in view.
+        text = self._redactor.redact(strip_ansi(text))
         if self._body >= RUN_MAX:
             if not self._over:
                 self._over = True
@@ -191,17 +209,26 @@ class ConsoleLog:
             return
         lines: list[str] = []
         if mode == "output" and _size(text) > OUTPUT_HEAD + OUTPUT_TAIL:
-            lines += _lines(_head(text, OUTPUT_HEAD))
-            lines.append(CUT)
-            lines += _lines(_tail(text, OUTPUT_TAIL))
+            head, tail = _head(text, OUTPUT_HEAD), _tail(text, OUTPUT_TAIL)
+            cut = _size(text) - _size(head) - _size(tail)
+            lines += _lines(head)
+            at = len(lines)
+            lines += _lines(tail)
         elif mode == "head" and _size(text) > TEXT_MAX:
-            lines += _lines(_head(text, TEXT_MAX))
-            lines.append(CUT)
+            head = _head(text, TEXT_MAX)
+            cut = _size(text) - _size(head)
+            lines += _lines(head)
+            at = len(lines)
         else:
             lines += _lines(text)
+            cut, at = 0, len(lines)
         out = []
-        for line in lines or [""]:
+        for i, line in enumerate(lines or [""]):
+            if cut and i == at:
+                out.append(f"{CUT} {cut} bytes of {what} not kept\n")
             out.append(f"{tag} {line}\n" if line else f"{tag}\n")
+        if cut and at >= len(lines):
+            out.append(f"{CUT} {cut} bytes of {what} not kept\n")
         self._write("".join(out), body=True)
 
     def _write(self, data: str, *, body: bool) -> None:
@@ -220,7 +247,7 @@ def _lines(text: str) -> list[str]:
     """Split ``text`` into lines of at most :data:`LINE_MAX` bytes, without control characters."""
     out: list[str] = []
     for raw in text.splitlines():
-        line = _CONTROL.sub("?", raw)
+        line = _CONTROL.sub("?", strip_ansi(raw))
         while _size(line) > LINE_MAX:
             piece = _head(line, LINE_MAX)
             if not piece:  # cannot happen: LINE_MAX is larger than one character
@@ -234,10 +261,10 @@ def _lines(text: str) -> list[str]:
 def _redact_leaves(value: object, r: Redactor) -> object:
     """``value`` with every string inside dicts, lists and tuples (keys too) redacted."""
     if isinstance(value, str):
-        return r.redact(value)
+        return r.redact(strip_ansi(value))
     if isinstance(value, Mapping):
         return {
-            (r.redact(k) if isinstance(k, str) else k): _redact_leaves(v, r)
+            (r.redact(strip_ansi(k)) if isinstance(k, str) else k): _redact_leaves(v, r)
             for k, v in value.items()
         }
     if isinstance(value, list | tuple):

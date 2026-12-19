@@ -166,13 +166,15 @@ def test_caps() -> None:
         lines = (Path(d) / "console.log").read_text().splitlines()
     assert all(len(ln.encode()) <= con.LINE_MAX + 40 for ln in lines)
     agent = [ln for ln in lines if ln.startswith("[agent]")]
-    assert sum(len(ln) - 8 for ln in agent if ln != "[agent] [cut]") == con.TEXT_MAX
+    assert sum(len(ln) - 8 for ln in agent if not ln.startswith("[cut]")) == con.TEXT_MAX
     out = "".join(ln[len("[out 1] ") :] for ln in lines if ln.startswith("[out 1]"))
-    assert out.count("[cut]") == 1
+    assert "[cut]" not in out
     assert out.startswith("H" * 4096)
     assert out.endswith("T" * 4096)
     assert "M" not in out
-    assert lines.count("[agent] [cut]") == 1
+    assert lines.count("[cut] 11808 bytes of agent text not kept") == 1
+    assert lines.count("[cut] 11823 bytes of input of tool 1 not kept") == 1
+    assert lines.count("[cut] 51808 bytes of output 1 not kept") == 1
 
 
 def test_forged_tags_and_control_characters_cannot_make_lines() -> None:
@@ -195,7 +197,8 @@ def test_one_megabyte_output(h: Harness) -> None:
     lines, ev = _run(h, [_assistant(_use("t1", command="cat f")), _user(_res("t1", big))])
     out = [ln for ln in lines if ln.startswith("[out 1]")]
     assert sum(len(ln) for ln in out) < 12000
-    assert "[out 1] [cut]" in out
+    assert not any(ln.startswith("[out 1] [cut]") for ln in out)
+    assert any(ln.startswith("[cut] ") and "bytes of output 1 not kept" in ln for ln in lines)
     assert ev["console_bytes_seen"] >= len(big)
     assert ev["console_bytes_kept"] < 12000 + 200
 
@@ -345,3 +348,47 @@ def test_console_log_does_not_follow_a_symlink(tmp_path: Path) -> None:
     assert log.disabled
     assert log.error
     assert victim.read_text() == "keep\n"
+
+
+def test_cut_marker_sits_between_head_and_tail() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        log = ConsoleLog(Path(d), Redactor())
+        log.tool_result("1", "H" * 5000 + "M" * 1000 + "T" * 5000, is_error=False)
+        log.close()
+        lines = (Path(d) / "console.log").read_text().splitlines()
+    i = lines.index("[cut] 2808 bytes of output 1 not kept")
+    assert lines[i - 1].startswith("[out 1] H")
+    assert lines[i + 1].startswith("[out 1] T")
+
+
+def test_escape_sequences_are_removed_whole() -> None:
+    import tempfile
+
+    raw = "\x1b[32mgreen\x1b[0m \x1b[2K\x1b[1;1Hhome \x1b]0;title\x07done \x1b[?25l!"
+    with tempfile.TemporaryDirectory() as d:
+        log = ConsoleLog(Path(d), Redactor())
+        log.tool_result("1", raw, is_error=False)
+        log.tool_use("2", "Bash", {"command": "\x1b[31mls\x1b[0m"})
+        log.close()
+        lines = (Path(d) / "console.log").read_text().splitlines()
+    assert lines == ["[out 1] green home done !", '[tool 2] Bash {"command": "ls"}']
+
+
+def test_secret_split_by_a_colour_code_is_redacted() -> None:
+    import tempfile
+
+    secret = "hunter2-very-secret"  # noqa: S105
+    split = "hunter2-\x1b[31mvery\x1b[0m-secret"
+    r = Redactor()
+    r.register(secret)
+    with tempfile.TemporaryDirectory() as d:
+        log = ConsoleLog(Path(d), r)
+        log.tool_result("1", f"pw={split}", is_error=False)
+        log.tool_use("2", "Bash", {"command": f"echo {split}"})
+        log.close()
+        text = (Path(d) / "console.log").read_text()
+    assert "very" not in text
+    assert "\x1b" not in text
+    assert "?[3" not in text
