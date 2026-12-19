@@ -325,3 +325,53 @@ def test_long_line_is_cut_to_the_chunk_limit() -> None:
     assert "".join(pieces) == "é" * 300
     assert all(len(p.encode()) <= 101 for p in pieces)
     assert LogSource.SHARE == "logs"
+
+
+def _burst(count: int, width: int = 38) -> list[str]:
+    return [f"[out {i:06d}] " + "y" * width for i in range(count)]
+
+
+def test_two_mebibyte_console_burst_is_sent_whole(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    """The console of a run (2 MiB, tag lines) lands in the log at once: no line is skipped."""
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    lines = _burst(2 * 1024 * 1024 // 52 + 1)  # ~2 MiB; far more than the 50-line overlap
+    assert sum(len(x) + 1 for x in lines) >= 2 * 1024 * 1024
+    add_lines(prefect, run_id, ["phase agent_running"])
+    fake.watch(TOKEN, f"log:{OWN}")
+
+    def burst(round_: int) -> None:
+        if round_ == 1:
+            add_lines(prefect, run_id, lines)
+            finish(prefect, run_id)
+
+    connector(fake, home, store, Waits(60, burst), share=frozenset({"logs"})).run()
+    assert stored(fake, OWN) == ["phase agent_running", *lines]
+
+
+def test_late_burst_larger_than_the_overlap_is_not_skipped(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    """Lines that Prefect sorts before what was read (a batch that came late) all arrive."""
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    add_lines(prefect, run_id, texts(0, 200))
+    fake.watch(TOKEN, f"log:{OWN}")
+    late = _burst(400)
+
+    def arrive(round_: int) -> None:
+        if round_ == 1:
+            # Older than the last 50 lines read, so they sort in front of the overlap.
+            prefect.logs[run_id] += [
+                LogLine(T0 + timedelta(seconds=100 + i / 1000), 20, line)
+                for i, line in enumerate(late)
+            ]
+            add_lines(prefect, run_id, texts(200, 210))
+            finish(prefect, run_id)
+
+    connector(fake, home, store, Waits(6, arrive), share=frozenset({"logs"})).run()
+    got = stored(fake, OWN)
+    assert set(late) <= set(got)
+    assert len(got) == 200 + 400 + 10
