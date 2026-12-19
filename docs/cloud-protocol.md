@@ -159,6 +159,77 @@ reports in its next `sync`:
 `state` is `done`, `refused` (a check failed, nothing ran), `failed` (the handler gave an error) or
 `unknown` (started before a crash, not run again).
 
+## Host actions
+
+The only requests a torca runs are `pause_host` and `resume_host`, and only when the owner set
+`[cloud] host_actions = true` and `tickets` is in `[cloud] accept` (see [cloud.md](cloud.md#host-actions)).
+A Bridge says so in `hello.policy.host_actions`; the service must not send these requests to a
+Bridge that does not, and a torca older than this feature ignores them (it drops every request).
+They use the request envelope above, with `scope: "tickets"` and these members:
+
+| `name` | `args` | Does |
+|---|---|---|
+| `pause_host` | `{"host": "<name>"}` | `torca pause host:<name>`: no new work starts there; running jobs go on. No end. |
+| `resume_host` | `{"host": "<name>"}` | `torca resume host:<name>`: removes the pause of scope `host:<name>` only. |
+
+`host` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$` (no `:` or `/`: it can never name another scope) and
+`args` takes no other member (a request with more is refused as `unknown_request`). `expect` is
+ignored. `created_by` must be `cloud:` followed by 1 to 63 characters of `A-Z a-z 0-9 . _ @ + -`; it is
+recorded as `set_by` of the pause and in the event, so it must identify the person on the web
+account. `created_at` may not be more than 5 minutes ahead and `expires_at - created_at` may not
+exceed 1 hour. The Bridge's time is corrected by `clock` of the last answer; a request is also expired when the
+Bridge's own clock is more than 5 minutes past `expires_at`. `not_before` in the
+future, and `expires_at` in the past, are refused as `expired`.
+
+Example (signed with the public test key; the file is `tests/contracts/cloud/sync_answer_host.json`):
+
+```json
+{"id": "01JFX8D0TZ6H7V8W9X0Y1Z2A3B", "name": "pause_host", "scope": "tickets",
+ "bridge_id": "brg_7Kq2", "epoch": "01JFX3Q5ZK0000000000000000",
+ "args": {"host": "worker-1"},
+ "expect": {"state": null, "changed_at": null, "digest": null},
+ "created_by": "cloud:mem_3Fq9", "created_at": "2026-12-16T10:00:04Z",
+ "not_before": null, "expires_at": "2026-12-16T10:05:04Z",
+ "key_id": "test-2026-1", "signature": "<base64url>"}
+```
+
+**Checks, in order**, each failing as a `refused` result with the code given (nothing ran):
+
+1. The object matches the request schema: `bad_request`. Then the signature, over the object as
+   received, against a key pinned at connect (unknown `key_id`, bad signature, expired key):
+   `bad_signature`. A refusal at these two steps is sent once and not kept; the Bridge does not
+   remember a request it cannot tell from a forgery.
+2. `bridge_id` and `epoch` are the Bridge's: `wrong_bridge`.
+3. Time: `created_at` far ahead (`bad_request`); life over 1 hour, `expires_at` passed, or
+   `not_before` not reached: `expired`.
+4. `name` is `pause_host` or `resume_host`: otherwise `unknown_request`.
+5. `scope` is `tickets` and both the token (`hello_answer.scopes`) and `[cloud] accept` have it:
+   `scope_not_accepted`. With `host_actions` off no request is looked at at all and none is
+   reported.
+6. `created_by` has the form above: `bad_request`. `args` fits: `unknown_request`.
+
+A request that passes is entered in the Bridge's ledger (in `cloud-state.json`, written before it
+runs) and runs. A request id is never run twice, also after a restart: the service may keep sending
+a request until it sees the result, and the Bridge answers again with the same result. Then the
+`sync.results` entry is one of:
+
+| `state` | When | `result` / `refusal` |
+|---|---|---|
+| `done` | it ran | `pause_host`: `{"host", "paused": true, "since"}`; `resume_host`: `{"host", "lifted": bool}`. `"event": false` is added when the Bridge could not write its event. |
+| `refused` | a check above failed | `refusal.code`, `refusal.reason` |
+| `failed` | a check passed, the action failed (`pause_host` for a host that never reported; Prefect down) | `refusal.code` `failed`, `reason` redacted |
+| `unknown` | the connector stopped while it ran; it is not run again | none |
+
+Results are sent in the next `sync` after the request was taken, and again until a `sync` carrying
+them was answered. A Bridge takes at most 10 requests from one answer and sends at most 20 results
+in one `sync`; the service sends the rest again. The Bridge writes one event per action,
+`cloud.host_paused` or `cloud.host_resumed` (`host`, `request_id`, `requested_by`).
+
+**Service obligations.** Verify the member of your own account before signing: the Bridge trusts
+`created_by` as signed. Never sign `args` from a client without checking `host`. Use a short
+`expires_at` (minutes). A service must not send a request with a member name twice at any depth:
+the Bridge ignores the whole answer's requests when it finds one.
+
 ## Canonical JSON
 
 Signatures and `rev` are computed over the canonical JSON of a value. It is the UTF-8 encoding of the

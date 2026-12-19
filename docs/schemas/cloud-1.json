@@ -51,7 +51,10 @@
     "ticket": "#/$defs/TicketData",
     "ticket_text": "#/$defs/TicketTextData"
   },
-  "x-torca-requests": {},
+  "x-torca-requests": {
+    "pause_host": "#/$defs/PauseHostArgs",
+    "resume_host": "#/$defs/ResumeHostArgs"
+  },
   "$defs": {
     "BudgetData": {
       "description": "A budget. Key: ``<scope>/<period>``, e.g. ``project:web/day``.",
@@ -1127,6 +1130,23 @@
       "title": "PauseData",
       "type": "object"
     },
+    "PauseHostArgs": {
+      "additionalProperties": false,
+      "description": "``pause_host``: no new work starts on ``host``; running jobs continue.",
+      "properties": {
+        "host": {
+          "description": "The worker's host name.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+          "title": "Host",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "title": "PauseHostArgs",
+      "type": "object"
+    },
     "Policy": {
       "description": "What the Bridge's own ``[cloud]`` table allows (SPEC-R3-UI §4.2, §4.3).",
       "properties": {
@@ -1145,6 +1165,12 @@
           },
           "title": "Share",
           "type": "array"
+        },
+        "host_actions": {
+          "default": false,
+          "description": "The Bridge runs `pause_host` and `resume_host` requests.",
+          "title": "Host Actions",
+          "type": "boolean"
         }
       },
       "title": "Policy",
@@ -1699,6 +1725,23 @@
         "ticket_id"
       ],
       "title": "ResultData",
+      "type": "object"
+    },
+    "ResumeHostArgs": {
+      "additionalProperties": false,
+      "description": "``resume_host``: lift the pause of scope ``host:<host>``, and no other pause.",
+      "properties": {
+        "host": {
+          "description": "The worker's host name.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+          "title": "Host",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "title": "ResumeHostArgs",
       "type": "object"
     },
     "Rotate": {
