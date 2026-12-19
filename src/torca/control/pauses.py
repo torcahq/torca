@@ -34,6 +34,7 @@ __all__ = [
     "pause",
     "pause_view",
     "resume",
+    "resume_host",
 ]
 
 MAX_REASON_CHARS = 200
@@ -128,13 +129,17 @@ def pause(
     *,
     duration_s: int | None = None,
     reason: str = "",
+    set_by: str | None = None,
+    known_host_only: bool = False,
     clock: Callable[[], datetime] = _utc_now,
 ) -> PauseResult:
     """Add a manual pause, which never resumes by itself.
 
     With ``duration_s`` it stops holding after that time, but stays listed until resumed. A pause
     of the same scope that still holds is merged with the new one (the longer wins); one that has
-    run out is replaced.
+    run out is replaced. With ``known_host_only`` a host scope must name a host that has sent a
+    report (else :class:`~torca.control.NotFound`), so a request from outside cannot fill the
+    pauses variable with names of hosts that do not exist.
     """
     config = load_config(config_path)
     _check_named(scope, config)
@@ -145,7 +150,7 @@ def pause(
         reason=PauseReason.MANUAL,
         since=now,
         until=None if duration_s is None else now + timedelta(seconds=duration_s),
-        set_by=_set_by(),
+        set_by=set_by or _set_by(),
         auto_resume=False,
         note=redact(reason),
     )
@@ -157,6 +162,8 @@ def pause(
     # Read before writing: a failure here must not follow a pause that is already in force.
     warning = ""
     if scope.kind == "host" and scope.value not in prefect.read_host_reports():
+        if known_host_only:
+            raise NotFound(f'no host report from "{scope.value}": check the name')
         warning = f'no host report from "{scope.value}": check the name'
     written = prefect.update_pauses(add)
     result = next(p for p in written.pauses if p.scope == scope)
@@ -194,3 +201,21 @@ def resume(
             remaining=[pause_view(p, now) for p in written.pauses],
         )
     )
+
+
+def resume_host(
+    config_path: str | os.PathLike[str] | None,
+    host: str,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> ResumeResult:
+    """``torca resume host:<host>``: lift the pause of that one host and no other.
+
+    A host name that is not a plain name is refused (``ValueError``), so this can never become
+    ``all`` or another scope. :func:`resume` raises :class:`~torca.control.NotFound` when the host
+    has no pause.
+    """
+    scope = PauseScope.parse(f"host:{host}")
+    if scope.kind != "host" or scope.value != host:
+        raise ValueError(f"not a host name: {host!r}")
+    return resume(config_path, scope, clock=clock)

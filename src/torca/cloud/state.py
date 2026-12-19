@@ -25,9 +25,11 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 __all__ = [
+    "MAX_ACTIONS",
     "MAX_TAILED",
     "STATE_FILE",
     "STATE_VERSION",
+    "ActionEntry",
     "ConnectorState",
     "Mark",
     "Stop",
@@ -69,6 +71,25 @@ class Mark(_Model):
     """The event's time as the store wrote it; a restored store has another time for the id."""
 
 
+MAX_ACTIONS = 500
+"""Most requests kept in :attr:`ConnectorState.actions`; also the most one answer may start."""
+
+
+class ActionEntry(_Model):
+    """A request that was started: kept so that it never runs twice, also after a restart.
+
+    ``state`` is ``started`` until the handler returned. A ``started`` entry found at the next
+    start means the connector stopped in the middle: it is reported as ``unknown`` and not run
+    again. ``result`` is the :class:`~torca.contracts.cloud.messages.RequestResult` as JSON.
+    """
+
+    state: str
+    expires_at: str
+    result: dict[str, Any] | None = None
+    reported: bool = False
+    """True once a ``sync`` carrying the result was answered."""
+
+
 class Stop(_Model):
     """Why the connector refused to go on, kept so a restart does not call the service again."""
 
@@ -98,6 +119,8 @@ class ConnectorState(_Model):
     (the connector then starts at the newest event, so older failures are not sent)."""
     tailed: list[str] = Field(default_factory=list)
     """Job keys whose log tail was sent, newest last (at most :data:`MAX_TAILED`)."""
+    actions: dict[str, ActionEntry] = Field(default_factory=dict)
+    """Request id to what was done with it, oldest first (at most :data:`MAX_ACTIONS`)."""
 
     @classmethod
     def fresh(cls, url: str | None = None) -> ConnectorState:

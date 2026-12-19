@@ -51,6 +51,10 @@ A request from the service runs only if the token has the scope **and** `[cloud]
 | `author` | add held tickets and story files written in the UI, and approve those |
 | `config` | propose config changes; guarded keys still need approval on this Bridge |
 
+Of the `tickets` requests this torca runs exactly two, and only with `host_actions = true` in `[cloud]`
+(default `false`, set by hand in `torca.toml`; the service cannot change it): `pause_host` and
+`resume_host`, for one named worker. See [Host actions](#host-actions).
+
 Whoever may write and approve tickets (`author`) can make an agent run any instruction on your
 workers.
 
@@ -138,8 +142,8 @@ What it does:
    pages of at most 500 events and 500 records, with no wait between pages.
 3. `bye` when stopped.
 
-It never runs anything the service sends back: requests and token-rotation hints in an answer are
-logged once and dropped. Events go out as type, time and ids only.
+It runs nothing the service sends back, except the two host actions below when you turned them on:
+other requests and token-rotation hints in an answer are logged once and dropped. Events go out as type, time and ids only.
 
 ### Run logs
 
@@ -203,3 +207,39 @@ It exits with status 1 and one line saying what to do; a requested stop exits wi
 
 Connection tokens (`torca_c_…`) and host tokens (`torca_h_…`) are replaced by `[REDACTED]` in every
 log, report and event torca writes, like other known token shapes.
+
+## Host actions
+
+The web app can stop new work reaching one worker and let it start again, the same as
+`torca pause host:H` and `torca resume host:H`. Nothing else: no other scope (`all`, a project, a
+runner), no other action, no duration or free text.
+
+```toml
+[cloud]
+accept = ["tickets"]
+host_actions = true      # default false
+```
+
+A request runs only if **all** of these hold: `host_actions` is `true`; `tickets` is in `accept` and
+in the token's scopes; the request is signed by a service key pinned at `torca cloud connect`; it is
+for this Bridge and its current epoch; it has not expired (at most one hour of life); its id was
+not seen before (ids are kept in `cloud-state.json`, so a request runs at most once, also after a
+restart; one that was started when the connector stopped is reported as `unknown` and not run
+again). Then:
+
+- `pause_host` pauses `host:H` like the command, with no end (`torca resume host:H` lifts it). `H` must
+  be a host that has sent a report. The pause is marked `set_by: cloud:<member>` (as the web app sent
+  it) and its note names the member and the request id.
+- `resume_host` removes the pause of scope `host:H` and no other: an `all`, project, runner or
+  account pause stays. A host without a pause is `done` with `lifted: false`.
+- Each action writes one Bridge event, `cloud.host_paused` or `cloud.host_resumed`, with the host,
+  the request id and who asked. Like every event of an unknown type it reaches the web as type, time
+  and ids only.
+
+To do this, `torca cloud run` opens the Bridge's store for writing the first time a host action
+runs (it only reads it otherwise). The result of each request (`done`, `refused`, `failed`,
+`unknown`) goes to the service in the next `sync`; the protocol is in
+[cloud-protocol.md](cloud-protocol.md#host-actions).
+
+**Keys.** Only the keys pinned at connect are trusted. After the service rotates its signing key,
+run `torca cloud connect` again before host actions work.
