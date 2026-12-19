@@ -10,6 +10,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 ## Added
 
+- The web app can stop new work reaching one worker and resume it (`pause_host` and `resume_host`, the same code as `torca pause host:H` and `torca resume host:H`). It is off unless the Bridge's owner sets `host_actions = true` in `[cloud]` (and accepts the `tickets` scope). Each request is signed, checked against the Bridge, the epoch and an expiry, runs at most once (also after a restart), is reported in the next `sync`, and writes a `cloud.host_paused` or `cloud.host_resumed` event naming who asked. `resume_host` lifts only the pause on that host. Nothing else the service sends is run. The messages are in `docs/cloud-protocol.md`. (HOST-ACTIONS)
 - The agent's console is sent to the run log while the job runs (second redaction pass, batched records), so `torca logs <ticket> --follow` (which reads once more after the run has ended, for the last batch) and, with `logs` shared, the web show it; the web log no longer skips a late burst larger than its 50-line overlap. With `logs` shared the console, and so source code, reaches the web. If forwarding stops early (not for a full run log), the run log says so and `result.json` records `console_forward_error`. (SESSION-LOG-SEND)
 
 ## Fixed
