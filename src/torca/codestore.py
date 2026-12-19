@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from torca.config.secrets import SecretValue
 from torca.host.process import ProcessHost, ProcessResult
-from torca.plugins import MergeCheck
+from torca.plugins import Landed, MergeCheck
 from torca.redact import get_redactor
 
 __all__ = [
@@ -131,6 +131,10 @@ while read -r old new ref; do
 done
 exit $status
 """
+
+
+LANDED_MAX_PATHS = 200
+"""A result that changed more files than this is not compared file by file."""
 
 
 class CodeStoreError(Exception):
@@ -322,6 +326,44 @@ class CodeStore:
             return MergeCheck.conflict()
         _tree, *paths = result.stdout_tail.split("\0")
         return MergeCheck.conflict(sorted({path for path in paths if path}))
+
+    def landed(self, name: str, branch: str, base: str) -> Landed:
+        """Is the work of ``branch`` already in ``base``? Read only; proof or ``not_landed``.
+
+        Proof is either that the head of ``branch`` is an ancestor of ``base`` (a merge, a
+        fast-forward), or that every file ``branch`` changed since it left ``base`` is identical in
+        ``base`` (a squash, a cherry-pick, a batch pull request). A file ``base`` changed again
+        since is not identical, so such a result is ``not_landed``.
+        """
+        branch_ref, base_ref = self._full_ref(branch), self._full_ref(base)
+        head = self._commit(name, branch_ref)
+        tip = self._commit(name, base_ref)
+        if head is None or tip is None:
+            return Landed.unknown("the result branch or the base is not in the entry")
+        if self._git(name, "merge-base", "--is-ancestor", head, tip, check=False).exit_code == 0:
+            return Landed.yes(head, "the head of the result is in the base")
+        fork = self._git(name, "merge-base", tip, head, check=False)
+        if fork.exit_code != 0 or not fork.stdout_tail.strip():
+            return Landed.unknown("the result and the base share no history")
+        changed = self._git(
+            name, "diff", "--name-only", "--no-renames", "-z", fork.stdout_tail.strip(), head
+        )
+        if len(changed.stdout_tail) >= self.process_host.tail_chars:
+            return Landed.unknown("too many changed files to compare")
+        paths = [p for p in changed.stdout_tail.split("\0") if p]
+        if not paths:
+            return Landed.unknown("the result changes no file")
+        if len(paths) > LANDED_MAX_PATHS:
+            return Landed.unknown(f"more than {LANDED_MAX_PATHS} changed files")
+        specs = [f":(literal){path}" for path in paths]
+        same = self._git(name, "diff", "--quiet", head, tip, "--", *specs, check=False)
+        if same.exit_code == 1:
+            return Landed.no("a changed file differs in the base")
+        if same.exit_code != 0:
+            raise self._failed("git diff", same)
+        last = self._git(name, "log", "-1", "--format=%H", tip, "--", *specs, check=False)
+        ref = last.stdout_tail.strip() if last.exit_code == 0 else ""
+        return Landed.yes(ref or tip, f"all {len(paths)} changed file(s) are identical in the base")
 
     def diff_stat(self, name: str, branch: str, base: str) -> str:
         """``git diff --stat`` of what ``branch`` changed since it left ``base``

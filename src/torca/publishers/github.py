@@ -29,6 +29,7 @@ from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, Merg
 from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused, WorkspaceError
 from torca.plugins import (
     CheckResult,
+    Landed,
     MergeCheck,
     PublisherAuthError,
     PublisherError,
@@ -63,6 +64,7 @@ _WORKFLOW_REFUSED = re.compile(
 _WORKFLOW_PATH = re.compile(r"\.github/workflows/[^\s`'\")]+")
 WORKFLOW_DIR = ".github/workflows/"
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+LANDED_MAX_FILES = 30
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
 # Check run conclusions that do not fail a required check on GitHub; all others do.
 _PASSING = frozenset({"success", "neutral", "skipped"})
@@ -539,10 +541,155 @@ class GithubPublisher:
             return MergeCheck.unknown("GitHub has not computed mergeability yet")
         return MergeCheck.clean()
 
+    def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Landed:
+        """Is the work of ``head`` already in ``base``? Read token only; never a guess.
+
+        Proof one: ``GET /compare/<base>...<head>`` says ``behind`` or ``identical`` (the head is
+        in the base). With ``pr_url``, proof two: a merged pull request into ``base`` contains the
+        pull request's head commit (:meth:`landed_commit`; a batch pull request, also squashed).
+        Proof three: every file of the pull request has, in the base, the very blob the pull
+        request has (a removed file is absent; a renamed one has moved). A pull request of more
+        than :data:`LANDED_MAX_FILES` files is not compared. Blob shas do not see a change of the
+        file mode alone; that is harmless here, because the check only runs on a conflict, and a
+        result whose files all equal the base cannot conflict with it.
+
+        A failed call or an answer of an unexpected shape is ``unknown``.
+        """
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        root = f"/repos/{owner}/{name}"
+        try:
+            cmp_path = f"{root}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+            compared = self._request("GET", cmp_path, secret, ok_statuses=(404,))
+            if compared.status_code < 300 and compared.json().get("status") in (
+                "behind",
+                "identical",
+            ):
+                sha = (compared.json().get("merge_base_commit") or {}).get("sha")
+                return Landed.yes(str(sha or head), "the head of the result is in the base")
+            found = _PULL_NUMBER.search(pr_url or "")
+            if found is None:
+                return Landed.unknown("no pull request to compare files with")
+            number = found.group(1)
+            pr = self._request("GET", f"{root}/pulls/{number}", secret).json()
+            head_sha = (pr.get("head") or {}).get("sha")
+            if head_sha:
+                merged = self._merged_pull(root, str(head_sha), base, secret)
+                if merged.status == "landed":
+                    return merged
+            return self._files_landed(root, number, pr, base, secret)
+        except PublisherError as exc:
+            return Landed.unknown(str(exc)[:200])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return Landed.unknown(f"unexpected answer from GitHub: {type(exc).__name__}")
+
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        """Is commit ``sha`` part of a pull request that was merged into ``base``? Read token only.
+
+        ``GET /commits/<sha>/pulls`` lists the pull requests that contain the commit; GitHub keeps
+        that link when the pull request is squashed or rebased. A failed call or an answer of an
+        unexpected shape is ``unknown``.
+        """
+        secret = self._secret(self._read_ref, "read_token")
+        owner, name = self._owner_repo(repo)
+        try:
+            return self._merged_pull(f"/repos/{owner}/{name}", sha, base, secret)
+        except PublisherError as exc:
+            return Landed.unknown(str(exc)[:200])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return Landed.unknown(f"unexpected answer from GitHub: {type(exc).__name__}")
+
+    def _merged_pull(self, root: str, sha: str, base: str, secret: SecretValue) -> Landed:
+        resp = self._request(
+            "GET",
+            f"{root}/commits/{quote(sha, safe='')}/pulls",
+            secret,
+            params={"per_page": "100"},
+            ok_statuses=(404, 422),
+        )
+        if resp.status_code >= 300:
+            return Landed.unknown(f"GitHub does not know commit {sha[:12]}")
+        pulls = resp.json()
+        if not isinstance(pulls, list):
+            return Landed.unknown("odd answer for the pull requests of a commit")
+        for pull in pulls:
+            if pull.get("merged_at") and (pull.get("base") or {}).get("ref") == base:
+                where = pull.get("html_url") or pull.get("merge_commit_sha")
+                if where:
+                    number = pull.get("number")
+                    return Landed.yes(
+                        str(where), f"merged into {base} in pull request #{number} ({sha[:12]})"
+                    )
+        return Landed.no(f"no merged pull request into {base} contains {sha[:12]}")
+
+    def _files_landed(
+        self, root: str, number: str, pr: dict[str, Any], base: str, secret: SecretValue
+    ) -> Landed:
+        if int(pr.get("changed_files") or 0) in range(1, LANDED_MAX_FILES + 1):
+            listed = self._request(
+                "GET", f"{root}/pulls/{number}/files", secret, params={"per_page": "100"}
+            ).json()
+        else:
+            return Landed.unknown(f"pull request {number} has no files or too many to compare")
+        if not isinstance(listed, list) or len(listed) != int(pr["changed_files"]):
+            return Landed.unknown("the file list of the pull request is incomplete")
+        for entry in listed:
+            path, status = str(entry["filename"]), entry.get("status")
+            if status == "renamed" and self._blob(
+                root, str(entry["previous_filename"]), base, secret
+            ):
+                return Landed.no(f"{entry['previous_filename']} still exists in the base")
+            blob = self._blob(root, path, base, secret)
+            if status in ("removed",):
+                if blob is not None:
+                    return Landed.no(f"{path} still exists in the base")
+            elif blob is None or blob != entry.get("sha"):
+                return Landed.no(f"{path} differs in the base")
+        first = str(listed[0]["filename"])
+        last = self._request(
+            "GET",
+            f"{root}/commits",
+            secret,
+            params={"sha": base, "path": first, "per_page": "1"},
+        ).json()
+        sha = last[0].get("sha") if isinstance(last, list) and last else None
+        ref = str(
+            sha
+            or self._request("GET", f"{root}/commits/{quote(base, safe='')}", secret)
+            .json()
+            .get("sha")
+        )
+        return Landed.yes(ref, f"all {len(listed)} file(s) of the pull request are identical")
+
+    def _blob(self, root: str, path: str, ref: str, secret: SecretValue) -> str | None:
+        """The blob sha of ``path`` at ``ref``, or ``None`` when it is not there."""
+        resp = self._request(
+            "GET",
+            f"{root}/contents/{quote(path, safe='/')}",
+            secret,
+            params={"ref": ref},
+            ok_statuses=(404,),
+        )
+        if resp.status_code == 404:
+            return None
+        data = resp.json()
+        sha = data.get("sha") if isinstance(data, dict) else None
+        return str(sha) if sha else "?"  # a folder or odd answer never equals a blob
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        """Close the open pull request ``pr_url`` with "Superseded: its work is already in the
+        base branch (<ref>)." (write token). One that is not open is left alone."""
+        self._close_with(
+            repo, pr_url, f"Superseded: its work is already in the base branch ({ref})."
+        )
+
     def close_superseded(self, repo: RepoRef, pr_url: str, new_pr_url: str) -> None:
         """Close the pull request ``pr_url`` that a rebuild replaced, with the comment
         "Superseded by <new_pr_url>." (write token). A pull request that is not open is left
         alone, so a second call does nothing; the branch is not deleted."""
+        self._close_with(repo, pr_url, f"Superseded by {new_pr_url}.")
+
+    def _close_with(self, repo: RepoRef, pr_url: str, comment: str) -> None:
         found = _PULL_NUMBER.search(pr_url)
         if found is None:
             raise PublisherError(f"not a pull request URL: {pr_url}")
@@ -556,7 +703,7 @@ class GithubPublisher:
             "POST",
             f"/repos/{owner}/{name}/issues/{number}/comments",
             secret,
-            json={"body": f"Superseded by {new_pr_url}."},
+            json={"body": comment},
         )
         self._request("PATCH", path, secret, json={"state": "closed"})
 
