@@ -207,6 +207,9 @@ class PrefectJobPorts:
         self._runner_factory = runner_factory
         self._environ = dict(os.environ if environ is None else environ)
         self._io = io
+        # Taken here, in the flow's thread: the run logger needs the flow context, which the
+        # runner's watcher thread does not have.
+        self._run_logger = _logger()
         self.cancel = threading.Event()
         self.declined: str | None = None
         self.reports: list[JobResult] = []
@@ -261,6 +264,13 @@ class PrefectJobPorts:
 
     def set_phase(self, phase: JobPhase) -> None:
         _logger().info("phase %s", phase.value)
+
+    def run_log(self, text: str) -> None:
+        """Console lines of the agent into the flow run's log (``RunContext.log_lines``).
+
+        Safe from any thread. ``%s`` keeps a ``%`` in the text from being taken as a format.
+        """
+        self._run_logger.info("%s", text)
 
     def fence(self) -> bool:
         """True while the run is still Running on the server (SPEC §9.2)."""

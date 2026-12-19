@@ -11,9 +11,12 @@ the interval the service gives, and ``bye`` when stopped. Each ``sync`` carries:
 What was sent is kept in :mod:`torca.cloud.state` only once the service has answered, so a call
 whose answer is lost is sent again as it was; the service ignores what it already has.
 
-It runs nothing the service sends back: requests and ``rotate`` in an answer are logged once and
-dropped. Topics are answered after each sync pass by the discovered topic sources
-(:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
+It runs only the two host actions of :mod:`torca.cloud.actions` (``pause_host``, ``resume_host``),
+and only when ``[cloud] host_actions`` is on and ``tickets`` is accepted: each request is checked
+(signature, Bridge, epoch, expiry, scope), written to the ledger in ``cloud-state.json`` before it
+runs, and its result goes into the next ``sync``. With the setting off, requests and ``rotate`` in
+an answer are logged once and dropped. Topics are answered after each sync pass by the discovered
+topic sources (:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
 (:mod:`torca.cloud.topics.log`), only with ``logs`` shared and only for this installation's runs,
 with a bounded number of ``logs`` calls per topic and pass. With ``logs`` shared the connector also
 sends, once, the last lines of each run that ends badly; the runs sent are kept in the state file.
@@ -35,11 +38,12 @@ import secrets
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from torca import __version__, paths
-from torca.cloud import registry
+from torca.cloud import actions, registry
 from torca.cloud.client import (
     CallError,
     CloudClient,
@@ -52,8 +56,10 @@ from torca.cloud.client import (
     UpgradeRequired,
 )
 from torca.cloud.state import (
+    MAX_ACTIONS,
     MAX_TAILED,
     STATE_FILE,
+    ActionEntry,
     ConnectorState,
     Mark,
     Stop,
@@ -76,6 +82,8 @@ from torca.contracts.cloud.messages import (
     LogsAnswer,
     Message,
     Policy,
+    Refusal,
+    RequestResult,
     Sync,
     SyncAnswer,
 )
@@ -89,6 +97,7 @@ __all__ = [
     "AlreadyRunning",
     "Connector",
     "EventFilter",
+    "EventWriter",
     "Outcome",
     "Settings",
     "backoff_delay",
@@ -108,6 +117,16 @@ MAX_INTERVAL_S = 3600
 TAILS_PER_PASS = 2
 """Most tails of failed runs sent in one sync pass."""
 _SEEN_MAX = 1000
+MAX_REQUESTS_PER_SYNC = 10
+"""Most requests taken from one answer; the service sends the rest again."""
+MAX_RESULTS = 20
+"""Most request results in one ``sync``."""
+ACTION_KEEP = timedelta(minutes=10)
+"""How long a reported request stays in the ledger after it expired."""
+
+
+def _no_event_writer(_type: str, _data: dict[str, Any], _key: str) -> None:
+    raise RuntimeError("this connector has no way to write Bridge events")
 
 
 class AlreadyRunning(RuntimeError):
@@ -159,6 +178,14 @@ class Settings:
     share: frozenset[str] = frozenset()
     """Shared sections besides ``state``."""
     config_path: str | None = None
+    host_actions: bool = False
+    """``[cloud] host_actions``: run ``pause_host`` and ``resume_host`` requests."""
+    keys_file: Path | None = None
+    """The service signing keys pinned at ``torca cloud connect``."""
+
+
+EventWriter = Callable[[str, dict[str, Any], str], None]
+"""``(type, data, dedup_key)``: writes one event to the Bridge's ``events`` table."""
 
 
 @dataclass(frozen=True)
@@ -226,8 +253,10 @@ class Connector:
         clock: Callable[[], datetime] = _utc_now,
         wait: Callable[[float], bool] | None = None,
         rng: random.Random | None = None,
+        record_event: EventWriter | None = None,
     ) -> None:
         self.settings = settings
+        self.record_event = record_event
         self.client = client
         self.store = store
         self.state_path = state_path
@@ -253,6 +282,11 @@ class Connector:
         self._max_events: int | None = None
         self._seen: dict[str, None] = {}
         self._topics: list[Topic] = []
+        self._skew = timedelta(0)
+        """The service's clock minus ours, from its last answer."""
+        self._token_scopes: frozenset[str] = frozenset()
+        self._unsigned: list[RequestResult] = []
+        """Refusals of requests that could not be told from forgeries: sent once, not kept."""
 
     # Public ------------------------------------------------------------------------------------
 
@@ -313,6 +347,7 @@ class Connector:
             )
         saved.stopped = None
         self.state = saved
+        self._recover_actions()
         if saved.url != self.settings.url:
             log.info("the service URL changed; starting a new epoch")
             self._new_epoch()
@@ -323,6 +358,16 @@ class Connector:
             log.info("connected with another token; sending every record again")
             self._send_everything()
         return None
+
+    def _recover_actions(self) -> None:
+        """A request started before a stop is reported as ``unknown`` and never run again."""
+        for rid, entry in self.state.actions.items():
+            if entry.state == "started":
+                entry.state = "unknown"
+                entry.reported = False
+                entry.result = RequestResult(
+                    id=rid, state="unknown", finished_at=self.clock()
+                ).model_dump(mode="json")
 
     def _new_epoch(self) -> None:
         self.state = ConnectorState(epoch=new_epoch(self.clock()), url=self.settings.url)
@@ -380,7 +425,9 @@ class Connector:
                     epoch=self.state.epoch,
                     instance_id=self.instance_id,
                     policy=Policy(
-                        accept=sorted(self.settings.accept), share=sorted(self.settings.share)
+                        accept=sorted(self.settings.accept),
+                        share=sorted(self.settings.share),
+                        host_actions=self._acting(),
                     ),
                     clock=self.clock(),
                 )
@@ -395,6 +442,8 @@ class Connector:
         self.limits = answer.limits
         self.interval_s = _clamp(answer.intervals.idle_s)
         self.bridge_id = answer.bridge_id
+        self._token_scopes = frozenset(answer.scopes)
+        self._skew = answer.clock - self.clock()
         if self.state.bridge_id not in (None, answer.bridge_id):
             log.info("the token belongs to another Bridge now; sending every record again")
             self._send_everything()
@@ -429,7 +478,9 @@ class Connector:
             first = False
             answer = self.client.sync(batch.message)
             progressed = self._take_sync(batch, answer)
+            self._skew = answer.clock - self.clock()
             self._note_unrun(answer)
+            self._take_requests()
             if answer.resync:
                 log.info("the service asked for a full copy")
                 self._send_everything()
@@ -501,6 +552,7 @@ class Connector:
                 removed=removed,
                 events=[self.event_filter(row) for row in rows],
                 events_left=1 if more else 0,
+                results=self._results(),
             )
             size = len(message.to_json().encode())
             if size <= self.limits.max_body_bytes or (max_records <= 1 and max_events <= 1):
@@ -535,6 +587,7 @@ class Connector:
             kind.pop(gone.key, None)
             if not kind:
                 self.state.revs.pop(gone.kind, None)
+        self._reported(batch.message.results)
         self._full = False
         self._max_records = None if self._max_records is None else self._max_records * 2
         self._max_events = None if self._max_events is None else self._max_events * 2
@@ -561,8 +614,8 @@ class Connector:
         return progressed
 
     def _note_unrun(self, answer: SyncAnswer) -> None:
-        """Log, once each, the requests of the service (none is run); keep the topics."""
-        for request in answer.requests:
+        """Log, once each, the requests of the service that are not run; keep the topics."""
+        for request in [] if self._acting() else answer.requests:
             if self._first_time(f"request:{request.id}"):
                 log.warning(
                     "dropped request %s (%s) from the service: this torca runs no requests",
@@ -572,6 +625,131 @@ class Connector:
         self._topics = list(answer.topics)
         if answer.rotate and self._first_time("rotate"):
             log.info("the service asks for a new token; rotate it in the UI, then connect again")
+
+    # Host actions ------------------------------------------------------------------------------
+
+    def _acting(self) -> bool:
+        """Host actions run only when the owner turned them on and accepts the ``tickets`` scope."""
+        return self.settings.host_actions and actions.SCOPE in self.settings.accept
+
+    def _pinned_keys(self) -> list[dict[str, Any]]:
+        path = self.settings.keys_file
+        try:
+            keys = json.loads(path.read_text(encoding="utf-8")).get("keys") if path else None
+        except (OSError, ValueError, AttributeError):
+            return []
+        return [k for k in keys if isinstance(k, dict)] if isinstance(keys, list) else []
+
+    def _results(self) -> list[RequestResult]:
+        """Results not yet reported, for the next ``sync``."""
+        out = list(self._unsigned)
+        for entry in self.state.actions.values():
+            if entry.result is not None and not entry.reported and entry.state != "started":
+                out.append(RequestResult.model_validate(entry.result))
+        return out[:MAX_RESULTS]
+
+    def _reported(self, results: list[RequestResult]) -> None:
+        """The service answered a ``sync`` that carried ``results``: they need not be sent again."""
+        sent = {r.id for r in results}
+        for rid in sent:
+            entry = self.state.actions.get(rid)
+            if entry is not None:
+                entry.reported = True
+        self._unsigned = [r for r in self._unsigned if r.id not in sent]
+
+    def _take_requests(self) -> None:
+        """Run the requests of the last answer, each at most once (see :mod:`.actions`)."""
+        if not self._acting():
+            return
+        now = self.clock() + self._skew
+        self._prune_actions(max(now, self.clock()))
+        for raw in self.client.raw_requests[:MAX_REQUESTS_PER_SYNC]:
+            rid = raw.get("id")
+            if not actions.is_request_id(rid):
+                log.warning("dropped a request without a valid id")
+                continue
+            entry = self.state.actions.get(str(rid))
+            if entry is not None:  # the service still sends it: it has not seen the result
+                if entry.state != "started":
+                    entry.reported = False
+                continue
+            self._run_request(str(rid), raw, now)
+        self._save()
+
+    def _prune_actions(self, now: datetime) -> None:
+        for rid, entry in list(self.state.actions.items()):
+            try:
+                over = now - datetime.fromisoformat(entry.expires_at) > ACTION_KEEP
+            except ValueError:
+                over = True
+            if entry.reported and over:
+                del self.state.actions[rid]
+
+    def _run_request(self, rid: str, raw: Mapping[str, Any], now: datetime) -> None:
+        try:
+            request, args = actions.check(
+                raw,
+                keys=self._pinned_keys(),
+                now=now,
+                local=self.clock(),
+                bridge_id=self.bridge_id,
+                epoch=self.state.epoch,
+                token_scopes=self._token_scopes,
+                accept=self.settings.accept,
+            )
+        except actions.Refused as refused:
+            log.warning("refused request %s: %s", rid, refused)
+            if refused.request is None:
+                # Not shown to come from the service: report once, keep nothing.
+                if self._first_time(f"request:{rid}") and len(self._unsigned) < MAX_RESULTS:
+                    self._unsigned.append(self._result(rid, "refused", refused))
+                return
+            self._keep(rid, refused.request.expires_at, self._result(rid, "refused", refused))
+            return
+        if len(self.state.actions) >= MAX_ACTIONS:
+            log.warning("request %s dropped: %d requests are open", rid, MAX_ACTIONS)
+            return
+        entry = ActionEntry(state="started", expires_at=request.expires_at.isoformat())
+        self.state.actions[rid] = entry  # written before it runs: a crash must not run it again
+        self._save()
+        writer = self.record_event or _no_event_writer
+        try:
+            done = self._result(
+                rid,
+                "done",
+                result=actions.perform(
+                    self.settings.config_path, request, args, record_event=writer
+                ),
+            )
+        except actions.Refused as refused:
+            log.warning("request %s failed: %s", rid, refused)
+            done = self._result(rid, "failed", refused)
+        entry.state = done.state
+        entry.result = done.model_dump(mode="json")
+        log.info("request %s (%s %s): %s", rid, request.name, request.created_by, done.state)
+
+    def _keep(self, rid: str, expires_at: datetime, result: RequestResult) -> None:
+        if len(self.state.actions) >= MAX_ACTIONS:
+            return
+        self.state.actions[rid] = ActionEntry(
+            state=result.state,
+            expires_at=expires_at.isoformat(),
+            result=result.model_dump(mode="json"),
+        )
+
+    def _result(
+        self,
+        rid: str,
+        state: str,
+        refused: actions.Refused | None = None,
+        result: dict[str, Any] | None = None,
+    ) -> RequestResult:
+        refusal = None
+        if refused is not None:
+            refusal = Refusal(code=refused.code, reason=redact(refused.reason))
+        return RequestResult(
+            id=rid, state=state, refusal=refusal, result=result or {}, finished_at=self.clock()
+        )
 
     # Topics and tails --------------------------------------------------------------------------
 
@@ -782,6 +960,8 @@ def prepare(config_path: str | os.PathLike[str] | None = None) -> Prepared:
         accept=frozenset(cloud.accept),
         share=frozenset(cloud.share),
         config_path=os.fspath(config_path) if config_path is not None else None,
+        host_actions=cloud.host_actions,
+        keys_file=state_dir / KEYS_FILE,
     )
     return Prepared(settings, token, state_dir, config.bridge.data_dir)
 

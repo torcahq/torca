@@ -172,7 +172,7 @@ def test_resume_from_offset(home: Path, prefect: FakePrefectIO, store: Store) ->
     assert first[0]["lines"] == []
     assert sum(1 for b in first if b["lines"] == []) == 1  # the second pass goes on from memory
     have = len(stored(fake, OWN))
-    assert 40 <= have < 60  # a running run keeps its last characters back
+    assert have == 60  # a running run's lines are all sent
     assert stored(fake, OWN) == texts(0, have)
 
     # A new connector (a restart) knows nothing; the service says where to go on.
@@ -214,7 +214,7 @@ def test_secret_across_chunks_redacted(home: Path, prefect: FakePrefectIO, store
     assert secret[:12] not in sent
     assert secret[12:] not in sent
     assert shape not in sent
-    assert "token is [REDACTED] and [REDACTED]" in sent
+    assert "token is [REDACTED]\n and [REDACTED]" in sent  # the value keeps its line break
     assert stored(fake, OWN)[-1] == texts(29, 30)[0]
 
 
@@ -325,3 +325,168 @@ def test_long_line_is_cut_to_the_chunk_limit() -> None:
     assert "".join(pieces) == "é" * 300
     assert all(len(p.encode()) <= 101 for p in pieces)
     assert LogSource.SHARE == "logs"
+
+
+def _burst(count: int, width: int = 38) -> list[str]:
+    return [f"[out {i:06d}] " + "y" * width for i in range(count)]
+
+
+def test_two_mebibyte_console_burst_is_sent_whole(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    """The console of a run (2 MiB, tag lines) lands in the log at once: no line is skipped."""
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    lines = _burst(2 * 1024 * 1024 // 52 + 1)  # ~2 MiB; far more than the 50-line overlap
+    assert sum(len(x) + 1 for x in lines) >= 2 * 1024 * 1024
+    add_lines(prefect, run_id, ["phase agent_running"])
+    fake.watch(TOKEN, f"log:{OWN}")
+
+    def burst(round_: int) -> None:
+        if round_ == 1:
+            add_lines(prefect, run_id, lines)
+            finish(prefect, run_id)
+
+    connector(fake, home, store, Waits(60, burst), share=frozenset({"logs"})).run()
+    assert stored(fake, OWN) == ["phase agent_running", *lines]
+
+
+def test_late_burst_larger_than_the_overlap_is_not_skipped(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    """Lines that Prefect sorts before what was read (a batch that came late) all arrive."""
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    add_lines(prefect, run_id, texts(0, 200))
+    fake.watch(TOKEN, f"log:{OWN}")
+    late = _burst(400)
+
+    def arrive(round_: int) -> None:
+        if round_ == 1:
+            # Older than the last 50 lines read, so they sort in front of the overlap.
+            prefect.logs[run_id] += [
+                LogLine(T0 + timedelta(seconds=100 + i / 1000), 20, line)
+                for i, line in enumerate(late)
+            ]
+            add_lines(prefect, run_id, texts(200, 210))
+            finish(prefect, run_id)
+
+    connector(fake, home, store, Waits(6, arrive), share=frozenset({"logs"})).run()
+    got = stored(fake, OWN)
+    assert set(late) <= set(got)
+    assert len(got) == 200 + 400 + 10
+
+
+def test_short_running_run_is_sent_before_it_ends(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    lines = [f"line {i}" for i in range(7)]  # 7 lines, far below the old 256-character hold
+    add_lines(prefect, run_id, lines)
+    fake.watch(TOKEN, f"log:{OWN}")
+    seen: list[list[str]] = []
+
+    def check(round_: int) -> None:
+        seen.append(stored(fake, OWN))  # the run is still running here
+
+    connector(fake, home, store, Waits(1, check), share=frozenset({"logs"})).run()
+    assert seen == [lines]
+
+
+def test_line_written_while_quiet_is_sent_in_the_next_pass(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    add_lines(prefect, run_id, ["first"])
+    fake.watch(TOKEN, f"log:{OWN}")
+    seen: list[list[str]] = []
+
+    def more(round_: int) -> None:
+        seen.append(stored(fake, OWN))
+        if round_ == 1:
+            add_lines(prefect, run_id, ["second"])
+
+    connector(fake, home, store, Waits(2, more), share=frozenset({"logs"})).run()
+    assert seen == [["first"], ["first", "second"]]
+
+
+def test_value_split_across_records_is_held_while_running(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    secret = "s3cr3t-Value-0123456789-abcdef"  # noqa: S105 - fake, for this test
+    get_redactor().register(secret)
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    add_lines(prefect, run_id, ["start", f"token {secret[:9]}"])
+    fake.watch(TOKEN, f"log:{OWN}")
+    seen: list[list[str]] = []
+
+    def more(round_: int) -> None:
+        seen.append(stored(fake, OWN))
+        if round_ == 1:
+            add_lines(prefect, run_id, [f"{secret[9:]} done"])
+
+    connector(fake, home, store, Waits(2, more), share=frozenset({"logs"})).run()
+    assert seen[0] == ["start"]  # the line that may start a secret is held, nothing leaks
+    assert seen[1] == ["start", "token [REDACTED]", " done"]  # the line break in the value stays
+
+
+def test_private_key_split_across_syncs_is_removed(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    add_lines(prefect, run_id, ["before", "-----BEGIN " + "PRIVATE " + "KEY-----", body])
+    fake.watch(TOKEN, f"log:{OWN}")
+    seen: list[list[str]] = []
+
+    def more(round_: int) -> None:
+        seen.append(stored(fake, OWN))
+        if round_ == 1:
+            add_lines(prefect, run_id, [body[::-1], "-----END " + "PRIVATE " + "KEY-----", "after"])
+
+    connector(fake, home, store, Waits(2, more), share=frozenset({"logs"})).run()
+    assert seen[0] == ["before"]
+    everything = "\n".join(seen[1])
+    assert body not in everything
+    assert "PRIVATE KEY" not in everything
+    assert seen[1][0] == "before"
+    assert seen[1][-1] == "after"
+
+
+_WRAPPED = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"  # a fake registered value
+
+
+@pytest.mark.parametrize(
+    ("held", "rest", "sent"),
+    [
+        # Wrapped over three records: the second pass ends on a middle piece of the value.
+        (["key: AbCdEfGhIjKl", "MnOpQrStUvWx"], "Yz0123456789 end", "key: [REDACTED]\n\n end"),
+        (["x A"], f"{_WRAPPED[1:]} end", "x [REDACTED]\n end"),
+        (["x Ab"], f"{_WRAPPED[2:]} end", "x [REDACTED]\n end"),
+    ],
+)
+def test_value_split_after_any_piece_never_leaks(
+    home: Path, prefect: FakePrefectIO, store: Store, held: list[str], rest: str, sent: str
+) -> None:
+    get_redactor().register(_WRAPPED)
+    fake, _ = make_cloud()
+    run_id = add_run(prefect, OWN)
+    add_lines(prefect, run_id, ["start", *held])
+    fake.watch(TOKEN, f"log:{OWN}")
+    seen: list[list[str]] = []
+
+    def more(round_: int) -> None:
+        seen.append(stored(fake, OWN))
+        if round_ == 1:
+            add_lines(prefect, run_id, [rest])
+
+    connector(fake, home, store, Waits(2, more), share=frozenset({"logs"})).run()
+    assert seen[0] == ["start"]
+    assert seen[1] == ["start", *sent.split("\n")]  # one record per line, as in the log
+    everything = "".join("".join(s) for s in seen)
+    for piece in (_WRAPPED[2:8], _WRAPPED[12:24], _WRAPPED[24:]):
+        assert piece not in everything

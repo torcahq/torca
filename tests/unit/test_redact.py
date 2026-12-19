@@ -244,3 +244,129 @@ def test_redactor_values() -> None:
     r = _file_redactor()
     r.register("b" * 8)
     assert r.values() == sorted([_FILE_SECRET, "b" * 8])
+
+
+def test_release_lines_sends_short_text_at_once() -> None:
+    stream = StreamRedactor(Redactor(), hold=256)
+    assert stream.feed("a\nb\n") == ""
+    assert stream.release_lines() == "a\nb\n"
+    assert stream.release_lines() == ""
+    assert stream.flush() == ""
+
+
+def test_release_lines_keeps_an_unfinished_line() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("one\ntwo")
+    assert stream.release_lines() == "one\n"
+    assert stream.flush() == "two"
+
+
+def test_release_lines_holds_a_value_split_across_records() -> None:
+    r = Redactor()
+    r.register("abcdefghij-secret")
+    stream = StreamRedactor(r)
+    stream.feed("ok\nkey abcdef\n")
+    assert stream.release_lines() == "ok\n"  # the last line may be the first half
+    stream.feed("ghij-secret end\n")
+    assert stream.release_lines() == f"key {REDACTED}\n end\n"  # the line break inside it stays
+
+
+def test_release_lines_holds_a_private_key_split_across_reads() -> None:
+    stream = StreamRedactor(Redactor())
+    key = "-----BEGIN " + _PEM_TAIL + "\nMIIEvQIBADANBg\n"
+    stream.feed("x\n" + key)
+    assert stream.release_lines() == "x\n"
+    stream.feed("kqhkiG9w0BAQEF\n-----END " + _PEM_TAIL + "\ny\n")
+    assert stream.release_lines() == f"{REDACTED}\ny\n"
+
+
+def test_release_lines_holds_a_bearer_token_on_the_next_line() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("Authorization: Bearer \n")
+    assert stream.release_lines() == ""
+    stream.feed("abcdefghijklmnop\n")
+    assert stream.release_lines() == f"Authorization: Bearer \n{REDACTED}\n"
+
+
+_WRAPPED = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+# The end of a PEM header, split so that no scanner sees a whole header in the source.
+_PEM_TAIL = "PRIVATE " + "KEY-----"
+
+
+def _wrapped_stream() -> StreamRedactor:
+    r = Redactor()
+    r.register(_WRAPPED)
+    return StreamRedactor(r, hold=256)
+
+
+def test_release_lines_holds_a_value_wrapped_over_three_records() -> None:
+    stream = _wrapped_stream()
+    stream.feed("ok\nkey: AbCdEfGhIjKl\nMnOpQrStUvWx\n")  # the last line is a middle piece
+    assert stream.release_lines() == "ok\n"
+    stream.feed("Yz0123456789 end\n")
+    assert stream.release_lines() == f"key: {REDACTED}\n\n end\n"
+
+
+@pytest.mark.parametrize("k", [1, 2])
+def test_release_lines_holds_a_value_split_after_a_few_characters(k: int) -> None:
+    stream = _wrapped_stream()
+    stream.feed(f"ok\nx {_WRAPPED[:k]}\n")  # a short prefix after a token boundary
+    assert stream.release_lines() == "ok\n"
+    stream.feed(f"{_WRAPPED[k:]}\n")
+    assert stream.release_lines() == f"x {REDACTED}\n\n"
+
+
+def test_release_lines_does_not_hold_a_short_prefix_inside_a_word() -> None:
+    stream = _wrapped_stream()
+    stream.feed("xA\n")
+    assert stream.release_lines() == "xA\n"  # one letter at the end of a word is not held
+
+
+def test_rest_of_a_value_whose_start_was_emitted_is_redacted() -> None:
+    stream = _wrapped_stream()
+    stream.feed("xA\n")
+    assert stream.release_lines() == "xA\n"
+    stream.feed(f"{_WRAPPED[1:]} end\n")
+    # matched from the emitted context; the line break that was inside the value is kept
+    assert stream.release_lines() == f"{REDACTED} end\n"
+    stream.feed("x Ab")
+    assert stream.release_lines() == ""
+    assert stream.flush() == "x Ab"
+
+
+def test_release_lines_holds_a_bearer_token_after_many_blank_lines() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("Authorization: Bearer\n" + "\n" * 30)
+    assert stream.release_lines() == ""  # the token may come after the blank lines
+    stream.feed("FAKEBEARERTOKEN1234\ndone\n")
+    out = stream.release_lines() + stream.flush()
+    assert "FAKEBEARERTOKEN1234" not in out
+    assert out.startswith("Authorization: Bearer\n")
+    assert out.endswith(f"{REDACTED}\ndone\n")
+
+
+def test_release_lines_holds_an_unclosed_private_key_until_its_end_line() -> None:
+    stream = StreamRedactor(Redactor())
+    stream.feed("x\n-----BEGIN " + _PEM_TAIL + "\n")
+    assert stream.release_lines() == "x\n"
+    body = [
+        f"MIIEvQIBADANBg{i:06d}" * 2 + "\n" for i in range(300)
+    ]  # more than 4096 characters, under the 16384 cap
+    out = ""
+    for line in body:
+        out += stream.feed(line) + stream.release_lines()
+    assert out == ""  # the body is held while the END line is not read
+    out += stream.feed("-----END " + _PEM_TAIL + "\ny\n") + stream.release_lines()
+    assert out == f"{REDACTED}\ny\n"
+
+
+def test_stream_matches_a_one_shot_redaction_for_a_value_cut_at_its_first_letter() -> None:
+    text = f"ok\nx A\n{_WRAPPED[1:]} end\nlast\n"
+    r = Redactor()
+    r.register(_WRAPPED)
+    stream = StreamRedactor(r)
+    out = ""
+    for line in text.splitlines(keepends=True):
+        out += stream.feed(line) + stream.release_lines()
+    out += stream.flush()
+    assert out == r.redact(text)

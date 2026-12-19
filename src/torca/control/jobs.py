@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
@@ -22,10 +23,11 @@ from torca.contracts.hostreport import HostReport
 from torca.control import NotFound, ViewModel, tickets
 from torca.core.report import FINISHED_EVENT, parse_job_key
 from torca.host.workspace import job_dir_name
+from torca.logcursor import LogCursor
 from torca.model import ItemState
 from torca.paths import data_dir, installation_id
 from torca.prefect_io import LogLine, RunInfo, StateType
-from torca.redact import redact_model
+from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
 from torca.trackers.tickets import tracker_name
 
@@ -301,11 +303,15 @@ def _host_log(
     return host, str(PurePosixPath(report.scratch.path, "jobs", job_dir_name(job_key), "logs"))
 
 
-def logs(cfg: TorcaConfig, job_key: str) -> JobLogsView:
-    """The Prefect logs of a job run and where its log files are on the host."""
+def logs(cfg: TorcaConfig, target: str) -> JobLogsView:
+    """The Prefect logs of a job run and where its log files are on the host.
+
+    ``target`` is a job key or a ticket number (its newest run), as in :func:`follow_logs`.
+    """
     with _errors():
         port = _connect(cfg)
-        run = _find(cfg, port, job_key)
+        run = _newest_run(cfg, port, target)
+        job_key = _tag(run, prefect_io.KEY_TAG_PREFIX) or target
         lines = port.read_run_logs(run.id)
         host, path = _host_log(
             port,
@@ -365,3 +371,68 @@ def cancel(config_path: str | None, job_key: str, *, release: bool = False) -> J
         state=state,
         cancelled_runs=cancelled.cancelled_runs,
     )
+
+
+FOLLOW_POLL_S = 2.0
+"""How often ``logs --follow`` asks Prefect for new lines."""
+FOLLOW_GRACE_S = 2 * FOLLOW_POLL_S
+"""How long ``logs --follow`` waits after the run is final before its last read: the run's last
+records can still be in Prefect's log batch (sent every 2 s) when the final state is set."""
+
+
+def _newest_run(cfg: TorcaConfig, port: JobsPort, target: str) -> RunInfo:
+    """The run of a job key, or the newest run of a ticket (a number)."""
+    if not target.isdecimal():
+        return _find(cfg, port, target)
+    found = [
+        run
+        for run in port.find_runs([f"torca-ticket:{tracker_name(cfg)}/{int(target)}"])
+        if _is_own_job(run, _own_prefix(cfg))
+    ]
+    if not found:
+        raise NotFound(f"no job run of ticket {target}")
+    return found[-1]
+
+
+def follow_logs(
+    cfg: TorcaConfig,
+    target: str,
+    *,
+    poll_s: float = FOLLOW_POLL_S,
+    grace_s: float = FOLLOW_GRACE_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[LogView]:
+    """The Prefect log lines of a run as they appear; ends once the run is final and read.
+
+    After the final state is seen, it waits ``grace_s`` and reads once more, for the records that
+    were still in flight.
+
+    ``target`` is a job key or a ticket number (its newest run). Every line is redacted. Lines that
+    Prefect sorts in front of lines already shown (a late batch) are shown when they arrive.
+    """
+    with _errors():
+        port = _connect(cfg)
+        run = _newest_run(cfg, port, target)
+    cursor = LogCursor()
+    final = False
+    while True:
+        with _errors():
+            last = final  # the read after the grace period
+            if not final:
+                state = port.get_run(run.id).state
+                final = state is not None and state.type.is_final  # read before the lines
+            batch: list[LogLine] = []
+            while True:
+                lines, at_end = cursor.next_lines(port, run.id)
+                batch += lines
+                if at_end:
+                    break
+        for line in batch:
+            yield LogView(
+                timestamp=line.timestamp,
+                level=logging.getLevelName(line.level),
+                message=redact(line.message),
+            )
+        if last:
+            return
+        sleep(grace_s if final else poll_s)

@@ -72,6 +72,8 @@ GOLDEN = [
     "sync",
     "sync_refused",
     "sync_answer",
+    "sync_answer_host",
+    "sync_host_results",
     "logs",
     "logs_answer",
     "rotate",

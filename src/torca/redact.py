@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 __all__ = [
     "MIN_SECRET_LEN",
+    "OPEN_MIN_PREFIX",
     "REDACTED",
     "Redactor",
     "StreamRedactor",
@@ -57,7 +58,8 @@ _SHAPES: tuple[str, ...] = (
     # base64 / header lines after it (a block that was cut off).
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:[\s\S]{0,16384}?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
-    r"|[A-Za-z0-9+/=\s:,._-]{0,4096})",
+    # The unclosed body may be as long as the END-line alternative: a full RSA key is a few KiB.
+    r"|[A-Za-z0-9+/=\s:,._-]{0,16384})",
     # Slack bot, user, app and refresh tokens, and incoming-webhook URLs.
     r"(?<![A-Za-z0-9_-])xox[abeoprs]-[A-Za-z0-9-]{10,}",
     r"(?<![A-Za-z0-9_-])xapp-\d-[A-Za-z0-9-]{10,}",
@@ -76,6 +78,20 @@ _URL_PASSWORD = r"(?P<urlpre>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+(?=@
 # A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
 # into lines).
 _LINE_BREAK = r"(?:\r?\n)?"
+
+_BEARER_OPEN = re.compile(r"\b[Bb]earer\s*$")
+# How far back open_start looks for a `Bearer` and the white space after it, and for the header of
+# an unclosed PEM key (whose body the pattern matches up to 16384 characters).
+_TAIL = 4096
+OPEN_MIN_PREFIX = 3
+"""The complete lines are held from where they end with the first characters of a registered value
+(line breaks ignored), as the rest may follow. A prefix shorter than this counts only after a token
+boundary (the start of a line or a character other than ``[A-Za-z0-9_-]``), so that not every line
+that ends in a common letter is held (the connection token begins with ``t``)."""
+_WORD = re.compile(r"[A-Za-z0-9_-]")
+_PEM_WINDOW = 16384 + 256
+_PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+_PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
 
 _MAX_PENDING = 1 << 20
 _CONTEXT = 16
@@ -141,20 +157,89 @@ class Redactor:
             return text
         return self.pattern.sub(_replacement, text)
 
-    def redact_prefix(self, text: str, end: int, start: int = 0) -> tuple[str, int]:
+    def context_len(self) -> int:
+        """How many raw characters already emitted a stream keeps as context: enough for the first
+        part of the longest registered value, even with a line break between each character."""
+        with self._lock:
+            longest = max((len(v) for v in self._values), default=0)
+        return max(_CONTEXT, 3 * longest)
+
+    def open_start(self, text: str, end: int) -> int:
+        """Where a secret that later text could complete may begin in the complete lines
+        ``text[:end]`` (``end`` follows a line break); ``end`` if nowhere.
+
+        That is the start of the line on which ``text[:end]``, line breaks ignored, ends with a
+        proper prefix of a registered value (see :data:`OPEN_MIN_PREFIX`); the start of the line
+        of a ``Bearer`` that only white space follows (the token comes after the blank lines); or
+        the start of a PEM key header whose END line is not there yet.
+        """
+        hold = end
+        tail = text[max(0, end - _TAIL) : end]
+        stripped = tail.rstrip()
+        if _BEARER_OPEN.search(stripped):
+            hold = text.rfind("\n", 0, end - len(tail) + len(stripped)) + 1
+        begins = list(_PEM_BEGIN.finditer(text, max(0, end - _PEM_WINDOW), end))
+        if begins and not _PEM_END.search(text, begins[-1].end(), end):
+            hold = min(hold, text.rfind("\n", 0, begins[-1].start()) + 1)
+        with self._lock:
+            values = list(self._values)
+        for value in values:
+            lo = max(0, end - 3 * len(value))
+            chars: list[str] = []
+            where: list[int] = []
+            i = lo
+            while i < end:
+                c = text[i]
+                if not (c == "\n" or (c == "\r" and text[i + 1 : i + 2] == "\n")):
+                    chars.append(c)
+                    where.append(i)
+                i += 1
+            joined = "".join(chars)
+            for k in range(len(value) - 1, 0, -1):  # longest first: it starts earliest
+                if joined.endswith(value[:k]):
+                    p = where[len(joined) - k]
+                    before = text[p - 1] if p > 0 else "\n"
+                    if k < OPEN_MIN_PREFIX and before not in "\r\n" and _WORD.match(before):
+                        continue
+                    hold = min(hold, text.rfind("\n", 0, p) + 1)
+                    break
+        return hold
+
+    def redact_prefix(
+        self,
+        text: str,
+        end: int,
+        start: int = 0,
+        *,
+        hold_touching: bool = False,
+        from_context: bool = False,
+    ) -> tuple[str, int]:
         """Redact ``text[start:n]`` for the largest ``n <= end`` that no match crosses.
 
         Returns the redacted text and ``n``. ``text[:start]`` is only context for look-behinds.
         Used by :class:`StreamRedactor` to emit only text that later input can no longer change.
+        With ``hold_touching`` a match that ends exactly at ``end`` is held too: it may go on
+        (a PEM key whose next line is not read yet). With ``from_context`` a match that begins in
+        the context and goes on after ``start`` (a value whose first part was already emitted) is
+        replaced too: its part after ``start`` becomes :data:`REDACTED`.
         """
         out: list[str] = []
         pos = start
-        for m in self.pattern.finditer(text, start):
+        for m in self.pattern.finditer(text, 0 if from_context else start):
+            if m.end() <= start:
+                continue
             if m.start() >= end:
                 break
-            if m.end() > end:
-                end = m.start()
+            if m.end() > end or (hold_touching and m.end() >= end):
+                end = max(m.start(), start)
                 break
+            if m.start() < start:
+                keep = m.end("bearer") if m.group("bearer") else m.end("urlpre")
+                out.append(
+                    f"{text[start:keep] if keep > start else ''}{_block(m, max(start, keep))}"
+                )
+                pos = m.end()
+                continue
             out.append(text[pos : m.start()])
             out.append(_replacement(m))
             pos = m.end()
@@ -164,7 +249,17 @@ class Redactor:
 
 def _replacement(m: re.Match[str]) -> str:
     keep = m.group("bearer") or m.group("urlpre")
-    return f"{keep}{REDACTED}" if keep else REDACTED
+    return f"{keep}{REDACTED}" if keep else _block(m, m.start())
+
+
+def _block(m: re.Match[str], after: int) -> str:
+    """:data:`REDACTED` for the part of the match from ``after``, with a line break for each line
+    break in that part. A value broken over lines then leaves the same number of lines whether it
+    was seen whole or in pieces, so a log's line count does not change. A PEM block is replaced
+    whole, without breaks."""
+    if m.group(0).startswith("-----BEGIN"):
+        return REDACTED
+    return REDACTED + "\n" * m.string.count("\n", after, m.end())
 
 
 class StreamRedactor:
@@ -189,18 +284,42 @@ class StreamRedactor:
             return ""
         buf = self._context + self._pending
         start = len(self._context)
-        out, used = self._redactor.redact_prefix(buf, len(buf) - self._hold, start)
-        self._context = buf[max(start, used - _CONTEXT) : used]
+        out, used = self._redactor.redact_prefix(
+            buf, len(buf) - self._hold, start, from_context=True
+        )
+        self._context = buf[max(0, used - self._redactor.context_len()) : used]
         self._pending = buf[used:]
         if len(self._pending) > _MAX_PENDING:
             # One match keeps growing (a huge token-like run): emit it rather than buffer it all.
             out += self.flush()
         return out
 
+    def release_lines(self) -> str:
+        """Return the redacted text of every complete line now pending, without waiting for more.
+
+        For a stream that has been read to its current end (a running log). Held back, as in
+        :meth:`feed`, is what later text could still change: an unfinished line; a match that
+        reaches the end of the lines (the PEM key whose END line is not read yet); and the lines
+        from where they end with the first part of a secret, line breaks ignored (see
+        :meth:`Redactor.open_start`).
+        """
+        buf = self._context + self._pending
+        start = len(self._context)
+        end = buf.rfind("\n") + 1
+        if end <= start:
+            return ""
+        hold = max(start, self._redactor.open_start(buf, end))
+        out, used = self._redactor.redact_prefix(
+            buf, hold, start, hold_touching=True, from_context=True
+        )
+        self._context = buf[max(0, used - self._redactor.context_len()) : used]
+        self._pending = buf[used:]
+        return out
+
     def flush(self) -> str:
         """Return the rest, redacted. Call once at the end of the stream."""
         buf = self._context + self._pending
-        out, _ = self._redactor.redact_prefix(buf, len(buf), len(self._context))
+        out, _ = self._redactor.redact_prefix(buf, len(buf), len(self._context), from_context=True)
         self._pending = self._context = ""
         return out
 

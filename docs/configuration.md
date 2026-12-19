@@ -465,6 +465,7 @@ See [cloud.md](cloud.md) and [torca Cloud](#torca-cloud).
 | `token` | secret reference | required | the connection token, `file:PATH` or `env:NAME` |
 | `accept` | list of strings | `[]` | scopes this Bridge accepts: `tickets`, `author`, `config` (`[]` = read-only) |
 | `share` | list of strings | `[]` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect` |
+| `host_actions` | bool | `false` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`) |
 
 ### torca.toml: `[events]`
 
@@ -774,6 +775,7 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `token` | **required**: secret reference to the connection token, `file:PATH` or `env:NAME` |
 | `[cloud]` | `accept` | scopes this Bridge accepts: `tickets`, `author`, `config`; default `[]` (read-only) |
 | `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
+| `[cloud]` | `host_actions` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`); default `false` |
 
 ## torca repos and promote
 
