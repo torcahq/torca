@@ -1423,6 +1423,7 @@ class Watchkeeper:
             self.state_dir,
             self.clock.time(),
             keep_days=self.host.janitor.job_keep_days,
+            console_keep_days=self.host.janitor.console_keep_days,
             interval_s=self.host.janitor.interval_s,
             active_keys=lambda: [job.job_key for job in self.running_jobs()],
             archive=janitor.archive_settings(self.host, self.state_dir),
