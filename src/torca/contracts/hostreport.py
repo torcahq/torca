@@ -85,6 +85,26 @@ class MemoryInfo(WireModel):
     total_gb: float = Field(ge=0)
 
 
+class HostSettings(WireModel):
+    """The effective settings of the host (WORKER-CONFIG-SHOW), for people to read.
+
+    Only plain numbers and names: never a secret, token or secret file path. ``from_file`` lists
+    the fields that ``host.toml`` sets; every other field is the default.
+    """
+
+    limit: int = Field(ge=1)
+    slots_mode: str = ""
+    busy_above_pct: float | None = None
+    resume_below_pct: float | None = None
+    min_free_disk_gb: float | None = None
+    min_free_ram_gb: float | None = None
+    start_step: int | None = None
+    start_settle_s: int | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    allowed_repos: list[str] = Field(default_factory=list)
+    from_file: list[str] = Field(default_factory=list)
+
+
 class HostReport(Contract):
     """One worker host's state (``torca.hostreport/1``); ``ts`` is the freshness signal."""
 
@@ -113,6 +133,8 @@ class HostReport(Contract):
     mem_pct: float | None = Field(default=None, ge=0, le=100)
     busy: bool | None = None
     busy_reason: str | None = Field(default=None, max_length=64)
+    #: Effective settings (WORKER-CONFIG-SHOW); ``None`` for an older worker.
+    settings: HostSettings | None = None
 
     def compact_json(self) -> str:
         """The report as compact JSON with non-ASCII escaped (the larger, safe measure, V6)."""
@@ -144,6 +166,11 @@ def fit_host_report(report: HostReport, limit: int = HOSTREPORT_MAX_BYTES) -> Ho
         trimmed = _with_detail_cap(report, cap)
         if trimmed.compact_size() <= limit:
             return trimmed
+    if trimmed.settings is not None:  # the settings are the least needed part: drop them
+        bare = trimmed.model_copy(update={"settings": None})
+        if bare.compact_size() <= limit:
+            return bare
+        trimmed = bare
     size = trimmed.compact_size()
     raise HostReportTooLarge(
         f"host report of {report.host!r} is {size} bytes without details; the limit is {limit}"

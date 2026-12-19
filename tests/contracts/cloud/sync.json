@@ -10,7 +10,7 @@
     {
       "kind": "host",
       "key": "worker-1",
-      "rev": "a0967aaf24af3e8aa5971628582e8c00261031a12ada673771ca52594325da3a",
+      "rev": "fc250317e4dcf18bd79f7810409ea3d4987408c9245e03c1f9de9a175301474d",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "host": "worker-1",
@@ -49,7 +49,25 @@
         "cpu_pct": 72.5,
         "mem_pct": 41.0,
         "busy": true,
-        "busy_reason": "CPU 72 %"
+        "busy_reason": "CPU 72 %",
+        "settings": {
+          "limit": 4,
+          "slots_mode": "auto",
+          "busy_above_pct": 70.0,
+          "resume_below_pct": 60.0,
+          "min_free_disk_gb": 20.0,
+          "min_free_ram_gb": 4.0,
+          "start_step": 2,
+          "start_settle_s": 60,
+          "capabilities": [
+            "git",
+            "python3.12"
+          ],
+          "allowed_repos": [],
+          "from_file": [
+            "limit"
+          ]
+        }
       }
     },
     {

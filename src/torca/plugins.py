@@ -56,6 +56,8 @@ __all__ = [
     "HomeBind",
     "ItemRef",
     "ItemState",
+    "Landed",
+    "LandedChecker",
     "MergeCheck",
     "MergeChecker",
     "Notification",
@@ -450,6 +452,53 @@ def merge_check(
     if not isinstance(publisher, MergeChecker):
         return None
     return publisher.merge_check(repo, head, base, pr_url=pr_url)
+
+
+class Landed(BaseModel):
+    """Is a result's work already in the base branch? (``docs/landing.md``)
+
+    ``landed`` is proof: the result's head is an ancestor of the base, a pull request merged into
+    the base contains the result's head commit, or every file the result changed is identical in
+    the base. ``ref`` then names the commit or pull request that carries the work.
+    ``not_landed`` means the check ran and the base does not have all of it. ``unknown`` means
+    it could not be told; callers treat it like ``not_landed``, never as proof.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    status: Literal["landed", "not_landed", "unknown"]
+    ref: str = ""
+    detail: str = ""
+
+    @classmethod
+    def yes(cls, ref: str, detail: str = "") -> Landed:
+        return cls(status="landed", ref=ref, detail=detail)
+
+    @classmethod
+    def no(cls, detail: str = "") -> Landed:
+        return cls(status="not_landed", detail=detail)
+
+    @classmethod
+    def unknown(cls, detail: str) -> Landed:
+        return cls(status="unknown", detail=detail)
+
+
+@runtime_checkable
+class LandedChecker(Protocol):
+    """The optional publisher methods that answer :class:`Landed` (read access only), and close
+    the old pull request of a result that landed another way (write access, best effort)."""
+
+    def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Landed:
+        """Is the work of branch ``head`` (pull request ``pr_url``) already in ``base``?"""
+        ...
+
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        """Is commit ``sha`` part of a pull request that was merged into ``base``?"""
+        ...
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        """Close ``pr_url`` with a comment that ``ref`` carries its work. Open ones only."""
+        ...
 
 
 # --------------------------------------------------------------------------------------- notifier

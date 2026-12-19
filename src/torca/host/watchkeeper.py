@@ -82,12 +82,14 @@ from torca.contracts.hostreport import (
     DiskInfo,
     GuardStatus,
     HostReport,
+    HostSettings,
     MemoryInfo,
     RunnerStatus,
     RunningJob,
     SlotInfo,
 )
 from torca.contracts.pauses import PausesEnvelope
+from torca.core.repo_allow import public_entries
 from torca.host import guards as _guards
 from torca.host import janitor
 from torca.host.capabilities import capabilities_of, satisfies
@@ -1291,6 +1293,43 @@ class Watchkeeper:
             mem_pct=self.load_reading.mem_pct,
             busy=self._busy.busy if self.host.guards.busy_above_pct is not None else None,
             busy_reason=(self._busy.reason[:64] or None) if self._busy.busy else None,
+            settings=self._settings(),
+        )
+
+    def _settings(self) -> HostSettings:
+        """The effective settings for the report; ``from_file`` names those ``host.toml`` sets."""
+        host, guards = self.host, self.host.guards
+        from_file: list[str] = [
+            k
+            for k in ("limit", "slots", "capabilities", "allowed_repos")
+            if k in host.model_fields_set
+        ]
+        from_file += [
+            k
+            for k in (
+                "min_free_disk_gb",
+                "min_free_ram_gb",
+                "busy_above_pct",
+                "resume_below_pct",
+                "start_step",
+                "start_settle_s",
+            )
+            if k in guards.model_fields_set
+        ]
+        return HostSettings(
+            limit=host.limit,
+            slots_mode=host.slots,
+            busy_above_pct=guards.busy_above_pct,
+            resume_below_pct=guards.resume_below_pct,
+            min_free_disk_gb=guards.min_free_disk_gb,
+            min_free_ram_gb=guards.min_free_ram_gb,
+            start_step=guards.start_step,
+            start_settle_s=int(guards.start_settle_s),
+            # Only what host.toml declares: the detected ones are in the report's capabilities.
+            capabilities=list(host.capabilities),
+            # Never as written: an entry may carry a token (user:token@) or a personal path.
+            allowed_repos=public_entries(host.allowed_repos),
+            from_file=from_file,
         )
 
     def _probe(self, name: str) -> RunnerProbe:

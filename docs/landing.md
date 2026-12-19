@@ -94,6 +94,50 @@ A check that fails (the forge or git cannot be reached) skips that ticket for th
 is listed in the pass's `skipped`. What follows a conflict is described in
 [Acting on a conflict](#acting-on-a-conflict).
 
+## Work that already landed another way
+
+A result can reach the base branch without its own pull request: a batch pull request, a
+cherry-pick, a squash. Its own pull request then stays open and conflicts. So before a conflict is
+acted on, the detect pass asks whether the work is **already in the base**, with proof only:
+
+1. the head of the result branch is an ancestor of the base; or
+2. a pull request that was merged into the base contains the head commit of the result. This is
+   the proof for a batch pull request, also when it was squashed or resolved a conflict by hand:
+   the forge keeps the link between a commit and the pull requests that contained it; or
+3. every file the result changed is identical in the base (a removed file is absent, a renamed one
+   has moved). This covers a cherry-pick or a squash of the result alone. It cannot prove a
+   result that conflicts because a batch changed the same lines further: such a result is proven
+   by 2 or not at all.
+
+| Publisher | How |
+|---|---|
+| `repos` | `git merge-base --is-ancestor`, then `git diff --quiet` of the changed files, in the torca repos entry; then the `promote_via` publisher is asked about the head commit as for `github` (2) |
+| `github` | `GET /compare/{base}...{head}` (`behind` or `identical`); then `GET /commits/{head sha}/pulls`, which must list a pull request with `merged_at` set and `base.ref` equal to the base branch; then the pull request's file list against `GET /contents/{path}?ref={base}` (read token; at most 30 files) |
+
+A title, a commit message or the agent's own words are never proof. A result that landed only in
+part, or whose files the base changed again afterwards, is not proven: it is handled as a normal
+conflict below. So is any check that cannot answer, and any forge answer of an unexpected shape.
+
+Limits of the proof: a merge or a merged pull request that was later reverted still counts as
+landed (proofs 1 and 2). The file comparison on `github` compares blob ids, which do not see a
+change of the file mode alone (`chmod`); a result whose files all equal the base cannot conflict
+with it, so this does not matter for a conflict.
+
+When it is proven, the event `landing.landed` records the commit, the ticket gets the comment
+`Already in the base branch: ...`, and the ticket becomes `done` with the note
+`landed elsewhere: <commit>`. No merge run or rebuild is queued, and no `merge_conflict` notice is
+sent. The old pull request is closed with the comment "Superseded: its work is already in the base
+branch (<commit>)." where the publisher can (`github`; for `repos` the `promote_via` publisher);
+if it cannot, the ticket is still done. The event is recorded before the state change, so a crash
+in between is repaired by the next pass.
+
+A rebuild whose run ends with `no_changes` blocks the ticket. The pass then repeats the check
+against the old result's branch, with the same three proofs: proven, the ticket becomes done as
+above; not proven, it stays blocked and gets a comment that the work may already be in the base.
+This check runs once per rebuild: the event `landing.landed_checked` settles the rebuild, also
+when its run ended otherwise or the ticket moved on, and a settled rebuild is not read again. A
+rebuild whose run has not finished yet costs no tracker call.
+
 ## Merging the base into a result
 
 The `merge` runner brings a result branch up to date with its moved base branch without an agent.

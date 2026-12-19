@@ -450,3 +450,23 @@ def test_digest_is_keyed_and_covers_redacted_parts(home: Path, store: Store) -> 
     assert digest(ticket, key) != digest(changed, key)
     # without the key the digest cannot be recomputed (or used to test guesses)
     assert digest(ticket, key) != digest(ticket, b"\0" * 32)
+
+
+def test_host_settings_are_sent_and_older_hosts_have_none(
+    home: Path, prefect: FakePrefectIO
+) -> None:
+    from torca.contracts.hostreport import HostSettings
+
+    settings = HostSettings(
+        limit=8, slots_mode="auto", busy_above_pct=70, start_step=2, from_file=["limit"]
+    )
+    prefect.publish_host_report(report("host-new").model_copy(update={"settings": settings}))
+    prefect.publish_host_report(report("host-old"))
+    hosts = {
+        h.record_key(): h.to_record(NOW).data
+        for h in collect_all(ctx(home)).records
+        if h.KIND == "host"
+    }
+    assert hosts["host-new"]["settings"]["from_file"] == ["limit"]
+    assert hosts["host-new"]["settings"]["busy_above_pct"] == 70
+    assert hosts["host-old"]["settings"] is None

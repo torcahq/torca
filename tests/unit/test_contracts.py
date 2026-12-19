@@ -31,6 +31,7 @@ from torca.contracts.hostreport import (
     GuardStatus,
     HostReport,
     HostReportTooLarge,
+    HostSettings,
     RunnerStatus,
     RunningJob,
     fit_host_report,
@@ -377,6 +378,17 @@ def test_host_report_trims_details_then_raises() -> None:
     huge = report.model_copy(update={"capabilities": [f"cap-{n:04d}" for n in range(600)]})
     with pytest.raises(HostReportTooLarge, match="limit is 5000"):
         fit_host_report(huge)
+
+
+def test_host_report_drops_settings_when_details_are_not_enough() -> None:
+    report = _realistic_report()
+    settings = HostSettings(limit=2, allowed_repos=[f"acme/repo-{n:04d}" for n in range(400)])
+    big = report.model_copy(update={"settings": settings})
+    assert big.compact_size() > HOSTREPORT_MAX_BYTES
+    fitted = fit_host_report(big)
+    assert fitted.settings is None
+    assert fitted.compact_size() <= HOSTREPORT_MAX_BYTES
+    assert [g.name for g in fitted.guards] == [g.name for g in report.guards]
 
 
 def test_host_report_non_ascii_measured_escaped() -> None:
