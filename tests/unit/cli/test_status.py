@@ -109,7 +109,7 @@ def test_status_lists_every_job(fake: FakePrefectIO, tmp_path: Path) -> None:
     assert set(view["hosts"][0]) == {
         "host", "accepting", "draining", "state", "reason", "slots_used", "slots_limit",
         "slots_max", "cpu_pct", "mem_pct", "busy", "busy_reason", "scratch_free_gb",
-        "memory_free_gb", "report_age_s", "stale", "runners",
+        "memory_free_gb", "report_age_s", "stale", "runners", "settings",
     }  # fmt: skip
     assert set(view["hosts"][0]["runners"][0]) == {
         "name", "available", "authenticated", "auth_failed_at",

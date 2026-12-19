@@ -873,3 +873,87 @@ def test_fixed_slots_report_the_limit(
     assert report is not None
     assert (report.slots.limit, report.slots.max) == (2, 2)
     assert all("TORCA_SLOTS" not in env for _, env in spawner.calls)
+
+
+def _with_host(keeper: Watchkeeper, tmp_path: Path, **values: Any) -> Watchkeeper:
+    keeper.host = HostConfig.model_validate(
+        {"name": HOST, "scratch": str(tmp_path / "scratch"), **values}
+    )
+    return keeper
+
+
+def test_report_carries_effective_settings(keeper: Watchkeeper, tmp_path: Path) -> None:
+    # WORKER-CONFIG-SHOW: values, and exactly which ones host.toml sets.
+    _with_host(
+        keeper,
+        tmp_path,
+        limit=6,
+        capabilities=["gpu"],
+        guards={"busy_above_pct": 80, "start_step": 3},
+    )
+    keeper.check()
+    s = keeper.build_report().settings
+    assert s is not None
+    assert (s.limit, s.busy_above_pct, s.start_step) == (6, 80, 3)
+    assert s.from_file == ["limit", "capabilities", "busy_above_pct", "start_step"]
+
+
+def test_default_settings_come_from_no_file(keeper: Watchkeeper, tmp_path: Path) -> None:
+    _with_host(keeper, tmp_path)
+    keeper.check()
+    s = keeper.build_report().settings
+    assert s is not None
+    assert s.from_file == []
+
+
+def test_settings_capabilities_are_only_the_declared_ones(keeper: Watchkeeper) -> None:
+    # The detected and sandbox capabilities stay in the report's own capabilities.
+    keeper.capabilities = ["os:linux", "tool:git"]
+    report = keeper.build_report()
+    assert report.settings is not None
+    assert report.settings.capabilities == ["os:linux"]
+    assert "tool:git" in report.capabilities
+
+
+def test_settings_never_carry_repo_credentials_or_local_paths(
+    keeper: Watchkeeper, fake: FakePrefectIO, tmp_path: Path
+) -> None:
+    from torca.cloud.collect.host import _data
+    from torca.control.status import _host_view
+
+    token = "ghp_" + "SeCrEt0123456789abcdefABCDEF0123456789"
+    local = str(tmp_path / "private" / "repo")
+    _with_host(
+        keeper,
+        tmp_path,
+        allowed_repos=[
+            f"https://bob:{token}@github.com/o/r.git?t={token}#{token}",
+            local,
+            "acme/api",
+            "not a repo",
+        ],
+    )
+    keeper.check()
+    report = keeper.publish()
+    assert report is not None
+    assert report.settings is not None
+    assert report.settings.allowed_repos == ["https:github.com/o/r", "file:", "acme/api"]
+    published = fake.read_host_reports()[HOST]
+    shown = [
+        published.compact_json(),
+        _host_view(published, [], published.ts).model_dump_json(),  # status --json
+        _data(published).model_dump_json(),  # the cloud host record
+    ]
+    for text in shown:
+        assert token not in text
+        assert "bob" not in text
+        assert local not in text  # not "private": macOS temp paths start with /private
+
+
+def test_public_entries_drop_a_query_or_fragment_of_a_shorthand_entry() -> None:
+    from torca.core.repo_allow import public_entries
+
+    assert public_entries(["github.com/acme/api?token=ghp_x", "acme/web#ghp_x"]) == [
+        "github.com/acme/api",
+        "acme/web",
+    ]
