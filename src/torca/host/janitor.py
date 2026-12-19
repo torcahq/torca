@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ARCHIVED_PARTS",
+    "CONSOLE_LOG",
     "EVICT_MARGIN",
     "PRESSURE_FACTOR",
     "STAMP_FILE",
@@ -41,7 +42,9 @@ __all__ = [
     "find_archive",
     "maybe_run",
     "plan_cleanup",
+    "plan_console_purge",
     "prune_archives",
+    "purge_console",
     "relieve",
     "rmtree",
     "run_cleanup",
@@ -54,6 +57,9 @@ STAMP_FILE = "janitor.last"
 
 ARCHIVED_PARTS = ("meta.json", "logs", "out")
 """What of a job folder goes into its archive (SPEC §11.6)."""
+
+CONSOLE_LOG = "logs/console.log"
+"""The console text of a job, relative to its folder: kept ``console_keep_days``, never archived."""
 
 EVICT_MARGIN = 1.1
 """Eviction goes on until free space is above ``min_free_disk_gb`` times this."""
@@ -125,6 +131,51 @@ def plan_cleanup(
     return planned
 
 
+def plan_console_purge(
+    scratch: Path, now: float, keep_days: int, active_keys: Iterable[str]
+) -> list[Path]:
+    """The ``logs/console.log`` files to delete: of finished jobs last updated more than
+    ``keep_days`` ago, with the same safety rules as :func:`plan_cleanup`."""
+    from torca.host.watchkeeper import read_jobs
+
+    jobs_dir = scratch.resolve() / "jobs"
+    active = set(active_keys)
+    planned: list[Path] = []
+    for job in read_jobs(scratch):
+        if job.active or job.job_key in active or now - job.updated_at <= keep_days * 86400:
+            continue
+        if job.root.resolve().parent != jobs_dir:
+            continue
+        path = job.root / CONSOLE_LOG
+        # A link is removed as a link; a folder or a missing file is not ours to delete.
+        if path.is_symlink() or path.is_file():
+            planned.append(path)
+    return planned
+
+
+def purge_console(
+    scratch: Path, now: float, keep_days: int, active_keys: Iterable[str], *, dry_run: bool = False
+) -> list[Path]:
+    """Delete the console logs of :func:`plan_console_purge`. Returns the files deleted (with
+    ``dry_run``, the ones that would be). A file that cannot be deleted is logged and left out."""
+    planned = plan_console_purge(scratch, now, keep_days, active_keys)
+    if dry_run:
+        return planned
+    deleted: list[Path] = []
+    for path in planned:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log.warning("cannot delete the console log %s: %s", path, exc)
+            continue
+        deleted.append(path)
+    if deleted:
+        log.info("the janitor deleted %d console log(s)", len(deleted))
+    return deleted
+
+
 def _archive_name(host: str) -> str:
     return host.replace("/", "_").replace("\\", "_") or "host"
 
@@ -149,11 +200,17 @@ def archive_job(root: Path, archive: Archive, now: float) -> Path:
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
     try:
         written: list[str] = []
+        console = f"{root.name}/{CONSOLE_LOG}"  # console text is never archived
         with tarfile.open(tmp, "w:gz") as tar:
             for part in ARCHIVED_PARTS:
                 path = root / part
                 if path.exists() or path.is_symlink():
-                    tar.add(path, arcname=f"{root.name}/{part}", recursive=True)
+                    tar.add(
+                        path,
+                        arcname=f"{root.name}/{part}",
+                        recursive=True,
+                        filter=lambda info: None if info.name == console else info,
+                    )
                     written.append(f"{root.name}/{part}")
         # Read every byte back: a bad gzip stream or a short file fails here, before the delete.
         with tarfile.open(tmp, "r:gz") as tar:
@@ -276,10 +333,12 @@ def maybe_run(
     interval_s: float,
     active_keys: Callable[[], Iterable[str]],
     archive: Archive | None = None,
+    console_keep_days: int | None = None,
 ) -> list[Path]:
     """One pass, unless the last one was less than ``interval_s`` ago. Returns the folders deleted.
 
     With ``archive``, each folder is archived before it is deleted, and old archives are pruned.
+    With ``console_keep_days``, ``logs/console.log`` of finished jobs older than that is deleted.
 
     The time of the last pass is kept in ``state_dir``, so a restart does not reset it.
     """
@@ -297,6 +356,11 @@ def maybe_run(
     except OSError as exc:
         log.warning("the janitor is not running: cannot write %s: %s", stamp, exc)
         return []
+    if console_keep_days is not None:
+        try:
+            purge_console(scratch, now, console_keep_days, active_keys())
+        except Exception as exc:  # the console purge must not stop the folder pass
+            log.warning("the janitor cannot purge console logs: %s", exc)
     planned = plan_cleanup(scratch, now, keep_days, active_keys())
     deleted = run_cleanup(planned, dry_run=False, archive=archive, now=now)
     if archive is not None:

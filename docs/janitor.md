@@ -8,8 +8,23 @@ project's `keep_failed_h`.)
 # host.toml
 [janitor]
 job_keep_days = 14     # days, counted from updated_at in meta.json
+console_keep_days = 7  # days for logs/console.log, counted the same way
 interval_s = 3600      # how often the worker looks
 ```
+
+## What is kept where, and for how long
+
+| What | Where | Kept |
+|---|---|---|
+| `logs/console.log` (console text) | job folder | `console_keep_days` (7); never in the archive |
+| `meta.json`, other `logs/` files, `out/` | job folder | `job_keep_days` (14) |
+| `repo/` checkout | job folder | the project's `keep_failed_h` |
+| `meta.json`, other `logs/` files, `out/` | archive | `archive_keep_days` (30) |
+
+The console log is deleted by the same pass as the folders, once the job has been finished for more than
+`console_keep_days`; the rest of the folder stays. Low disk space (below) still removes whole folders early. The
+archive never contains `logs/console.log`, also for a folder evicted early. If `console_keep_days` is larger than
+`job_keep_days`, the log goes with the folder.
 
 `torca worker run` does this by itself, at most once per `interval_s`, also across restarts.
 
@@ -29,7 +44,7 @@ follow links: a linked job folder, or a linked `<scratch>/jobs`, is left alone.
 
 ## Archive and low disk space
 
-Before the janitor deletes a job folder, it writes `meta.json`, `logs/` and `out/` (not the `repo/` checkout) to
+Before the janitor deletes a job folder, it writes `meta.json`, `logs/` (not `logs/console.log`) and `out/` (not the `repo/` checkout) to
 `<archive_dir>/<host>/<yyyy-mm>/<job>.tar.gz`, reads the archive back to check it, and only then deletes the folder.
 If the archive cannot be written, the folder stays and is tried again on the next pass. A folder that already has an
 archive (its delete failed after a good archive) is not archived again; only the delete is retried. The month is when

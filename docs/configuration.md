@@ -561,6 +561,7 @@ See [janitor.md](janitor.md).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `job_keep_days` | integer | `14` | days a finished job's folder is kept |
+| `console_keep_days` | integer | `7` | days a finished job's `logs/console.log` is kept; it is never archived |
 | `interval_s` | duration | `3600` | how often the worker looks for folders to delete |
 | `archive` | boolean | `true` | archive `meta.json`, `logs/` and `out/` before a job folder is deleted |
 | `archive_dir` | string | `<state>/archive` | where the archives go |
