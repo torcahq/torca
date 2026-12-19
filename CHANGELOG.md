@@ -6,6 +6,17 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.2 (2026-12-19)
+
+## Changed
+
+- The worker deletes `logs/console.log` of a finished job after 7 days (new `[janitor] console_keep_days` in `host.toml`) and leaves it out of the archive. Other job files keep their retention. (LOG-PURGE-WORKER) (LOG-PURGE-WORKER)
+
+## Fixed
+
+- Run records sent to the web now carry `started_at`. A running run takes Prefect's start time, a finished run the `started_at` of its result (now kept in the `job.finished` event); an older finished run takes the start of its Prefect flow run while Prefect still lists it (the newest 200 ended runs). A run that has not started has none. Runs already sent are corrected by the normal sync, which sends a record again when it changed. `torca status --json` lists `started_at` for each job too. (RUN-STARTED) (RUN-STARTED)
+
+
 # torca 1.5.1 (2026-12-19)
 
 ## Added
