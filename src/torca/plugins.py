@@ -154,6 +154,9 @@ class TrackerAdapter(Protocol):
     def list_ready(self, limit: int) -> list[WorkItem]:
         """Items that may start now, best first.
 
+        When more than ``limit`` items are ready, the result should still hold the best items of
+        every project, so intake can give each project its fair share.
+
         Must not return items that carry an active claim or a blocked marker, and must fill
         ``runs``, ``attempts`` and ``infra_failures`` from the item's markers.
         """
