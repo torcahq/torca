@@ -63,8 +63,10 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 |---|---|
 | Pull request to `release/*` | the quick set: `lint`, `types`, `secrets`, `changelog`, `plugin-example`, and `unit` and `integration` on Python 3.12 |
 | Push to `release/*` (after a merge) | what the quick set left out: `unit` on 3.13 and 3.14, `unit-macos`, `load`, `chaos` |
-| Pull request to `main`, push to `main` | everything |
-| Nightly, and **Run workflow** | everything, also on the lowest supported Prefect |
+| Pull request to `main` | everything |
+| Nightly, and **Run workflow** | everything, also `integration` on Python 3.13 and on the lowest supported Prefect |
+
+Nothing runs on `main` itself: it takes only pull requests that are up to date, so the same files were just tested.
 
 A red run on a release branch comes first: fix it before the next feature is merged. The jobs:
 
@@ -74,10 +76,10 @@ A red run on a release branch comes first: fix it before the next feature is mer
 | `types` | `mypy` |
 | `unit` | unit and conformance tests on Python 3.12, 3.13 and 3.14, without tests marked `quarantine` |
 | `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine`; a test stuck for 2 minutes fails |
-| `integration` | end-to-end tests against real Prefect servers, Python 3.12 and 3.13, in 4 shards |
+| `integration` | end-to-end tests against real Prefect servers, Python 3.12 (nightly also 3.13), in 4 shards |
 | `load` | integration tests that keep a machine busy for minutes (`OWN_JOB` in `scripts/ci_shard.py`) |
 | `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
-| `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
+| `secrets` | gitleaks over the commits of the pull request (the whole history nightly) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
 | `ci-ok` | fails if any job above failed or was cancelled |
 

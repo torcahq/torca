@@ -3,11 +3,13 @@ name: ci
 # What runs when (CONTRIBUTING.md, "Continuous integration"):
 #   pull request to release/*   the quick set: static checks, unit and integration on Python 3.12
 #   push to release/*           what the quick set left out: other Pythons, macOS, load, chaos
-#   pull request to main, main  everything
-#   nightly, by hand            everything, also on the lowest supported Prefect
+#   pull request to main        everything
+#   nightly, by hand            everything, also integration on Python 3.13 and the lowest Prefect
+# There is no run on main itself: main takes only up-to-date pull requests, so it would test the
+# same files again.
 on:
   push:
-    branches: [main, "release/**"]
+    branches: ["release/**"]
   pull_request:
   # Nightly, and by hand: integration and chaos also on the lowest supported Prefect (`floor`),
   # which pull requests skip to keep them quick.
@@ -20,9 +22,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # A newer push to a PR or a release branch replaces the running one; every commit on main is
-  # checked to the end.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/') }}
+  # A newer push replaces the running one.
+  cancel-in-progress: ${{ contains(fromJSON('["pull_request", "push"]'), github.event_name) }}
 
 env:
   UV_VERSION: "0.13.15"
@@ -122,10 +123,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Python 3.13 and `floor` only nightly and by hand (see `on:`).
         python-version: >-
-          ${{ fromJSON(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/') && '["3.12"]'
-          || '["3.12", "3.13"]') }}
-        # `floor` only nightly and by hand (see `on:`).
+          ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+          && '["3.12", "3.13"]' || '["3.12"]') }}
         prefect: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
           && '["floor", "latest"]' || '["latest"]') }}
@@ -293,7 +294,7 @@ jobs:
           echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
       # Every commit of the PR, so that a secret added and then removed is still found.
-      # On a push to main there is no PR range, and the whole history is scanned.
+      # Without a pull request there is no range, and the whole history is scanned.
       - name: Scan commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
