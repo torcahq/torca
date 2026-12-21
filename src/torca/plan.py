@@ -1,9 +1,9 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
-``plan()`` does no I/O. It covers priority order, per-route capacity, pauses, the quota reserve,
-the per-pass claim cap, the per-account running cap, the weighted fair share between projects
-(step 4) and the tier fallback at hand-out (R29): of a candidate's steps, the first that can start
-now is taken. A job that is already running is never moved to another step.
+``plan()`` does no I/O. It covers priority order, host capacity shared by routes, pauses, the quota
+reserve, the per-pass claim cap, the per-account running cap, the weighted fair share between
+projects (step 4) and the tier fallback at hand-out (R29): of a candidate's steps, the first that
+can start now is taken. A job that is already running is never moved to another step.
 """
 
 from __future__ import annotations
@@ -285,23 +285,158 @@ def _account_cap_reason(
     return None
 
 
+_Node = tuple[str, int]
+"""A slot holder: ``("host", i)`` for fresh host ``i``, ``("ahead", k)`` for the look-ahead of
+the ``k``-th group of routes that share hosts."""
+
+
+class _Slots:
+    """The free slots of the fresh hosts, counted once per pass and shared by every route.
+
+    Each fresh host has ``limit - used`` slots; each group of routes that share a host (directly
+    or through other routes) has ``lookahead`` more, so the look-ahead is shared by those routes.
+    A run of ``(route, runner)`` may use a host that lists the route and has the runner logged in,
+    and its group's look-ahead. Runs already submitted but not started, and the runs selected in
+    this pass, hold a slot each. A new run fits when all of them together can still be placed:
+    an earlier run may move to another of its hosts, as this is only a count (augmenting paths of
+    a bipartite matching; there are few hosts). Nothing is assigned to a host for real.
+    """
+
+    def __init__(self, inputs: PlanInputs, hosts: Sequence[HostReport]) -> None:
+        self.hosts = hosts
+        # Routes that share a fresh host are one group (union-find over route names).
+        parent: dict[str, str] = {}
+
+        def find(r: str) -> str:
+            parent.setdefault(r, r)
+            while parent[r] != r:
+                parent[r] = parent[parent[r]]
+                r = parent[r]
+            return r
+
+        for h in hosts:
+            for r in h.routes[1:]:
+                parent[find(r)] = find(h.routes[0])
+        routes = {s.route for c in inputs.candidates for s in c.steps}
+        routes |= set(inputs.unstarted_by_route) | {r for r, _ in inputs.unstarted_by_queue}
+        routes |= {r for h in hosts for r in h.routes}
+        roots = sorted({find(r) for r in routes})
+        self.group = {r: roots.index(find(r)) for r in routes}
+        self.lookahead = inputs.lookahead
+        self.cap: dict[_Node, int] = {("ahead", k): inputs.lookahead for k in range(len(roots))}
+        for i, h in enumerate(hosts):
+            self.cap["host", i] = max(0, h.slots.limit - h.slots.used)
+        self.used: dict[_Node, int] = dict.fromkeys(self.cap, 0)
+        # Runs placed per kind of run (the slot holders it may use) and per slot holder.
+        self.held: dict[tuple[_Node, ...], dict[_Node, int]] = {}
+
+        # Runs not started yet. ``unstarted_by_queue`` and ``unstarted_by_route`` count the same
+        # runs; only those of a route without a runner tag are left over in the per-route count,
+        # and they may use any host of the route with a logged-in runner.
+        queued: dict[str, int] = {}
+        for (route, runner), n in sorted(inputs.unstarted_by_queue.items()):
+            queued[route] = queued.get(route, 0) + n
+            self._place_all(self._kind(route, runner), n)
+        for route, n in sorted(inputs.unstarted_by_route.items()):
+            self._place_all(self._kind(route, None), n - queued.get(route, 0))
+
+    def _kind(self, route: str, runner: str | None) -> tuple[_Node, ...]:
+        """The slot holders a run of ``route`` on ``runner`` may use (any logged-in runner when
+        ``runner`` is ``None``)."""
+        nodes: list[_Node] = [
+            ("host", i)
+            for i, h in enumerate(self.hosts)
+            if route in h.routes
+            and any(s.authenticated for name, s in h.runners.items() if runner in (None, name))
+        ]
+        if route not in self.group:  # Not expected: every route is known up front.
+            self.group[route] = len(self.group) + len(self.hosts)
+            self.cap["ahead", self.group[route]] = self.lookahead
+            self.used["ahead", self.group[route]] = 0
+        nodes.append(("ahead", self.group[route]))
+        return tuple(nodes)
+
+    def _path(self, kind: tuple[_Node, ...]) -> list[tuple[tuple[_Node, ...], _Node]] | None:
+        """An augmenting path for one more run of ``kind``: the moves ``(kind, to)`` from the new
+        run to a slot holder with a free slot, or ``None`` when all runs cannot be placed."""
+        prev: dict[_Node, tuple[tuple[_Node, ...], _Node | None]] = {}
+        frontier: list[tuple[tuple[_Node, ...], _Node | None]] = [(kind, None)]
+        seen_kinds = {kind}
+        while frontier:
+            next_frontier: list[tuple[tuple[_Node, ...], _Node | None]] = []
+            for k, came_from in frontier:
+                for node in k:
+                    if node in prev:
+                        continue
+                    prev[node] = (k, came_from)
+                    if self.used[node] < self.cap[node]:
+                        moves: list[tuple[tuple[_Node, ...], _Node]] = []
+                        at: _Node | None = node
+                        while at is not None:
+                            mover, at_prev = prev[at]
+                            moves.append((mover, at))
+                            at = at_prev
+                        return moves
+                    for other, held in self.held.items():
+                        if held.get(node, 0) > 0 and other not in seen_kinds:
+                            seen_kinds.add(other)
+                            next_frontier.append((other, node))
+            frontier = next_frontier
+        return None
+
+    def _place(self, kind: tuple[_Node, ...]) -> bool:
+        moves = self._path(kind)
+        if moves is None:
+            return False
+        # moves run from the free slot holder back to the new run: each mover leaves the holder
+        # the previous mover needs (``came_from``) and takes ``to``.
+        for i, (mover, to) in enumerate(moves):
+            held = self.held.setdefault(mover, {})
+            held[to] = held.get(to, 0) + 1
+            if i + 1 < len(moves):
+                left = moves[i + 1][1]
+                held[left] -= 1
+        self.used[moves[0][1]] += 1
+        return True
+
+    def _place_all(self, kind: tuple[_Node, ...], n: int) -> None:
+        for _ in range(n):
+            if not self._place(kind):
+                return  # More runs than slots: the rest wait for the slots in use.
+
+    def fits(self, route: str, runner: str | None) -> bool:
+        """Whether one more run of ``route`` on ``runner`` (any logged-in runner when ``None``)
+        can be placed with all runs that hold a slot."""
+        return self._path(self._kind(route, runner)) is not None
+
+    def add(self, route: str, runner: str) -> None:
+        """Count a run selected in this pass (it must fit)."""
+        if not self._place(self._kind(route, runner)):
+            raise RuntimeError(f"no slot for a selected run of {route}@{runner}")
+
+    def shares_hosts(self, a: str, b: str) -> bool:
+        """Whether routes ``a`` and ``b`` share hosts, so also slots and look-ahead."""
+        return a == b or (a in self.group and self.group.get(a) == self.group.get(b))
+
+
 def _behind_reason(
     c: Candidate,
     inputs: PlanInputs,
     selected: Sequence[Candidate],
     rank: Mapping[int, int],
     *,
-    same_route: bool,
+    shares: Callable[[str, str], bool] | None = None,
 ) -> str | None:
     """``fair share: project <q> is behind`` when the candidate ran out of room only because a
-    candidate of project ``q`` that comes later in priority order was taken first (on the same
-    route when the room is the route's look-ahead)."""
+    candidate of project ``q`` that comes later in priority order was taken first (on a route
+    that shares hosts with the candidate's when ``shares`` is given, i.e. when the room is the
+    free slots and look-ahead of those hosts)."""
     if not inputs.weights or _is_urgent(c, inputs):
         return None
     for s in selected:
         if (
             s.spec.project != c.spec.project
-            and (not same_route or s.spec.route == c.spec.route)
+            and (shares is None or shares(s.spec.route, c.spec.route))
             and not _is_urgent(s, inputs)
             and rank[id(s)] > rank[id(c)]
         ):
@@ -313,8 +448,7 @@ def _step_reason(
     c: Candidate,
     inputs: PlanInputs,
     hosts: Sequence[HostReport],
-    free: Mapping[str, int],
-    room: Callable[[str, str], int],
+    slots: _Slots,
     selected: Sequence[Candidate],
     rank: Mapping[int, int],
 ) -> str | None:
@@ -329,10 +463,11 @@ def _step_reason(
         return f"no host online for route {route}"
     if not any(h.runners.get(runner) and h.runners[runner].authenticated for h in on_route):
         return f"runner {runner} logged out on every host for route {route}"
-    if free[route] <= 0:
-        return _behind_reason(c, inputs, selected, rank, same_route=True) or "look-ahead full"
-    if room(route, runner) <= 0:
-        return f"no free machine for runner {runner} on route {route}"
+    if not slots.fits(route, runner):
+        if slots.fits(route, None):
+            return f"no free machine for runner {runner} on route {route}"
+        behind = _behind_reason(c, inputs, selected, rank, shares=slots.shares_hosts)
+        return behind or "look-ahead full"
     return _account_cap_reason(c, inputs, selected)
 
 
@@ -361,36 +496,7 @@ def plan(inputs: PlanInputs) -> Plan:
     selected: list[Candidate] = []
     hosts = _fresh_hosts(inputs)
 
-    # Free slots per route: fresh accepting hosts that list the route and have an authenticated
-    # runner; the look-ahead is added once per route, then unstarted runs are subtracted.
-    free: dict[str, int] = {}
-    for c in inputs.candidates:
-        route = c.spec.route
-        if route in free:
-            continue
-        slots = sum(
-            max(0, h.slots.limit - h.slots.used)
-            for h in hosts
-            if route in h.routes and any(r.authenticated for r in h.runners.values())
-        )
-        free[route] = max(0, slots + inputs.lookahead - inputs.unstarted_by_route.get(route, 0))
-
-    # Free slots per route and runner (its ``<route>@<runner>`` queue): only hosts where that
-    # runner is logged in count, then the look-ahead, less the runs waiting in that queue.
-    rooms: dict[tuple[str, str], int] = {}
-
-    def room(route: str, runner: str) -> int:
-        key = (route, runner)
-        if key not in rooms:
-            slots = sum(
-                max(0, h.slots.limit - h.slots.used)
-                for h in hosts
-                if route in h.routes
-                and (status := h.runners.get(runner)) is not None
-                and status.authenticated
-            )
-            rooms[key] = max(0, slots + inputs.lookahead - inputs.unstarted_by_queue.get(key, 0))
-        return rooms[key]
+    slots = _Slots(inputs, hosts)
 
     picker = _Picker(inputs)
     chosen: set[int] = set()
@@ -401,7 +507,7 @@ def plan(inputs: PlanInputs) -> Plan:
         for i in range(min(c.first_step, len(c.steps) - 1), len(c.steps)):
             step = replace(c, spec=c.steps[i], step=i)
             picker.rank[id(step)] = picker.rank[id(c)]
-            why = _step_reason(step, inputs, hosts, free, room, selected, picker.rank)
+            why = _step_reason(step, inputs, hosts, slots, selected, picker.rank)
             if why is None:
                 pick = step
                 break
@@ -410,10 +516,7 @@ def plan(inputs: PlanInputs) -> Plan:
         if pick is None:
             reason = _steps_reason(skipped)
         elif len(selected) >= inputs.max_claims_per_pass:
-            reason = (
-                _behind_reason(c, inputs, selected, picker.rank, same_route=False)
-                or "max claims per pass"
-            )
+            reason = _behind_reason(c, inputs, selected, picker.rank) or "max claims per pass"
         else:
             reason = _cap_reason(c, inputs, picker.taken) or _overlap_reason(c, inputs, selected)
         if pick is None or reason is not None:
@@ -422,8 +525,7 @@ def plan(inputs: PlanInputs) -> Plan:
         if skipped:
             pick = replace(pick, skipped=_named(skipped))
             picker.rank[id(pick)] = picker.rank[id(c)]
-        free[pick.spec.route] -= 1
-        rooms[(pick.spec.route, pick.spec.runner.name)] -= 1
+        slots.add(pick.spec.route, pick.spec.runner.name)
         selected.append(pick)
         chosen.add(id(c))
     return Plan(selected=selected, waiting=waiting)
