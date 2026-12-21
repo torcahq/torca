@@ -1,12 +1,14 @@
 name: ci
 
+# What runs when (CONTRIBUTING.md, "Continuous integration"):
+#   pull request to release/*   the quick set: static checks, unit and integration on Python 3.12
+#   push to release/*           what the quick set left out: other Pythons, macOS, load, chaos
+#   pull request to main, main  everything
+#   nightly, by hand            everything, also on the lowest supported Prefect
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
-    # `labeled` and `unlabeled` so that the `no-changelog` label takes effect: re-running a job
-    # reuses the old event payload, with the old labels.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
   # Nightly, and by hand: integration and chaos also on the lowest supported Prefect (`floor`),
   # which pull requests skip to keep them quick.
   schedule:
@@ -18,8 +20,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # A newer push to a PR replaces the running one; every commit on main is checked to the end.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to a PR or a release branch replaces the running one; every commit on main is
+  # checked to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/') }}
 
 env:
   UV_VERSION: "0.13.15"
@@ -64,7 +67,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/') && '["3.12"]'
+          || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && '["3.13", "3.14"]'
+          || '["3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +88,7 @@ jobs:
 
   # Unit tests only: integration and chaos tests stay on Linux.
   unit-macos:
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/')) }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -106,19 +113,23 @@ jobs:
   integration:
     name: >-
       integration (py${{ matrix.python-version }}, prefect ${{ matrix.prefect }},
-      ${{ matrix.shard }}/3)
+      ${{ matrix.shard }}/4)
+    # A release branch ran it on the pull request already.
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     runs-on: ubuntu-24.04
-    # Split in 3 shards by module time (scripts/ci_shard.py); a shard takes about 5 minutes.
+    # Split in 4 shards by module time (scripts/ci_shard.py); a shard takes about 5 minutes.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/') && '["3.12"]'
+          || '["3.12", "3.13"]') }}
         # `floor` only nightly and by hand (see `on:`).
         prefect: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
           && '["floor", "latest"]' || '["latest"]') }}
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
       # Shared runners are slower and busier than a workstation: every wait limit counts double.
@@ -148,7 +159,7 @@ jobs:
       # run in parallel. `-m` replaces the one in pyproject.toml.
       - run: >-
           uv run --no-sync $PREFECT_WITH pytest -n 4 -m "integration and not chaos and not quarantine"
-          --durations 15 $(python3 scripts/ci_shard.py tests/integration ${{ matrix.shard }} 3)
+          --durations 15 $(python3 scripts/ci_shard.py tests/integration ${{ matrix.shard }} 4)
       # Server and worker logs of every module with a failed test (see tests/integration/conftest.py).
       - name: Upload server and worker logs
         if: failure()
@@ -159,7 +170,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Integration tests that keep a runner busy for minutes (OWN_JOB in scripts/ci_shard.py).
+  load:
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TORCA_TEST_LOG_DIR: ${{ github.workspace }}/test-logs
+      TORCA_TEST_TIME_SCALE: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: >-
+          uv run --no-sync pytest -n 2 -m "integration and not chaos and not quarantine"
+          --durations 5 $(python3 scripts/ci_shard.py --own-job)
+      - name: Upload server and worker logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: load-logs
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
   chaos:
+    if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/')) }}
     name: chaos (prefect ${{ matrix.prefect }}, ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     # C7 can wait up to 5 minutes for Prefect to free a killed control run's concurrency slot.
@@ -272,20 +314,30 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Require a changelog fragment
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           added=$(git diff --name-only --no-renames --diff-filter=A "$BASE_SHA...$HEAD_SHA" \
             -- ':(glob)changes/*.md')
           if [ -z "$added" ]; then
+            # Read the labels now, not from the event: then a label needs no new CI run, only
+            # "Re-run failed jobs" when it was added after this job.
+            if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx no-changelog; then
+              echo "label no-changelog"
+              exit 0
+            fi
             echo "::error::No changelog fragment. Add changes/<story-id>.<added|changed|fixed|security>.md" \
               "or label the pull request 'no-changelog'."
             exit 1
@@ -296,7 +348,7 @@ jobs:
   ci-ok:
     if: always()
     needs:
-      [lint, types, unit, unit-macos, integration, chaos, plugin-example, secrets, changelog]
+      [lint, types, unit, unit-macos, integration, load, chaos, plugin-example, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -304,7 +356,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: echo "$NEEDS"
-      # A skipped job counts as passed: `changelog` does not run on pushes.
+      # A skipped job counts as passed: not every job runs on every event (see `on:`).
       - name: Fail if a needed job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
