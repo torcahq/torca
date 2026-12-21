@@ -16,7 +16,7 @@ from tests.unit.runners.test_claude_agent import (
 )
 from torca.redact import Redactor, redact_file
 from torca.runners.claude_agent import console as con
-from torca.runners.claude_agent.console import ConsoleLog
+from torca.runners.claude_agent.console import ConsoleLog, strip_ansi
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups"),
@@ -392,3 +392,31 @@ def test_secret_split_by_a_colour_code_is_redacted() -> None:
     assert "very" not in text
     assert "\x1b" not in text
     assert "?[3" not in text
+
+
+def test_secret_is_not_rebuilt_by_nested_escape_sequences() -> None:
+    import tempfile
+
+    secret = "hunter2-secret"  # noqa: S105
+    r = Redactor()
+    r.register(secret)
+    with tempfile.TemporaryDirectory() as d:
+        log = ConsoleLog(Path(d), r)
+        for i, inner in enumerate(("\x1b\x1b[31m[32m", "\x9b\x1b[0m31m", "\x1b\x1b\x1b[1m[2m[3m")):
+            split = f"hun{inner}ter2-secret"
+            assert strip_ansi(strip_ansi(split)) == strip_ansi(split)
+            log.agent_text(split)
+            log.tool_result(str(i), f"pw={split}", is_error=False)
+            log.tool_use(f"u{i}", "Bash", {"command": f"echo {split}"})
+        log.close()
+        text = (Path(d) / "console.log").read_text()
+    assert secret not in text
+    assert "\x1b" not in text
+    assert "\x9b" not in text
+
+
+def test_unterminated_osc_hides_nothing_after_it() -> None:
+    assert strip_ansi("a\x1b]0;t\nline2\nline3") == "a0;t\nline2\nline3"
+    assert strip_ansi("a\x1b]0;t\nline2\x07b") == "a0;t\nline2\x07b"
+    assert strip_ansi("a\x1b]0;rest of the line") == "a0;rest of the line"
+    assert strip_ansi("a\x1b]0;title\x07b\x1b]8;;x\x1b\\c") == "abc"

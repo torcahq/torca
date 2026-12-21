@@ -73,15 +73,22 @@ FILE_HARD_MAX = RUN_MAX + 512 * 1024
 """Tag lines are never cut by :data:`RUN_MAX`, so something must bound them too."""
 
 _ANSI = re.compile(
-    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)"  # OSC (window title, hyperlinks), to BEL or ST
+    r"\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)"  # OSC (window title, hyperlinks), to BEL or ST
     r"|[\x1b\x9b][\[]?[0-?]*[ -/]*[@-~]"  # CSI (colours, cursor moves) and two-byte escapes
 )
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def strip_ansi(text: str) -> str:
-    """``text`` without terminal escape sequences."""
-    return _ANSI.sub("", text) if "\x1b" in text or "\x9b" in text else text
+    """``text`` without terminal escape sequences, and without any escape character.
+
+    Removing a sequence can join the text around it into a new one, so the escape characters that
+    are left go too: the result holds nothing that a second call would remove. An OSC that does
+    not end on its own line loses only its first two characters, never the text after it.
+    """
+    if "\x1b" not in text and "\x9b" not in text:
+        return text
+    return _ANSI.sub("", text).replace("\x1b", "").replace("\x9b", "")
 
 
 def _size(text: str) -> int:
@@ -244,10 +251,14 @@ class ConsoleLog:
 
 
 def _lines(text: str) -> list[str]:
-    """Split ``text`` into lines of at most :data:`LINE_MAX` bytes, without control characters."""
+    """Split ``text`` into lines of at most :data:`LINE_MAX` bytes, without control characters.
+
+    ``text`` is redacted already, so characters are only replaced here, never removed: removing
+    one could join the two halves of a secret.
+    """
     out: list[str] = []
     for raw in text.splitlines():
-        line = _CONTROL.sub("?", strip_ansi(raw))
+        line = _CONTROL.sub("?", raw)
         while _size(line) > LINE_MAX:
             piece = _head(line, LINE_MAX)
             if not piece:  # cannot happen: LINE_MAX is larger than one character
