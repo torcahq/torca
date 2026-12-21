@@ -9,7 +9,7 @@ from torca import paths, prefect_io
 from torca.cli.common import emit_json, options
 from torca.config.load import load_host_config
 from torca.control import PolicyRefused
-from torca.host.janitor import archive_settings, plan_cleanup, run_cleanup
+from torca.host.janitor import archive_settings, plan_cleanup, purge_console, run_cleanup
 from torca.host.watchkeeper import AlreadyRunning, Watchkeeper
 
 app = typer.Typer()
@@ -47,11 +47,19 @@ def janitor(
         if not dry_run:  # a dry run changes nothing, so it also works beside a running worker
             keeper.acquire_instance_lock()
         try:
+            active = [job.job_key for job in keeper.running_jobs()]
+            purge_console(
+                keeper.scratch.expanduser(),
+                keeper.clock.time(),
+                keeper.host.janitor.console_keep_days,
+                active,
+                dry_run=dry_run,
+            )
             planned = plan_cleanup(
                 keeper.scratch.expanduser(),
                 keeper.clock.time(),
                 keeper.host.janitor.job_keep_days,
-                [job.job_key for job in keeper.running_jobs()],
+                active,
             )
             done = run_cleanup(
                 planned,

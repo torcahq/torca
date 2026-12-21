@@ -156,3 +156,56 @@ def test_eviction_deletes_when_the_archive_fails(tmp_path: Path) -> None:
 
     assert evicted == [job]
     assert not job.exists()
+
+
+def add_console(root: Path) -> Path:
+    console = root / "logs" / "console.log"
+    console.write_text("console text\n")
+    return console
+
+
+def test_archive_leaves_out_console_log(tmp_path: Path) -> None:
+    job = make_job(tmp_path / "jobs", "t-1-r1", age_days=15)
+    add_console(job)
+    archive = janitor.Archive(dir=tmp_path / "archive", host="host-a", keep_days=30)
+    with tarfile.open(janitor.archive_job(job, archive, NOW), "r:gz") as tar:
+        names = sorted(tar.getnames())
+    assert "t-1-r1/logs/agent.log" in names
+    assert not any("console" in n for n in names)
+
+
+def test_console_purge_cutoff(tmp_path: Path) -> None:
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    old = make_job(scratch / "jobs", "old", age_days=7.5)
+    new = make_job(scratch / "jobs", "new", age_days=6.5)
+    running = make_job(scratch / "jobs", "running", age_days=9)
+    meta = json.loads((running / "meta.json").read_text())
+    meta["phase"] = "running"
+    (running / "meta.json").write_text(json.dumps(meta))
+    consoles = {job: add_console(job) for job in (old, new, running)}
+
+    deleted = janitor.maybe_run(
+        scratch,
+        state,
+        NOW,
+        keep_days=14,
+        console_keep_days=7,
+        interval_s=3600,
+        active_keys=list,
+    )
+
+    assert deleted == []  # no folder is old enough
+    assert not consoles[old].exists()
+    assert consoles[new].exists()
+    assert consoles[running].exists()
+    assert (old / "logs" / "agent.log").exists()
+    assert (old / "out" / "result.json").exists()
+
+
+def test_console_purge_dry_run_and_default(tmp_path: Path) -> None:
+    job = make_job(tmp_path / "scratch" / "jobs", "old", age_days=8)
+    console = add_console(job)
+    planned = janitor.purge_console(tmp_path / "scratch", NOW, 7, [], dry_run=True)
+    assert planned == [console]
+    assert console.exists()
+    assert HostConfig.model_validate({"name": "h"}).janitor.console_keep_days == 7

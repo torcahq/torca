@@ -1033,6 +1033,9 @@ class HostJanitorConfig(_Table):
 
     #: Days a finished job's folder is kept, counted from its last update.
     job_keep_days: NonNegativeInt = 14
+    #: Days ``logs/console.log`` of a finished job is kept, counted from its last update. The
+    #: file is also left out of the archive.
+    console_keep_days: NonNegativeInt = 7
     #: How often the Watchkeeper looks for folders to delete.
     interval_s: PositiveDuration = 3600
     #: Archive ``meta.json``, ``logs/`` and ``out/`` of a job folder before it is deleted.
