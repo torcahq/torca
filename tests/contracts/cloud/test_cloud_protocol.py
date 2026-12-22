@@ -64,6 +64,7 @@ R30_KINDS = {
     "project",
     "notice",
     "sample",
+    "plan",
 }
 
 # Golden examples that round-trip exactly; the *_forward ones carry fields from the future.
@@ -350,7 +351,7 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
     # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
-        "budget", "host", "pause", "project", "quota", "run", "ticket", "ticket_text",
+        "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
     }  # fmt: skip
     assert set(registry.handlers()) == set(all_requests()) == {
         "pause_host", "resume_host",

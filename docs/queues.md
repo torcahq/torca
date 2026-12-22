@@ -179,6 +179,49 @@ The reasons live in two store tables, `wait_reasons` and `wait_pass` (store sche
 it opens the store after an upgrade, as with every store migration; until its first pass no ticket shows a stored
 reason, and `ticket show` falls back to the pause that holds the ticket.
 
+## What starts next, and where
+
+After the same pass, once its submits are done, the Bridge works out a forecast: it runs the planner itself
+forward on a copy of its state, so the picture follows the very rule that starts tickets.
+
+```text
+copy the state; every running job is expected to end at its start + the usual time of its project
+  (the median of the project's last 20 finished runs; with fewer than 3, the pool's median;
+   a job already past its usual time: 1 minute from now)
+repeat until no ready ticket is left, 200 tickets are placed or 4 hours are covered:
+  move the copy's clock to the next expected end (or the end of a pause or quota window); free that slot
+  workers pull: each submitted run goes to the least busy host of its route with a free slot
+  run the planner on the copy (again while it starts something, as the next passes would)
+```
+
+Each ready ticket the copy starts gets a **position** (1, 2, 3 … in order of start, over all projects), a
+**likely host** (a guess: workers pull their runs), a **wave** (1 when its slot is free now or is freed by a job
+running now, 2 when a job of wave 1 frees it, …) and an **eta**: the time from the pass to its expected start.
+Runs submitted earlier that have not started go first. When the pool has fewer than 3 finished runs there are no
+times: position and wave only. A ready ticket the forecast did not place keeps only its wait reason.
+
+```console
+$ torca plan
+forecast of the intake pass at 2026-12-22T10:00:00+00:00
+POS  TICKET  PROJECT  LIKELY HOST  ABOUT WHEN
+1    42      web      worker-1     ~5 min
+2    43      api      worker-2     ~1 h 7 min
+times from the pass are guesses (~); hosts too, as workers pull their runs; looking 4 h ahead
+
+not in line:
+  44  web  paused: project:web until resumed
+```
+
+`torca plan --json` gives the same with `eta_s` and `starts_at`. The forecast is stored with the reasons of the
+same pass, in one transaction (tables `forecast_slots` and `forecast_pass`, store schema 14): per ticket
+`position`, `likely_host`, `wave` and `eta_s`; per pass its time, the horizon, the look-ahead, how many tickets were
+placed and whether the list was cut at 200. A forecast that fails never fails or delays the pass's submits: the
+error is logged and the stored forecast is marked old (`torca plan` says so).
+
+The cloud connector sends one `plan` record (key `current`) with these facts and the list, and sends it again
+only when a position, a reason, a host or the minute of an expected start changed, so an idle Bridge sends
+nothing ([cloud protocol](cloud-protocol.md)). On a normal machine, 200 tickets and 16 slots take about 0.2 s.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a

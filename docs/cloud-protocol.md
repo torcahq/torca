@@ -108,6 +108,13 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `project` | name | state (all but `name` only with `config`) |
 | `notice` | notice id | state |
 | `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
+| `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
+
+`plan` is the forecast of what starts next ([work queues](queues.md#what-starts-next-and-where)): `at` (the pass
+whose picture it is), `horizon_s`, `lookahead`, `placed`, `cut`, `old`, and `tickets`, each with `ticket_id`,
+`project`, `position`, `likely_host`, `wave`, `eta_s`, `starts_at` (both to the minute), `code` and `reason`; a
+ticket without `position` is not in line. It is sent again only when a position, reason, host or the minute of an
+expected start changed. A service that does not know the kind keeps it untyped and ignores it.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.

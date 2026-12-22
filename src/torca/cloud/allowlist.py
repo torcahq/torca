@@ -130,6 +130,10 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
     "quota": dict.fromkeys(
         ("runner", "window", "used_pct", "status", "resets_at", "observed_at"), STATE
     ),
+    # Reason texts in ``tickets`` are cut down without the ``tickets`` section by the collector.
+    "plan": dict.fromkeys(
+        ("at", "horizon_s", "lookahead", "placed", "cut", "old", "tickets"), STATE
+    ),
 }
 
 # Event type -> {data field: shared section}, per event table. Fields of the stored event that are
