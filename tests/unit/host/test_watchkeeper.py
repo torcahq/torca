@@ -642,6 +642,8 @@ def test_auth_flag_stops_child_until_cleared(
     set_auth_flag(state, "claude")
     clock.advance(30)
     keeper.tick()
+    clock.advance(30)
+    keeper.tick()
     assert child.stopped, "the flag must stop the idle child"
     report = keeper.last_report
     assert report is not None

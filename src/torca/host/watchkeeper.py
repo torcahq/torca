@@ -13,7 +13,9 @@ What it does, in order:
   list. The child polls ``<route>@<runner>`` (:func:`torca.prefect_io.queue_for`) for every
   runner configured here whose probe says available, and the bare ``<route>`` queue of Release 1
   while ``bridge apply`` keeps it (read again at each child start; docs/queues.md). When the set of
-  available runners changes, the child is restarted between jobs.
+  available runners changes, the child keeps taking work on its old queues until no job runs, or
+  for at most :data:`RUNNER_SET_WAIT_S`; then it is held and restarted like a failed check stops
+  it (below), so a busy host does not put the new queues off for ever.
 - **One child** ``prefect worker start --pool torca --type process --name <host> --limit <limit>
   --work-queue …`` (run as ``python -m torca.host.worker_child``, so that its process worker takes
   only its share of the waiting runs: :mod:`torca.host.spread`) runs in its own process group,
@@ -46,9 +48,12 @@ What it does, in order:
   changes on routine refreshes, so a change alone is not enough).
 - **Version check** at the start of every tick (the variable is read at most every
   :data:`INSTALL_CHECK_TTL_S`): when ``torca_install`` asks for a newer torca than this one
-  (:func:`torca.control.worker.check_compatibility`), the child is stopped at once and not started
-  again while the check fails; running jobs carry on. The host check ``version`` reports the
-  refusal. An unreadable variable (Prefect down) changes nothing.
+  (:func:`torca.control.worker.check_compatibility`), the child is held at once and stopped like
+  for a failed check (once drained), and not started again while the check fails; running jobs
+  carry on. The host check ``version`` reports the refusal in the same tick, also while the child
+  still waits. An unreadable variable (Prefect down) changes nothing: the last verdict stays.
+- **Planned stops** (a failed check, a refused version, a new runner set) all go one way: the hold
+  file names every reason left, one a line, and goes only once none is.
 - **Drain** (``torca worker drain``): while ``<state_dir>/drain`` exists the host reports
   ``draining`` with no free slot, and no child is started. A running child takes no new run
   (:mod:`torca.host.worker_child` looks at the same file) and is stopped only once no
@@ -180,6 +185,19 @@ STABLE_AFTER_S = 60.0
 
 STOP_GRACE_S = 10.0
 """Time a stopped child gets between SIGTERM and SIGKILL."""
+
+RUNNER_SET_WAIT_S = 900.0
+"""How long a new runner set waits for a busy host to become idle by itself (the child keeps
+taking work meanwhile); then the child takes nothing new, and restarts once it is drained."""
+
+STOP_POLL_S = 5.0
+"""Between two questions to Prefect whether a held child may be stopped, outside the checks.
+While Prefect cannot answer, only the checks ask: each question can take its whole time-out."""
+
+HOLD_SETTLE_S = 15.0
+"""How long the hold must have been in force before "nothing is starting" is believed. The child
+looks at the hold file once per poll (Prefect's default of 10 s plus up to 30 % jitter; it inherits
+no ``PREFECT_*`` setting), so a poll that began before the hold may still take a run."""
 
 REFUSED_DETAIL = (
     "the gateway refuses this host's token (401); is it revoked? Put a new one "
@@ -689,6 +707,7 @@ class Watchkeeper:
         boot_time: Callable[[], float | None] = _boot_time,
         load: LoadSampler | None = None,
         api_key: str | None = None,
+        runner_set_wait_s: float = RUNNER_SET_WAIT_S,
     ) -> None:
         self.host = host
         self._api_key = api_key or None
@@ -723,6 +742,7 @@ class Watchkeeper:
         self.lease_timeout_s = lease_timeout_s
         self.check_interval_s = check_interval_s
         self.cleanup_interval_s = cleanup_interval_s
+        self.runner_set_wait_s = runner_set_wait_s
         self._boot_time = boot_time
         self._load = load or LoadSampler()
         self._busy = BusyState(host.guards.busy_above_pct, host.guards.resume_below_pct)
@@ -743,8 +763,17 @@ class Watchkeeper:
         self._tools: dict[str, tuple[str, ...]] = {}
         """The commands each route of this host needs (``[routes.<r>] tools``)."""
         self._runners_pending: list[str] | None = None
+        self._runners_since = 0.0
+        """When :attr:`_runners_pending` was first seen (monotonic)."""
+        self._runners_hold = False
+        """Whether the pending runner set holds the child so that it can restart."""
+        self._next_stop_poll = 0.0
+        self._held_since: float | None = None
+        """When the present hold began (monotonic); ``None`` while the child may take work."""
         self.child: Child | None = None
         self.healthy = False
+        self._checks_fail = True
+        """Until the first check: no child may take work before it."""
         self.results: list[CheckResult] = []
         self.swept = False
         self.last_report: HostReport | None = None
@@ -1010,10 +1039,12 @@ class Watchkeeper:
         self.results = self._with_auth_flags(results)
         if (tools := route_tools(self._tools, self._environ.get("PATH"))) is not None:
             self.results.append(tools)
-        if self.version_refusal is not None:
-            self.results.append(HostCheck(name="version", ok=False, detail=self.version_refusal))
         blocked = blocked_runners(self.results)
         all_blocked = bool(self.runners) and set(self.runners) <= blocked
+        # A hard check other than `version` fails: a hold reason of its own.
+        self._checks_fail = not accepting(self.results) or all_blocked
+        if self.version_refusal is not None:
+            self.results.append(HostCheck(name="version", ok=False, detail=self.version_refusal))
         healthy = accepting(self.results) and not all_blocked
         if healthy != self.healthy:
             failed = [
@@ -1026,31 +1057,74 @@ class Watchkeeper:
             else:
                 log.warning("host checks fail: %s", "; ".join(failed))
         self.healthy = healthy
-        self._set_hold(not healthy)
-        if not healthy and self.child is not None:
-            if running:
-                log.info("hard check failed; %d job(s) running, the child stays", running)
-            elif self._drained():
-                log.warning("stopping the worker child: hard check failed and no job is running")
-                self.stop_child()
-            else:
-                # A run the child has just taken has no meta.json yet; stopping the child now
-                # would leave it Pending until pending_timeout_s (C5-RETRY-STUCK).
-                log.info("hard check failed; the child may be starting a run, it stays for now")
+        self._sync_hold()
         return healthy
 
-    def _set_hold(self, hold: bool) -> None:
-        """Tell the child to take no new run (:data:`~torca.paths.HOLD_FILE`) while ``hold``."""
+    def _hold_reasons(self) -> list[str]:
+        """Why the child must take no new run and stop once it is drained; empty while it may
+        work. A pause of this host is a failed hard check (HOST-PAUSE-SAFE)."""
+        reasons: list[str] = []
+        if self._checks_fail:
+            reasons.append("a hard host check fails")
+        if self.version_refusal is not None:
+            reasons.append(f"this torca is too old for the Bridge: {self.version_refusal}")
+        if self._runners_hold:
+            reasons.append("the worker restarts for new runner queues")
+        return reasons
+
+    def _sync_hold(self) -> list[str]:
+        """Write :data:`~torca.paths.HOLD_FILE` (one reason a line) while a reason is left and
+        remove it once none is; returns the reasons."""
+        reasons = self._hold_reasons()
+        if not reasons:
+            self._held_since = None
+        elif self._held_since is None:
+            self._held_since = self.clock.monotonic()
         path = self.state_dir / HOLD_FILE
+        text = "".join(r + "\n" for r in reasons)
         try:
-            if hold:
-                if not path.exists():
-                    self.state_dir.mkdir(parents=True, exist_ok=True)
-                    path.write_text("a hard host check fails\n", encoding="utf-8")
+            if reasons:
+                with contextlib.suppress(OSError):
+                    if path.read_text(encoding="utf-8") == text:
+                        return reasons
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
             else:
                 path.unlink(missing_ok=True)
         except OSError as exc:
-            log.warning("cannot %s %s: %s", "write" if hold else "remove", path, exc)
+            log.warning("cannot %s %s: %s", "write" if reasons else "remove", path, exc)
+        return reasons
+
+    def _planned_stop(self, now: float, *, due: bool) -> None:
+        """The one way the Watchkeeper stops its child on purpose (a failed hard check, a
+        refused version, a new runner set): hold, then stop once :meth:`_drained`. Stopping it
+        while it starts a run would leave that run Pending until ``pending_timeout_s`` and its
+        ticket ``claimed`` (C5-RETRY-STUCK). The hold must be :data:`HOLD_SETTLE_S` old first, so
+        that the child has seen it. Outside the checks (``due``) Prefect is asked at
+        most every :data:`STOP_POLL_S`."""
+        self._update_runner_hold(now)
+        reasons = self._sync_hold()
+        if reasons and self.child is not None:
+            if self.running_jobs():
+                return  # they finish first; no need to ask Prefect
+            if self._held_since is None or now < self._held_since + HOLD_SETTLE_S:
+                return  # a poll that began before the hold may still take a run
+            if not due and now < self._next_stop_poll:
+                return
+            if not self._drained():
+                # A run the child has just taken has no meta.json yet.
+                self._next_stop_poll = now + (
+                    self.check_interval_s if self._drain_read_failed else STOP_POLL_S
+                )
+                log.debug("held (%s); the child may be starting a run", "; ".join(reasons))
+                return
+            log.warning("stopping the worker child: %s", "; ".join(reasons))
+            self.stop_child()
+        if self._runners_pending is not None and self.child is None:
+            self.runner_set, self._runners_pending = self._runners_pending, None
+            self._runners_hold = False
+            self.queues = worker_queues(self.routes, self.runner_set, self._bare)
+            self._sync_hold()
 
     # ---------------------------------------------------------------------------------- child
 
@@ -1096,18 +1170,30 @@ class Watchkeeper:
                     ", ".join(self.runner_set) or "none",
                     ", ".join(runners) or "none",
                 )
+            if self._runners_pending is None:
+                self._runners_since = self.clock.monotonic()
             self._runners_pending = runners
         else:
             self._runners_pending = None
+            self._runners_hold = False
 
-    def _apply_runner_set(self) -> None:
-        if self._runners_pending is None or self.running_jobs():
+    def _update_runner_hold(self, now: float) -> None:
+        """Hold the child for a pending runner set once no job runs, or once the set has waited
+        :attr:`runner_set_wait_s`, so that a busy host does not put it off for ever. Until then
+        the child keeps taking work on its old queues, as before."""
+        if self._runners_pending is None or self._runners_hold or self.child is None:
             return
-        self.runner_set, self._runners_pending = self._runners_pending, None
-        self.queues = worker_queues(self.routes, self.runner_set, self._bare)
-        if self.child is not None:
-            log.info("restarting the worker child for the new runner queues")
-            self.stop_child()
+        if not self.running_jobs():
+            log.info("restarting the worker child for the new runner queues once it is drained")
+        elif now - self._runners_since >= self.runner_set_wait_s:
+            log.info(
+                "the new runner queues waited %.0f s for a busy host: the child takes nothing "
+                "new and restarts once it is drained",
+                now - self._runners_since,
+            )
+        else:
+            return
+        self._runners_hold = True
 
     def start_child(self) -> Child | None:
         """Start the worker child now (``None`` if no queue is left to poll)."""
@@ -1240,10 +1326,11 @@ class Watchkeeper:
         previous, self.version_refusal = self.version_refusal, refusal
         if refusal is not None:
             if previous is None:
-                log.error("this torca is too old for the Bridge, the worker stops: %s", refusal)
-            if self.child is not None:
-                # Only the child's own process group: running jobs finish (PopenChild.stop).
-                self.stop_child()
+                log.error(
+                    "this torca is too old for the Bridge, the worker takes nothing new and "
+                    "stops once it is drained: %s",
+                    refusal,
+                )
             if previous != refusal:
                 self._next_check = now  # report the refusal in this tick
         elif previous is not None:
@@ -1438,7 +1525,7 @@ class Watchkeeper:
             due_report = True
         else:
             due_report = False
-        self._apply_runner_set()
+        self._planned_stop(now, due=due_report)
         if draining and due_report and self.child is not None and self._drained():
             log.info("drained: stopping the worker child")
             self.stop_child()
