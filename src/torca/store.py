@@ -2,7 +2,8 @@
 
 It holds the tickets of torca tickets, their history (``ticket_events``), the lifecycle events
 (``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
-each runner account's quota windows (``quota_windows``). Only the Bridge writes it.
+each runner account's quota windows (``quota_windows``) and why each ready ticket waits
+(``wait_reasons``, ``wait_pass``). Only the Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -45,6 +46,7 @@ __all__ = [
     "TicketEvent",
     "TicketEventKind",
     "UnknownPrerequisite",
+    "WaitReasonRow",
 ]
 
 DB_NAME = "torca.db"
@@ -198,6 +200,24 @@ class QuotaWindowRow:
     utilization: float
     resets_at: datetime | None
     seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class WaitReasonRow:
+    """Why a ready ticket waited at the last intake pass (``docs/queues.md``).
+
+    ``since`` is when this code with these arguments began; it stays while they do not change.
+    """
+
+    ticket_id: int
+    code: str
+    args: dict[str, Any]
+    text: str
+    since: datetime
+
+
+def _args_json(args: Mapping[str, Any]) -> str:
+    return json.dumps(_redacted(args), sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -871,6 +891,94 @@ class Store:
             )
             for r in rows
         ]
+
+    # ------------------------------------------------------------------------------ wait reasons
+
+    def replace_wait_reasons(
+        self, reasons: Mapping[int, tuple[str, Mapping[str, Any], str]], at: datetime
+    ) -> bool:
+        """Store ``{ticket id: (code, args, text)}`` of the intake pass at ``at`` in place of
+        every stored reason, in one transaction; text and arguments are redacted.
+
+        A ticket keeps its ``since`` while its code and arguments stay the same, else ``since``
+        is ``at``. When no row would change, only the pass time is written. Returns whether a
+        row changed.
+        """
+        wanted = {
+            ticket_id: (code, _args_json(args), redact(text))
+            for ticket_id, (code, args, text) in reasons.items()
+        }
+        stamp = _stamp(at)
+        with self.transaction() as db:
+            old = {
+                r["ticket_id"]: (r["code"], r["args_json"], r["text"], r["since"])
+                for r in db.execute("SELECT * FROM wait_reasons")
+            }
+            changed = old.keys() != wanted.keys() or any(
+                old[i][:3] != row for i, row in wanted.items()
+            )
+            if changed:
+                rows = [
+                    (
+                        ticket_id,
+                        code,
+                        args,
+                        text,
+                        old[ticket_id][3]
+                        if ticket_id in old and old[ticket_id][:2] == (code, args)
+                        else stamp,
+                    )
+                    for ticket_id, (code, args, text) in wanted.items()
+                ]
+                db.execute("DELETE FROM wait_reasons")
+                db.executemany(
+                    "INSERT INTO wait_reasons (ticket_id, code, args_json, text, since)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+            db.execute(
+                "INSERT INTO wait_pass (id, at) VALUES (1, ?)"
+                " ON CONFLICT (id) DO UPDATE SET at = excluded.at",
+                (stamp,),
+            )
+        return changed
+
+    def wait_reasons(self, ticket_id: int | None = None) -> dict[int, WaitReasonRow]:
+        """The stored reasons by ticket id: of every ticket, or of ``ticket_id`` only."""
+        where, params = ("WHERE ticket_id = ?", (ticket_id,)) if ticket_id is not None else ("", ())
+        with self.read() as db:
+            rows = db.execute(f"SELECT * FROM wait_reasons {where}", params).fetchall()  # noqa: S608
+        return {
+            r["ticket_id"]: WaitReasonRow(
+                ticket_id=r["ticket_id"],
+                code=r["code"],
+                args=json.loads(r["args_json"]),
+                text=r["text"],
+                since=datetime.fromisoformat(r["since"]),
+            )
+            for r in rows
+        }
+
+    def wait_pass_at(self) -> datetime | None:
+        """When the stored reasons were worked out; ``None`` before the first pass."""
+        with self.read() as db:
+            row = db.execute("SELECT at FROM wait_pass WHERE id = 1").fetchone()
+        return None if row is None else datetime.fromisoformat(row["at"])
+
+    def unfinished_prerequisites(self) -> dict[int, list[int]]:
+        """``ready`` tickets with a prerequisite that is not ``done``, each with those
+        prerequisites in the order of ``after`` (a prerequisite with no row counts)."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT t.id AS id, a.value AS prereq FROM tickets t, json_each(t.after_json) a"
+                " LEFT JOIN tickets p ON p.id = a.value"
+                " WHERE t.state = ? AND p.state IS NOT ? ORDER BY t.id, a.key",
+                (ItemState.READY.value, ItemState.DONE.value),
+            ).fetchall()
+        found: dict[int, list[int]] = {}
+        for r in rows:
+            found.setdefault(r["id"], []).append(int(r["prereq"]))
+        return found
 
     # ----------------------------------------------------------------------------- notifications
 

@@ -406,6 +406,13 @@ def _resolved_lines(resolved: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _waiting_text(view: control.TicketDetailView) -> str | None:
+    """Why the ticket waits, with the moment the stored reason began."""
+    if view.waiting is None or view.waiting_since is None:
+        return view.waiting
+    return f"{view.waiting} (since {view.waiting_since.isoformat()})"
+
+
 @app.command()
 def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
@@ -419,7 +426,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     overrides = view.overrides.model_dump(exclude_none=True)
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
-        ("waiting", view.waiting),
+        ("waiting", _waiting_text(view)),
         ("queue", view.queue),
         ("project", view.project),
         ("priority", f"{view.priority} ({view.band})"),

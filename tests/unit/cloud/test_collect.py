@@ -516,3 +516,42 @@ def test_runs_carry_their_start_time(home: Path, prefect: FakePrefectIO, store: 
     assert runs[new_key].model_dump()["started_at"] == new_start
     assert runs[old_key].model_dump()["started_at"] == started
     assert runs[waiting_key].model_dump()["started_at"] is None
+
+
+def test_waiting_reason_is_sent_again_only_when_it_changes(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    import tomllib
+
+    from torca.config.schema import TorcaConfig
+    from torca.core.intake import IntakeDeps, intake_pass
+    from torca.model import Pause, PauseReason
+    from torca.trackers.tickets import TicketsTracker
+
+    store.add_ticket(project="api", title="t", created_by="cli:x")
+    config = TorcaConfig.model_validate(tomllib.loads(CONFIG))
+
+    def a_pass(minutes: int) -> KindData:
+        deps = IntakeDeps(
+            config=config,
+            tracker=TicketsTracker(store=store),
+            prefect=prefect,
+            store=store,
+            clock=lambda: NOW + timedelta(minutes=minutes),
+        )
+        intake_pass(deps)
+        (ticket,) = [r for r in collect_all(ctx(home)).records if r.KIND == "ticket"]
+        return ticket
+
+    first = a_pass(0)
+    assert first.model_dump()["waiting_reason"] == "no host online for route default"
+    second = a_pass(5)
+    assert second.to_record(NOW).rev == first.to_record(NOW).rev
+
+    pause = Pause.model_validate(
+        {"scope": "project:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:x"}
+    )
+    prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [pause]}))
+    third = a_pass(10)
+    assert third.model_dump()["waiting_reason"] == "paused: project:api until resumed"
+    assert third.to_record(NOW).rev != first.to_record(NOW).rev

@@ -135,6 +135,49 @@ is refused rather than changed. It is recorded in the ticket's history (`torca e
 who made it and the old and the new value; `ticket show` prints the band and who set the priority last and when.
 All of them take `--json` and run on the Bridge through the [remote CLI](remote-cli.md) like any other.
 
+## Why a ready ticket waits
+
+After every pass (not `torca intake --dry-run`, which only prints them), intake stores why each `ready` ticket did
+not start, so `torca ticket show <id>` and the web app can tell later:
+
+```text
+waiting: look-ahead full (since 2026-06-01T12:00:00+00:00)
+```
+
+`ticket show --json` has the same text in `waiting`, and `waiting_code`, `waiting_args`, `waiting_since` and
+`waiting_checked_at` (the time of the pass). The cloud ticket record carries the text in `waiting_reason`; it is
+sent again only when the text changes, not at every pass. Texts are redacted like the other text fields.
+
+Each reason has a code with arguments, set where the reason is found, next to the text (which is the one
+`intake --dry-run` prints):
+
+| Code | When | Arguments |
+|---|---|---|
+| `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_project` with `project` (fair share), `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
+| `no_machine` | no host online for the route, or the runner logged out on every host | `route`, `runner` (`null` when no host is online) |
+| `paused` | a pause covers the ticket | `scope`, `value`, `until` (`null` until resumed); `queue` for a queue pause |
+| `budget` | a budget pause covers it | as `paused`, and `budget`, the budget's text |
+| `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
+| `cap` | a running cap is reached | `scope` (`project`, `queue`, `pool` or `account`), `name`, `limit` |
+| `overlap` | its `touches` overlap a ticket in flight | `ticket`, `path` |
+| `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `project` when the fair share put it back |
+| `no_project` | no project matches | — |
+| `other` | the resolve, base refresh, claim or submit failed | — |
+| `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
+
+A ticket whose several runner steps all wait has the code and arguments of its first step, and `steps`: the
+`runner`, `code` and `args` of each step in order.
+
+`waiting_since` is when this code with these arguments began; it stays over the passes while they do not change. The
+pass replaces all reasons at once, in one transaction: a ticket that started, was held or was cancelled has none.
+When nothing changed, only the time of the pass is written. A pass skipped because the tracker is down keeps the
+old reasons and their pass time, so an old `waiting_checked_at` shows they are old. A failure while storing them
+is logged and never stops the pass or a ticket from starting.
+
+The reasons live in two store tables, `wait_reasons` and `wait_pass` (store schema 13). The Bridge adds them when
+it opens the store after an upgrade, as with every store migration; until its first pass no ticket shows a stored
+reason, and `ticket show` falls back to the pause that holds the ticket.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a

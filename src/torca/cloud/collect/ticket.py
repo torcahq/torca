@@ -10,13 +10,15 @@ from torca.cloud.collect._tickets import digest, digest_key
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.ticket import TicketData
-from torca.model import TicketSource
+from torca.model import ItemState, TicketSource
 from torca.store import Ticket
 
 
-def ticket_data(ticket: Ticket, key: bytes) -> TicketData:
+def ticket_data(ticket: Ticket, key: bytes, waiting: str | None = None) -> TicketData:
+    """The record of ``ticket``; ``waiting`` is why it waits (the text of the last intake pass),
+    kept only while the ticket is ``ready``. Only the text goes, so a record is sent again when
+    the reason changes, not at every pass. ``touches`` stays empty."""
     source = ticket.source or TicketSource()
-    # `waiting_reason` and `touches` stay empty: the store keeps neither yet.
     return TicketData(
         id=ticket.id,
         project=ticket.project,
@@ -43,6 +45,7 @@ def ticket_data(ticket: Ticket, key: bytes) -> TicketData:
         source_rev=source.rev,
         group=ticket.group,
         release=ticket.release,
+        waiting_reason=waiting if ticket.state is ItemState.READY else None,
     )
 
 
@@ -53,4 +56,8 @@ class TicketCollector(Collector):
         config = config_of(ctx)
         store = open_store(config)
         key = digest_key(config)
-        return [restrict(ticket_data(t, key), ctx.shared) for t in store.list_tickets()]
+        waiting = {i: row.text for i, row in store.wait_reasons().items()}
+        return [
+            restrict(ticket_data(t, key, waiting.get(t.id)), ctx.shared)
+            for t in store.list_tickets()
+        ]

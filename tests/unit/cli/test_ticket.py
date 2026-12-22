@@ -613,3 +613,30 @@ def test_touches_json_input(store: Store) -> None:
     assert last is not None
     assert first.touches == ("src/torca/gateway/", "src/**/*.py")
     assert len(last.touches) == 50
+
+
+def test_show_prints_why_a_ready_ticket_waits(store: Store) -> None:
+    add()
+    since = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    store.replace_wait_reasons(
+        {
+            1: (
+                "no_machine",
+                {"route": "default", "runner": None},
+                "no host online for route default",
+            )
+        },
+        since,
+    )
+    assert f"waiting: no host online for route default (since {since.isoformat()})" in ok(
+        "show", "1"
+    )
+    view = json.loads(ok("show", "1", "--json"))
+    assert view["waiting"] == "no host online for route default"
+    assert view["waiting_code"] == "no_machine"
+    assert view["waiting_args"] == {"route": "default", "runner": None}
+    assert datetime.fromisoformat(view["waiting_since"]) == since
+    assert datetime.fromisoformat(view["waiting_checked_at"]) == since
+
+    ok("hold", "1")
+    assert "waiting" not in ok("show", "1")

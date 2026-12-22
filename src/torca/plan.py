@@ -18,6 +18,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from torca.config.schema import LandingConfig
 from torca.contracts.hostreport import HostReport
@@ -141,12 +142,48 @@ class PlanInputs:
     the fair share over all projects (the rule before queues; see ``docs/ticket-queues.md``)."""
 
 
+REASON_CODES: tuple[str, ...] = (
+    "full",
+    "no_machine",
+    "paused",
+    "cap",
+    "budget",
+    "quota",
+    "overlap",
+    "max_claims",
+    "no_project",
+    "other",
+    "after",
+)
+"""The codes of :class:`Reason` (``docs/queues.md``); ``after`` is set by the intake pass for a
+ticket that waits for a prerequisite, which the planner never sees."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reason:
+    """Why an item waits: a code with its arguments, and the text people read.
+
+    The code and arguments are set where the text is made, never read back from the text. The
+    arguments are plain JSON values.
+    """
+
+    code: str
+    args: Mapping[str, Any] = field(default_factory=dict)
+    text: str = ""
+
+
+def _other(text: str) -> Reason:
+    return Reason("other", {}, text)
+
+
 @dataclass(frozen=True, slots=True)
 class Plan:
     """Items to claim and submit (in order) and one reason for every other item."""
 
     selected: list[Candidate] = field(default_factory=list)
     waiting: dict[ItemRef, str] = field(default_factory=dict)
+    reasons: dict[ItemRef, Reason] = field(default_factory=dict)
+    """The code and arguments of each reason in ``waiting``, with the same text."""
     queue_of: dict[ItemRef, str] = field(default_factory=dict)
     """The name of each candidate's ticket queue (when it has one)."""
 
@@ -178,7 +215,7 @@ def _queue_rank(inputs: PlanInputs, queue_id: str) -> int:
 
 def _paused_reason(
     c: Candidate, pauses: Sequence[Pause], now: datetime, inputs: PlanInputs | None = None
-) -> str | None:
+) -> Reason | None:
     """The reason for the first active pause covering the item: ``all``, project, queue, runner,
     then account. Host pauses are left to the hosts. A queue pause holds the tickets of that
     queue (by id, so a renamed queue stays paused) and names the queue by its present name."""
@@ -197,10 +234,15 @@ def _paused_reason(
         return None
     p = min(covering, key=lambda q: (rank[q.scope.kind], str(q.scope)))
     until = "resumed" if p.until is None else p.until.isoformat()
+    args: dict[str, Any] = {
+        "scope": p.scope.kind,
+        "value": p.scope.value,
+        "until": None if p.until is None else p.until.isoformat(),
+    }
     if p.scope.kind == "queue":
         name = _queue(inputs, c.queue).name if inputs is not None else c.queue
-        return f"paused: queue {name} until {until}"
-    return f"paused: {p.scope} until {until}"
+        return Reason("paused", {**args, "queue": name}, f"paused: queue {name} until {until}")
+    return Reason("paused", args, f"paused: {p.scope} until {until}")
 
 
 def _percent(fraction: float) -> str:
@@ -214,7 +256,7 @@ def _account(c: Candidate, inputs: PlanInputs) -> str:
     return runner.account_key or inputs.accounts.get(runner.name) or runner.name
 
 
-def _reserve_reason(c: Candidate, inputs: PlanInputs) -> str | None:
+def _reserve_reason(c: Candidate, inputs: PlanInputs) -> Reason | None:
     """The reason when a window of the item's account is used up to the reserve.
 
     Only windows whose reset is still ahead count; of several, the one that lifts last is named.
@@ -234,9 +276,18 @@ def _reserve_reason(c: Candidate, inputs: PlanInputs) -> str | None:
     if not over:
         return None
     until, _, w = max(over, key=lambda o: (o[0], o[1]))
-    return (
+    args = {
+        "account": account,
+        "window": w.window,
+        "utilization": w.utilization,
+        "reserve": reserve,
+        "until": until.isoformat(),
+    }
+    return Reason(
+        "quota",
+        args,
         f"quota reserve: {account} {w.window} {_percent(w.utilization)} >= "
-        f"{_percent(reserve)} until {until.isoformat()}"
+        f"{_percent(reserve)} until {until.isoformat()}",
     )
 
 
@@ -244,7 +295,9 @@ def _repo(c: Candidate) -> str:
     return c.spec.repo.slug or c.spec.repo.url
 
 
-def _overlap_reason(c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]) -> str | None:
+def _overlap_reason(
+    c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]
+) -> Reason | None:
     """The reason when the candidate's ``touches`` overlap a ticket of the same repository that
     is in flight, or a candidate already selected in this pass. No ``touches``, no hold."""
     touches = c.item.touches
@@ -259,7 +312,11 @@ def _overlap_reason(c: Candidate, inputs: PlanInputs, selected: Sequence[Candida
             continue
         hit = paths_overlap(touches, paths, landing.shared)
         if hit:
-            return f"overlaps ticket {ticket_id}: {hit[0]}"
+            return Reason(
+                "overlap",
+                {"ticket": ticket_id, "path": hit[0]},
+                f"overlaps ticket {ticket_id}: {hit[0]}",
+            )
     return None
 
 
@@ -377,28 +434,40 @@ def _cap_reason(
     inputs: PlanInputs,
     taken: Mapping[str, int],
     taken_queue: Mapping[str, int] | None = None,
-) -> str | None:
+) -> Reason | None:
     """The reason when the candidate's project, its queue, or the whole pool is at its running
     cap. A project's cap counts its jobs in every queue; a queue's its running and submitted
     jobs."""
     project = c.spec.project
     cap = inputs.max_running.get(project)
     if cap is not None and taken.get(project, 0) >= cap:
-        return f"fair share: project {project} at max_running {cap}"
+        return Reason(
+            "cap",
+            {"scope": "project", "name": project, "limit": cap},
+            f"fair share: project {project} at max_running {cap}",
+        )
     if c.queue and taken_queue is not None:
         queue = _queue(inputs, c.queue)
         limit = queue.max_running
         if limit is not None and taken_queue.get(c.queue, 0) >= limit:
-            return f"queue {queue.name} is at its limit of {limit}"
+            return Reason(
+                "cap",
+                {"scope": "queue", "name": queue.name, "limit": limit},
+                f"queue {queue.name} is at its limit of {limit}",
+            )
     total = inputs.max_running_total
     if total is not None and sum(taken.values()) >= total:
-        return f"pool at max_running_total {total}"
+        return Reason(
+            "cap",
+            {"scope": "pool", "name": None, "limit": total},
+            f"pool at max_running_total {total}",
+        )
     return None
 
 
 def _account_cap_reason(
     c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]
-) -> str | None:
+) -> Reason | None:
     """The reason when the candidate's account already has ``max_concurrent`` unfinished runs,
     counting every runner name on the account and the candidates selected in this pass."""
     account = _account(c, inputs)
@@ -412,7 +481,11 @@ def _account_cap_reason(
     )
     running += sum(1 for s in selected if _account(s, inputs) == account)
     if running >= cap:
-        return f"account {account} at max_concurrent {cap}"
+        return Reason(
+            "cap",
+            {"scope": "account", "name": account, "limit": cap},
+            f"account {account} at max_concurrent {cap}",
+        )
     return None
 
 
@@ -557,7 +630,7 @@ def _behind_reason(
     rank: Mapping[int, int],
     *,
     shares: Callable[[str, str], bool] | None = None,
-) -> str | None:
+) -> Reason | None:
     """``fair share: project <q> is behind`` when the candidate ran out of room only because a
     candidate of project ``q`` that comes later in priority order was taken first (on a route
     that shares hosts with the candidate's when ``shares`` is given, i.e. when the room is the
@@ -574,11 +647,32 @@ def _behind_reason(
         if inputs.queue_shares and s.queue != c.queue:
             own, other = _queue_rank(inputs, c.queue), _queue_rank(inputs, s.queue)
             if other < own or (other == own and rank[id(s)] > rank[id(c)]):
-                return f"behind queue {_queue(inputs, s.queue).name}"
+                name = _queue(inputs, s.queue).name
+                return Reason(
+                    "full", {"position": "behind_queue", "queue": name}, f"behind queue {name}"
+                )
             continue
         if s.spec.project != c.spec.project and rank[id(s)] > rank[id(c)]:
-            return f"fair share: project {s.spec.project} is behind"
+            return Reason(
+                "full",
+                {"position": "behind_project", "project": s.spec.project},
+                f"fair share: project {s.spec.project} is behind",
+            )
     return None
+
+
+def _position(
+    c: Candidate, selected: Sequence[Candidate], shares: Callable[[str, str], bool]
+) -> dict[str, Any]:
+    """Where a candidate that found no room stands when no fair share put it back: first in
+    line (nothing selected in this pass took the room of its hosts), behind its own project's
+    tickets, or behind other tickets that come first by priority."""
+    ahead = [s for s in selected if shares(s.spec.route, c.spec.route)]
+    if any(s.spec.project == c.spec.project for s in ahead):
+        return {"position": "behind_own_project", "project": c.spec.project}
+    if ahead:
+        return {"position": "behind_others"}
+    return {"position": "first"}
 
 
 def _step_reason(
@@ -588,7 +682,7 @@ def _step_reason(
     slots: _Slots,
     selected: Sequence[Candidate],
     rank: Mapping[int, int],
-) -> str | None:
+) -> Reason | None:
     """Why the step in ``c.spec`` cannot start now: pause, quota reserve, no logged-in host for
     its runner, no free capacity on such hosts, or the account's running cap."""
     route, runner = c.spec.route, c.spec.runner.name
@@ -597,25 +691,48 @@ def _step_reason(
         return reason
     on_route = [h for h in hosts if route in h.routes]
     if not on_route:
-        return f"no host online for route {route}"
+        return Reason(
+            "no_machine",
+            {"route": route, "runner": None},
+            f"no host online for route {route}",
+        )
     if not any(h.runners.get(runner) and h.runners[runner].authenticated for h in on_route):
-        return f"runner {runner} logged out on every host for route {route}"
+        return Reason(
+            "no_machine",
+            {"route": route, "runner": runner},
+            f"runner {runner} logged out on every host for route {route}",
+        )
     if not slots.fits(route, runner):
+        position = _position(c, selected, slots.shares_hosts)
         if slots.fits(route, None):
-            return f"no free machine for runner {runner} on route {route}"
+            return Reason(
+                "full",
+                {**position, "route": route, "runner": runner},
+                f"no free machine for runner {runner} on route {route}",
+            )
         behind = _behind_reason(c, inputs, selected, rank, shares=slots.shares_hosts)
-        return behind or "look-ahead full"
+        return behind or Reason("full", {**position, "route": route}, "look-ahead full")
     return _account_cap_reason(c, inputs, selected)
 
 
-def _named(skipped: Sequence[tuple[Candidate, str]]) -> str:
+def _named(skipped: Sequence[tuple[Candidate, Reason]]) -> str:
     """``<runner>: <reason>`` of each skipped step, joined by ``; ``."""
-    return "; ".join(f"{s.spec.runner.name}: {why}" for s, why in skipped)
+    return "; ".join(f"{s.spec.runner.name}: {why.text}" for s, why in skipped)
 
 
-def _steps_reason(skipped: Sequence[tuple[Candidate, str]]) -> str:
-    """Why a ticket waits: a lone step's reason as is, else the reason of each step."""
-    return skipped[0][1] if len(skipped) == 1 else _named(skipped)
+def _steps_reason(skipped: Sequence[tuple[Candidate, Reason]]) -> Reason:
+    """Why a ticket waits: a lone step's reason as is, else the reason of each step.
+
+    With several steps, the code and arguments are the first step's, and ``steps`` holds the
+    runner, code and arguments of each step in order."""
+    if len(skipped) == 1:
+        return skipped[0][1]
+    first = skipped[0][1]
+    steps = [
+        {"runner": s.spec.runner.name, "code": why.code, "args": dict(why.args)}
+        for s, why in skipped
+    ]
+    return Reason(first.code, {**first.args, "steps": steps}, _named(skipped))
 
 
 def plan(inputs: PlanInputs) -> Plan:
@@ -631,7 +748,9 @@ def plan(inputs: PlanInputs) -> Plan:
     ticket. A ticket whose steps all fail
     waits with the reason of each step.
     """
-    waiting: dict[ItemRef, str] = {w.ref: "no project matches" for w in inputs.unmatched}
+    reasons: dict[ItemRef, Reason] = {
+        w.ref: Reason("no_project", {}, "no project matches") for w in inputs.unmatched
+    }
     selected: list[Candidate] = []
     hosts = _fresh_hosts(inputs)
 
@@ -641,7 +760,7 @@ def plan(inputs: PlanInputs) -> Plan:
     chosen: set[int] = set()
     for c in picker.iterate(lambda c: id(c) in chosen):
         ref = c.item.ref
-        skipped: list[tuple[Candidate, str]] = []
+        skipped: list[tuple[Candidate, Reason]] = []
         pick: Candidate | None = None
         for i in range(min(c.first_step, len(c.steps) - 1), len(c.steps)):
             step = replace(c, spec=c.steps[i], step=i)
@@ -651,17 +770,23 @@ def plan(inputs: PlanInputs) -> Plan:
                 pick = step
                 break
             skipped.append((step, why))
-        reason: str | None
+        reason: Reason | None
         if pick is None:
             reason = _steps_reason(skipped)
         elif len(selected) >= inputs.max_claims_per_pass:
-            reason = _behind_reason(c, inputs, selected, picker.rank) or "max claims per pass"
+            limit = {"limit": inputs.max_claims_per_pass}
+            behind = _behind_reason(c, inputs, selected, picker.rank)
+            reason = (
+                Reason("max_claims", {**behind.args, **limit}, behind.text)
+                if behind is not None
+                else Reason("max_claims", limit, "max claims per pass")
+            )
         else:
             reason = _cap_reason(c, inputs, picker.taken, picker.taken_queue) or _overlap_reason(
                 c, inputs, selected
             )
         if pick is None or reason is not None:
-            waiting[ref] = reason or "not started"
+            reasons[ref] = reason or _other("not started")
             continue
         if skipped:
             pick = replace(pick, skipped=_named(skipped))
@@ -670,4 +795,5 @@ def plan(inputs: PlanInputs) -> Plan:
         selected.append(pick)
         chosen.add(id(c))
     queue_of = {c.item.ref: _queue(inputs, c.queue).name for c in inputs.candidates if c.queue}
-    return Plan(selected=selected, waiting=waiting, queue_of=queue_of)
+    waiting = {ref: r.text for ref, r in reasons.items()}
+    return Plan(selected=selected, waiting=waiting, reasons=reasons, queue_of=queue_of)
