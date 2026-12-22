@@ -399,8 +399,8 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner", "account"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account")
+PauseKind = Literal["all", "project", "host", "runner", "account", "queue"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account", "queue")
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
 _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
@@ -409,8 +409,12 @@ _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 class PauseScope:
     """What a pause covers.
 
-    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>`` and
-    ``account:<provider>/<label>`` (a quota account shared by the runners that name it).
+    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>``,
+    ``account:<provider>/<label>`` (a quota account shared by the runners that name it) and
+    ``queue:<id>`` (a ticket queue, ``docs/ticket-queues.md``; a person may name the queue, the
+    pause commands store its id). Queue pauses are kept apart from the others in the envelope
+    (:class:`torca.contracts.pauses.PausesEnvelope`), so workers that do not know them never see
+    them.
     """
 
     kind: PauseKind
@@ -441,7 +445,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h>, runner:<r> or account:<provider>/<label>"
+    return "all, project:<p>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
 
 
 def _parse_scope(value: object) -> PauseScope:

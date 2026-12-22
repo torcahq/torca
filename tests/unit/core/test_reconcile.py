@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
@@ -369,6 +370,17 @@ def test_pending_too_often_gives_up_as_infra_failure(env: Env) -> None:
     assert result is not None
     assert result.outcome is Outcome.INFRA_FAILURE
     assert "3 times" in result.detail
+
+
+def test_resubmitted_orphan_has_the_tag_of_its_tickets_queue(env: Env) -> None:
+    queue_store.ensure_route_queues(env.store, env.config)
+    nightly = queue_store.add_queue(env.store, "nightly", actor="cli:octo").queue.id
+    queue_store.assign_queue(env.store, "nightly", projects=["api"], actor="cli:octo")
+    _orphan(env)
+    assert env.reconcile().kinds() == [RepairKind.ORPHAN_CLAIM]
+    run = env.io.run_by_key(_key())
+    assert run is not None
+    assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
 def test_orphan_of_a_requeue_is_resubmitted_as_the_next_run(env: Env) -> None:

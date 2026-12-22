@@ -617,3 +617,35 @@ def test_bridge_makes_the_route_queues_when_it_reads_its_config(tmp_path: Path) 
     )
     deps = default_deps(config)
     assert names(deps.store) == ["default", "gpu"]
+
+
+# ------------------------------------------------------------------------- the planner's rule
+
+
+def test_queue_shares_start_when_a_person_changes_what_decides(store: Store) -> None:
+    # The queues of an upgrade, a rename, a new default and an assignment decide nothing.
+    queue_store.rename_queue(store, "gpu", "cuda", actor=ME)
+    queue_store.rename_queue(store, "default", "main", actor=ME)
+    queue_store.set_queue(store, "cuda", default=True, actor=ME)
+    queue_store.assign_queue(store, "cuda", projects=["api"], actor=ME)
+    queue_store.set_queue(store, "cuda", weight=1, actor=ME)  # its value already: no event
+    assert not queue_store.queue_shares_in_effect(store)
+    queue_store.set_queue(store, "cuda", weight=3, actor=ME)
+    assert queue_store.queue_shares_in_effect(store)
+    # Changed back, the queue rule stays: choices do not flip back and forth.
+    queue_store.set_queue(store, "cuda", weight=1, actor=ME)
+    assert queue_store.queue_shares_in_effect(store)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda s: queue_store.add_queue(s, "nightly", actor=ME),
+        lambda s: queue_store.set_queue(s, "gpu", priority="high", actor=ME),
+        lambda s: queue_store.set_queue(s, "gpu", max_running=2, actor=ME),
+    ],
+    ids=["add", "priority", "limit"],
+)
+def test_queue_shares_start_with(store: Store, change: Any) -> None:
+    change(store)
+    assert queue_store.queue_shares_in_effect(store)

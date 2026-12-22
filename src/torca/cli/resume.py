@@ -16,7 +16,7 @@ def resume(
     ctx: typer.Context,
     scope: Annotated[
         str | None,
-        typer.Argument(metavar="SCOPE", help="all, project:P, host:H or runner:R."),
+        typer.Argument(metavar="SCOPE", help="all, project:P, host:H, runner:R or queue:Q."),
     ] = None,
     every: Annotated[bool, typer.Option("--all", help="Lift every pause (the default).")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,

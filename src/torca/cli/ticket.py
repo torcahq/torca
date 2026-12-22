@@ -420,6 +420,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
         ("waiting", view.waiting),
+        ("queue", view.queue),
         ("project", view.project),
         ("priority", f"{view.priority} ({view.band})"),
         ("priority set by", view.priority_set_by),

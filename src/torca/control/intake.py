@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import os
 
+from pydantic import Field
+
 from torca.config.load import load_config
 from torca.control import NotFound, ViewModel, pauses
 from torca.core.intake import default_deps, intake_pass
@@ -40,6 +42,9 @@ class TicketPlanView(ViewModel):
     ticket: str
     would_start: bool
     reason: str = ""
+    #: The name of the ticket's queue (``docs/ticket-queues.md``), given when the ready tickets are
+    #: in more than one queue (one queue says nothing); left out of the JSON otherwise.
+    queue: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class DryRunView(ViewModel):
@@ -77,11 +82,22 @@ def dry_run(config_path: str | os.PathLike[str] | None) -> DryRunView:
         raise TrackerDown(f"tracker {deps.tracker.name} is unavailable: {error}") from error
     plan = intake_pass(deps, dry_run=True)
     tickets = [
-        TicketPlanView(ticket=f"{c.item.ref.tracker}/{c.item.ref.id}", would_start=True)
+        TicketPlanView(
+            ticket=f"{c.item.ref.tracker}/{c.item.ref.id}",
+            would_start=True,
+            queue=plan.queue_of.get(c.item.ref),
+        )
         for c in plan.selected
     ]
     tickets += [
-        TicketPlanView(ticket=f"{ref.tracker}/{ref.id}", would_start=False, reason=reason)
+        TicketPlanView(
+            ticket=f"{ref.tracker}/{ref.id}",
+            would_start=False,
+            reason=reason,
+            queue=plan.queue_of.get(ref),
+        )
         for ref, reason in plan.waiting.items()
     ]
+    if len({q for q in plan.queue_of.values()}) < 2:
+        tickets = [t.model_copy(update={"queue": None}) for t in tickets]
     return redact_model(DryRunView(tickets=sorted(tickets, key=_ticket_order)))

@@ -23,7 +23,7 @@ from pydantic import (
     ValidationError,
 )
 
-from torca import prefect_io
+from torca import prefect_io, queue_store
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
@@ -198,6 +198,9 @@ class TicketDetailView(TicketView):
     run_state: str | None
     #: Why a ``ready`` ticket is held by a pause, such as ``project paused``.
     waiting: str | None
+    #: The name of the ticket's queue (``docs/ticket-queues.md``); ``None`` before the Bridge
+    #: made the queues.
+    queue: str | None = None
     #: Why the run could not be looked up.
     run_error: str | None
     #: The files the latest reported run changed; see ``JobResult.changed_files``.
@@ -538,7 +541,9 @@ def _resolved(ctx: _Context, ticket_id: int) -> dict[str, Any]:
         return {"error": str(error)}
 
 
-def _paused(ctx: _Context, project: str, runner: str | None) -> str | None:
+def _paused(
+    ctx: _Context, project: str, runner: str | None, queue: queue_store.Queue | None = None
+) -> str | None:
     """What an active pause holds back of this ticket; ``None`` if nothing or unknown."""
     try:
         held = connect(ctx.config, _SHOW_TIMEOUT_S).read_pauses().pauses
@@ -552,6 +557,8 @@ def _paused(ctx: _Context, project: str, runner: str | None) -> str | None:
         return "all work paused"
     if ("runner", runner) in scopes:
         return "runner paused"
+    if queue is not None and ("queue", queue.id) in scopes:
+        return f"paused: queue {queue.name}"
     return None
 
 
@@ -586,9 +593,13 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             if found:
                 run_url = _run_url(ctx.config.prefect, found[-1].id)
                 run_state = found[-1].state.name if found[-1].state else None
+    try:
+        queue: queue_store.Queue | None = queue_store.queue_of_ticket(ctx.store, ticket, ctx.config)
+    except queue_store.QueueNotFound:
+        queue = None
     waiting = None
     if ticket.state is ItemState.READY:
-        waiting = _paused(ctx, ticket.project, resolved.get("runner"))
+        waiting = _paused(ctx, ticket.project, resolved.get("runner"), queue)
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
@@ -605,6 +616,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_state=run_state,
             run_error=run_error,
             waiting=waiting,
+            queue=None if queue is None else queue.name,
             changed_files=changed,
             resolved=resolved,
             promotions=promotions,

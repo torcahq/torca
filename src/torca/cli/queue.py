@@ -132,7 +132,7 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     ]
     _table(rows)
     if not chosen.quiet:
-        typer.echo(view.note)
+        typer.echo(f"rule: {view.rule}. {view.note}")
 
 
 @app.command("show", help="Show one queue, its old names and its history.")

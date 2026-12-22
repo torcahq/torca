@@ -44,7 +44,15 @@ __all__ = [
     "show_queue",
 ]
 
-LATER_NOTE = "Priority, share and limit are kept now and take effect with a later torca version."
+LATER_NOTE = (
+    "Queues decide nothing yet: tickets start as before queues, by the fair share over all "
+    "projects, until a person makes a queue or changes a queue's priority, weight or limit."
+)
+"""``note`` while :func:`torca.queue_store.queue_shares_in_effect` is False."""
+SHARES_NOTE = (
+    "Tickets start by queue priority, then queue share, then project share inside the queue."
+)
+"""``note`` once the queue rule is in effect."""
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 
 
@@ -75,6 +83,9 @@ class QueueView(ViewModel):
 
 class QueueListView(ViewModel):
     queues: list[QueueView]
+    #: ``queues`` when tickets start by queue priority and share, ``projects`` while the fair share
+    #: over all projects (the rule before queues) is used.
+    rule: str = "projects"
     note: str = LATER_NOTE
 
 
@@ -188,7 +199,12 @@ def list_queues(config_path: str | None = None) -> QueueListView:
     """Every queue, by name."""
     config, store = _open(config_path)
     with _errors():
-        return QueueListView(queues=_views(store, config, queue_store.list_queues(store)))
+        shares = queue_store.queue_shares_in_effect(store)
+        return QueueListView(
+            queues=_views(store, config, queue_store.list_queues(store)),
+            rule="queues" if shares else "projects",
+            note=SHARES_NOTE if shares else LATER_NOTE,
+        )
 
 
 def show_queue(config_path: str | None, ref: str) -> QueueShowView:

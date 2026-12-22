@@ -522,6 +522,8 @@ torca status
 torca pause --reason "maintenance"
 torca pause host:host-a --for 2h
 torca resume host:host-a
+torca pause queue:nightly
+torca resume queue:nightly
 torca resume all
 torca intake --dry-run
 ```
