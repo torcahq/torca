@@ -383,29 +383,32 @@ class _Lane:
         released is free without a read; else the changed files are read once per head."""
         if entry.paths_released_sha and entry.paths_released_sha == pull.head_sha:
             return PathsCheck()
+        if not isinstance(forge, PullFilesReader):
+            return PathsCheck(Reason.FILES_UNKNOWN, "this publisher cannot list them", ask=True)
         files = self._files(forge, pull)
         if files is None or files.paths is None:
             return PathsCheck(Reason.FILES_UNKNOWN, "the forge did not list them")
         held = held_files(files.paths, self.hold_paths)
         if held:
-            return PathsCheck(Reason.HELD_PATHS, held_detail(held))
+            return PathsCheck(Reason.HELD_PATHS, held_detail(held), ask=True)
         if not files.complete:
             listed = len(files.paths)
-            return PathsCheck(Reason.FILES_UNKNOWN, f"the forge listed only {listed} of them")
+            only = f"the forge listed only {listed} of them"
+            return PathsCheck(Reason.FILES_UNKNOWN, only, ask=True)
         return PathsCheck()
 
-    def _files(self, forge: _Forge, pull: OpenPull) -> PullFiles | None:
+    def _files(self, forge: PullFilesReader, pull: OpenPull) -> PullFiles | None:
         """The changed files of the head of ``pull``: from the store when they were read for this
         head (a failed read is asked again after :data:`FILES_RETRY`), else one read, stored.
-        None: not known in this pass (no such read, a rate limit, a head that moved)."""
+        None: not known in this pass (a rate limit, a head that moved)."""
         kept = merger_store.pull_files(self.store, self.name, pull.number)
         if (
             kept is not None
-            and kept.head_sha == pull.head_sha
+            and (kept.head_sha, kept.base) == (pull.head_sha, pull.base)
             and (kept.paths is not None or self.now - kept.read_at < FILES_RETRY)
         ):
             return kept
-        if not isinstance(forge, PullFilesReader) or not pull.head_sha:
+        if not pull.head_sha:
             return None
         try:
             got = forge.pull_files(self.repo, pull.url)
@@ -421,6 +424,7 @@ class _Lane:
             project=self.name,
             pr_number=pull.number,
             head_sha=pull.head_sha,
+            base=pull.base,
             paths=None if got is None else tuple(got.paths),
             complete=got is not None and got.complete,
             read_at=self.now,
@@ -430,8 +434,6 @@ class _Lane:
 
     def _waits_for_a_person(self, entry: Entry) -> None:
         """One notice per pull request and head that waits for a person (``hold_paths``)."""
-        if entry.reason not in _FOR_A_PERSON:
-            return
         key = f"merger:{self.name}:pr:{entry.pr_number}:needs_you:paths:{entry.head_sha}"
         data = {"project": self.name, "pr_number": entry.pr_number, "reason": entry.reason}
         if not self.store.append_event(_W.NEEDS_YOU.type, dedup_key=key, data=data):
@@ -445,7 +447,8 @@ class _Lane:
                 body_md=(
                     f"Pull request {entry.pr_url} ({entry.head_sha[:12]}) {entry.reason}"
                     f"{detail}. Do what it needs before its merge, then let it go with "
-                    f"`torca merger release {self.name}#{entry.pr_number}`. A new head waits "
+                    f"`torca merger release {self.name}#{entry.pr_number} --head "
+                    f"{entry.head_sha[:12]}`. A new head waits "
                     "again."
                 ),
                 dedup_key=f"merger_needs_you:{self.name}:{entry.pr_number}:{entry.head_sha}:paths",
@@ -651,7 +654,7 @@ class _Lane:
             saved = self._change(entry, target, what, detail=target.detail)
         else:
             saved = self._change(entry, target, what)
-        if saved is not None:
+        if saved is not None and judged.ask:
             self._waits_for_a_person(saved)
 
     def _conflict(self, old: Entry, entry: Entry, base_sha: str | None) -> None:

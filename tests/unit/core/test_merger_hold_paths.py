@@ -12,6 +12,7 @@ import pytest
 from tests.unit.core.test_step_merger import REPO, Env, make_config
 from torca import merger_store
 from torca.config.schema import TorcaConfig
+from torca.control import ControlError
 from torca.control import merger as control
 from torca.core.merger import Reason, held_detail, held_files
 from torca.core.pull_snapshots import PassPulls
@@ -22,6 +23,12 @@ from torca.plugins import Notification
 from torca.testing.fake_forge import FakeForge
 
 SCHEMA = ["src/db/schema/**", "!**/*.test.ts"]
+
+
+def let_go(env: Env, number: int) -> None:
+    """Release the head that is stored now, as a person who just looked at it."""
+    head = env.entry(number).head_sha[:12]
+    control.release(env.store, "app", number, by="cli:t", head=head)
 
 
 class HoldEnv(Env):
@@ -118,7 +125,7 @@ def test_held_file_waits_and_a_release_lets_this_head_go(tmp_path: Path) -> None
     assert env.reads() == 2  # once per pull request and head, not per pass
     assert len(env.waits()) == 1
 
-    control.release(env.store, "app", held, by="cli:t")
+    let_go(env, held)
     released = env.entry(held)
     assert released.paths_released_sha == released.head_sha
     assert released.paths_released_by == "cli:t"
@@ -146,7 +153,7 @@ def test_a_new_head_after_a_release_waits_again(tmp_path: Path) -> None:
     number = env.pr(1)
     env.forge.files[number] = ["src/db/schema/users.sql"]
     env.run()
-    control.release(env.store, "app", number, by="cli:t")
+    let_go(env, number)
     env.forge.push(REPO, "torca/1-fix/r1")
     env.run()
     entry = env.entry(number)
@@ -155,7 +162,30 @@ def test_a_new_head_after_a_release_waits_again(tmp_path: Path) -> None:
     assert env.forge.merged() == []
     assert env.reads() == 2
     assert len(env.waits()) == 2  # one per head
-    control.release(env.store, "app", number, by="cli:t")
+    let_go(env, number)
+    env.run()
+    assert env.forge.merged() == [number]
+
+
+def test_a_head_that_came_meanwhile_is_not_released_unseen(tmp_path: Path) -> None:
+    env = held_env(tmp_path, require=["ticket"])
+    number = env.pr(1)
+    env.forge.files[number] = ["src/db/schema/users.sql"]
+    env.run()
+    seen = env.entry(number)
+    assert control.release_command(seen) in env.waits()[0].body_md
+    with pytest.raises(ControlError, match=f"--head {seen.head_sha[:12]}"):
+        control.release(env.store, "app", number, by="cli:t")
+    with pytest.raises(ControlError, match="at least 7"):
+        control.release(env.store, "app", number, by="cli:t", head=seen.head_sha[:4])
+    env.forge.push(REPO, "torca/1-fix/r1")
+    env.run()  # the new head is judged, and stored, before the person answers
+    with pytest.raises(ControlError, match="nothing was released"):
+        control.release(env.store, "app", number, by="cli:t", head=seen.head_sha)
+    env.run()
+    assert env.forge.merged() == []
+    assert env.entry(number).paths_released_sha is None
+    let_go(env, number)
     env.run()
     assert env.forge.merged() == [number]
 
@@ -165,12 +195,12 @@ def test_a_hold_by_hand_is_not_lifted_by_the_paths_release(tmp_path: Path) -> No
     number = env.pr(1)
     env.forge.files[number] = ["src/db/schema/users.sql"]
     env.run()
-    control.release(env.store, "app", number, by="cli:t")  # the paths
+    let_go(env, number)  # the paths
     control.hold(env.store, "app", number, by="cli:t")
     env.run()
     assert env.entry(number).state is EntryState.HELD
     assert env.forge.merged() == []
-    control.release(env.store, "app", number, by="cli:t")  # the hold by hand
+    control.release(env.store, "app", number, by="cli:t")
     env.run()
     assert env.forge.merged() == [number]
 
@@ -210,6 +240,7 @@ def test_an_unreadable_list_is_not_free_and_asked_again_later(tmp_path: Path) ->
     assert env.entry(number).reason == Reason.FILES_UNKNOWN
     env.run()
     assert env.reads() == 1
+    assert env.waits() == []  # it is tried again: nobody has to do anything yet
     env.forge.files_fail.clear()
     env.clock[0] += merger.FILES_RETRY
     env.run()
@@ -225,6 +256,7 @@ def test_a_forge_without_the_read_leaves_the_files_unknown(tmp_path: Path) -> No
     env.run()
     assert env.entry(number).reason == Reason.FILES_UNKNOWN
     assert env.forge.merged() == []
+    assert len(env.waits()) == 1  # only a person can let it go
 
 
 class _NoFiles(FakeForge):
@@ -249,7 +281,7 @@ def test_dry_run_shows_the_reason_and_writes_nothing(tmp_path: Path) -> None:
     env.run()
     assert env.entry(number).reason == Reason.HELD_PATHS
     assert env.writes() == []
-    control.release(env.store, "app", number, by="cli:t")
+    let_go(env, number)
     env.run()
     assert env.entry(number).state is EntryState.READY
     assert env.writes() == []
@@ -278,5 +310,6 @@ def test_the_stored_list_survives_a_new_lane_object(tmp_path: Path) -> None:
     env.run()
     kept = merger_store.pull_files(env.store, "app", number)
     assert kept is not None
+    assert kept.base == "develop"
     assert kept.paths == ("src/app/x.py",)
     assert kept.complete

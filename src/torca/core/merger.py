@@ -121,16 +121,20 @@ class Judged:
     proof: Proof | None = None
     detail: str = ""
     """More about the reason (the held files)."""
+    ask: bool = False
+    """A person is told: nothing but a release lets it go (:class:`PathsCheck`)."""
 
 
 @dataclass(frozen=True)
 class PathsCheck:
     """Whether the changed files of a head let it merge without a person (``hold_paths``).
 
-    ``reason`` empty: free (no held file, or a person released this head)."""
+    ``reason`` empty: free (no held file, or a person released this head). ``ask``: only a
+    person can let it go, so one is told; False for a read that is tried again."""
 
     reason: str = ""
     detail: str = ""
+    ask: bool = False
 
 
 HELD_SHOWN = 5
@@ -288,7 +292,9 @@ def judge(
         if paths is not None:
             held = paths()
             if held.reason:
-                return Judged(EntryState.WAITING, held.reason, kind, tid, check.proof, held.detail)
+                return Judged(
+                    EntryState.WAITING, held.reason, kind, tid, check.proof, held.detail, held.ask
+                )
         return Judged(EntryState.READY, "", kind, tid, check.proof)
 
     if fix:

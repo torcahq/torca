@@ -143,19 +143,53 @@ def hold(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
 _FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
 
 
-def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
+MIN_HEAD = 7
+"""Characters of a commit id that name a head well enough."""
+
+
+def release_command(entry: Entry) -> str:
+    """The command that lets ``entry`` go; one that waits for its files names the head seen."""
+    command = f"torca merger release {entry.project}#{entry.pr_number}"
+    if entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON:
+        return f"{command} --head {entry.head_sha[:12]}"
+    return command
+
+
+def _check_head(entry: Entry, head: str | None) -> None:
+    ref = f"{entry.project}#{entry.pr_number}"
+    if head is None:
+        raise ControlError(
+            f"{ref} waits because of the files it changes: name the head commit you looked at, "
+            f"`{release_command(entry)}`"
+        )
+    if len(head) < MIN_HEAD:
+        raise ControlError(f"--head {head}: give at least {MIN_HEAD} characters of the commit")
+    if not entry.head_sha.startswith(head.lower()):
+        raise ControlError(
+            f"the head of {ref} is {entry.head_sha[:12]} now, not {head[:12]}: nothing was "
+            f"released; look at it again (torca merger show {ref})"
+        )
+
+
+def release(
+    store: Store, project: str, pr_number: int, *, by: str, head: str | None = None
+) -> Entry:
     """Let a held pull request be merged again (it waits; the next pass judges it).
 
     A hold by hand is lifted, and only that. A pull request that waits for a person because of
-    ``hold_paths`` (``changes held paths``, ``changed files not known``) is let go for the head
-    commit it has now, the one the person saw: who and when are kept, and a new head waits
-    again."""
+    ``hold_paths`` (``changes held paths``, ``changed files not known``) is let go for ``head``,
+    the commit the person saw (at least :data:`MIN_HEAD` characters): who and when are kept, and
+    a new head waits again. Without ``head``, or when it is not the head any more, that is
+    refused, so a commit that came meanwhile is never let go unseen."""
     entry = _entry(store, project, pr_number)
+    waits = entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON
+    if waits or (head is not None and entry.state is EntryState.HELD):
+        _check_head(entry, head)
     if entry.state is EntryState.HELD:
         changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
         event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
         return merger_store.save_entry(store, changed, event).row
-    if entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON:
+    if waits:
         if entry.paths_released_sha == entry.head_sha:
             return entry
         freed = replace(
@@ -449,6 +483,8 @@ class EntryDetail(EntryLine):
     landed_at: datetime | None
     held_by: str | None
     held_at: datetime | None
+    release_command: str | None
+    """The command that lets it go, when it waits for a person's release."""
     paths_released_sha: str | None
     """The head commit a person let merge although it changes held paths."""
     paths_released_by: str | None
@@ -692,6 +728,9 @@ def show(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> Entry
             "landed_at": entry.landed_at,
             "held_by": entry.held_by,
             "held_at": entry.held_at,
+            "release_command": release_command(entry)
+            if entry.state is EntryState.HELD or entry.reason in _FOR_A_PERSON
+            else None,
             "paths_released_sha": entry.paths_released_sha,
             "paths_released_by": entry.paths_released_by,
             "paths_released_at": entry.paths_released_at,
@@ -775,9 +814,11 @@ def hold_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> E
     return redact_model(EntryLine.model_validate(_entry_line(held, lane, now)))
 
 
-def release_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> EntryLine:
+def release_ref(
+    config: TorcaConfig, store: Store, ref: str, *, now: datetime, head: str | None = None
+) -> EntryLine:
     entry = find(config, store, ref)
-    freed = release(store, entry.project, entry.pr_number, by=BY_PERSON)
+    freed = release(store, entry.project, entry.pr_number, by=BY_PERSON, head=head)
     lane = merger_store.get_lane(store, entry.project)
     return redact_model(EntryLine.model_validate(_entry_line(freed, lane, now)))
 

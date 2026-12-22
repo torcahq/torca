@@ -3,7 +3,7 @@
 ``merger_entries``: ``detail`` says more about the reason (the held files);
 ``paths_released_sha``, ``_by`` and ``_at``: the head commit a person let merge despite its held
 paths, who and when. ``merger_pull_files``: the changed files of a pull request's head as the
-forge listed them, read once per head (``paths_json`` NULL: they could not be read).
+forge listed them, read once per head and base (``paths_json`` NULL: they could not be read).
 """
 
 STATEMENTS: tuple[str, ...] = (
@@ -15,6 +15,7 @@ STATEMENTS: tuple[str, ...] = (
     " project TEXT NOT NULL,"
     " pr_number INTEGER NOT NULL,"
     " head_sha TEXT NOT NULL,"
+    " base TEXT NOT NULL,"
     " paths_json TEXT,"
     " complete INTEGER NOT NULL DEFAULT 0,"
     " read_at TEXT NOT NULL,"

@@ -243,6 +243,7 @@ class PullFiles:
     project: str
     pr_number: int
     head_sha: str
+    base: str
     paths: tuple[str, ...] | None
     complete: bool
     read_at: datetime
@@ -584,6 +585,7 @@ def pull_files(store: Store, project: str, pr_number: int) -> PullFiles | None:
         project=r["project"],
         pr_number=r["pr_number"],
         head_sha=r["head_sha"],
+        base=r["base"],
         paths=None if paths is None else tuple(paths),
         complete=bool(r["complete"]),
         read_at=_when(r["read_at"]),
@@ -596,14 +598,15 @@ def save_pull_files(store: Store, files: PullFiles) -> None:
     paths = None if files.paths is None else json.dumps(list(files.paths))
     with store.transaction() as db:
         db.execute(
-            "INSERT INTO merger_pull_files (project, pr_number, head_sha, paths_json, complete,"
-            " read_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project, pr_number) DO UPDATE SET"
-            " head_sha = excluded.head_sha, paths_json = excluded.paths_json,"
+            "INSERT INTO merger_pull_files (project, pr_number, head_sha, base, paths_json,"
+            " complete, read_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (project, pr_number)"
+            " DO UPDATE SET head_sha = excluded.head_sha, base = excluded.base, paths_json = excluded.paths_json,"
             " complete = excluded.complete, read_at = excluded.read_at",
             (
                 files.project,
                 files.pr_number,
                 files.head_sha,
+                files.base,
                 paths,
                 int(files.complete),
                 stamp(files.read_at),

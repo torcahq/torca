@@ -363,11 +363,14 @@ hold_paths = ["src/db/schema/**", "migrations/", "!**/*.test.ts"]
 - Unknown is not free: when the list cannot be read (asked again after 15 minutes), when GitHub
   cut it (it lists at most 3,000 files), or when the publisher cannot list files at all, the
   pull request waits with `changed files not known`.
-- When it starts to wait for a person (`changes held paths`, or a cut list), one notice
+- When it starts to wait for a person (`changes held paths`, a cut list, or a
+  publisher that cannot list files; not a read that is tried again), one notice
   `merger_needs_you` is sent per pull request and head commit.
-- `torca merger release PROJECT#N` lets it go **for the head commit it has now**, the one the
-  person saw; who and when are kept (`show`). A new head waits again. A hold by hand (`torca merger
-  hold`) is separate: the release of paths does not lift it, and releasing a hold by hand does not
+- `torca merger release PROJECT#N --head SHA` lets it go **for that head commit**, the one the
+  person looked at (`show` and the notice print the exact command). When a new head came
+  meanwhile, nothing is released. Who and when are kept (`show`); a new head waits again. The
+  release of a head also covers patterns that are added to `hold_paths` later. A hold by hand (`torca merger
+  hold`) is separate and needs no `--head`: the release of paths does not lift it, and releasing a hold by hand does not
   release the paths.
 - In a dry run the reason shows the same way; nothing is written to the forge.
 - Without `hold_paths` nothing changes and no call is added.
@@ -397,6 +400,7 @@ torca merger pause [PROJECT] --reason "release freeze"
 torca merger resume [PROJECT]
 torca merger hold app#1482
 torca merger release app#1482
+torca merger release app#1482 --head 3f9c2e1   # one that waits because of hold_paths
 torca merger test app                      # test the head of the base branch now
 torca merger pass --dry-run                # what one pass would do; writes and calls nothing
 ```
