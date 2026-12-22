@@ -17,8 +17,10 @@ from torca.host.usage import (
     UsageMeter,
     UsageRecord,
     UsageStore,
+    expected,
     expected_peak,
     expected_typical,
+    project_repos,
 )
 
 MB = 1024 * 1024
@@ -318,6 +320,53 @@ def test_an_older_torca_reads_the_new_file(tmp_path: Path) -> None:
     s.add("web", UsageRecord(8, 1.0, 2.0, 5.0))
     raw = json.loads(s.path.read_text())
     assert [_old_valid(r).peak_bytes for r in raw["web"]] == [9, 8]
+
+
+def _valid_1_5(raw: dict[str, object]) -> UsageRecord:
+    """What torca before SLOTS-REPO-HISTORY read from one record (``_valid`` of 1.5.6): unknown
+    keys are ignored."""
+    return UsageRecord(
+        peak_bytes=int(raw["peak_bytes"]),  # type: ignore[call-overload]
+        cpu_seconds=float(raw["cpu_seconds"]),  # type: ignore[arg-type]
+        duration_s=float(raw["duration_s"]),  # type: ignore[arg-type]
+        ended_at=float(raw["ended_at"]),  # type: ignore[arg-type]
+        avg_bytes=None if raw.get("avg_bytes") is None else int(raw["avg_bytes"]),  # type: ignore[call-overload]
+    )
+
+
+def test_repository_is_kept_and_old_and_new_files_read_both_ways(tmp_path: Path) -> None:
+    """SLOTS-REPO-HISTORY: ``repo`` is only added. An old file loads (``None``), the new file
+    loads with the rules of the older reader (it ignores the key), and both mix."""
+    s = UsageStore(tmp_path)
+    old = {"peak_bytes": 7, "cpu_seconds": 1.0, "duration_s": 2.0, "ended_at": 3.0, "avg_bytes": 4}
+    s.path.write_text(json.dumps({"web": [old]}))
+    assert s.records("web") == [UsageRecord(7, 1.0, 2.0, 3.0, 4)]
+    s.record_job("web", peak_bytes=9, cpu_seconds=1.0, duration_s=2.0, repo="https://h/a/b.git/")
+    s.add("web", UsageRecord(8, 1.0, 2.0, 5.0, None, "https://h/a/b"))
+    assert [r.repo for r in s.records("web")] == [None, "https://h/a/b", "https://h/a/b"]
+    raw = json.loads(s.path.read_text())
+    assert "repo" not in raw["web"][0]  # an old record is written as it was
+    assert raw["web"][1]["repo"] == "https://h/a/b"
+    # Rollback: the reader of 1.5.6 (and the one before SLOTS-TYPICAL) takes every record.
+    assert [_valid_1_5(r).peak_bytes for r in raw["web"]] == [7, 9, 8]
+    assert [_old_valid(r).peak_bytes for r in raw["web"]] == [7, 9, 8]
+    # A key of a later torca is ignored here too; a repository that is not a string is unknown.
+    s.path.write_text(json.dumps({"web": [{**old, "later": [1], "repo": 5}]}))
+    assert s.records("web") == [UsageRecord(7, 1.0, 2.0, 3.0, 4)]
+
+
+def test_expected_uses_the_repository_when_own_records_are_too_few() -> None:
+    def recs(n: int, peak: int, repo: str | None = None) -> list[UsageRecord]:
+        return [UsageRecord(peak, 1.0, 1.0, 0.0, peak // 2, repo) for _ in range(n)]
+
+    records = {"a": recs(5, 10, "r"), "b": recs(1, 2), "c": recs(3, 4), "d": recs(1, 2)}
+    repos = project_repos(records, {"b": "r/", "d": None})
+    assert repos == {"a": "r", "b": "r"}
+    assert expected("a", records, repos) == (10, 5)  # enough of its own
+    assert expected("b", records, repos) == (10, 5)  # a's records and its own
+    assert expected("c", records, repos) == (4, 2)  # enough, repository unknown
+    assert expected("d", records, repos) == (None, None)  # unknown repository: the default
+    assert expected("e", records, {**repos, "e": "r"}) == (10, 5)  # no record at all
 
 
 def test_the_job_records_its_average(tmp_path: Path) -> None:
