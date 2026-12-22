@@ -637,6 +637,17 @@ earlier version still count as ordinary declines.
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
 Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
+The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
+an older worker without them they are read from the end of its verify log.
+
+**A report that cannot replay its decision** (a `GAP: report … cannot replay the stored decision` flag on the
+ticket). The `job.finished` event of the run holds a value this version does not know (a newer Bridge wrote it) or is
+damaged; the error names the event and the fields. Nothing more is done for that run and the flow is not retried. Run
+the Bridge version that wrote it, or set the ticket's state by hand (`torca ticket requeue <id>`).
+
+**A landing step error `event N (landing.…): field branch is missing`**. A landing event of that ticket lacks its
+result branch or base commit, so the step does not act on it; the other tickets go on. Requeue or block the ticket by
+hand.
 
 **The forge is down** (`feeder_down`, `forge_down`): [nothing is lost or paused](outages.md).
 

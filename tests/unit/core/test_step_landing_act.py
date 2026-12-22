@@ -396,3 +396,55 @@ def test_merger_draft_rebuild_skips_the_merge_run_even_without_auto_resolve(
     assert len(rebuilds) == 1
     assert rebuilds[0]["previous_attempt"]["why"] == "verify_failed"
     assert "verify commands failed" in env.item().body
+
+
+# ----------------------------------------------------------------------- EVENT-TYPES
+
+
+@pytest.mark.parametrize(
+    ("kind", "data", "field"),
+    [
+        (CONFLICT, {"base": BASE1, "paths": ["x.py"]}, "branch"),
+        (CONFLICT, {"branch": "torca/1-fix-it/r1", "paths": ["x.py"]}, "base"),
+        (landing_act.REBUILD_WANTED, {"branch": "torca/1-fix-it/r1", "base": ""}, "base"),
+    ],
+    ids=["conflict-no-branch", "conflict-no-base", "rebuild-wanted-empty-base"],
+)
+def test_missing_branch_or_base_stops_with_a_clear_error(
+    env: Env, kind: str, data: dict[str, Any], field: str
+) -> None:
+    env.store.append_event(kind, dedup_key=f"{kind}:x", ticket_id=env.tid, data=data)
+    (event,) = [e for e in env.store.list_events(env.tid) if e.type == kind]
+
+    with pytest.raises(RuntimeError, match=f"field {field} is missing") as raised:
+        env.step()
+
+    assert f"event {event.id} ({kind})" in str(raised.value)
+    assert "None" not in str(raised.value)
+    assert env.events(landing_act.MERGE_QUEUED) == []
+    assert env.events(landing_act.REBUILD) == []
+    assert env.item().state is ItemState.IN_REVIEW
+
+
+def test_rows_of_the_present_version_lead_to_the_same_actions(env: Env) -> None:
+    # The merge run of a conflict ends in a conflict: a rebuild, read back from the stored rows.
+    env.conflict(BASE1, ["src/app/export.py"])
+    env.step()
+    env.run(outcome="task_failed", detail="merge_conflict: src/app/export.py")
+    env.step()
+    (rebuild,) = env.events(landing_act.REBUILD)
+    assert rebuild["run"] == 3
+    assert rebuild["previous_attempt"]["paths"] == ["src/app/export.py"]
+    assert env.item().extra["previous_attempt"] == rebuild["previous_attempt"]
+    env.step()  # nothing new
+    assert len(env.events(landing_act.REBUILD)) == 1
+
+
+def test_a_broken_action_row_stops_that_ticket(env: Env) -> None:
+    env.conflict(BASE1, ["x.py"])
+    env.store.append_event(
+        landing_act.MERGE_QUEUED, ticket_id=env.tid, data={"run": "two", "branch": "b"}
+    )
+    with pytest.raises(RuntimeError, match=r"landing\.merge_queued"):
+        env.step()
+    assert env.item().state is ItemState.IN_REVIEW

@@ -725,3 +725,105 @@ def test_workflow_push_refused_comment_gives_the_next_step(tmp_path: Path) -> No
     (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
     assert "a maintainer must publish it with a token that has the Workflows permission" in comment
     assert detail in comment
+
+
+# ----------------------------------------------------------------------- EVENT-TYPES
+
+
+def _set_finished_data(env: Env, ticket_id: int, data: dict[str, Any]) -> None:
+    """Replace the stored ``job.finished`` payload of ``ticket_id``, as another version wrote it."""
+    import json
+
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE events SET data_json = ? WHERE type = 'job.finished' AND ticket_id = ?",
+            (json.dumps(data), ticket_id),
+        )
+
+
+def test_finished_row_of_the_present_version_replays_the_same_decision(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    result = _result(Outcome.INFRA_FAILURE, detail="clone failed")
+    first = env.report(result)
+    (row,) = [e for e in env.store.list_events(1) if e.type == FINISHED_EVENT]
+    # The row holds the keys the report always wrote, times as isoformat().
+    assert row.data["decided_at"] == NOW.isoformat()
+    assert {"decided", "counted", "notify", "comment", "release_to", "verify_signature"} <= set(
+        row.data
+    )
+    second = env.report(result)
+    assert second.replayed
+    assert (second.state, second.error) == (first.state, None)
+    assert env.job_runs() == [_key(1), _key(2)]
+
+
+def test_finished_row_of_an_older_version_replays(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    result = _result(Outcome.TASK_FAILED)
+    first = env.report(result)
+    # Older versions stored neither account, cause nor verify_signature.
+    (row,) = [e for e in env.store.list_events(1) if e.type == FINISHED_EVENT]
+    old = {
+        k: v
+        for k, v in row.data.items()
+        if k not in {"account", "cause", "cause_paths", "verify_signature", "changed_files"}
+    }
+    _set_finished_data(env, 1, old)
+    again = env.report(result)
+    assert (again.replayed, again.state, again.error) == (True, first.state, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"notify": ["a_newer_notice"]},
+        {"comment": "a_newer_comment"},
+        {"release_to": "elsewhere"},
+        {"decided": "a_newer_outcome"},
+        {"decided_at": None},
+    ],
+    ids=["notify", "comment", "release_to", "decided", "decided_at"],
+)
+def test_a_stored_plan_that_does_not_fit_stops_that_ticket_only(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    env = _env(tmp_path)
+    result = _result(Outcome.TASK_FAILED, summary_md="done")
+    env.report(result)
+    (row,) = [e for e in env.store.list_events(1) if e.type == FINISHED_EVENT]
+    _set_finished_data(env, 1, {**row.data, **change})
+    comments = len(env.kinds(kind="comment"))
+
+    out = env.report(result)  # not raised: the flow does not retry it
+
+    assert out.error is not None
+    assert f"event {row.id} (job.finished)" in out.error
+    assert next(iter(change)) in out.error
+    assert out.as_dict()["error"] == out.error
+    assert len(env.kinds(kind="comment")) == comments  # nothing more done for it
+    flags = [e.body for e in env.store.ticket_events(1) if e.kind == "flag"]
+    assert any(f.startswith("GAP: report ") for f in flags)
+
+    # Another ticket is reported as usual.
+    ticket, _ = env.store.add_ticket(project="api", title="Other", created_by="cli:tester")
+    ref = ItemRef(tracker="tickets", id=str(ticket.id))
+    item = env.tracker.get(ref)
+    assert item is not None
+    assert env.tracker.claim(item, "intake-x", 1).ok
+    item = env.tracker.get(ref)
+    assert item is not None
+    env.io.submit_job(resolve_job(item, "api", env.deps.config, 1, INST))
+    other = report_pass(
+        JobResult(job_key=_key(1, ticket.id), outcome=Outcome.TASK_FAILED, host="w"), env.deps
+    )
+    assert (other.error, other.state) == (None, ItemState.BLOCKED)
+
+
+def test_a_broken_finished_row_is_left_out_of_the_declines(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.store.append_event(
+        FINISHED_EVENT, ticket_id=1, job_key=_key(5), data={"outcome": "declined", "cost_usd": "x"}
+    )
+    assert changed_files(env.store, 1) == []
+    out = env.report(_result(Outcome.DECLINED, detail="guard disk_free"))
+    assert out.state is ItemState.CLAIMED

@@ -40,11 +40,19 @@ def _tail(text: str) -> str:
 
 
 class VerifyResult(WireModel):
-    """What the verify step did (SPEC §4.3 ``verify``)."""
+    """What the verify step did (SPEC §4.3 ``verify``).
+
+    ``failed_command`` and ``failed_status`` were added within major 1: the command that failed
+    (redacted) and how it ended, ``exit <N>``, ``signal <N>`` or ``timed out``. A result of an
+    older worker has neither (the verify-failure pause then reads them from ``tail``), and an
+    older Bridge ignores them.
+    """
 
     ran: bool = False
     passed: bool = False
     tail: Annotated[str, AfterValidator(_tail)] = ""
+    failed_command: str | None = None
+    failed_status: str | None = None
 
 
 def _cut_paths(paths: list[str]) -> list[str]:

@@ -23,6 +23,7 @@ from typing import Protocol
 from torca.config.schema import NotifyConfig
 from torca.contracts.jobresult import VerifyResult
 from torca.contracts.pauses import PausesEnvelope
+from torca.events import EventKind, JobFinished, payload
 from torca.model import Pause, PauseReason, PauseScope
 from torca.notify import notify
 from torca.pauses import add_pause
@@ -37,7 +38,6 @@ VERIFY_PAUSE_THRESHOLD = 3
 SET_BY = "verify_pause"
 """``Pause.set_by`` of the pauses made here."""
 
-_FINISHED_EVENT = "job.finished"
 _STATUS_PREFIXES = ("[torca] exit ", "[torca] signal ", "[torca] verify timed out")
 _HOST_STATUSES = frozenset(
     # SIGKILL and SIGTERM, as the shell reports them for a child and as the shell's own end.
@@ -54,15 +54,27 @@ class PausesPort(Protocol):
 def signature(verify: VerifyResult) -> str | None:
     """The failing command and its status line, as ``"$ <cmd>\\n[torca] exit N"``.
 
-    Read from the tail ``run_verify`` writes: the last status line (``[torca] exit N`` or
-    ``[torca] signal N``) and the ``$ <cmd>`` line closest before it. ``None`` when verify passed,
-    did not run, or the tail lost either line (``run_verify`` trims each command's output so that
-    both fit): no signature is better than a wrong one. ``None`` too when the step timed out or was
-    killed: that is the host's load, not the base.
+    Made from the result's ``failed_command`` and ``failed_status``. A result of an older worker
+    has neither: then read from the tail ``run_verify`` writes, the last status line
+    (``[torca] exit N`` or ``[torca] signal N``) and the ``$ <cmd>`` line closest before it, so
+    both kinds of result give the same signature. ``None`` when verify passed, did not run, or the
+    tail lost either line (``run_verify`` trims each command's output so that both fit): no
+    signature is better than a wrong one. ``None`` too when the step timed out or was killed: that
+    is the host's load, not the base.
     """
     if not verify.ran or verify.passed:
         return None
-    lines = verify.tail.splitlines()
+    if verify.failed_command is not None and verify.failed_status is not None:
+        status = f"[torca] {verify.failed_status.strip()}"
+        if status in _HOST_STATUSES or verify.failed_status.strip() == "timed out":
+            return None
+        return f"$ {verify.failed_command.rstrip()}\n{status}"
+    return _tail_signature(verify.tail)
+
+
+def _tail_signature(tail: str) -> str | None:
+    """:func:`signature` read from the verify tail of an older worker's result."""
+    lines = tail.splitlines()
     for at in range(len(lines) - 1, -1, -1):
         if lines[at].startswith(_STATUS_PREFIXES):
             status = lines[at].rstrip()
@@ -82,17 +94,22 @@ def _digest(text: str) -> str:
 
 
 def _matching_tickets(store: Store, project: str, base_commit: str, sig: str) -> list[int]:
-    """Tickets of ``project`` whose newest ``job.finished`` has this base commit and signature."""
-    newest: dict[int, Mapping[str, object]] = {}
+    """Tickets of ``project`` whose newest ``job.finished`` has this base commit and signature.
+
+    A ticket whose newest ``job.finished`` does not fit its model does not count (it is logged
+    once): an older event of that ticket does not stand in for it.
+    """
+    newest: dict[int, JobFinished | None] = {}
     for event in store.list_events():
-        if event.type == _FINISHED_EVENT and event.ticket_id is not None:
-            newest[event.ticket_id] = event.data
+        if event.type == EventKind.JOB_FINISHED and event.ticket_id is not None:
+            newest[event.ticket_id] = payload(event, JobFinished)
     return sorted(
         ticket
         for ticket, data in newest.items()
-        if data.get("project") == project
-        and data.get("base_commit") == base_commit
-        and data.get("verify_signature") == sig
+        if data is not None
+        and data.project == project
+        and data.base_commit == base_commit
+        and data.verify_signature == sig
     )
 
 
