@@ -331,10 +331,38 @@ def test_move_before_another_project_is_refused(store: Store, config_file: Path)
         control.move(str(config_file), api, before=99)
 
 
+def test_move_bottom_keeps_the_priority_and_records_once(store: Store) -> None:
+    a, b, c = add(store), add(store), add(store)
+    low = add(store, priority=20)
+
+    done = ok_json("move", str(a), "--bottom")
+    assert (done["changed"], done["old_position"], done["position"]) == (True, 1, 3)
+    assert (done["old_priority"], done["priority"], done["old_before"]) == (50, 50, b)
+    assert line(store) == [b, c, a, low]  # last of its priority; a lower one stays below
+    [event] = changes(store, a)
+    assert (event["change"], event["old_position"], event["new_position"]) == ("place", 1, 3)
+
+    again = ok_json("move", str(a), "--bottom")
+    assert again["changed"] is False
+    assert again["old_before"] == low
+    assert len(changes(store, a)) == 1
+    assert ok_json("move", str(low), "--bottom")["old_before"] is None
+
+
+def test_move_bottom_then_top_and_back(store: Store) -> None:
+    a, b = add(store), add(store)
+    ok_json("move", str(a), "--bottom")
+    ok_json("move", str(a), "--top")
+    assert line(store) == [a, b]
+    ok_json("move", str(a), "--bottom")
+    assert line(store) == [b, a]
+
+
 def test_move_needs_top_or_before(store: Store) -> None:
     ticket = add(store)
     assert run("move", str(ticket)).exit_code == 2
     assert run("move", str(ticket), "--top", "--before", "1").exit_code == 2
+    assert run("move", str(ticket), "--top", "--bottom").exit_code == 2
 
 
 def test_show_prints_band_and_who_set_it(store: Store, config_file: Path) -> None:

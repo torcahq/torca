@@ -466,6 +466,7 @@ See [cloud.md](cloud.md) and [torca Cloud](#torca-cloud).
 | `accept` | list of strings | `[]` | scopes this Bridge accepts: `tickets`, `author`, `config` (`[]` = read-only) |
 | `share` | list of strings | `[]` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect` |
 | `host_actions` | bool | `false` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`) |
+| `ticket_actions` | bool | `false` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service: web accounts can then start work on the workers (needs `tickets` in `accept`) |
 
 ### torca.toml: `[events]`
 
@@ -777,6 +778,7 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `accept` | scopes this Bridge accepts: `tickets`, `author`, `config`; default `[]` (read-only) |
 | `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
 | `[cloud]` | `host_actions` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`); default `false` |
+| `[cloud]` | `ticket_actions` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service, so web accounts can start work on the workers (needs `tickets` in `accept`); default `false` |
 
 ## torca repos and promote
 

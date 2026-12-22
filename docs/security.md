@@ -132,6 +132,13 @@ Configuration files hold references, never secrets:
   `resume_host` removes only the pause of that host. An `all`, project or runner pause is never lifted from the web.
   The owner of the service, or anyone who can sign with its key, can still pause every host: the Bridge's own
   limit is that it cannot be made to do more than that.
+- **With `[cloud] ticket_actions = true` a web account can start work on your workers.** Off by default. With it
+  on and `tickets` accepted, the Bridge runs `ticket.approve`, `ticket.hold`, `ticket.set_priority` and
+  `ticket.move` from the service ([cloud](cloud.md#ticket-actions)): an approval makes a held ticket ready, and
+  an agent then runs its text. An approval names, per ticket, the digest of the title and text the person saw; the
+  Bridge compares it in the transaction that makes the ticket ready, so a ticket whose text changed is never
+  approved. The same checks as for host actions apply (signature, Bridge, epoch, expiry, request id seen
+  before, strict arguments). Turn it on only if every member of the web account may start agents here.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the

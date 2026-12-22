@@ -1,9 +1,8 @@
 """Arguments of the requests the service sends to a Bridge: one module per request.
 
 Each module defines one :class:`RequestArgs` subclass with ``NAME`` (the request name on the wire,
-e.g. ``ticket.cancel``) and ``SCOPE``. R3.0 defines none here: the handlers and their arguments
-come with R3-CMDTICKETS, which adds its modules to this package so that they are part of the
-published schema; a handler's ``Args`` (:mod:`torca.cloud.registry`) is one of these.
+e.g. ``ticket.move``) and ``SCOPE``, so that it is part of the published schema; a handler's
+``Args`` (:mod:`torca.cloud.registry`) is one of these.
 Arguments are strict: an unknown argument is an error, because a request whose meaning is not
 fully understood must not run (SPEC-R3-UI §7.2, check 2).
 """

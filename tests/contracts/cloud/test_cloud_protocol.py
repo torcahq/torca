@@ -26,6 +26,7 @@ from torca.contracts.cloud.base import PROTOCOL, KindData, Record
 from torca.contracts.cloud.kinds import all_kinds, parse_record
 from torca.contracts.cloud.messages import (
     MESSAGES,
+    Hello,
     RefusalAnswer,
     RefusalCode,
     Request,
@@ -33,7 +34,7 @@ from torca.contracts.cloud.messages import (
     SyncAnswer,
     parse_message,
 )
-from torca.contracts.cloud.requests import RequestArgs
+from torca.contracts.cloud.requests import RequestArgs, all_requests
 from torca.contracts.cloud.schema import json_schema, render
 from torca.contracts.cloud.signing import (
     CanonicalJsonError,
@@ -74,6 +75,8 @@ GOLDEN = [
     "sync_answer",
     "sync_answer_host",
     "sync_host_results",
+    "sync_answer_tickets",
+    "sync_tickets_results",
     "logs",
     "logs_answer",
     "rotate",
@@ -83,6 +86,8 @@ GOLDEN = [
     "refusal",
 ]
 FORWARD = ["sync_forward", "sync_answer_forward"]
+OLD = ["hello_1_5"]
+"""Examples of an older torca: they still parse, with the defaults of the fields added since."""
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -129,7 +134,17 @@ def test_golden_examples_cover_every_message_and_kind() -> None:
     assert refused.refusal.code == RefusalCode.CHANGED
 
 
-@pytest.mark.parametrize("name", GOLDEN + FORWARD)
+@pytest.mark.parametrize("name", OLD)
+def test_old_examples_still_parse(name: str) -> None:
+    data = _load(name)
+    message = parse_message(data)
+    assert type(message) is MESSAGES[data["message"]]
+    if isinstance(message, Hello):
+        assert message.policy.ticket_actions is False
+        assert message.policy.requests == []
+
+
+@pytest.mark.parametrize("name", GOLDEN + FORWARD + OLD)
 def test_golden_examples_match_schema(name: str) -> None:
     validator = jsonschema.Draft202012Validator(json_schema())
     validator.validate(_load(name))
@@ -302,6 +317,8 @@ _HANDLER = """
     class Cancel(RequestHandler[CancelArgs]):
         NAME = "ticket.cancel"
         SCOPE = "tickets"
+        SETTING = "ticket_actions"
+        EVENT = "cloud.ticket_cancelled"
         Args = CancelArgs
 
         def run(self, ctx, args, expect):
@@ -327,11 +344,15 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
         assert model.__module__ == f"torca.contracts.cloud.kinds.{kind}"
 
     # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
-    # ``log:<run key>`` (R3-LOGS); no request handlers (this torca runs no requests).
+    # ``log:<run key>`` (R3-LOGS); one request handler per request, by name.
     assert set(registry.collectors()) == {
         "budget", "host", "pause", "project", "quota", "run", "ticket", "ticket_text",
     }  # fmt: skip
-    assert registry.handlers() == {}
+    assert set(registry.handlers()) == {
+        "pause_host", "resume_host",
+        "ticket.approve", "ticket.hold", "ticket.set_priority", "ticket.move",
+    }  # fmt: skip
+    assert set(registry.handlers()) == set(all_requests())
     assert set(registry.topic_sources()) == {"log"}
     # A package that does not exist (yet) is an empty seam, not an error.
     assert registry.collectors("torca.cloud.no_such_package") == {}

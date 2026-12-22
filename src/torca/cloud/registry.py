@@ -3,13 +3,14 @@
 Three seams, each one module per entry in its own package, found by scanning the package; there is
 no list to edit:
 
-==================  ==========================  ==================================================
-Seam                Package                     An entry is
-==================  ==========================  ==================================================
-:class:`Collector`  ``torca.cloud.collect``     ``KIND`` and ``collect(ctx)``: current records
-:class:`RequestHandler`  ``torca.cloud.commands``  ``NAME``, ``SCOPE``, ``Args``, ``run(ctx, args)``
-:class:`TopicSource`  ``torca.cloud.topics``    ``SOURCE`` and ``answer(ctx, topic)``
-==================  ==========================  ==================================================
+=======================  ==========================  =============================================
+Seam                     Package                     An entry is
+=======================  ==========================  =============================================
+:class:`Collector`       ``torca.cloud.collect``     ``KIND`` and ``collect(ctx)``: current records
+:class:`RequestHandler`  ``torca.cloud.commands``    ``NAME``, ``SCOPE``, ``SETTING``, ``EVENT``,
+                                                     ``Args``, ``run(ctx, args, expect)``
+:class:`TopicSource`     ``torca.cloud.topics``      ``SOURCE`` and ``answer(ctx, topic)``
+=======================  ==========================  =============================================
 
 Record kinds (:mod:`torca.contracts.cloud.kinds`) and request arguments
 (:mod:`torca.contracts.cloud.requests`) are found the same way. :class:`Executor` is the one
@@ -91,11 +92,30 @@ class Collector(ABC):
         """The current data of every thing of this kind, filtered by ``ctx.shared``."""
 
 
-class HandlerError(Exception):
-    """Raised by a handler to refuse or fail; becomes ``RequestResult.refusal``."""
+class RequestContext(Context, Protocol):
+    """What a request handler gets besides :class:`Context`: which request it runs."""
 
-    def __init__(self, code: str, reason: str) -> None:
+    @property
+    def request_id(self) -> str:
+        """The request's id, recorded next to who asked."""
+        ...
+
+    @property
+    def requested_by(self) -> str:
+        """The request's ``created_by``, ``cloud:<member>``, already checked."""
+        ...
+
+
+class HandlerError(Exception):
+    """Raised by a handler to refuse or fail; becomes ``RequestResult.refusal``.
+
+    ``code`` ``failed`` makes the result ``failed``; any other code makes it ``refused`` (nothing
+    was done). ``result`` is sent along, e.g. why each ticket was skipped.
+    """
+
+    def __init__(self, code: str, reason: str, result: Mapping[str, Any] | None = None) -> None:
         self.refusal = Refusal(code=code, reason=reason)
+        self.result = dict(result or {})
         super().__init__(f"{code}: {reason}")
 
 
@@ -113,12 +133,22 @@ class RequestHandler[A: RequestArgs](ABC):
     SCOPE: ClassVar[str]
     """The scope that must be both granted and accepted; never ``share``."""
 
+    SETTING: ClassVar[str]
+    """The ``[cloud]`` switch that turns this request on, e.g. ``ticket_actions``."""
+
+    EVENT: ClassVar[str]
+    """The Bridge event written once per request that ran, e.g. ``cloud.ticket_moved``."""
+
     Args: ClassVar[type[RequestArgs]]
     """The strict model of ``args``."""
 
     @abstractmethod
-    def run(self, ctx: Context, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:
         """Do it. ``expect`` is the request's ``expect`` object as received."""
+
+    def event_data(self, args: A, result: Mapping[str, Any]) -> dict[str, Any]:
+        """The event's data besides ``request_id`` and ``requested_by``: ids, never ticket text."""
+        return {}
 
 
 TopicStream = Generator[Message, Message, None]
@@ -194,6 +224,9 @@ def handlers(package: str = COMMANDS_PACKAGE) -> dict[str, type[RequestHandler[A
         where = f"request handler {cls.__module__}"
         if getattr(cls, "SCOPE", None) not in SCOPES or cls.SCOPE == "share":
             raise SeamError(f"{where}: SCOPE must be one of {SCOPES[1:]}")
+        for attr in ("SETTING", "EVENT"):
+            if not isinstance(getattr(cls, attr, None), str):
+                raise SeamError(f"{where}: {attr} must be a string")
         args = getattr(cls, "Args", None)
         if not (isinstance(args, type) and issubclass(args, RequestArgs)):
             raise SeamError(f"{where}: Args must be a RequestArgs model")

@@ -1,0 +1,104 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX9E1VA7J8W9X0Y1Z2A3B4C",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "approved": [
+          42
+        ],
+        "unchanged": [],
+        "skipped": [
+          {
+            "id": 43,
+            "reason": "its title or text changed after it was shown to you; look at it again before you approve it"
+          }
+        ]
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9E2VB8K9X0Y1Z2A3B4C5D",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "no ticket could be held",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {
+        "held": [],
+        "unchanged": [],
+        "skipped": [
+          {
+            "id": 42,
+            "reason": "it is running: it was already started; use 'torca ticket cancel 42' to stop it"
+          }
+        ]
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9E3VC9M0Y1Z2A3B4C5D6E",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "ticket_id": 42,
+        "changed": true,
+        "old_priority": 50,
+        "priority": 80,
+        "old_band": "normal",
+        "band": "high",
+        "old_position": 3,
+        "position": 1,
+        "old_before": 7,
+        "before": null,
+        "notes": []
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9E4VDAN1Z2A3B4C5D6E7F",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "ticket 42 is claimed now, not ready; look at it again",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9E5VEBP2A3B4C5D6E7F8G",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "ticket_id": 42,
+        "changed": true,
+        "old_priority": 80,
+        "priority": 80,
+        "old_band": "high",
+        "band": "high",
+        "old_position": 1,
+        "position": 2,
+        "old_before": 9,
+        "before": null,
+        "notes": []
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    }
+  ]
+}

@@ -53,9 +53,56 @@
   },
   "x-torca-requests": {
     "pause_host": "#/$defs/PauseHostArgs",
-    "resume_host": "#/$defs/ResumeHostArgs"
+    "resume_host": "#/$defs/ResumeHostArgs",
+    "ticket.approve": "#/$defs/ApproveTicketsArgs",
+    "ticket.hold": "#/$defs/HoldTicketsArgs",
+    "ticket.move": "#/$defs/MoveTicketArgs",
+    "ticket.set_priority": "#/$defs/SetTicketPriorityArgs"
   },
   "$defs": {
+    "ApproveTicketsArgs": {
+      "additionalProperties": false,
+      "description": "``ticket.approve``: make held tickets ready, each only if its text still has ``digest``.",
+      "properties": {
+        "tickets": {
+          "items": {
+            "$ref": "#/$defs/ApprovedTicket"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Tickets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tickets"
+      ],
+      "title": "ApproveTicketsArgs",
+      "type": "object"
+    },
+    "ApprovedTicket": {
+      "additionalProperties": false,
+      "description": "One ticket to approve, and the digest of the text the person saw.",
+      "properties": {
+        "id": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "digest"
+      ],
+      "title": "ApprovedTicket",
+      "type": "object"
+    },
     "BudgetData": {
       "description": "A budget. Key: ``<scope>/<period>``, e.g. ``project:web/day``.",
       "properties": {
@@ -429,6 +476,28 @@
         "clock"
       ],
       "title": "HelloAnswer",
+      "type": "object"
+    },
+    "HoldTicketsArgs": {
+      "additionalProperties": false,
+      "description": "``ticket.hold``: hold ready tickets again until they are approved.",
+      "properties": {
+        "ticket_ids": {
+          "items": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Ticket Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ticket_ids"
+      ],
+      "title": "HoldTicketsArgs",
       "type": "object"
     },
     "HostData": {
@@ -1001,6 +1070,53 @@
       "title": "LogsAnswer",
       "type": "object"
     },
+    "MoveTicketArgs": {
+      "additionalProperties": false,
+      "description": "``ticket.move``: to the ``top`` or ``bottom`` of its project's line, or right ``before``\nanother held or ready ticket of the same project. Exactly one of ``to`` and ``before``.",
+      "properties": {
+        "ticket_id": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Ticket Id",
+          "type": "integer"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "enum": [
+                "top",
+                "bottom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        }
+      },
+      "required": [
+        "ticket_id"
+      ],
+      "title": "MoveTicketArgs",
+      "type": "object"
+    },
     "NoticeData": {
       "description": "A sent notice. Key: the notice id. The text itself is not sent.",
       "properties": {
@@ -1171,6 +1287,20 @@
           "description": "The Bridge runs `pause_host` and `resume_host` requests.",
           "title": "Host Actions",
           "type": "boolean"
+        },
+        "ticket_actions": {
+          "default": false,
+          "description": "The Bridge runs `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests.",
+          "title": "Ticket Actions",
+          "type": "boolean"
+        },
+        "requests": {
+          "description": "Sorted names of the requests the Bridge runs now; the service must not send any other. Empty from a torca older than this field.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Requests",
+          "type": "array"
         }
       },
       "title": "Policy",
@@ -2046,6 +2176,43 @@
         "slots_total"
       ],
       "title": "SampleData",
+      "type": "object"
+    },
+    "SetTicketPriorityArgs": {
+      "additionalProperties": false,
+      "description": "``ticket.set_priority``: a word (``urgent`` needs ``[intake] urgent_priority``) or 0-100.",
+      "properties": {
+        "ticket_id": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Ticket Id",
+          "type": "integer"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "urgent",
+                "high",
+                "normal",
+                "low"
+              ],
+              "type": "string"
+            },
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "title": "Priority"
+        }
+      },
+      "required": [
+        "ticket_id",
+        "priority"
+      ],
+      "title": "SetTicketPriorityArgs",
       "type": "object"
     },
     "SigningKey": {

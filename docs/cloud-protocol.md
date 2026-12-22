@@ -161,10 +161,14 @@ reports in its next `sync`:
 
 ## Host actions
 
-The only requests a torca runs are `pause_host` and `resume_host`, and only when the owner set
-`[cloud] host_actions = true` and `tickets` is in `[cloud] accept` (see [cloud.md](cloud.md#host-actions)).
-A Bridge says so in `hello.policy.host_actions`; the service must not send these requests to a
-Bridge that does not, and a torca older than this feature ignores them (it drops every request).
+A torca runs `pause_host` and `resume_host` only when the owner set `[cloud] host_actions = true`
+and `tickets` is in `[cloud] accept` (see [cloud.md](cloud.md#host-actions)); the ticket actions
+below need `ticket_actions` instead. A Bridge says so in `hello.policy`: `host_actions`,
+`ticket_actions`, and `requests`, the sorted names of the requests it runs now (its switches and
+`accept`; the token's scopes are the service's to check). The service must not send a request
+that is not listed, nor one whose scope the token lacks. A torca older than `requests` sends none
+(read it as `pause_host` and `resume_host` when `host_actions` is true), and one older than host
+actions ignores every request.
 They use the request envelope above, with `scope: "tickets"` and these members:
 
 | `name` | `args` | Does |
@@ -202,10 +206,11 @@ Example (signed with the public test key; the file is `tests/contracts/cloud/syn
 2. `bridge_id` and `epoch` are the Bridge's: `wrong_bridge`.
 3. Time: `created_at` far ahead (`bad_request`); life over 1 hour, `expires_at` passed, or
    `not_before` not reached: `expired`.
-4. `name` is `pause_host` or `resume_host`: otherwise `unknown_request`.
+4. `name` is one of `hello.policy.requests`: otherwise `unknown_request` (also a ticket action with
+   only `host_actions` on, and the other way round).
 5. `scope` is `tickets` and both the token (`hello_answer.scopes`) and `[cloud] accept` have it:
-   `scope_not_accepted`. With `host_actions` off no request is looked at at all and none is
-   reported.
+   `scope_not_accepted`. With both `host_actions` and `ticket_actions` off no request is looked
+   at at all and none is reported.
 6. `created_by` has the form above: `bad_request`. `args` fits: `unknown_request`.
 
 A request that passes is entered in the Bridge's ledger (in `cloud-state.json`, written before it
@@ -229,6 +234,61 @@ in one `sync`; the service sends the rest again. The Bridge writes one event per
 `created_by` as signed. Never sign `args` from a client without checking `host`. Use a short
 `expires_at` (minutes). A service must not send a request with a member name twice at any depth:
 the Bridge ignores the whole answer's requests when it finds one.
+
+## Ticket actions
+
+With `[cloud] ticket_actions = true` and `tickets` accepted (see [cloud.md](cloud.md#ticket-actions)) a
+Bridge runs four more requests, through the same checks in the same order, the same ledger and the
+same results. Each calls the function the command calls. Scope `tickets`; `args` take no other
+member, and numbers are JSON integers (`true`, `1.5` and `"65"` are refused as `unknown_request`):
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `ticket.approve` | `{"tickets": [{"id": 42, "digest": "<64 hex>"}]}`, 1 to 50, each id once | `torca ticket approve` |
+| `ticket.hold` | `{"ticket_ids": [42]}`, 1 to 50, each id once | `torca ticket hold` |
+| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low` or 0 to 100 | `torca ticket set --priority` |
+| `ticket.move` | `{"ticket_id": 42, "to": "top"}` or `"bottom"`, or `{"ticket_id": 42, "before": 9}`; exactly one of `to` and `before` | `torca ticket move --top / --bottom / --before` |
+
+- **`digest`** is the `digest` of the `ticket` record the person was shown. The Bridge compares it
+  (constant time) with the digest of the present title and text inside the store transaction that
+  makes the ticket ready; a ticket whose text changed is skipped with a sentence, never approved.
+- **`expect`**: `ticket.set_priority` and `ticket.move` check the members given, `state` and
+  `changed_at` (the `ticket` record's `updated_at`, to the microsecond), inside the transaction
+  that changes the ticket. Approve and hold ignore `expect`.
+- A refusal found while the request runs (stale `expect`, a ticket that started or is gone) is
+  `refused` with code `changed`; a value the configuration refuses (`urgent` without
+  `[intake] urgent_priority`, a move before a ticket of another project) is `refused` with
+  `bad_request` and the command's sentence. `failed` is kept for real errors.
+- `created_by` is recorded in the ticket's history next to the request id.
+
+Results (`result`, also sent with a `refused` result of approve and hold):
+
+| `name` | `result` |
+|---|---|
+| `ticket.approve` | `{"approved": [ids], "unchanged": [ids already ready], "skipped": [{"id", "reason"}]}` |
+| `ticket.hold` | `{"held": [ids], "unchanged": [ids already held], "skipped": [{"id", "reason"}]}` |
+| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes"}` |
+
+Approve and hold are `done` when at least one ticket is now as asked (approved or held now, or
+already so), and `refused` with `changed` when none is. A reason is at most 200 characters, so a
+result for 50 tickets stays far below the size limits. `position` counts from 1 in the project's
+line of held and ready tickets; `old_before` is the ticket it stood right before, or `null` when it
+was last: an undo is `ticket.move` `before` that ticket, or `to: "bottom"`, and `ticket.set_priority`
+with `old_priority`. `bottom` never changes the priority: the ticket goes last of the tickets with
+its priority.
+
+Each request that ran writes one Bridge event with ids, `request_id` and `requested_by`, never
+ticket text: `cloud.tickets_approved` and `cloud.tickets_held` (`ticket_ids` changed),
+`cloud.ticket_priority_set` (`ticket_id`, `old_priority`, `priority`), `cloud.ticket_moved`
+(`ticket_id`, `to`, `before`, `old_before`). The Bridge does not start an intake pass; the next one
+(every 30 s) takes the change into account.
+
+Example (signed with the public test key): `tests/contracts/cloud/sync_answer_tickets.json`; results:
+`tests/contracts/cloud/sync_tickets_results.json`.
+
+**Service obligations.** Verify the member of your own account before signing: `created_by` is
+recorded as who approved. Sign a `digest` only for the text you showed that member, in full, and
+take it from the `ticket` record, never from a client. Send only names in `hello.policy.requests`.
 
 ## Canonical JSON
 
