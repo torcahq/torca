@@ -242,6 +242,7 @@ must have the merger methods.
 | `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
+| `hold_paths` | list of globs | from `[merger]` | a pull request that changes such a file waits for a person (`!` takes files out; the last match wins) |
 | `dry_run` | boolean | from `[merger]` | write what would be merged as rows and events; call nothing that writes to the forge |
 | `publisher` | string | `promote_via`, else the project's `publisher` | this table only, not `[merger]`: the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging; it must be able to merge in the project's `repo`. Publishing, promote, landing, test runs and the tokens lent to jobs keep the project's publishers |
 
@@ -442,6 +443,7 @@ See [merger.md](merger.md). **Partly active in this version** (see above). The d
 | `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |
+| `hold_paths` | list of globs | `[]` | a pull request that changes such a file waits for a person (`!` takes files out; the last match wins); see [merger.md](merger.md#paths-that-wait-for-a-person) |
 | `dry_run` | boolean | `false` | write what would be merged as rows and events; call nothing that writes to the forge (how the merger is first switched on) |
 | `api_reserve` | integer | `1000` | GitHub calls per hour the merger leaves to the rest of torca |
 | `never_merge_into` | list of strings | `["main", "master", "production", "release/*"]` | branches (or globs) the merger never merges into; you may add to the list, not take these four out |

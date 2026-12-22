@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-__all__ = ["InflightItem", "paths_overlap"]
+__all__ = ["InflightItem", "glob_matches", "paths_overlap"]
 
 _WILDCARDS = "*?["
 
@@ -74,6 +74,13 @@ def _matches(glob: str, path: str) -> bool:
     """Whether ``glob`` matches ``path``, or ``path`` without its trailing ``/`` (a folder)."""
     rx = _regex(glob)
     return bool(rx.fullmatch(path) or (path.endswith("/") and rx.fullmatch(path.rstrip("/"))))
+
+
+def glob_matches(glob: str, path: str) -> bool:
+    """Whether the repository path ``path`` lies inside ``glob``: equal to it, under it when it
+    is a folder (ends in ``/``), or matched by it (``*`` and ``?`` inside one segment, ``**``
+    across segments). The merger's ``hold_paths`` use it too."""
+    return _covered(_norm(path), _norm(glob))
 
 
 def _norm(entry: str) -> str:
