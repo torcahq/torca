@@ -7,6 +7,7 @@ import gzip
 import json
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,11 +19,14 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from torca import merger_store
 from torca.config.schema import PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretValue
 from torca.gateway import github_token
 from torca.gateway.app import create_app
 from torca.gateway.github_token import Lender, Refused, claim_request, repo_id
+from torca.merger_model import LaneState, MergerEventType, RunKind, RunState
+from torca.merger_store import MergerEvent
 from torca.plugins import PublisherError
 from torca.prefect_io import PrefectUnavailable, RunInfo, StateInfo, StateType
 from torca.publishers.github_app import CONTEXT_PERMISSIONS, PROJECT_PERMISSIONS, AppNotInstalled
@@ -136,6 +140,33 @@ def test_context_repo_gets_contents_read_only(store: Store, url: str) -> None:
     assert lent.access == "read"
     assert app.lent == [("example-org", "docs", {"contents": "read", "metadata": "read"})]
     assert app.lent[0][2] == dict(CONTEXT_PERMISSIONS)
+
+
+def test_a_test_run_of_the_merger_may_only_read(tmp_path: Path) -> None:
+    """No claimed item: the project comes from the run's row, the publisher is the merger's."""
+    store = Store(tmp_path / DB_NAME)
+    now = datetime.now(UTC)
+    lane = merger_store.Lane(project="web", state=LaneState.UNTESTED, head_sha="a" * 40)
+    merger_store.save_lane(store, lane, MergerEvent(MergerEventType.SEEN, "lane", subject="lane"))
+    run = merger_store.Run(
+        project="web",
+        kind=RunKind.HEAD,
+        sha="a" * 40,
+        state=RunState.QUEUED,
+        queued_at=now,
+        job_key=JOB,
+    )
+    run = merger_store.save_run(store, run, MergerEvent(MergerEventType.RUN_QUEUED, JOB)).row
+    store.claim_run(RUN_ID, "worker-1")
+    lend, app = lender(store)
+    assert lend.lend("worker-1", JOB, REPO).access == "read"
+    assert app.lent == [("example-org", "web", dict(CONTEXT_PERMISSIONS))]
+    with pytest.raises(Refused, match="another host"):
+        lend.lend("worker-2", JOB, REPO)
+    done = replace(run, state=RunState.LOST)
+    merger_store.save_run(store, done, MergerEvent(MergerEventType.RUN_FINISHED, JOB))
+    with pytest.raises(Refused, match="finished"):
+        lend.lend("worker-1", JOB, REPO)
 
 
 def test_wrong_host_is_refused(store: Store) -> None:

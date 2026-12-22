@@ -17,6 +17,7 @@ row; the step (:mod:`torca.core.steps.merger`) decides everything else in its ne
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -29,8 +30,8 @@ from torca.contracts.jobspec import PUBLISH_NONE, JobSpec, VerifySpec
 from torca.contracts.parts import ItemRef
 from torca.core.train import _verdict
 from torca.core.verify_pause import signature
-from torca.merger_model import MergerEventType, RunKind, RunState
-from torca.merger_store import MergerEvent, Run
+from torca.merger_model import EntryState, MergerEventType, RunKind, RunState
+from torca.merger_store import Lane, MergerEvent, Run, Saved
 from torca.model import TicketOverrides, WorkItem, job_key
 from torca.policy import MERGE_RUNNER_TYPE
 from torca.redact import redact
@@ -47,6 +48,7 @@ __all__ = [
     "item_id",
     "lost_streak",
     "next_tries",
+    "queue_run",
     "record_report",
     "run_job",
     "run_job_key",
@@ -191,6 +193,20 @@ def verdicts(runs: Iterable[Run], sha: str) -> list[Run]:
 
 
 # ---------------------------------------------------------------------------------- report
+
+
+def queue_run(
+    store: Store, db: sqlite3.Connection, lane: Lane, run: Run, event: MergerEvent
+) -> Saved[Run]:
+    """Write the new ``run`` of ``lane``'s head with the merged entries it covers, inside the
+    transaction. Every merge is written together with the head that contains it, so the merged
+    entries of this moment are in ``lane.head_sha``; ``lane`` must be the stored row."""
+    current = merger_store.find_lane(db, run.project)
+    if current is None or current.event_id != lane.event_id or current.head_sha != run.sha:
+        raise merger_store.StaleRowError(f"the lane of {run.project!r} changed meanwhile")
+    merged = merger_store.entries_in(db, run.project, [EntryState.MERGED])
+    ids = tuple(e.id for e in merged if e.id is not None and not e.reason)
+    return merger_store.write_run(store, db, replace(run, entry_ids=ids, covers=len(ids)), event)
 
 
 def record_report(store: Store, item: str, tries: int, result: JobResult) -> None:

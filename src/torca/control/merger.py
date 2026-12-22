@@ -16,8 +16,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 from torca import merger_store
+from torca.config.schema import MergerConfig
 from torca.control import ControlError, NotFound
-from torca.core.merger_runs import ACTIVE, TESTS, next_tries, run_job_key
+from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job_key
 from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.store import Store
@@ -92,10 +93,17 @@ def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
 _TESTABLE = frozenset({LaneState.GREEN, LaneState.UNTESTED, LaneState.RED, LaneState.NEEDS_YOU})
 
 
-def test_now(store: Store, project: str, *, by: str, installation: str) -> Run:
+def test_now(
+    store: Store, project: str, *, by: str, installation: str, settings: MergerConfig
+) -> Run:
     """Queue a head run of ``project``'s base head now (a paused lane too). With a head run
     already queued or running, that run is returned and nothing is written. The lane becomes
-    ``testing``; the next pass submits the job and reads its verdict."""
+    ``testing``; the next pass submits the job and reads its verdict. ``settings``: the merger of
+    the project (:meth:`~torca.config.schema.TorcaConfig.merger_of`); off or in a dry run nothing
+    is tested, so it is refused."""
+    if not settings.enabled or settings.dry_run:
+        why = "in a dry run" if settings.enabled else "off"
+        raise ControlError(f"the merger of {project!r} is {why}: it tests nothing")
     lane = merger_store.get_lane(store, project)
     if lane is None or not lane.head_sha:
         raise NotFound(f"the merger of {project!r} has not seen its base head yet")
@@ -120,8 +128,8 @@ def test_now(store: Store, project: str, *, by: str, installation: str) -> Run:
         job_key=key,
     )
     with store.transaction() as db:
-        saved = merger_store.write_run(
-            store, db, run, MergerEvent(MergerEventType.RUN_QUEUED, key, {"by": by})
+        saved = queue_run(
+            store, db, lane, run, MergerEvent(MergerEventType.RUN_QUEUED, key, {"by": by})
         )
         current = lane
         if current.state is not LaneState.UNTESTED:

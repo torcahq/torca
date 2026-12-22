@@ -329,6 +329,11 @@ class MergerForge(Protocol):
         the commit). A read: it never merges, whatever happens to the pull request meanwhile."""
         ...
 
+    def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
+        """Whether ``commit`` is ``sha`` or one of its ancestors (one read). An answer that does
+        not say raises :class:`~torca.plugins.PublisherError`."""
+        ...
+
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         """Make ``base`` the base branch of the open pull request ``pr_url``."""
         ...
@@ -346,6 +351,7 @@ MERGER_METHODS: tuple[str, ...] = (
     "open_pulls",
     "merge_at",
     "merged_pull",
+    "contains",
     "retarget",
     "delete_branch",
 )

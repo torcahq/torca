@@ -237,8 +237,10 @@ After the merges, the same pass looks at the head of the base branch:
   nothing** and opens no pull request: its `publish.type` is `"none"`. A worker of an older
   version does not know that type and ends the job as an infrastructure failure before it clones
   (a lost run, below).
-- **Passed**: the lane is `green`, and every pull request merged before the run was queued is
-  `landed`.
+- **Passed**: the lane is `green`, and the pull requests the run covers are `landed`. A run is
+  stored with the merged pull requests that its commit contains; nothing else is landed by it.
+  When the base branch goes back (a push that takes commits away), a merged pull request that is
+  not in it any more keeps the state `merged` with that reason, and no run lands it.
 - **Failed**: with `retest_red` left, the same commit is tested again (a `retest` run). A retest
   that passes makes both runs `flaky` and the lane `green`, with the event `merger.flaky` and the
   failing step's signature. Failing every retest makes the lane `red` (`merger.red`) and sends one
@@ -253,7 +255,13 @@ The run's row is written before its job is submitted, with a job key made from t
 commit and the try (`torca:<installation>:merger:<project>.<kind>.<sha12>:r<try>`), so a crash in
 between submits the same job again, which is the one job. A paused lane starts no run (one that
 runs is not cancelled); `torca.control.merger.test_now` queues a run of the head at once, paused
-or not. A dry run starts no run.
+or not. A dry run starts no run, and `test_now` is refused.
+
+Without a runner of `type = "merge"`, or without test commands, nothing is tested: one notice a day
+says so, and merging stops at `max_untested`.
+
+A test run of a project with a GitHub App gets a token that can only read
+([github-app.md](github-app.md)).
 
 ### Pause and hold
 

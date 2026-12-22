@@ -15,6 +15,7 @@ from torca import merger_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import PUBLISH_NONE, JobSpec, RepoRef
+from torca.control import ControlError
 from torca.control import merger as control
 from torca.core.merger import Reason
 from torca.core.pull_snapshots import PassPulls
@@ -24,7 +25,7 @@ from torca.core.steps import merger
 from torca.merger_model import EntryState, LaneState, RunKind, RunState
 from torca.model import ItemState, Outcome
 from torca.plugins import Notification, OpenPulls, PublishRequest
-from torca.prefect_io import RunInfo, StateInfo, StateType
+from torca.prefect_io import PrefectError, RunInfo, StateInfo, StateType
 from torca.store import DB_NAME, Store
 from torca.testing.fake_forge import FakeForge
 
@@ -286,7 +287,13 @@ def test_lost_again_after_test_now_needs_you_again(tmp_path: Path) -> None:
         env.report(Outcome.INFRA_FAILURE)
         env.run()
     assert env.lane().state is LaneState.NEEDS_YOU
-    control.test_now(env.store, "app", by="cli:t", installation=INSTALLATION)
+    control.test_now(
+        env.store,
+        "app",
+        by="cli:t",
+        installation=INSTALLATION,
+        settings=env.config.merger_of("app"),
+    )
     env.run()
     env.report(Outcome.INFRA_FAILURE)
     env.run()
@@ -367,6 +374,123 @@ def test_the_last_pull_request_merged_by_hand_is_not_landed_by_an_older_run(
     assert env.forge.names().count("base_head") == reads  # nothing under way: not read
 
 
+class RealForge(FakeForge):
+    """With a read of the branch itself, which a list may lag behind."""
+
+    stale: str | None = None
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        snap = super().open_pulls(repo)
+        if self.stale is None:
+            return snap
+        return snap.model_copy(update={"base_heads": {"develop": self.stale}})
+
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        return self.head_of(repo, base)
+
+
+def _merged_on(env: Env) -> tuple[str, str]:
+    """One pull request merged on a :class:`RealForge`: the head before and after."""
+    env.forge = RealForge()
+    env.forge.seed_branch(REPO, "develop")
+    before = env.forge.head_of(REPO, "develop")
+    env.pr()
+    env.run()
+    return before, env.forge.head_of(REPO, "develop")
+
+
+def test_a_base_that_went_back_lands_nothing_it_lacks(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    before, after = _merged_on(env)
+    env.forge.not_contained |= {(before, after)}
+    env.forge._heads[(REPO.url, "develop")] = before
+    env.settle()
+    env.settle()
+    assert [r.sha for r in env.runs()] == [before]
+    env.report()
+    env.run()
+    assert env.lane().state is LaneState.GREEN
+    [entry] = merger_store.entries(env.store, "app")
+    assert (entry.state, entry.reason) == (EntryState.MERGED, Reason.NOT_IN_BASE)
+
+
+def test_a_list_older_than_the_merge_is_not_a_base_that_went_back(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    before, after = _merged_on(env)
+    env.forge.not_contained |= {(before, after)}
+    cast("RealForge", env.forge).stale = before
+    env.run()
+    [entry] = merger_store.entries(env.store, "app")
+    assert (entry.state, entry.reason) == (EntryState.MERGED, "")
+    assert env.lane().head_sha == after
+
+
+def test_a_run_lands_only_what_it_covers(tmp_path: Path) -> None:
+    """``test_now`` during a pass: its run is queued later than the merge the pass still makes."""
+    env = Env(tmp_path, make_config(batch_size=1))
+    env.pr()
+    env.run()
+    env.pr()
+    real = env.forge.merge_at
+
+    def test_now_then_merge(*args: Any, **kwargs: Any) -> Any:
+        env.clock[0] += timedelta(seconds=5)
+        control.test_now(
+            env.store,
+            "app",
+            by="cli:t",
+            installation=INSTALLATION,
+            settings=env.config.merger_of("app"),
+        )
+        return real(*args, **kwargs)
+
+    env.forge.merge_at = test_now_then_merge  # type: ignore[method-assign]
+    env.run()
+    assert env.states() == [EntryState.MERGED] * 2
+    [run] = env.runs()
+    env.report(key=run.job_key)
+    env.run()
+    assert env.states() == [EntryState.LANDED, EntryState.MERGED]
+
+
+def test_test_now_is_refused_in_a_dry_run(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config(dry_run=True))
+    env.pr()
+    env.run()
+    with pytest.raises(ControlError, match="dry run"):
+        control.test_now(
+            env.store,
+            "app",
+            by="cli:t",
+            installation=INSTALLATION,
+            settings=env.config.merger_of("app"),
+        )
+    assert env.runs() == []
+
+
+def test_an_error_of_prefect_leaves_the_other_projects_alone(tmp_path: Path) -> None:
+    config = make_config(test_delay=0).model_dump(exclude_unset=True)
+    config["projects"]["zeta"] = config["projects"]["app"] | {
+        "repo": "https://github.com/example-org/zeta.git"
+    }
+    env = Env(tmp_path, TorcaConfig.model_validate(config))
+    env.pr()
+    real = env.prefect.submit_job
+
+    def submit_job(spec: JobSpec) -> None:
+        if ".head." in spec.job_key and ":app." in spec.job_key:
+            raise PrefectError("no answer")
+        real(spec)
+
+    env.prefect.submit_job = submit_job  # type: ignore[method-assign]
+    with pytest.raises(merger.MergerError, match="app: no answer"):
+        env.run()
+    assert merger_store.get_lane(env.store, "zeta") is not None
+    env.prefect.submit_job = real  # type: ignore[method-assign]
+    env.run()
+    assert any(":app." in k for k in env.prefect.jobs)
+
+
 def test_a_crash_after_the_submit_submits_the_same_job_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -435,6 +559,7 @@ def test_without_a_merge_runner_nothing_is_tested(tmp_path: Path) -> None:
     env.settle()
     assert env.runs() == []
     assert env.prefect.jobs == {}
+    assert [n.kind for n in env.notices] == ["merger_needs_you"]  # once, not in every pass
 
 
 def test_max_untested_holds_merges(tmp_path: Path) -> None:
@@ -452,8 +577,23 @@ def test_test_now_skips_the_delay_and_is_one_job(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.pr()
     env.run()
-    run = control.test_now(env.store, "app", by="cli:t", installation=INSTALLATION)
-    assert control.test_now(env.store, "app", by="cli:t", installation=INSTALLATION) == run
+    run = control.test_now(
+        env.store,
+        "app",
+        by="cli:t",
+        installation=INSTALLATION,
+        settings=env.config.merger_of("app"),
+    )
+    assert (
+        control.test_now(
+            env.store,
+            "app",
+            by="cli:t",
+            installation=INSTALLATION,
+            settings=env.config.merger_of("app"),
+        )
+        == run
+    )
     assert env.lane().state is LaneState.TESTING
     env.run()
     assert list(env.prefect.jobs) == [run.job_key]
@@ -461,7 +601,13 @@ def test_test_now_skips_the_delay_and_is_one_job(tmp_path: Path) -> None:
     env.run()
     assert env.lane().state is LaneState.GREEN
     # A green head tested again on request.
-    again = control.test_now(env.store, "app", by="cli:t", installation=INSTALLATION)
+    again = control.test_now(
+        env.store,
+        "app",
+        by="cli:t",
+        installation=INSTALLATION,
+        settings=env.config.merger_of("app"),
+    )
     assert again.tries == 2
     env.run()
     assert env.lane().state is LaneState.TESTING
