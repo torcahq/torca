@@ -30,7 +30,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from pydantic import ValidationError
 

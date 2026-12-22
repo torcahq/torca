@@ -92,10 +92,13 @@ include = [
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Parse the value into a typed model instead of casting it."
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "ANN"]
+"tests/**" = ["S101", "ANN", "TID251"]
 # Throwaway Prefect experiments, not shipped.
 "spike/**" = ["S", "ANN"]
 
@@ -106,17 +109,118 @@ mypy_path = "src"
 explicit_package_bases = true
 strict = true
 plugins = ["pydantic.mypy"]
+# Loose types may not come back: no explicit `Any`, no decorators that erase a type to `Any`.
+# Modules that still fail are listed in the override below; the list may only shrink.
+disallow_any_explicit = true
+disallow_any_decorated = true
 
-# Tests are type-checked, but not strictly.
+# Tests and the test helpers are type-checked, but not strictly.
 [[tool.mypy.overrides]]
-module = ["tests.*"]
+module = ["tests.*", "torca.testing.*"]
 check_untyped_defs = true
+disallow_any_explicit = false
+disallow_any_decorated = false
 disallow_any_generics = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
 disallow_untyped_decorators = false
 disallow_untyped_defs = false
 warn_return_any = false
+
+# Modules that fail `disallow_any_explicit` / `disallow_any_decorated` today (generated from mypy's
+# output). Do not add to this list: type the new code. Remove a module once it is clean.
+[[tool.mypy.overrides]]
+module = [
+    "torca.bridge",
+    "torca.cli.cloud",
+    "torca.cli.main",
+    "torca.cli.remote",
+    "torca.cli.ticket_guide",
+    "torca.cli.ticket",
+    "torca.cloud.actions",
+    "torca.cloud.allowlist",
+    "torca.cloud.client",
+    "torca.cloud.commands._common",
+    "torca.cloud.commands.pause_host",
+    "torca.cloud.commands.resume_host",
+    "torca.cloud.commands.ticket_approve",
+    "torca.cloud.commands.ticket_hold",
+    "torca.cloud.commands.ticket_move",
+    "torca.cloud.commands.ticket_set_priority",
+    "torca.cloud.loop",
+    "torca.cloud.registry",
+    "torca.cloud.state",
+    "torca.codestore",
+    "torca.config.load",
+    "torca.config.migrate",
+    "torca.config.resolve",
+    "torca.config.schema",
+    "torca.contracts.cloud.base",
+    "torca.contracts.cloud.discover",
+    "torca.contracts.cloud.messages",
+    "torca.contracts.cloud.schema",
+    "torca.contracts.cloud.signing",
+    "torca.contracts.event",
+    "torca.contracts.jobspec",
+    "torca.contracts.pauses",
+    "torca.control.events",
+    "torca.control.jobs",
+    "torca.control.queues",
+    "torca.control.storyimport",
+    "torca.control.tickets",
+    "torca.control.worker",
+    "torca.core.batch_promote",
+    "torca.core.intake",
+    "torca.core.job",
+    "torca.core.reconcile",
+    "torca.core.report",
+    "torca.core.steps.landing_act",
+    "torca.core.train",
+    "torca.doctor",
+    "torca.flows.github_issues",
+    "torca.flows.job",
+    "torca.flows.reconcile",
+    "torca.flows.report",
+    "torca.gateway.github_token",
+    "torca.gateway.proxy",
+    "torca.host.janitor",
+    "torca.host.upgrade",
+    "torca.host.watchkeeper",
+    "torca.host.worker_child",
+    "torca.host.workspace",
+    "torca.logcursor",
+    "torca.mcp.server",
+    "torca.model",
+    "torca.notifiers.slack",
+    "torca.notifiers.smtp",
+    "torca.plan",
+    "torca.plugins",
+    "torca.prefect_io",
+    "torca.prefect_server",
+    "torca.promote",
+    "torca.publishers.gitea",
+    "torca.publishers.github_app",
+    "torca.publishers.github",
+    "torca.publishers.gitlab",
+    "torca.queue_store",
+    "torca.redact",
+    "torca.runners.claude_agent.child",
+    "torca.runners.claude_agent.console",
+    "torca.runners.claude_agent.mapping",
+    "torca.runners.claude_agent.runner",
+    "torca.runners.cli",
+    "torca.runners.codex_cli",
+    "torca.runners.gemini_cli",
+    "torca.runners.merge",
+    "torca.runners.shell",
+    "torca.runners.stream",
+    "torca.store",
+    "torca.storyfile",
+    "torca.trackers.github_api",
+    "torca.trackers.tickets",
+]
+disallow_any_explicit = false
+disallow_any_decorated = false
 
 [tool.pytest.ini_options]
 minversion = "8.0"

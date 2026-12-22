@@ -74,7 +74,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import paths, plugins
 from torca.codestore import CodeStore, CodeStoreError
