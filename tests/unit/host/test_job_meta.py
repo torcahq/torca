@@ -94,26 +94,51 @@ def test_unknown_fields_are_ignored_and_kept_on_write(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "data",
+    ("data", "pgid"),
     [
-        {"phase": "hibernating", "pgid": 4242},  # an unknown phase
-        {"pgid": 4242},  # no phase
-        {"phase": "agent_running", "pgid": "4242"},
-        {"phase": "agent_running", "pgid": True},
-        {"phase": "agent_running", "outcome": "renamed"},
-        {"phase": "agent_running", "spec": {"repo": {"base_branch": 7}}},
-        ["not", "an", "object"],
+        ({"phase": "hibernating", "pgid": 4242}, 4242),  # a phase of a newer version
+        ({"pgid": 4242}, 4242),  # no phase
+        ({"phase": 7, "pgid": 4242}, 4242),
+        ({"phase": "agent_running", "pgid": "4242"}, None),
+        ({"phase": "agent_running", "pgid": True}, None),
+        ({"phase": "agent_running", "slot": "one", "pgid": 4242}, 4242),
+        ({"phase": "agent_running", "pgid": 4242, "spec": {"repo": {"base_branch": 7}}}, 4242),
+        ({"phase": "agent_running", "pgid": 4242, "spec": "odd", "updated_at": 5}, 4242),
     ],
 )
-def test_a_file_that_does_not_fit_is_skipped_like_a_broken_one(
-    tmp_path: Path, data: object
+def test_an_odd_field_never_hides_a_running_job(
+    tmp_path: Path, data: dict[str, object], pgid: int | None
 ) -> None:
+    """A job nobody counts gets its worker stopped, or its memory given to another job."""
     path = _write(tmp_path, "a", data)
-    with pytest.raises(JobMetaError) as err:
-        read_job_meta(path)
-    assert str(path) in str(err.value)
-    assert read_jobs(tmp_path) == []
+    assert read_job_meta(path).active
+    (job,) = read_jobs(tmp_path)
+    assert (job.active, job.pgid, job.data) == (True, pgid, data)
+    assert len(slots_io.running_jobs(tmp_path)) == 1
+
+
+def test_the_other_fields_of_an_odd_spec_still_count(tmp_path: Path) -> None:
+    spec = {"project": "web", "repo": {"url": "u", "base_branch": 7}, "cleanup": []}
+    meta = read_job_meta(_write(tmp_path, "a", {"phase": "agent_running", "spec": spec}))
+    assert (meta.project, meta.repo_url, meta.base_branch) == ("web", "u", None)
+    assert meta.keep_failed_h is None
+
+
+def test_an_unknown_outcome_ends_the_job(tmp_path: Path) -> None:
+    path = _write(tmp_path, "a", {"phase": "agent_running", "outcome": "renamed"})
+    assert not read_job_meta(path).active
+    (job,) = read_jobs(tmp_path)
+    assert (job.active, job.outcome) == (False, "renamed")
     assert slots_io.running_jobs(tmp_path) == []
+
+
+def test_an_odd_field_does_not_fail_the_jobs_own_writes(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path, _spec())
+    ws.update_meta(slot="one", from_the_future=1)
+    ws.record_pgid(4242)
+    ws.set_phase(JobPhase.VERIFYING)
+    data = ws.read_meta()
+    assert (data["pgid"], data["slot"], data["from_the_future"]) == (4242, "one", 1)
 
 
 def test_broken_and_missing_files(tmp_path: Path) -> None:
@@ -126,17 +151,17 @@ def test_broken_and_missing_files(tmp_path: Path) -> None:
     assert read_jobs(tmp_path) == []
 
 
-def test_error_names_the_field_not_the_value(tmp_path: Path) -> None:
-    path = _write(tmp_path, "a", {"phase": SECRET})
-    with pytest.raises(JobMetaError) as err:
+def test_an_error_names_the_file_not_its_content(tmp_path: Path) -> None:
+    path = _write(tmp_path, "a", [SECRET])
+    with pytest.raises(JobMetaError, match="not a JSON object") as err:
         read_job_meta(path)
-    assert "phase" in str(err.value)
+    assert str(path) in str(err.value)
     assert SECRET not in str(err.value)
+    assert read_jobs(tmp_path) == []
+    assert slots_io.running_jobs(tmp_path) == []
 
 
-def test_kill_agent_skips_a_file_that_does_not_fit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_kill_agent_needs_only_the_pgid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     killed: list[int] = []
 
     def kill(pgid: int) -> bool:
@@ -146,10 +171,10 @@ def test_kill_agent_skips_a_file_that_does_not_fit(
     monkeypatch.setattr("torca.flows.job.kill_group", kill)
     key = "torca:a1b2:tickets:42:r1"
     _write(tmp_path, job_dir_name(key), {"phase": "hibernating", "pgid": 4242})
-    _kill_agent(tmp_path, key)
-    assert killed == []
+    _kill_agent(tmp_path, key)  # an odd field elsewhere must not leave the agent running
+    assert killed == [4242]
     (tmp_path / "jobs" / job_dir_name(key) / "meta.json").write_text(
-        json.dumps({"phase": "agent_running", "pgid": 4242}), encoding="utf-8"
+        json.dumps({"phase": "agent_running", "pgid": "4343"}), encoding="utf-8"
     )
     _kill_agent(tmp_path, key)
     assert killed == [4242]
@@ -188,6 +213,13 @@ def test_an_unknown_receipt_layout_says_upgrade_by_hand(receipt: dict[str, objec
     with pytest.raises(UpgradeError, match="upgrade it by hand") as err:
         UvInstaller(receipt)
     assert SECRET not in str(err.value)
+
+
+def test_an_editable_install_names_its_folder() -> None:
+    """What uv 0.13 writes for ``uv tool install -e <folder>``: a path, not ``true``."""
+    receipt = _receipt(requirements=[{"name": "torca", "editable": "/src/torca"}])
+    with pytest.raises(UpgradeError, match="from the folder /src/torca; upgrade it by hand"):
+        UvInstaller(receipt).requirement("1.0.0")
 
 
 # --------------------------------------------------------------------------- child env settings

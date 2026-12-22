@@ -464,9 +464,10 @@ class JobMeta:
 
     root: Path
     job_key: str
-    phase: JobPhase
+    phase: JobPhase | str
+    """A phase that this version does not know stays as written; the job then counts as running."""
     pgid: int | None
-    outcome: Outcome | None
+    outcome: Outcome | str | None
     updated_at: float
     """Wall time of the last update (``updated_at``, else the file's mtime)."""
     created_at: float | None
@@ -509,7 +510,7 @@ def _read_meta(root: Path) -> JobMeta | None:
         job_key=meta.job_key or root.name,
         phase=meta.phase,
         pgid=meta.pgid,
-        outcome=meta.outcome,
+        outcome=meta.outcome or None,
         updated_at=_iso_ts(meta.updated_at) or mtime,
         created_at=_iso_ts(meta.created_at),
         keep_failed_h=keep if keep is not None and keep >= 0 else 48.0,
@@ -1362,7 +1363,9 @@ class Watchkeeper:
         jobs: list[RunningJob] = []
         for job in running:
             with contextlib.suppress(ValueError):
-                jobs.append(RunningJob(job_key=job.job_key, phase=job.phase, slot=job.slot))
+                jobs.append(
+                    RunningJob(job_key=job.job_key, phase=JobPhase(job.phase), slot=job.slot)
+                )
         guards = [
             GuardStatus(name=str(getattr(r, "name", "check")), ok=r.ok, detail=r.detail)
             for r in self.results

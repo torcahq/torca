@@ -47,7 +47,17 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, PrivateAttr, StrictInt, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import (
@@ -92,14 +102,26 @@ log = logging.getLogger(__name__)
 
 
 class JobMetaError(ValueError):
-    """A ``meta.json`` that is not JSON or does not fit :class:`JobMetaFile`.
+    """A ``meta.json`` that is not a JSON object.
 
     A ``ValueError``, so that every reader that skipped a broken file before still skips it. The
-    message names the file and the fields, never their values."""
+    message names the file, never its content."""
 
 
-def _blank_is_none(value: object) -> object:
-    return None if value == "" else value
+def _or_none(value: object, check: ValidatorFunctionWrapHandler) -> object:
+    """A value that does not fit reads as ``None``. One odd field must never hide a job: its agent
+    may be running, and a job nobody counts gets its worker stopped or its memory given away."""
+    try:
+        return check(value)
+    except ValidationError:
+        return None
+
+
+def _or_blank(value: object, check: ValidatorFunctionWrapHandler) -> object:
+    return "" if (known := _or_none(value, check)) is None else known
+
+
+_LENIENT = WrapValidator(_or_none)
 
 
 class _MetaModel(BaseModel):
@@ -110,38 +132,46 @@ class _MetaModel(BaseModel):
 class JobMetaRepo(_MetaModel):
     """What is read of ``spec.repo``."""
 
-    url: str | None = None
-    base_branch: str | None = None
+    url: Annotated[StrictStr | None, _LENIENT] = None
+    base_branch: Annotated[StrictStr | None, _LENIENT] = None
 
 
 class JobMetaCleanup(_MetaModel):
     """What is read of ``spec.cleanup``."""
 
-    keep_failed_h: float | None = None
+    keep_failed_h: Annotated[float | None, _LENIENT] = None
 
 
 class JobMetaSpec(_MetaModel):
     """What is read of the JobSpec kept in ``meta.json`` (the full spec is the worker's own)."""
 
-    project: str | None = None
-    repo: JobMetaRepo | None = None
-    cleanup: JobMetaCleanup | None = None
+    project: Annotated[StrictStr | None, _LENIENT] = None
+    repo: Annotated[JobMetaRepo | None, _LENIENT] = None
+    cleanup: Annotated[JobMetaCleanup | None, _LENIENT] = None
 
 
 class JobMetaFile(_MetaModel):
     """One job's ``<scratch>/jobs/<job>/meta.json``, as written by :class:`Workspace` and the
-    Watchkeeper. Read it with :func:`read_job_meta`."""
+    Watchkeeper. Read it with :func:`read_job_meta`.
 
-    phase: JobPhase
-    job_key: str | None = None
-    pgid: StrictInt | None = None
+    Every field is lenient: one that does not fit reads as empty, and the others still count. A
+    phase this version does not know (or none) is an unfinished job; an outcome it does not know
+    ends the job like any other."""
+
+    phase: Annotated[
+        JobPhase | StrictStr, Field(union_mode="left_to_right"), WrapValidator(_or_blank)
+    ] = ""
+    job_key: Annotated[StrictStr | None, _LENIENT] = None
+    pgid: Annotated[StrictInt | None, _LENIENT] = None
     """The agent's process group (V16); a bool does not fit."""
-    outcome: Annotated[Outcome | None, BeforeValidator(_blank_is_none)] = None
-    base_commit: str | None = None
-    created_at: str | None = None
-    updated_at: str | None = None
-    slot: StrictInt | None = None
-    spec: JobMetaSpec | None = None
+    outcome: Annotated[Outcome | StrictStr | None, Field(union_mode="left_to_right"), _LENIENT] = (
+        None
+    )
+    base_commit: Annotated[StrictStr | None, _LENIENT] = None
+    created_at: Annotated[StrictStr | None, _LENIENT] = None
+    updated_at: Annotated[StrictStr | None, _LENIENT] = None
+    slot: Annotated[StrictInt | None, _LENIENT] = None
+    spec: Annotated[JobMetaSpec | None, _LENIENT] = None
 
     _data: dict[str, Any] = PrivateAttr(default_factory=dict)
 
@@ -153,7 +183,7 @@ class JobMetaFile(_MetaModel):
     @property
     def active(self) -> bool:
         """Not finished: the phase is not terminal and no outcome is recorded yet."""
-        return self.phase not in (JobPhase.REPORTED, JobPhase.LOST) and self.outcome is None
+        return self.phase not in (JobPhase.REPORTED, JobPhase.LOST) and not self.outcome
 
     @property
     def project(self) -> str | None:
@@ -179,11 +209,7 @@ class JobMetaFile(_MetaModel):
         return cleanup.keep_failed_h if cleanup is not None else None
 
 
-def read_job_meta(path: Path) -> JobMetaFile:
-    """Read and check one ``meta.json``; every reader of the file goes through here.
-
-    Raises ``OSError`` when it cannot be read and :class:`JobMetaError` (a ``ValueError``) when it
-    is not JSON or does not fit :class:`JobMetaFile` (an unknown phase, say)."""
+def _read_object(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     try:
         data = json.loads(text)
@@ -191,11 +217,16 @@ def read_job_meta(path: Path) -> JobMetaFile:
         raise JobMetaError(f"{path} is not JSON") from None
     if not isinstance(data, dict):
         raise JobMetaError(f"{path} is not a JSON object")
-    try:
-        meta = JobMetaFile.model_validate(data)
-    except ValidationError as exc:
-        fields = sorted({".".join(str(p) for p in e["loc"]) or "(root)" for e in exc.errors()})
-        raise JobMetaError(f"{path} does not fit: {', '.join(fields)}") from None
+    return data
+
+
+def read_job_meta(path: Path) -> JobMetaFile:
+    """Read one ``meta.json``; every reader of single fields goes through here.
+
+    Raises ``OSError`` when it cannot be read and :class:`JobMetaError` (a ``ValueError``) when it
+    is not a JSON object. A field that does not fit is empty, see :class:`JobMetaFile`."""
+    data = _read_object(path)
+    meta = JobMetaFile.model_validate(data)
     meta._data = data
     return meta
 
@@ -611,8 +642,9 @@ class Workspace:
     # --------------------------------------------------------------------------------------- meta
 
     def read_meta(self) -> dict[str, Any]:
-        """The current content of ``meta.json`` (checked by :func:`read_job_meta`)."""
-        return read_job_meta(self.meta_path).data
+        """The current content of ``meta.json``, as written: only that it is a JSON object is
+        checked, so an odd field never fails the job's own next write."""
+        return _read_object(self.meta_path)
 
     def update_meta(self, **fields: Any) -> None:  # noqa: ANN401 - JSON values of any kind
         """Set top-level fields of ``meta.json`` (atomically) and refresh ``updated_at``."""

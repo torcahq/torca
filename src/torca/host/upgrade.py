@@ -323,8 +323,14 @@ class UvRequirement(_ReceiptModel):
     url: str | None = None
     path: str | None = None
     directory: str | None = None
-    editable: bool = False
+    editable: str | bool | None = None
+    """The source folder of ``uv tool install -e`` (older uv: ``true`` next to ``directory``)."""
     index: str | None = None
+
+    @property
+    def folder(self) -> str | None:
+        """The source folder of an install from a folder, editable or not."""
+        return self.editable if isinstance(self.editable, str) else self.directory
 
 
 class UvEntryPoint(_ReceiptModel):
@@ -425,7 +431,7 @@ class UvInstaller:
             return f"{name} @ {url}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
         if entry.url is not None:
             return f"{name} @ {entry.url}"
-        for folder in (entry.path, entry.directory):
+        for folder in (entry.path, entry.folder):
             if folder is not None:
                 return f"{name} @ {Path(folder).absolute().as_uri()}"
         # From an index: the receipt may hold no pin (or a range), so pin the recorded version.
@@ -438,9 +444,9 @@ class UvInstaller:
         a git repository without ``--version``.
         """
         entry, name = self._entry, self._name()
-        if entry.directory is not None or entry.editable:
+        if entry.folder is not None or entry.editable:
             raise UpgradeError(
-                f"torca was installed from the folder {entry.directory}; upgrade it by hand"
+                f"torca was installed from the folder {entry.folder}; upgrade it by hand"
             )
         if entry.git is not None:
             if not version:
@@ -479,7 +485,7 @@ class UvInstaller:
     def install(self, spec: str) -> None:
         """``uv tool install --force`` version ``spec`` (``""``: the newest)."""
         if self._original is not None and spec == self._original:
-            argv = self._command(self._same_source(), editable=self._entry.editable)
+            argv = self._command(self._same_source(), editable=bool(self._entry.editable))
         else:
             argv = self._command(self.requirement(spec))
             if not spec:
