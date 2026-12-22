@@ -344,7 +344,10 @@ With `dry_run = true` (in `[merger]` or `[projects.<name>.merger]`) the merger k
 usual and writes a `merger.ready` event with `dry_run` for each pull request it would merge, once
 per head commit, with the same `batch_size` and `interval`. A conflict stays `waiting`, and goes to
 the landing actions in the first pass without `dry_run`. The merger calls nothing that writes to the forge and hands nothing to the landing
-actions. This is how to switch the merger on for the first time.
+actions. It starts no test run either, so `max_untested` does not apply: what people merge
+meanwhile would reach it and never clear it. In the first live pass it does apply, so when more than
+`max_untested` such pull requests are there, merging starts after the first passed test run of the
+base branch. This is how to switch the merger on for the first time.
 
 ## Commands
 

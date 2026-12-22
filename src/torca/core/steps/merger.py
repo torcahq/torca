@@ -396,7 +396,9 @@ class _Lane:
             self._retarget(forge, lane, rows.get(pull.number), pull)
         causes = merger_store.causes(self.store, self.name, open_only=True)
         tickets = self._tickets(causes)
-        count = untested(rows.values())
+        # A dry run starts no test run, so what people merge meanwhile stays untested: counted, it
+        # would stop at ``max_untested`` for good and no longer show what a live lane would do.
+        count = 0 if self.dry else untested(rows.values())
         is_open = round_open(lane, self.settings.interval, self.now)
         base_sha = head or lane.head_sha
         # Red until a passed run closes its causes: the head after a fix is not green yet.
