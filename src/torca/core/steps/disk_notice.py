@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import cast
+from typing import cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca.core.disk_notice import DiskNoticePort, EventStore, disk_notices
 from torca.core.reconcile_steps import StepContext
