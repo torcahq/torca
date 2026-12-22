@@ -181,9 +181,15 @@ class TicketsTracker:
     # ------------------------------------------------------------------------------------ reading
 
     def list_ready(self, limit: int) -> list[WorkItem]:
-        """``ready`` tickets whose prerequisites are all ``done``, by priority, then age."""
+        """``ready`` tickets whose prerequisites are all ``done``, by priority, then age.
+
+        When more are ready than ``limit``, the limit is shared out so that every project's best
+        tickets are in it (:meth:`Store.list_tickets` with ``per_project``).
+        """
         with _errors():
-            ready = self.store.list_tickets([ItemState.READY], limit=limit, unblocked=True)
+            ready = self.store.list_tickets(
+                [ItemState.READY], limit=limit, unblocked=True, per_project=True
+            )
             return [self._item(t) for t in ready]
 
     def list_claimed(self) -> list[WorkItem]:
