@@ -6,6 +6,21 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.8 (2026-12-22)
+
+## Added
+
+- `publisher` in `[projects.<p>.merger]` lets a project's merger work through its own publisher, such as a GitHub App made for merging, before `promote_via` and the project's publisher; its test runs keep reading with the project's ([merger](docs/merger.md#settings)). (MERGER-PUBLISHER) (MERGER-PUBLISHER)
+- A red base branch gets a fix ticket per failure and attempt; its pull request merges first, a passed run closes the failure and merging goes on; after `max_fix_attempts` a person is told once. The third flaky result of a test in a week opens one ticket ([merger](docs/merger.md#a-red-head)). (MERGER-RED) (MERGER-RED)
+
+## Fixed
+
+- A paused host (`torca pause host:<name>`, the web app's `pause_host`) that still runs jobs no longer takes new runs only to decline them: within one host check its worker takes no new run, so a waiting run starts on another host of the route, or waits until the resume. A run taken in the seconds before is declined as paused, counts nowhere and is submitted again after `decline_delay_s`, so a host pause never turns a ticket into an `infra_failure`. The same holds while any other hard host check fails with jobs running, and a `hold` file left behind is cleared when the Watchkeeper starts on a healthy host ([operations](docs/operations.md)). (HOST-PAUSE-SAFE) (HOST-PAUSE-SAFE)
+- A ticket whose earlier pull request a person merged while torca rebuilt it is done instead of being rebuilt once more: before a conflict of the newest result leads to a `merge` run or a rebuild, and while the rebuild waits `ready`, the pull requests of the ticket's earlier runs are asked about, and one merged into the base branch is the proof ([landing](docs/landing.md)). (LANDED-OLDER-PR) (LANDED-OLDER-PR)
+- A merger fix whose pull request has failed checks or a conflict for two hours counts as a failed attempt, so the next attempt starts instead of the base staying red. (MERGER-FIX-BLOCKED)
+- With `slots = "auto"`, a project with fewer than three usage records no longer counts every new job with the 4 GB default: it takes the history of all projects of its repository (light or heavy), and only falls back to the default when the repository has too little history too. Usage records now keep the repository of their job; `usage.json` stays readable by older torca and the other way round. (SLOTS-REPO-HISTORY) (SLOTS-REPO-HISTORY)
+
+
 # torca 1.5.7 (2026-12-22)
 
 ## Added
