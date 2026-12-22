@@ -47,6 +47,7 @@ from torca.merger_store import (
     MergerStoreError,
     Proof,
     Run,
+    StaleRowError,
 )
 from torca.model import InvalidTransition, Transition
 from torca.store import DB_NAME, MIGRATIONS, Store, StoreError
@@ -326,7 +327,9 @@ def test_a_merge_into_a_protected_branch_is_refused(store: Store) -> None:
         ("release/1.5", "release/*"),
         ("production", "production"),
         ("develop", None),
-        ("Main", None),
+        ("Main", "main"),
+        (" main ", "main"),
+        ("Release/2", "release/*"),
         ("mainline", None),
     ],
 )
@@ -395,7 +398,7 @@ def test_an_older_torca_refuses_this_store(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_backup_and_restore_keep_the_rows(store: Store, tmp_path: Path) -> None:
-    merger_store.save_lane(store, _lane(), _event())
+    lane = merger_store.save_lane(store, _lane(), _event()).row
     entry = merger_store.save_entry(store, _entry(), _event()).row
     run = merger_store.save_run(store, _run(), _event()).row
     cause = merger_store.save_cause(store, _cause(), _event()).row
@@ -404,7 +407,7 @@ def test_backup_and_restore_keep_the_rows(store: Store, tmp_path: Path) -> None:
     config_dir.mkdir()
     folder, _ = backup.create_backup(data, config_dir, target=tmp_path / "backups")
     merger_store.save_entry(store, replace(entry, state=EntryState.CLOSED), _event())
-    merger_store.save_lane(store, _lane(LaneState.TESTING), _event())
+    merger_store.save_lane(store, replace(lane, state=LaneState.TESTING), _event())
     restore_module.restore(restore_module.check(folder, data))
     restored = Store(store.path, clock=store.clock)
     assert merger_store.get_lane(restored, "app") == merger_store.get_lane(store, "app")
@@ -412,3 +415,53 @@ def test_backup_and_restore_keep_the_rows(store: Store, tmp_path: Path) -> None:
     assert merger_store.get_entry(restored, entry.id or 0) == entry
     assert merger_store.get_run(restored, run.id or 0) == run
     assert merger_store.get_cause(restored, cause.id or 0) == cause
+
+
+def test_a_pass_never_undoes_a_pause_a_person_set_meanwhile(store: Store) -> None:
+    seen = merger_store.save_lane(store, _lane(), _event()).row  # the pass reads the lane
+    paused = replace(seen, paused=True, paused_by="cli:octo", paused_at=NOW)
+    merger_store.save_lane(store, paused, _event(MergerEventType.PAUSED))  # a person pauses it
+    events = len(store.list_events())
+    with pytest.raises(StaleRowError, match="read it again"):
+        merger_store.save_lane(store, replace(seen, state=LaneState.GREEN), _event())
+    now = merger_store.get_lane(store, "app")
+    assert now is not None
+    assert (now.paused, now.state) == (True, LaneState.UNTESTED)
+    assert len(store.list_events()) == events  # the refused write left no event either
+    # read again, it goes on and keeps the pause
+    merger_store.save_lane(store, replace(now, state=LaneState.GREEN), _event())
+    again = merger_store.get_lane(store, "app")
+    assert again is not None
+    assert (again.paused, again.state) == (True, LaneState.GREEN)
+
+
+@pytest.mark.parametrize("kind", ["entry", "run", "cause"])
+def test_an_old_copy_is_refused_for_every_row(store: Store, kind: str) -> None:
+    if kind == "entry":
+        first = merger_store.save_entry(store, _entry(), _event()).row
+        merger_store.save_entry(store, replace(first, reason="waits"), _event())
+        with pytest.raises(StaleRowError):
+            merger_store.save_entry(store, replace(first, reason="other"), _event())
+    elif kind == "run":
+        run = merger_store.save_run(store, _run(), _event()).row
+        merger_store.save_run(store, replace(run, host="w1"), _event())
+        with pytest.raises(StaleRowError):
+            merger_store.save_run(store, replace(run, host="w2"), _event())
+    else:
+        cause = merger_store.save_cause(store, _cause(), _event()).row
+        merger_store.save_cause(store, replace(cause, fix_attempts=1), _event())
+        with pytest.raises(StaleRowError):
+            merger_store.save_cause(store, replace(cause, fix_attempts=2), _event())
+
+
+def test_the_same_change_from_an_old_copy_is_a_repeat_not_an_error(store: Store) -> None:
+    first = merger_store.save_entry(store, _entry(), _event()).row
+    event = _event(MergerEventType.READY)
+    ready = replace(first, state=EntryState.READY)
+    assert merger_store.save_entry(store, ready, event).written
+    assert not merger_store.save_entry(store, ready, event).written
+
+
+def test_outside_text_is_stored_without_control_characters(store: Store) -> None:
+    row = merger_store.save_entry(store, replace(_entry(), title="a\x1b[31m b\n c"), _event()).row
+    assert row.title == "a[31m b c"

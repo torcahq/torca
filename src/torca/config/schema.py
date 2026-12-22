@@ -1014,7 +1014,9 @@ class TorcaConfig(_Table):
                 input=None,
             )
             for name, project in self.projects.items()
-            for key, message in self._promote_problems(project)
+            for key, message in [
+                *self._promote_problems(project),
+            ]
         ]
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)
@@ -1083,12 +1085,17 @@ class TorcaConfig(_Table):
             raise ValidationError.from_exception_data(type(self).__name__, problems)
         return self
 
-    def _merger_problems(self, name: str) -> list[tuple[tuple[str, ...], str]]:
+    def merger_publisher(self, project: ProjectConfig) -> str:
+        """The publisher the merger of ``project`` works through: ``promote_via``, else the
+        project's own."""
+        return project.promote_via or project.publisher
+
+    def _merger_problems(self, project_name: str) -> list[tuple[tuple[str, ...], str]]:
         """``(key, message)`` for each problem of one project with the merger on."""
-        settings = self.merger_of(name)
+        settings = self.merger_of(project_name)
         if not settings.enabled:
             return []
-        project = self.projects[name]
+        project = self.projects[project_name]
         problems: list[tuple[tuple[str, ...], str]] = []
         pattern = protected_branch(project.base_branch, settings.never_merge_into)
         if pattern is not None:
@@ -1117,6 +1124,25 @@ class TorcaConfig(_Table):
                         f'"{branch}" is the base branch itself: take it out of retarget_from',
                     )
                 )
+        name = self.merger_publisher(project)
+        target = self.publishers.get(name)
+        if target is None:
+            return problems  # an unknown publisher is reported by the loader or promote_via
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+        from torca.forges import merger_support
+
+        try:
+            cls = plugins.load("publisher", target.type)
+        except (plugins.UnknownPluginError, plugins.PluginLoadError):
+            return problems  # reported for the publisher's own table
+        lacks = merger_support(cls)
+        if lacks is not None:
+            problems.append(
+                (
+                    ("merger",),
+                    f'publisher "{name}" (type = "{target.type}") cannot merge: {lacks}',
+                )
+            )
         return problems
 
     def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:

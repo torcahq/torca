@@ -61,12 +61,12 @@ EVENT_PREFIX = "merger."
 def protected_branch(branch: str, extra: Iterable[str] = ()) -> str | None:
     """The pattern of :data:`NEVER_MERGE_INTO` (or of ``extra``) that ``branch`` matches, or None.
 
-    A pattern is a branch name or a glob such as ``release/*``. Names are compared as GitHub
-    compares them: exactly, case included. ``refs/heads/`` in front is ignored.
+    A pattern is a branch name or a glob such as ``release/*``. Case, spaces around the name and
+    ``refs/heads/`` in front do not matter: a doubtful name is refused, not merged into.
     """
-    name = branch.removeprefix("refs/heads/")
+    name = branch.strip().casefold().removeprefix("refs/heads/")
     for pattern in (*NEVER_MERGE_INTO, *extra):
-        if fnmatch.fnmatchcase(name, pattern):
+        if fnmatch.fnmatchcase(name, pattern.strip().casefold()):
             return pattern
     return None
 

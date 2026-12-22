@@ -13,7 +13,11 @@ REPO = "https://github.com/example-org/app.git"
 def make(project: dict[str, Any], **top: Any) -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
-            "publishers": {"github": {"type": "github"}, "store": {"type": "repos"}},
+            "publishers": {
+                "github": {"type": "github"},
+                "gitea": {"type": "gitea", "api_url": "https://forge.example.com"},
+                "store": {"type": "repos"},
+            },
             "projects": {"app": {"repo": REPO, "publisher": "github", **project}},
             **top,
         }
@@ -58,7 +62,7 @@ def test_project_keys_override_the_defaults() -> None:
     assert cfg.merger_projects() == []
 
 
-@pytest.mark.parametrize("base", ["main", "master", "production", "release/2.0"])
+@pytest.mark.parametrize("base", ["main", "master", "production", "release/2.0", "Main"])
 def test_never_merges_into_a_protected_base(base: str) -> None:
     ((loc, msg),) = errors({**ON, "base_branch": base})
     assert loc == "projects.app.base_branch"
@@ -140,3 +144,27 @@ def test_retarget_from_the_base_itself() -> None:
     ((loc, msg),) = errors({**ON, "merger": {"enabled": True, "retarget_from": ["develop"]}})
     assert loc == "projects.app.merger.retarget_from"
     assert "take it out of retarget_from" in msg
+
+
+def test_a_project_cannot_set_the_protected_branches() -> None:
+    ((loc, _),) = errors({**ON, "merger": {"enabled": True, "never_merge_into": []}})
+    assert loc == "projects.app.merger.never_merge_into"
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_a_publisher_without_the_merger_methods_says_so(inherited: bool) -> None:
+    project: dict[str, Any] = {"publisher": "gitea", "base_branch": "stage"}
+    if inherited:
+        ((loc, msg),) = errors(project, merger={"enabled": True})
+    else:
+        ((loc, msg),) = errors({**project, "merger": {"enabled": True}})
+    assert loc == "projects.app.merger"
+    assert 'publisher "gitea"' in msg
+    assert "merge_at" in msg
+
+
+def test_a_repos_project_merges_through_promote_via() -> None:
+    cfg = make({**ON, "publisher": "store", "promote_via": "github"})
+    assert cfg.merger_publisher(cfg.projects["app"]) == "github"
+    cfg = make(ON)
+    assert cfg.merger_publisher(cfg.projects["app"]) == "github"

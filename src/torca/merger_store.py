@@ -12,7 +12,9 @@ Each of them, in one :meth:`torca.store.Store.transaction`:
    ``merger:<project>:<subject>:<what>:<discriminator>``. When that key was used before, the
    change was already made: nothing is written and the stored row comes back with
    ``written = False``;
-3. writes the row, with ``event_id`` naming that event (the column is ``NOT NULL`` and a foreign
+3. refuses a copy that is older than the stored row (:class:`StaleRowError`: its ``event_id`` is
+   not the row's), so a pass never undoes a pause or a hold a person set meanwhile;
+4. writes the row, with ``event_id`` naming that event (the column is ``NOT NULL`` and a foreign
    key, so a row without its event cannot be stored).
 
 Text that comes from outside (titles, branch names, reasons, test output, failing test names) is
@@ -30,6 +32,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
+from torca.forges import outside_text
 from torca.merger_model import (
     CAUSE_STARTS,
     ENTRY_STARTS,
@@ -67,6 +70,7 @@ __all__ = [
     "Proof",
     "Run",
     "Saved",
+    "StaleRowError",
     "causes",
     "entries",
     "entry_by_pr",
@@ -105,6 +109,19 @@ type EventValue = str | int | float | bool | None
 
 class MergerStoreError(ValueError):
     """A change the merger's tables do not allow (other than a state transition)."""
+
+
+class StaleRowError(MergerStoreError):
+    """The row was changed after the caller read it: read it again and decide again."""
+
+
+def _check_fresh(what: str, old: int | None, seen: int | None) -> None:
+    """Refuse to write from a copy that is not the stored row's last version.
+
+    A write stores the whole row, so an old copy would undo what someone else wrote since: a
+    person's pause, for example, by a pass that read the lane before it."""
+    if old != seen:
+        raise StaleRowError(f"{what} was changed since it was read: read it again")
 
 
 class Proof(BaseModel):
@@ -264,9 +281,8 @@ def _when(text: str) -> datetime:
 
 
 def _cut(text: str, limit: int = _MAX_TEXT) -> str:
-    """``text`` redacted, made one line and cut to ``limit`` characters."""
-    line = " ".join(redact(text).split())
-    return line if len(line) <= limit else line[: limit - 1] + "…"
+    """``text`` redacted, made one line without control characters, cut to ``limit``."""
+    return outside_text(text, limit)
 
 
 def _cut_or_none(text: str | None) -> str | None:
@@ -602,6 +618,7 @@ def write_lane(store: Store, db: sqlite3.Connection, lane: Lane, event: MergerEv
         if old is None:
             raise MergerStoreError(f"lane {lane.project}: the event exists but the row does not")
         return Saved(old, written=False)
+    _check_fresh(f"lane {lane.project}", None if old is None else old.event_id, lane.event_id)
     stored = replace(lane, updated_at=_now(store), event_id=event_id)
     _upsert(db, "merger_lanes", "project", _columns(stored))
     return Saved(stored, written=True)
@@ -655,6 +672,7 @@ def write_entry(
         if stored_now is None:
             raise MergerStoreError(f"{subject}: the event exists but the row does not")
         return Saved(stored_now, written=False)
+    _check_fresh(subject, None if old is None else old.event_id, entry.event_id)
     stored = replace(entry, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_entries", "id", _columns(stored))
     return Saved(replace(stored, id=entry.id or row_id), written=True)
@@ -708,6 +726,7 @@ def write_run(store: Store, db: sqlite3.Connection, run: Run, event: MergerEvent
         if stored_now is None:
             raise MergerStoreError(f"{subject}: the event exists but the row does not")
         return Saved(stored_now, written=False)
+    _check_fresh(subject, None if old is None else old.event_id, run.event_id)
     stored = replace(run, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_runs", "id", _columns(stored))
     return Saved(replace(stored, id=run.id or row_id), written=True)
@@ -758,6 +777,7 @@ def write_cause(
         if stored_now is None:
             raise MergerStoreError(f"{subject}: the event exists but the row does not")
         return Saved(stored_now, written=False)
+    _check_fresh(subject, None if old is None else old.event_id, cause.event_id)
     stored = replace(cause, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_causes", "id", _columns(stored))
     return Saved(replace(stored, id=cause.id or row_id), written=True)
