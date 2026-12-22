@@ -75,7 +75,9 @@ __all__ = [
     "Lane",
     "MergerEvent",
     "MergerStoreError",
+    "PassHealth",
     "Proof",
+    "PullFiles",
     "Recent",
     "Run",
     "Saved",
@@ -99,6 +101,8 @@ __all__ = [
     "merged_since",
     "newest_runs",
     "open_cause",
+    "pass_health",
+    "pull_files",
     "recent",
     "run_by_job_key",
     "run_counts",
@@ -108,6 +112,8 @@ __all__ = [
     "save_cause",
     "save_entry",
     "save_lane",
+    "save_pass_health",
+    "save_pull_files",
     "save_run",
     "stamp",
     "write_cause",
@@ -221,9 +227,48 @@ class Entry:
     held_by: str | None = None
     held_at: datetime | None = None
     cause_id: int | None = None
+    detail: str = ""
+    """More about ``reason``: the first held files of ``changes held paths``."""
+    paths_released_sha: str | None = None
+    """The head commit a person let merge although it changes held paths (``hold_paths``)."""
+    paths_released_by: str | None = None
+    paths_released_at: datetime | None = None
     id: int | None = None
     updated_at: datetime | None = None
     event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PullFiles:
+    """One row of ``merger_pull_files``: the changed files of a pull request's head, read once.
+    ``paths`` None: the forge could not list them."""
+
+    project: str
+    pr_number: int
+    head_sha: str
+    base: str
+    paths: tuple[str, ...] | None
+    complete: bool
+    read_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PassHealth:
+    """One row of ``merger_passes``: whether the merger of a project still runs (MERGER-STUCK).
+
+    ``failing_since`` None: the last pass ended well (or none ran). ``reason``: why the last
+    pass failed, redacted and cut. ``quiet_until``: not reported as stuck before then (a rate
+    limit with a known end). ``stuck_noticed_at``: the ``merger_stuck`` notice of this failure
+    period was sent."""
+
+    project: str
+    last_good_at: datetime | None = None
+    failing_since: datetime | None = None
+    failures: int = 0
+    reason: str = ""
+    quiet_until: datetime | None = None
+    stuck_noticed_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +437,10 @@ def _entry(r: sqlite3.Row) -> Entry:
         held_by=r["held_by"],
         held_at=_time(r["held_at"]),
         cause_id=r["cause_id"],
+        detail=r["detail"],
+        paths_released_sha=r["paths_released_sha"],
+        paths_released_by=r["paths_released_by"],
+        paths_released_at=_time(r["paths_released_at"]),
         updated_at=_time(r["updated_at"]),
         event_id=r["event_id"],
     )
@@ -537,6 +586,105 @@ def get_entry(store: Store, entry_id: int) -> Entry | None:
 def entry_by_pr(store: Store, project: str, pr_number: int) -> Entry | None:
     with store.read() as db:
         return _entry_by_pr(db, project, pr_number)
+
+
+def pull_files(store: Store, project: str, pr_number: int) -> PullFiles | None:
+    """The stored file list of a pull request (of the head it was read for), if any."""
+    with store.read() as db:
+        r = db.execute(
+            "SELECT * FROM merger_pull_files WHERE project = ? AND pr_number = ?",
+            (project, pr_number),
+        ).fetchone()
+    if r is None:
+        return None
+    text = r["paths_json"]
+    paths = None if text is None else json.loads(text)
+    if paths is not None and not (
+        isinstance(paths, list) and all(isinstance(p, str) for p in paths)
+    ):
+        raise MergerStoreError("paths_json is not a list of paths")
+    return PullFiles(
+        project=r["project"],
+        pr_number=r["pr_number"],
+        head_sha=r["head_sha"],
+        base=r["base"],
+        paths=None if paths is None else tuple(paths),
+        complete=bool(r["complete"]),
+        read_at=_when(r["read_at"]),
+    )
+
+
+def save_pull_files(store: Store, files: PullFiles) -> None:
+    """Keep ``files`` as the file list of its pull request (it replaces one of an older head).
+    A cache of what the forge said, not a state: no event."""
+    paths = None if files.paths is None else json.dumps(list(files.paths))
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO merger_pull_files (project, pr_number, head_sha, base, paths_json,"
+            " complete, read_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (project, pr_number)"
+            " DO UPDATE SET head_sha = excluded.head_sha, base = excluded.base,"
+            " paths_json = excluded.paths_json, complete = excluded.complete,"
+            " read_at = excluded.read_at",
+            (
+                files.project,
+                files.pr_number,
+                files.head_sha,
+                files.base,
+                paths,
+                int(files.complete),
+                stamp(files.read_at),
+            ),
+        )
+
+
+def pass_health(store: Store, project: str) -> PassHealth | None:
+    """The pass row of ``project``; None before its first pass."""
+    with store.read() as db:
+        r = db.execute("SELECT * FROM merger_passes WHERE project = ?", (project,)).fetchone()
+    if r is None:
+        return None
+
+    def at(key: str) -> datetime | None:
+        return None if r[key] is None else _when(r[key])
+
+    return PassHealth(
+        project=r["project"],
+        last_good_at=at("last_good_at"),
+        failing_since=at("failing_since"),
+        failures=int(r["failures"]),
+        reason=r["reason"],
+        quiet_until=at("quiet_until"),
+        stuck_noticed_at=at("stuck_noticed_at"),
+        updated_at=at("updated_at"),
+    )
+
+
+def save_pass_health(store: Store, health: PassHealth, now: datetime) -> None:
+    """Keep ``health`` as the pass row of its project. A record of the passes, not a state of
+    the merger: no event."""
+
+    def text(when: datetime | None) -> str | None:
+        return None if when is None else stamp(when)
+
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO merger_passes (project, last_good_at, failing_since, failures, reason,"
+            " quiet_until, stuck_noticed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (project) DO UPDATE SET last_good_at = excluded.last_good_at,"
+            " failing_since = excluded.failing_since, failures = excluded.failures,"
+            " reason = excluded.reason, quiet_until = excluded.quiet_until,"
+            " stuck_noticed_at = excluded.stuck_noticed_at, updated_at = excluded.updated_at",
+            (
+                health.project,
+                text(health.last_good_at),
+                text(health.failing_since),
+                health.failures,
+                _cut(health.reason, 300),
+                text(health.quiet_until),
+                text(health.stuck_noticed_at),
+                stamp(now),
+            ),
+        )
 
 
 def _states(states: Sequence[StrEnum] | None) -> tuple[str, list[str]]:
@@ -856,6 +1004,8 @@ def write_entry(
         base=_cut(entry.base),
         reason=_cut(entry.reason),
         held_by=_cut_or_none(entry.held_by),
+        detail=_cut(entry.detail),
+        paths_released_by=_cut_or_none(entry.paths_released_by),
     )
     if entry.state is EntryState.MERGING and (pattern := protected_branch(entry.base, never)):
         raise MergerStoreError(

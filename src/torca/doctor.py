@@ -19,7 +19,7 @@ import httpx
 from torca import paths, prefect_io
 from torca.backup import last_backup_at
 from torca.config.load import ConfigError, load_config
-from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
+from torca.config.schema import MergerConfig, ProjectConfig, PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import RepoRef
@@ -229,6 +229,62 @@ def check_publisher(
     return CheckResult(ok=all(r.ok for r in results), detail="; ".join(r.detail for r in results))
 
 
+def _github(publisher: PublisherConfig) -> GithubPublisher:
+    kwargs: dict[str, Any] = dict(app_kwargs(publisher))
+    if publisher.api_url is not None:
+        kwargs["api_url"] = publisher.api_url
+    return GithubPublisher(**kwargs, client=httpx.Client(timeout=TIMEOUT_S))
+
+
+def check_merger_reads(
+    publisher: PublisherConfig,
+    repo: RepoRef,
+    settings: MergerConfig,
+    forge: GithubPublisher | None = None,
+) -> CheckResult:
+    """The read credential of ``publisher`` (its ``read_token``, else its ``token``, or its
+    GitHub App) can do every read of a merger pass in a dry run (MERGER-STUCK): the open pull
+    requests, the base head and, for the first open pull request, its detail and, with
+    ``hold_paths``, its changed files. Reads only."""
+    if forge is None:
+        forge = _github(publisher)
+    try:
+        snapshot = forge.open_pulls(repo)
+        base_head = getattr(forge, "base_head", None)  # optional on other forges
+        if base_head is not None:
+            base_head(repo, repo.base_branch)
+        first = snapshot.pulls[0] if snapshot.pulls else None
+        if first is not None:
+            forge.merged_pull(repo, first.url)
+            if settings.hold_paths:
+                forge.pull_files(repo, first.url)
+    except PublisherError as exc:
+        return CheckResult(ok=False, detail=f"a dry run cannot read: {redact(str(exc))}")
+    what = "open pull requests, base head"
+    if first is not None:
+        what += ", a pull request" + (" and its files" if settings.hold_paths else "")
+    return CheckResult(ok=True, detail=f"reads {what}")
+
+
+def check_merge_credential(
+    publisher: PublisherConfig,
+    repo: RepoRef,
+    settings: MergerConfig,
+    forge: GithubPublisher | None = None,
+) -> CheckResult:
+    """Without ``dry_run``: ``publisher`` has a credential to merge and it may
+    (:func:`check_merge_right`). A dry run merges nothing, so it needs none."""
+    if settings.dry_run:
+        return CheckResult(ok=True, detail="dry run: merges nothing, no credential to merge needed")
+    if publisher.auth != "app" and not publisher.token:
+        only = " (only a read_token)" if publisher.read_token else ""
+        return CheckResult(
+            ok=False,
+            detail=f"no token to merge with{only}: set token, or dry_run = true",
+        )
+    return check_merge_right(publisher, repo, forge)
+
+
 def check_merge_right(
     publisher: PublisherConfig, repo: RepoRef, forge: GithubPublisher | None = None
 ) -> CheckResult:
@@ -237,10 +293,7 @@ def check_merge_right(
     pull requests (an app). Reads only, merges nothing. Admin rights are named: they can bypass
     the rules of a protected branch."""
     if forge is None:
-        kwargs: dict[str, Any] = dict(app_kwargs(publisher))
-        if publisher.api_url is not None:
-            kwargs["api_url"] = publisher.api_url
-        forge = GithubPublisher(**kwargs, client=httpx.Client(timeout=TIMEOUT_S))
+        forge = _github(publisher)
     try:
         result = forge.healthcheck(repo)
     except PublisherError as exc:  # healthcheck reports most failures itself
@@ -289,7 +342,9 @@ def _merger_rows(config: TorcaConfig) -> list[DoctorRow]:
             rows.append(_row(f"merger:{name}", CheckResult(ok=True, detail=detail), hard=False))
             continue
         repo = RepoRef(url=project.repo, base_branch=project.base_branch)
-        rows.append(_row(f"merger:{name}", check_merge_right(publisher, repo)))
+        settings = config.merger_of(name)
+        rows.append(_row(f"merger:{name}:reads", check_merger_reads(publisher, repo, settings)))
+        rows.append(_row(f"merger:{name}", check_merge_credential(publisher, repo, settings)))
     return rows
 
 

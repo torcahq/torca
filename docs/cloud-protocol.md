@@ -137,6 +137,16 @@ queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `
 `torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
 change made at the Bridge: the local user and host name are never sent. `weight` was listed under `config` before and never filled.
 
+`pause` is one pause, as `torca status` shows it: `scope`, `reason`, `since`, `until` (`null`: until resumed),
+`set_by`, `auto_resume`, `note`, `active`, and `changed_at`, the pause's **mark**. A second pause of a scope
+that is paused already is merged into the first (the one that lasts longer decides `until`, `set_by` and
+`note`), so a later pause that ends sooner shows nowhere else; `changed_at` is `since` until a pause is merged
+in, then the time of the last merge; it moves on with every newer pause, not when the same one comes again. A pause set again after a resume has a
+new `since`, so a mark never names another pause. A Bridge before 1.5.9 sends no `changed_at`. The pauses
+store (`torca_pauses`) keeps the mark as `changed_at` of each pause once one was merged in; a pause stored
+without it (by the version before) was never merged, and a worker that does not know the field ignores it,
+so the store needs no newer `min_worker_version`.
+
 The four `merge_*` kinds are the [merger](merger.md), sent only for a project that has it on: with no
 project that has it on, none is sent. `merge_lane` is one project's lane: `state` (`green`, `untested`,
 `testing`, `red`, `bisecting`, `fixing`, `needs_you`), `paused` with `paused_by`, `paused_at` and
@@ -208,6 +218,9 @@ The service sends requests to a Bridge in `sync_answer.requests`:
 
 `expect` is what the person saw; only the members given are checked. A service must not rely on an
 `expect` member added in a later minor with a Bridge whose `hello` names an older torca.
+`expect.pause_changed_at` (1.5.9) is the mark (`changed_at`) of the pause the person saw; only
+`resume_host` and `queue.resume` check it (see [the Undo of a pause](#undo-of-a-pause)). A member that
+is `null` or left out is not checked.
 `expect.state` is a ticket state (`held`, `ready`, `claimed`, `running`, `in_review`, `done`,
 `blocked`, `cancelled`, `retry`); another one is refused as `bad_request`, for that request only:
 the rest of the `sync_answer` is taken. The Bridge reports in its next `sync`:
@@ -244,7 +257,7 @@ The host actions use the request envelope above, with `scope: "tickets"` and the
 
 `host` matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$` (no `:` or `/`: it can never name another scope) and
 `args` takes no other member (a request with more is refused as `unknown_request`). `expect` is
-ignored. `created_by` must be `cloud:` followed by 1 to 63 characters of `A-Z a-z 0-9 . _ @ + -`; it is
+ignored, except `expect.pause_changed_at` by `resume_host` ([Undo of a pause](#undo-of-a-pause)). `created_by` must be `cloud:` followed by 1 to 63 characters of `A-Z a-z 0-9 . _ @ + -`; it is
 recorded as `set_by` of the pause and in the event, so it must identify the person on the web
 account. `created_at` may not be more than 5 minutes ahead and `expires_at - created_at` may not
 exceed 1 hour. The Bridge's time is corrected by `clock` of the last answer; a request is also expired when the
@@ -286,7 +299,7 @@ a request until it sees the result, and the Bridge answers again with the same r
 
 | `state` | When | `result` / `refusal` |
 |---|---|---|
-| `done` | it ran | `pause_host`: `{"host", "paused": true, "since"}`; `resume_host`: `{"host", "lifted": bool}`. `"event": false` is added when the Bridge could not write its event. |
+| `done` | it ran | `pause_host`: `{"host", "paused": true, "since", "changed_at"}` (`changed_at`: the mark of the pause now in force); `resume_host`: `{"host", "lifted": bool}`. `"event": false` is added when the Bridge could not write its event. |
 | `refused` | a check above failed, or one found while the request ran (a stale `expect`, a ticket already started; see [ticket requests](#ticket-requests)) | `refusal.code`, `refusal.reason`; a ticket request also sends its `result` |
 | `failed` | a check passed, the action failed (`pause_host` for a host that never reported; Prefect down; the store could not be written) | `refusal.code` `failed`, `reason` redacted |
 | `unknown` | the connector stopped while it ran; it is not run again | none |
@@ -300,6 +313,24 @@ in one `sync`; the service sends the rest again. The Bridge writes one event per
 `created_by` as signed. Never sign `args` from a client without checking `host`. Use a short
 `expires_at` (minutes). A service must not send a request with a member name twice at any depth:
 the Bridge ignores the whole answer's requests when it finds one.
+
+### Undo of a pause
+
+`resume_host` and `queue.resume` take `expect.pause_changed_at`: the mark (`changed_at`) of the pause
+the person saw, from the record `pause` or, for an Undo, from the result of `pause_host` or
+`queue.pause`. The Bridge compares it with the mark of the pause of that scope under the same lock as
+the resume. Another mark (someone paused the scope again and the pauses were merged, or the pause
+was lifted and set again) or no pause at all: `refused`, code `changed`, and nothing is lifted. The
+web app then shows the pause as it is now and lets the person decide. Without it, both resume as
+before (a `resume_host` of a host with no pause is `done` with `lifted: false`). `torca resume` on the
+Bridge never checks a mark.
+
+**Undo of `pause_host`**: `resume_host` with the result's `changed_at` as `expect.pause_changed_at`.
+**Undo of `queue.pause`** when `changed`: `queue.resume` with the result's `changed_at` as
+`expect.pause_changed_at` (and `expect.changed_at` as for every queue request). **A Resume button**
+sends the `changed_at` of the record `pause` it shows. Send `expect.pause_changed_at` only to a Bridge
+whose `hello` names torca 1.5.9 or later: an older one ignores it and lifts whatever pause holds the
+scope, so do not offer the Undo there.
 
 ## Ticket requests
 
@@ -395,7 +426,8 @@ leaves nothing behind.
 
 **`expect.changed_at`**, when given, is compared with the queue's `changed_at` (record `tqueue`)
 inside the transaction of the change (for `queue.pause` and `queue.resume`, just before it). No
-match: `refused`, code `changed`, nothing changed. A name that is taken, reserved or not valid,
+match: `refused`, code `changed`, nothing changed. `queue.resume` also checks
+`expect.pause_changed_at` ([Undo of a pause](#undo-of-a-pause)). A name that is taken, reserved or not valid,
 deleting the default queue, an unknown or deleted queue, an unknown project, a ticket that has
 started and an `until` that has passed are `refused` with code `changed` and the command's sentence. `failed` is kept for real
 errors.
@@ -410,7 +442,7 @@ errors.
 | `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (how many moved), `moved_to`, `restore_until` | `queue.restore` |
 | `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
 | `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue |
-| `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until` | `queue.resume` when `changed`, else nothing |
+| `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until`, `changed_at` (the mark of the pause in force) | `queue.resume` with `expect.pause_changed_at` = `changed_at` when `changed`, else nothing |
 | `queue.resume` | `paused: false`, `changed` (false: it was not paused), `until` of the lifted pause | `queue.pause` with that `until` when `changed`, else nothing; the pause is then set by who undid it |
 
 The queue's history names who asked as `cloud:<member>` (the pause's `set_by` for `queue.pause`).

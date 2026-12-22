@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 from torca.config.schema import MergerConfig
 from torca.forges import in_prefix, outside_text
+from torca.landing import glob_matches
 from torca.merger_model import EntryKind, EntryState, LaneState
 from torca.merger_store import Entry, Lane, Proof
 from torca.plugins import OpenPull
@@ -28,11 +29,14 @@ __all__ = [
     "HEAD_TESTS",
     "RED_STATES",
     "Judged",
+    "PathsCheck",
     "ProofCheck",
     "Reason",
     "TicketView",
     "commands_digest",
     "find_proof",
+    "held_detail",
+    "held_files",
     "judge",
     "merge_message",
     "merge_order",
@@ -76,6 +80,8 @@ class Reason:
     NEXT_ROUND = "waits for the next round"
     HEAD_MOVED = "head moved before the merge: proof void"
     WORKFLOW = "changes workflow files: merge it by hand"
+    HELD_PATHS = "changes held paths"
+    FILES_UNKNOWN = "changed files not known"
     LEFT = "no longer open"
     NOT_IN_BASE = "merged, but the base branch went back: it is not in it any more"
 
@@ -113,6 +119,50 @@ class Judged:
     kind: EntryKind = EntryKind.FOREIGN
     ticket_id: int | None = None
     proof: Proof | None = None
+    detail: str = ""
+    """More about the reason (the held files)."""
+    ask: bool = False
+    """A person is told: nothing but a release lets it go (:class:`PathsCheck`)."""
+
+
+@dataclass(frozen=True)
+class PathsCheck:
+    """Whether the changed files of a head let it merge without a person (``hold_paths``).
+
+    ``reason`` empty: free (no held file, or a person released this head). ``ask``: only a
+    person can let it go, so one is told; False for a read that is tried again."""
+
+    reason: str = ""
+    detail: str = ""
+    ask: bool = False
+
+
+HELD_SHOWN = 5
+"""Held files named in an entry's detail."""
+
+
+def held_files(paths: Iterable[str], patterns: Sequence[str]) -> list[str]:
+    """The files of ``paths`` that ``patterns`` hold, in their order and without duplicates.
+
+    For each file the last pattern that matches it decides: a plain one holds it, one that starts
+    with ``!`` takes it out again. Patterns are :func:`torca.landing.glob_matches` globs."""
+    rules = [(p.startswith("!"), p.removeprefix("!").lstrip("/")) for p in patterns]
+    held: list[str] = []
+    for path in dict.fromkeys(paths):
+        verdict = False
+        for negated, glob in rules:
+            if glob_matches(glob, path):
+                verdict = not negated
+        if verdict:
+            held.append(path)
+    return held
+
+
+def held_detail(held: Sequence[str]) -> str:
+    """The first :data:`HELD_SHOWN` held files, for an entry's detail."""
+    shown = ", ".join(held[:HELD_SHOWN])
+    more = len(held) - HELD_SHOWN
+    return outside_text(f"{shown} (+{more} more)" if more > 0 else shown, 300)
 
 
 def commands_digest(commands: Sequence[str]) -> str:
@@ -176,6 +226,7 @@ def judge(
     untested_count: int,
     round_is_open: bool,
     base_red: bool | None = None,
+    paths: Callable[[], PathsCheck] | None = None,
 ) -> Judged:
     """The state of the entry of ``pull`` (whose base is the lane's) now. Pure.
 
@@ -189,6 +240,9 @@ def judge(
     The pull request of a fix ticket skips the last three (base red, ``max_untested``, the
     round): it is what makes the base pass. ``base_red``: whether the base is red now (None: the
     lane's state says).
+
+    ``paths`` (with ``hold_paths``) is called last, only for a pull request that would be ready
+    otherwise: it may read the changed files from the forge.
     """
     work = ticket is not None and in_prefix(pull.head, branch_prefix)
     fix = work and ticket is not None and ticket.fix
@@ -233,8 +287,18 @@ def judge(
             return waiting(Reason.AUTHORS_UNKNOWN)
         if not ok:
             return waiting(Reason.UNKNOWN_AUTHOR)
-    if fix:
+
+    def ready() -> Judged:
+        if paths is not None:
+            held = paths()
+            if held.reason:
+                return Judged(
+                    EntryState.WAITING, held.reason, kind, tid, check.proof, held.detail, held.ask
+                )
         return Judged(EntryState.READY, "", kind, tid, check.proof)
+
+    if fix:
+        return ready()
     red = base_red if base_red is not None else lane is not None and lane.state in RED_STATES
     if settings.while_red == "hold" and red:
         return waiting(Reason.BASE_RED)
@@ -242,7 +306,7 @@ def judge(
         return waiting(Reason.MAX_UNTESTED)
     if not round_is_open:
         return waiting(Reason.NEXT_ROUND)
-    return Judged(EntryState.READY, "", kind, tid, check.proof)
+    return ready()
 
 
 def merge_order(entries: Iterable[Entry]) -> list[Entry]:

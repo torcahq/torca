@@ -625,6 +625,31 @@ def test_max_untested_holds_merges(tmp_path: Path) -> None:
     assert entries[2].reason == Reason.MAX_UNTESTED
 
 
+def test_live_after_a_dry_run_tests_what_people_merged_and_then_merges(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config(max_untested=1, dry_run=True))
+    for _ in range(3):
+        number = env.pr()
+        env.run()
+        env.forge.merge(REPO, env.forge.prs[number - 1].url, "squash")  # by a person
+        env.forge.push(REPO, "develop")
+    env.pr()
+    env.settle()
+    assert env.states() == [EntryState.MERGED] * 3 + [EntryState.READY]
+    assert env.prefect.jobs == {}  # a dry run tests nothing
+
+    env.config = make_config(max_untested=1)
+    env.run()
+    last = merger_store.entries(env.store, "app")[3]
+    assert (last.state, last.reason) == (EntryState.WAITING, Reason.MAX_UNTESTED)
+    [run] = env.runs()
+    assert (run.kind, run.sha) == (RunKind.HEAD, env.lane().head_sha)
+    assert "merge_at" not in env.forge.names()
+    env.report()
+    env.run()
+    env.run()
+    assert env.states() == [EntryState.LANDED] * 3 + [EntryState.MERGED]
+
+
 def test_test_now_skips_the_delay_and_is_one_job(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.pr()

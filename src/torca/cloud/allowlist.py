@@ -158,7 +158,18 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         STATE,
     ),
     "pause": dict.fromkeys(
-        ("scope", "reason", "since", "until", "set_by", "auto_resume", "note", "active"), STATE
+        (
+            "scope",
+            "reason",
+            "since",
+            "until",
+            "set_by",
+            "auto_resume",
+            "note",
+            "active",
+            "changed_at",
+        ),
+        STATE,
     ),
     "budget": dict.fromkeys(
         ("scope", "period", "limit_usd", "spent_usd", "resets_at", "exceeded"), STATE

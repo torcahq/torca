@@ -64,6 +64,8 @@ class PassPulls:
         self._publishers: dict[str, Publisher | None] = {}
         self._snapshots: dict[tuple[str, str], OpenPulls | None] = {}
         self._calls_at: dict[str, int] = {}
+        self._failed: dict[tuple[str, str], PublisherError] = {}
+        self._unbuilt: dict[str, str] = {}
 
     def publisher(self, name: str) -> Publisher | None:
         """The publisher ``[publishers.<name>]``, built once per pass (None if it cannot be)."""
@@ -72,6 +74,7 @@ class PassPulls:
                 built = self._build(name)
             except (UnknownPluginError, PluginLoadError) as exc:
                 _log.warning("reconcile: cannot build publisher %s: %s", name, exc)
+                self._unbuilt[name] = redact(str(exc)) or type(exc).__name__
                 built = None
             self._publishers[name] = built
             if isinstance(built, CallCounter):
@@ -93,7 +96,9 @@ class PassPulls:
                     found = publisher.open_pulls(repo)
                 except PublisherUnavailable as exc:
                     _log.info("reconcile: pull requests of %s not read now: %s", repo.url, exc)
+                    self._failed[key] = exc
                 except PublisherError as exc:
+                    self._failed[key] = exc
                     _log.warning(
                         "reconcile: cannot read the pull requests of %s: %s",
                         repo.url,
@@ -101,6 +106,14 @@ class PassPulls:
                     )
             self._snapshots[key] = found
         return self._snapshots[key]
+
+    def failure(self, name: str, repo: RepoRef) -> PublisherError | None:
+        """Why the snapshot of ``repo`` by ``name`` is None in this pass, when a call failed."""
+        return self._failed.get((name, _repo_key(repo)))
+
+    def build_failure(self, name: str) -> str | None:
+        """Why publisher ``name`` could not be built in this pass (redacted)."""
+        return self._unbuilt.get(name)
 
     def log_calls(self) -> None:
         """One debug line: the calls each publisher made in this pass, and what is left."""

@@ -373,3 +373,59 @@ def test_the_reads_of_a_dry_run_need_only_the_read_token(monkeypatch: pytest.Mon
     assert publisher.contains(REPO, "b" * 40, HEAD)
     with pytest.raises(PublisherError, match="no token"):  # a merge still needs the write token
         _merge(publisher)
+
+
+# ------------------------------------------------------------------------------- pull_files
+
+
+def _files(n: int, start: int = 0) -> list[dict[str, Any]]:
+    return [{"filename": f"src/f{i}.py", "status": "modified"} for i in range(start, start + n)]
+
+
+def test_pull_files_reads_the_list_then_the_head(make: Any) -> None:
+    listed = [
+        {"filename": "db/new.sql", "status": "renamed", "previous_filename": "db/old.sql"},
+        {"filename": "db/gone.sql", "status": "removed"},
+    ]
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}/files": [httpx.Response(200, json=listed)],
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull(changed_files=2))],
+        }
+    )
+    publisher, _ = make(rec)
+    files = publisher.pull_files(REPO, PR)
+    assert files.head_sha == HEAD
+    assert files.base == "stage"
+    assert files.paths == ["db/old.sql", "db/new.sql", "db/gone.sql"]
+    assert files.complete
+    assert rec.calls() == [f"GET {PULL_PATH}/files", f"GET {PULL_PATH}"]
+
+
+def test_pull_files_pages_and_says_when_github_cut_the_list(make: Any) -> None:
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}/files": [
+                httpx.Response(200, json=_files(100)),
+                httpx.Response(200, json=_files(20, 100)),
+            ],
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull(changed_files=3500))],
+        }
+    )
+    publisher, _ = make(rec)
+    files = publisher.pull_files(REPO, PR)
+    assert len(files.paths) == 120
+    assert not files.complete
+    assert rec.calls().count(f"GET {PULL_PATH}/files") == 2
+
+
+def test_pull_files_refuses_an_answer_without_a_head(make: Any) -> None:
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}/files": [httpx.Response(200, json=[])],
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull(head=None))],
+        }
+    )
+    publisher, _ = make(rec)
+    with pytest.raises(PublisherError):
+        publisher.pull_files(REPO, PR)
