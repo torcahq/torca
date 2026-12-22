@@ -841,7 +841,8 @@ class GithubPublisher:
         file mode alone; that is harmless here, because the check only runs on a conflict, and a
         result whose files all equal the base cannot conflict with it.
 
-        A failed call or an answer of an unexpected shape is ``unknown``.
+        A refused call or an answer of an unexpected shape is ``unknown``. When GitHub cannot answer
+        now (unreachable, rate limit), :class:`PublisherUnavailable` is raised: that is no answer.
         """
         secret = self._secret(self._read_ref, "read_token")
         owner, name = self._owner_repo(repo)
@@ -866,6 +867,8 @@ class GithubPublisher:
                 if merged.status == "landed":
                     return merged
             return self._files_landed(root, number, pr, base, secret)
+        except PublisherUnavailable:
+            raise  # not an answer: the caller asks again later
         except PublisherError as exc:
             return Landed.unknown(str(exc)[:200])
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -875,13 +878,16 @@ class GithubPublisher:
         """Is commit ``sha`` part of a pull request that was merged into ``base``? Read token only.
 
         ``GET /commits/<sha>/pulls`` lists the pull requests that contain the commit; GitHub keeps
-        that link when the pull request is squashed or rebased. A failed call or an answer of an
-        unexpected shape is ``unknown``.
+        that link when the pull request is squashed or rebased. A refused call or an answer of an
+        unexpected shape is ``unknown``; :class:`PublisherUnavailable` is raised as in
+        :meth:`landed`.
         """
         secret = self._secret(self._read_ref, "read_token")
         owner, name = self._owner_repo(repo)
         try:
             return self._merged_pull(f"/repos/{owner}/{name}", sha, base, secret)
+        except PublisherUnavailable:
+            raise  # not an answer: the caller asks again later
         except PublisherError as exc:
             return Landed.unknown(str(exc)[:200])
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
