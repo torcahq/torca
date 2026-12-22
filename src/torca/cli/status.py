@@ -147,6 +147,9 @@ def render(view: control.StatusView) -> str:
     parts += ["", "Hosts:", _hosts(view) if view.hosts else "  no host reports"]
     if view.hosts:
         parts.append("  (SLOTS U/E/M: used, effective and most slots; - : not reported)")
+    if view.merger is not None:
+        parts += ["", "Merger:"]
+        parts += [f"  {line}" for line in view.merger] or ["  no lane yet"]
     return "\n".join(parts)
 
 

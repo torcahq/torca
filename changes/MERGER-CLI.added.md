@@ -1,0 +1,1 @@
+`torca merger status`, `list`, `show`, `runs`, `run`, `pause`, `resume`, `hold`, `release`, `test` and `pass [--dry-run]` show what the merger does and why a pull request waits, and stop it at once; `torca status`, `torca doctor` and `torca metrics` show the merger's lanes ([merger](docs/merger.md)). (MERGER-CLI)

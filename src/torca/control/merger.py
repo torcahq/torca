@@ -1,8 +1,8 @@
 """Pause, resume, hold and release for the merger (``docs/merger.md``).
 
 These set the rows the reconcile step reads: a lane's ``paused`` flag, an entry's ``held`` state.
-Each change is a row and an event in one transaction (:mod:`torca.merger_store`). The commands
-that call them come later; until then they are the only way to set them.
+Each change is a row and an event in one transaction (:mod:`torca.merger_store`). ``torca
+merger`` (:mod:`torca.cli.merger`) calls them, and the views below.
 
 :func:`test_now` queues a test run of the lane's head at once, without waiting for
 ``test_delay``; the next pass submits it.
@@ -13,17 +13,77 @@ retargeting and asking for rebuilds.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import re
+import sqlite3
+import tempfile
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
-from torca import merger_store
-from torca.config.schema import MergerConfig
-from torca.control import ControlError, NotFound
+from torca import merger_stats, merger_store, paths
+from torca.config.schema import MergerConfig, ProjectMergerConfig, TorcaConfig
+from torca.config.secrets import SecretValue
+from torca.contracts.jobspec import RepoRef
+from torca.control import ControlError, NotFound, ViewModel
+from torca.core.merger import Reason
 from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job_key
+from torca.core.steps.merger import BUSY, REFUSED
+from torca.forges import MergedPull, MergerForge, is_merger_forge, outside_text
 from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
-from torca.store import Store
+from torca.notify import notify
+from torca.plugins import (
+    CheckResult,
+    Notification,
+    OpenPulls,
+    Publisher,
+    PublishRequest,
+    PullRequest,
+    PullRequestState,
+)
+from torca.redact import redact_model
+from torca.store import Event, Store
 
-__all__ = ["hold", "pause", "release", "resume", "test_now"]
+if TYPE_CHECKING:
+    from torca.core.reconcile import ReconcileDeps
+
+__all__ = [
+    "BY_PERSON",
+    "EntriesView",
+    "EntryDetail",
+    "EntryLine",
+    "LaneView",
+    "MergerStatusView",
+    "PassView",
+    "RunDetail",
+    "RunLine",
+    "RunsView",
+    "find",
+    "hold",
+    "hold_ref",
+    "lane_view",
+    "list_entries",
+    "list_runs",
+    "parse_ref",
+    "pause",
+    "pause_lanes",
+    "release",
+    "release_ref",
+    "resume",
+    "resume_lanes",
+    "run_pass",
+    "show",
+    "show_run",
+    "status",
+    "test_now",
+    "test_project",
+    "why",
+]
+
 
 _HOLDABLE = frozenset({EntryState.WAITING, EntryState.READY, EntryState.CONFLICT})
 
@@ -146,3 +206,739 @@ def test_now(
             MergerEvent(MergerEventType.RUN_QUEUED, key, {"by": by, "sha": head}, subject="lane"),
         )
     return saved.row
+
+
+# ------------------------------------------------------------------------------------- views
+#
+# What ``torca merger`` shows. Every function below reads only, but for :func:`run_pass`
+# without ``dry_run``.
+
+BY_PERSON = "person"
+"""``by`` of a pause, hold or test asked for on the command line."""
+
+ACTIVE_ENTRY_STATES = frozenset(EntryState) - merger_store.FINAL_ENTRY_STATES
+"""The entries counted per state: not landed, reverted or closed."""
+
+_WORDS: dict[str, str] = {
+    Reason.PAUSED: "the merger of this project is paused",
+    Reason.HELD: "a person holds it out of the merges (torca merger release lets it go)",
+    Reason.WRONG_BASE: "it is not aimed at the branch the merger merges into",
+    Reason.DRAFT_FAILED: "it is a draft and the tests of its ticket failed",
+    Reason.DRAFT: "it is a draft",
+    Reason.VERIFY_FAILED: "the tests of its ticket failed on its latest commit",
+    Reason.NO_TICKET: "no torca ticket in review belongs to its branch",
+    Reason.NO_PROOF: "its latest commit has no passed test run yet",
+    Reason.OLD_PROOF: "the last test run does not name the commit it tested: run the ticket again",
+    Reason.CHECKS_PENDING: "its checks on GitHub are still running",
+    Reason.CHECKS_FAILED: "a check on GitHub failed",
+    Reason.CHECKS_UNKNOWN: "GitHub did not say how its checks went",
+    Reason.NOT_APPROVED: "it needs an approving review",
+    Reason.CONFLICT: "it conflicts with its base branch and needs a rebuild",
+    Reason.MERGEABLE_UNKNOWN: "GitHub has not worked out yet whether it merges cleanly",
+    Reason.UNKNOWN_AUTHOR: "a commit is by an author who is not allowed",
+    Reason.AUTHORS_UNKNOWN: "the authors of its commits could not be read yet",
+    Reason.BASE_RED: "the base branch fails its tests: merges wait until it passes again",
+    Reason.MAX_UNTESTED: "too many merged pull requests are not tested yet (max_untested)",
+    Reason.NEXT_ROUND: "it goes in with the next round of merges",
+    Reason.HEAD_MOVED: "a new commit came after the check: it is checked again",
+    Reason.WORKFLOW: "it changes workflow files, which the merger does not merge: merge it by hand",
+    Reason.LEFT: "the pull request is no longer open",
+    Reason.NOT_IN_BASE: "it was merged, but the base branch went back and lost it",
+}
+
+_STATE_WORDS: dict[EntryState, str] = {
+    EntryState.READY: "every requirement is met: it is merged in the next round",
+    EntryState.MERGING: "the merge is under way",
+    EntryState.MERGED: "merged; waiting for a passed test run of the base branch",
+    EntryState.LANDED: "merged and tested",
+    EntryState.CULPRIT: "merged, and named as what broke the base branch",
+    EntryState.REVERTED: "merged, then reverted",
+    EntryState.CLOSED: "closed without a merge",
+    EntryState.HELD: _WORDS[Reason.HELD],
+    EntryState.CONFLICT: _WORDS[Reason.CONFLICT],
+}
+
+
+def why(entry: Entry, lane: Lane | None) -> str:
+    """Why ``entry`` is where it is, in words a person understands. A pull request that could
+    move on but its lane is paused says so first."""
+    movable = entry.state in (EntryState.WAITING, EntryState.READY, EntryState.CONFLICT)
+    if lane is not None and lane.paused and movable:
+        words = _WORDS[Reason.PAUSED]
+        return f"{words}: {lane.pause_reason}" if lane.pause_reason else words
+    reason = entry.reason
+    if reason.startswith(REFUSED):
+        outcome = reason.removeprefix(REFUSED)
+        return f"GitHub refused the merge ({outcome}); it is asked again later"
+    if reason:
+        return _WORDS.get(reason, reason)
+    return _STATE_WORDS.get(entry.state, entry.state.value)
+
+
+def _label(entry: Entry, lane: Lane | None) -> str:
+    """``waiting · paused``: the state and the short reason."""
+    movable = entry.state in (EntryState.WAITING, EntryState.READY, EntryState.CONFLICT)
+    if lane is not None and lane.paused and movable:
+        return f"{entry.state.value} · {Reason.PAUSED}"
+    return f"{entry.state.value} · {entry.reason}" if entry.reason else entry.state.value
+
+
+def _seconds(since: datetime | None, now: datetime) -> int | None:
+    return None if since is None else max(0, int((now - since).total_seconds()))
+
+
+class RunLine(ViewModel):
+    """One test run."""
+
+    id: int | None
+    project: str
+    kind: str
+    sha: str
+    state: str
+    tries: int
+    covers: int
+    queued_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    job_key: str | None
+    host: str | None
+
+
+class RunDetail(RunLine):
+    """One test run with what failed (``torca merger run ID``)."""
+
+    green_sha: str | None
+    signature: str | None
+    failing: list[str]
+    output_tail: str | None
+    cause_id: int | None
+
+
+def _run_line(run: Run) -> RunLine:
+    return RunLine(
+        id=run.id,
+        project=run.project,
+        kind=run.kind.value,
+        sha=run.sha,
+        state=run.state.value,
+        tries=run.tries,
+        covers=run.covers,
+        queued_at=run.queued_at,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        job_key=run.job_key,
+        host=run.host,
+    )
+
+
+class LaneView(ViewModel):
+    """One project's merger (``torca merger status``)."""
+
+    project: str
+    enabled: bool
+    dry_run: bool
+    base: str
+    state: str | None
+    """None: no pass has seen the base branch yet."""
+    paused: bool
+    paused_by: str | None
+    paused_at: datetime | None
+    pause_reason: str | None
+    head_sha: str | None
+    green_sha: str | None
+    green_at: datetime | None
+    counts: dict[str, int]
+    """Pull requests per state (not landed, reverted or closed)."""
+    running: RunLine | None
+    """The newest test run that is queued or running."""
+    open_causes: int
+    api_remaining: int | None
+    api_limit: int | None
+    api_resets_at: datetime | None
+    numbers: list[str]
+    """The last day in numbers, each with its period and sample."""
+    line: str
+    """The one line of ``torca status``."""
+
+
+class MergerStatusView(ViewModel):
+    lanes: list[LaneView]
+
+
+class EntryLine(ViewModel):
+    """One pull request (``torca merger list``)."""
+
+    project: str
+    pr_number: int
+    pr_url: str
+    title: str
+    kind: str
+    state: str
+    label: str
+    """The state and the short reason: ``waiting · checks pending``."""
+    reason: str
+    """The short reason as stored."""
+    why: str
+    """The reason in words."""
+    ticket_id: int | None
+    head_sha: str
+    age_s: int | None
+    """Since the merger first saw it."""
+
+
+class ProofView(ViewModel):
+    job_key: str
+    commit: str
+    passed: int
+    host: str
+    at: datetime
+
+
+class HistoryLine(ViewModel):
+    at: datetime
+    what: str
+    from_state: str | None
+    state: str | None
+    reason: str
+
+
+class EntryDetail(EntryLine):
+    """One pull request with its proof and history (``torca merger show``)."""
+
+    author: str
+    head_branch: str
+    base: str
+    proof: ProofView | None
+    first_seen_at: datetime
+    ready_at: datetime | None
+    merged_at: datetime | None
+    merge_sha: str | None
+    landed_at: datetime | None
+    held_by: str | None
+    held_at: datetime | None
+    cause_id: int | None
+    history: list[HistoryLine]
+
+
+class EntriesView(ViewModel):
+    entries: list[EntryLine]
+
+
+class RunsView(ViewModel):
+    runs: list[RunLine]
+
+
+class PassView(ViewModel):
+    """What one merger pass did, or would do (``torca merger pass``)."""
+
+    dry_run: bool
+    projects: list[str]
+    actions: list[str]
+    notices: list[str]
+    skipped: list[str]
+
+
+def check_project(config: TorcaConfig, project: str) -> str:
+    """``project``, or :class:`NotFound` when the config has no such project."""
+    if project not in config.projects:
+        raise NotFound(f"there is no project {project!r}")
+    return project
+
+
+def lane_names(config: TorcaConfig, store: Store, project: str | None = None) -> list[str]:
+    """``project`` alone, or every project with the merger on or a lane in the store."""
+    if project is not None:
+        return [check_project(config, project)]
+    seen = {lane.project for lane in merger_store.lanes(store) if lane.project in config.projects}
+    return sorted(seen | set(config.merger_projects()))
+
+
+def _running(runs: list[Run]) -> Run | None:
+    active = [r for r in runs if r.state in ACTIVE]
+    return active[-1] if active else None
+
+
+def _short(sha: str | None) -> str:
+    return sha[:7] if sha else "-"
+
+
+def _status_line(view: LaneView) -> str:
+    if not view.enabled and view.state is None:
+        return f"merger {view.project}: off"
+    parts = [view.state or "not seen yet"]
+    if not view.enabled:
+        parts.append("off")
+    elif view.dry_run:
+        parts.append("dry run")
+    if view.paused:
+        parts.append(f"paused by {view.paused_by or '-'}")
+    counts = ", ".join(f"{n} {state}" for state, n in view.counts.items()) or "no pull requests"
+    text = f"merger {view.project}: {' · '.join(parts)} · {counts}"
+    text += f" · head {_short(view.head_sha)}, green {_short(view.green_sha)}"
+    if view.running is not None:
+        text += f" · test {view.running.state} at {_short(view.running.sha)}"
+    if view.open_causes:
+        text += f" · {view.open_causes} open cause{'s' if view.open_causes > 1 else ''}"
+    if view.api_remaining is not None:
+        text += f" · {view.api_remaining} GitHub calls left"
+    return text
+
+
+def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) -> LaneView:
+    """The merger of ``project`` as ``torca merger status`` shows it."""
+    settings = config.merger_of(project)
+    lane = merger_store.get_lane(store, project)
+    # Only what the view shows is read: the tables keep every entry and run there ever was.
+    since = now - merger_stats.DAY
+    entries = merger_store.merged_since(store, project, since)
+    runs = merger_store.runs_since(store, project, since)
+    counts = merger_store.entry_counts(store, project)
+    counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
+    running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
+    periods = merger_stats.red_periods(merger_stats.lane_changes(store, project, since), now, since)
+    numbers = [
+        merger_stats.wait_to_merge(entries, now).text,
+        merger_stats.red_time(periods).text,
+        merger_stats.test_runs(runs, now).text,
+        merger_stats.merged_with_proof(entries, now).text,
+    ]
+    view = LaneView(
+        project=project,
+        enabled=settings.enabled,
+        dry_run=settings.dry_run,
+        base=config.projects[project].base_branch,
+        state=None if lane is None else lane.state.value,
+        paused=lane is not None and lane.paused,
+        paused_by=None if lane is None else lane.paused_by,
+        paused_at=None if lane is None else lane.paused_at,
+        pause_reason=None if lane is None else lane.pause_reason,
+        head_sha=None if lane is None else lane.head_sha,
+        green_sha=None if lane is None else lane.green_sha,
+        green_at=None if lane is None else lane.green_at,
+        counts=counter,
+        running=None if running is None else _run_line(running),
+        open_causes=len(merger_store.causes(store, project, open_only=True)),
+        api_remaining=None if lane is None else lane.api_remaining,
+        api_limit=None if lane is None else lane.api_limit,
+        api_resets_at=None if lane is None else lane.api_resets_at,
+        numbers=numbers,
+        line="",
+    )
+    return redact_model(view.model_copy(update={"line": _status_line(view)}))
+
+
+def status(
+    config: TorcaConfig, store: Store, project: str | None = None, *, now: datetime
+) -> MergerStatusView:
+    """Every lane, or the lane of ``project``."""
+    names = lane_names(config, store, project)
+    return MergerStatusView(lanes=[lane_view(config, store, n, now) for n in names])
+
+
+def _entry_line(entry: Entry, lane: Lane | None, now: datetime) -> dict[str, object]:
+    return {
+        "project": entry.project,
+        "pr_number": entry.pr_number,
+        "pr_url": entry.pr_url,
+        "title": entry.title,
+        "kind": entry.kind.value,
+        "state": entry.state.value,
+        "label": _label(entry, lane),
+        "reason": entry.reason,
+        "why": why(entry, lane),
+        "ticket_id": entry.ticket_id,
+        "head_sha": entry.head_sha,
+        "age_s": _seconds(entry.first_seen_at, now),
+    }
+
+
+def list_entries(
+    config: TorcaConfig,
+    store: Store,
+    project: str | None = None,
+    *,
+    states: Sequence[EntryState] | None = None,
+    now: datetime,
+) -> EntriesView:
+    """The pull requests of every lane (or of ``project``); without ``states``, those not
+    landed, reverted or closed."""
+    wanted = list(states) if states else sorted(ACTIVE_ENTRY_STATES)
+    lines: list[EntryLine] = []
+    for name in lane_names(config, store, project):
+        lane = merger_store.get_lane(store, name)
+        for entry in merger_store.entries(store, name, wanted):
+            lines.append(EntryLine.model_validate(_entry_line(entry, lane, now)))
+    return redact_model(EntriesView(entries=lines))
+
+
+_PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
+
+
+def parse_ref(ref: str) -> tuple[str | None, str | None, int]:
+    """``(project, url, number)`` of ``PROJECT#N`` or a pull request URL; ValueError else."""
+    text = ref.strip()
+    if "://" in text:
+        match = _PULL_NUMBER.search(text)
+        if match is None:
+            raise ValueError(f"{ref!r} is not the address of a pull request")
+        return None, text.rstrip("/"), int(match[1])
+    project, sep, number = text.rpartition("#")
+    if not sep or not project or not number.isdigit() or int(number) < 1:
+        raise ValueError(f"{ref!r} is neither PROJECT#NUMBER nor the address of a pull request")
+    return project, None, int(number)
+
+
+def find(config: TorcaConfig, store: Store, ref: str) -> Entry:
+    """The entry of ``ref`` (``PROJECT#N`` or a pull request URL); :class:`NotFound` when the
+    merger has none. ValueError for a ``ref`` of neither form."""
+    project, url, number = parse_ref(ref)
+    if project is not None:
+        return _entry(store, check_project(config, project), number)
+    with store.read() as db:
+        row = db.execute(
+            "SELECT project FROM merger_entries WHERE pr_url = ? AND pr_number = ?",
+            (url, number),
+        ).fetchone()
+    if row is None:
+        raise NotFound(f"the merger has no pull request {url}")
+    return _entry(store, str(row["project"]), number)
+
+
+def _history(store: Store, entry: Entry) -> list[HistoryLine]:
+    low = f"merger:{entry.project}:pr:{entry.pr_number}:"
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT ts, type, data_json FROM events WHERE dedup_key >= ? AND dedup_key < ?"
+            " ORDER BY id",
+            (low, low[:-1] + ";"),
+        ).fetchall()
+    lines = []
+    for row in rows:
+        data = json.loads(row["data_json"] or "{}")
+        lines.append(
+            HistoryLine(
+                at=datetime.fromisoformat(row["ts"]),
+                what=str(row["type"]).removeprefix("merger."),
+                from_state=data.get("from"),
+                state=data.get("state"),
+                reason=str(data.get("reason") or ""),
+            )
+        )
+    return lines
+
+
+def show(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> EntryDetail:
+    """One pull request with its proof and history."""
+    entry = find(config, store, ref)
+    lane = merger_store.get_lane(store, entry.project)
+    proof = entry.proof
+    detail = EntryDetail.model_validate(
+        {
+            **_entry_line(entry, lane, now),
+            "author": entry.author,
+            "head_branch": entry.head_branch,
+            "base": entry.base,
+            "proof": None
+            if proof is None
+            else ProofView(
+                job_key=proof.job_key,
+                commit=proof.commit,
+                passed=proof.passed,
+                host=proof.host,
+                at=proof.at,
+            ),
+            "first_seen_at": entry.first_seen_at,
+            "ready_at": entry.ready_at,
+            "merged_at": entry.merged_at,
+            "merge_sha": entry.merge_sha,
+            "landed_at": entry.landed_at,
+            "held_by": entry.held_by,
+            "held_at": entry.held_at,
+            "cause_id": entry.cause_id,
+            "history": _history(store, entry),
+        }
+    )
+    return redact_model(detail)
+
+
+def list_runs(
+    config: TorcaConfig, store: Store, project: str | None = None, *, limit: int = 20
+) -> RunsView:
+    """The newest ``limit`` test runs of every lane (or of ``project``), newest first."""
+    found: list[Run] = []
+    for name in lane_names(config, store, project):
+        found += merger_store.newest_runs(store, name, limit)
+    found.sort(key=lambda r: (r.queued_at, r.id or 0), reverse=True)
+    return redact_model(RunsView(runs=[_run_line(r) for r in found[: max(limit, 0)]]))
+
+
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _terminal_safe(text: str | None) -> str | None:
+    """Test output without colour codes and control characters; its line breaks stay."""
+    if text is None:
+        return None
+    text = _ANSI.sub("", text).replace("\r\n", "\n")
+    return outside_text(text, max(len(text), 1) * 2, one_line=False)
+
+
+def show_run(store: Store, run_id: int) -> RunDetail:
+    """One test run with its failing tests and the end of its output."""
+    run = merger_store.get_run(store, run_id)
+    if run is None:
+        raise NotFound(f"the merger has no test run {run_id}")
+    detail = RunDetail(
+        **_run_line(run).model_dump(),
+        green_sha=run.green_sha,
+        signature=_terminal_safe(run.signature),
+        failing=[outside_text(name, 300) for name in run.failing or ()],
+        output_tail=_terminal_safe(run.output_tail),
+        cause_id=run.cause_id,
+    )
+    return redact_model(detail)
+
+
+def pause_lanes(
+    config: TorcaConfig, store: Store, project: str | None, *, reason: str, now: datetime
+) -> MergerStatusView:
+    """Pause the lane of ``project``, or of every project with the merger on."""
+    names = [check_project(config, project)] if project else config.merger_projects()
+    for name in names:
+        pause(store, name, by=BY_PERSON, reason=reason)
+    return MergerStatusView(lanes=[lane_view(config, store, n, now) for n in names])
+
+
+def resume_lanes(
+    config: TorcaConfig, store: Store, project: str | None, *, now: datetime
+) -> MergerStatusView:
+    """Resume the lane of ``project``, or every paused lane."""
+    if project:
+        names = [check_project(config, project)]
+    else:
+        names = [n for n in lane_names(config, store) if _is_paused(store, n)]
+    for name in names:
+        resume(store, name, by=BY_PERSON)
+    return MergerStatusView(lanes=[lane_view(config, store, n, now) for n in names])
+
+
+def _is_paused(store: Store, project: str) -> bool:
+    lane = merger_store.get_lane(store, project)
+    return lane is not None and lane.paused
+
+
+def hold_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> EntryLine:
+    entry = find(config, store, ref)
+    held = hold(store, entry.project, entry.pr_number, by=BY_PERSON)
+    lane = merger_store.get_lane(store, entry.project)
+    return redact_model(EntryLine.model_validate(_entry_line(held, lane, now)))
+
+
+def release_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> EntryLine:
+    entry = find(config, store, ref)
+    freed = release(store, entry.project, entry.pr_number, by=BY_PERSON)
+    lane = merger_store.get_lane(store, entry.project)
+    return redact_model(EntryLine.model_validate(_entry_line(freed, lane, now)))
+
+
+def installation_of(config: TorcaConfig) -> str:
+    """The installation id in job keys (as intake and reconcile use it)."""
+    if config.bridge.installation:
+        return config.bridge.installation
+    return paths.installation_id(paths.data_dir(config.bridge.data_dir))
+
+
+def test_project(config: TorcaConfig, store: Store, project: str) -> RunLine:
+    """Queue a head run of ``project`` now (:func:`test_now`)."""
+    name = check_project(config, project)
+    run = test_now(
+        store,
+        name,
+        by=BY_PERSON,
+        installation=installation_of(config),
+        settings=config.merger_of(name),
+    )
+    return redact_model(_run_line(run))
+
+
+# -------------------------------------------------------------------------------------- pass
+
+STEP = "torca.core.steps.merger"
+"""The reconcile step that is the merger pass."""
+
+
+@runtime_checkable
+class _Reads(MergerForge, Publisher, Protocol):
+    """A publisher that can merge."""
+
+
+class _ReadOnly:
+    """A merger forge that reads through and refuses every write (a dry run's)."""
+
+    def __init__(self, inner: _Reads) -> None:
+        self._inner = inner
+
+    def git_auth(self, repo: RepoRef) -> SecretValue | None:
+        return self._inner.git_auth(repo)
+
+    def find_pr(self, repo: RepoRef, head: str) -> PullRequest | None:
+        return self._inner.find_pr(repo, head)
+
+    def pr_state(self, repo: RepoRef, head: str) -> PullRequestState:
+        return self._inner.pr_state(repo, head)
+
+    def healthcheck(self) -> CheckResult:
+        return self._inner.healthcheck()
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        return self._inner.open_pulls(repo)
+
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
+        return self._inner.merged_pull(repo, pr_url)
+
+    def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
+        return self._inner.contains(repo, sha, commit)
+
+    def _refuse(self, what: str) -> NoReturn:
+        raise ControlError(f"a dry run does not {what}")
+
+    def publish(self, req: PublishRequest) -> NoReturn:
+        self._refuse("publish")
+
+    def merge_at(self, *args: object, **kwargs: object) -> NoReturn:
+        self._refuse("merge")
+
+    def retarget(self, *args: object, **kwargs: object) -> NoReturn:
+        self._refuse("retarget")
+
+    def delete_branch(self, *args: object, **kwargs: object) -> NoReturn:
+        self._refuse("delete branches")
+
+
+class _ReadOnlyWithHead(_ReadOnly):
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        return str(getattr(self._inner, "base_head")(repo, base))  # noqa: B009 - optional read
+
+
+def _read_only(build: Callable[[str], Publisher | None]) -> Callable[[str], Publisher | None]:
+    def wrapped(name: str) -> Publisher | None:
+        inner = build(name)
+        if not isinstance(inner, _Reads) or not is_merger_forge(inner):
+            return inner
+        return _ReadOnlyWithHead(inner) if hasattr(inner, "base_head") else _ReadOnly(inner)
+
+    return wrapped
+
+
+def _dry_config(config: TorcaConfig) -> TorcaConfig:
+    """``config`` with ``dry_run = true`` for every project with the merger on."""
+    projects = dict(config.projects)
+    for name in config.merger_projects():
+        project = projects[name]
+        own = project.merger or ProjectMergerConfig()
+        merger = own.model_copy(update={"dry_run": True})
+        projects[name] = project.model_copy(update={"merger": merger})
+    return config.model_copy(update={"projects": projects})
+
+
+def _copy_store(store: Store, folder: Path) -> Store:
+    """A copy of ``store`` in ``folder``, made with SQLite's online backup."""
+    target = folder / store.path.name
+    with store.read() as source, contextlib.closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
+    return Store(target, clock=store.clock)
+
+
+def _last_event_id(store: Store) -> int:
+    with store.read() as db:
+        row = db.execute("SELECT COALESCE(MAX(id), 0) AS n FROM events").fetchone()
+    return int(row["n"])
+
+
+def _action(event: Event) -> str:
+    data = event.data
+    project = data.get("project") or "-"
+    # merger:<project>:<subject>:<what>:<discriminator>; a subject may hold a colon (pr:7).
+    key = (event.dedup_key or "").removeprefix(f"merger:{project}:")
+    subject = key.split(":")[0] or "-"
+    if data.get("pr_number") is not None:
+        subject = f"#{data['pr_number']}"
+    what = event.type.removeprefix("merger.")
+    text = f"{project} {subject}: {what}"
+    if data.get("from") != data.get("state") and data.get("state"):
+        text += f" {data.get('from') or 'new'} → {data['state']}"
+    if data.get("would"):
+        text += f" (would {data['would']})"
+    if data.get("reason"):
+        text += f": {data['reason']}"
+    return text
+
+
+def run_pass(deps: ReconcileDeps, *, dry_run: bool) -> PassView:
+    """Run one merger pass now. ``dry_run``: run it on a copy of the store, with every lane in
+    a dry run and a forge that refuses every write, and tell what it would have done; nothing
+    is written to the store, the forge or Prefect, and no notice is sent. Refused while the
+    reconcile pass runs the merger (a dry run, on its own copy, is not)."""
+    config = deps.config
+    projects = config.merger_projects()
+    if not projects:
+        return PassView(dry_run=dry_run, projects=[], actions=[], notices=[], skipped=[])
+    from torca.core.reconcile import bridge_publisher, run_steps  # reconcile imports much
+
+    notices: list[Notification] = []
+    if not dry_run:
+        before = _last_event_id(deps.store)
+        outcome = run_steps(deps, [STEP], notice=_sent(deps, notices))
+        if any(BUSY in reason for reason in outcome.skipped):
+            raise ControlError(f"{BUSY} (the Bridge's own): try again in a moment")
+        return _pass_view(deps.store, before, dry_run, projects, notices, outcome.skipped)
+    build = deps.publisher or (lambda n: bridge_publisher(config, n))
+    with tempfile.TemporaryDirectory(prefix="torca-merger-dry-") as folder:
+        copy = _copy_store(deps.store, Path(folder))
+        before = _last_event_id(copy)
+        dry = replace(deps, config=_dry_config(config), store=copy, publisher=_read_only(build))
+        outcome = run_steps(dry, [STEP], notice=notices.append)
+        return _pass_view(copy, before, dry_run, projects, notices, outcome.skipped)
+
+
+def _sent(deps: ReconcileDeps, seen: list[Notification]) -> Callable[[Notification], None]:
+    def send(notice: Notification) -> None:
+        seen.append(notice)
+        notify(
+            notice, deps.config.notify, _Mark(deps.store), deps.clock(), notifiers=deps.notifiers
+        )
+
+    return send
+
+
+class _Mark:
+    """Lets a notice the step decided on through, and marks it sent (as the pass does)."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def should_notify(self, dedup_key: str, cooldown: timedelta, now: datetime) -> bool:
+        del dedup_key, cooldown, now
+        return True
+
+    def mark_notified(self, dedup_key: str, now: datetime) -> None:
+        self._store.mark_notified(dedup_key, now)
+
+
+def _pass_view(
+    store: Store,
+    before: int,
+    dry_run: bool,
+    projects: list[str],
+    notices: list[Notification],
+    skipped: list[str],
+) -> PassView:
+    events = [e for e in store.events_after(before, 10_000) if e.type.startswith("merger.")]
+    view = PassView(
+        dry_run=dry_run,
+        projects=projects,
+        actions=[_action(e) for e in events],
+        notices=[f"{n.kind}: {n.title}" for n in notices],
+        skipped=list(skipped),
+    )
+    return redact_model(view)

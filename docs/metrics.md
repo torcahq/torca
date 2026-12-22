@@ -64,6 +64,13 @@ scrape_configs:
 | `torca_host_busy` | gauge | `host` | 1 while the host is busy and takes no new job, else 0 |
 | `torca_host_state` | gauge | `host`, `state` | 1 for the state the host is in (`free`, `full`, `busy`, `paused`, `draining`, `broken`), 0 for the others; as `torca status` shows it |
 | `torca_pauses_active` | gauge | `scope_kind` | pauses in force: `all`, `project`, `host`, `runner`, `account` |
+| `torca_merger_entries` | gauge | `project`, `state` | pull requests the merger follows, by state ([merger.md](merger.md)); only with the merger on |
+| `torca_merger_oldest_ready_seconds` | gauge | `project` | age of the oldest `ready` pull request, 0 when none |
+| `torca_merger_lane_state` | gauge | `project`, `state` | 1 for the state the lane is in, 0 for the others |
+| `torca_merger_red_seconds_total` | counter | `project` | seconds the base branch was red (red, bisecting or fixing) |
+| `torca_merger_runs_total` | counter | `project`, `kind`, `result` | finished test runs of the merger |
+| `torca_merger_merges_total` | counter | `project` | pull requests merged into the base branch |
+| `torca_merger_api_remaining` | gauge | `project` | GitHub calls left in the window, as the last pass saw it |
 
 Notes:
 
