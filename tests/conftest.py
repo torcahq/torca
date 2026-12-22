@@ -1,5 +1,7 @@
 """Root test configuration. Story-specific fixtures belong in a sub-directory ``conftest.py``."""
 
+import logging
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,15 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     """A developer's ``TORCA_BRIDGE`` would send the commands under test to a live Bridge."""
     monkeypatch.delenv("TORCA_BRIDGE", raising=False)
     monkeypatch.delenv("TORCA_REMOTE_CMD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _log_level_again() -> Iterator[None]:
+    """The CLI sets the level of the ``torca`` logger; ``-q`` would hide later tests' warnings."""
+    logger = logging.getLogger("torca")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

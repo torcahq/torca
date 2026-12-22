@@ -1,0 +1,153 @@
+"""Ticket queues: the rules and the names (``docs/ticket-queues.md``). No I/O.
+
+A queue is a named line of ready tickets with the policy for that line: ``priority``, ``weight``
+(its share) and ``max_running``. People make, name and change queues while work runs, so they are
+kept in the Bridge's store (:mod:`torca.queue_store`), not in ``torca.toml``. They are not
+Prefect's work queues ``<route>@<runner>`` (``docs/queues.md``).
+"""
+
+from __future__ import annotations
+
+import random
+import re
+import string
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Literal, get_args
+
+__all__ = [
+    "ADJECTIVES",
+    "ALIAS_KEEP",
+    "DEFAULT_NAME",
+    "MAX_NAME",
+    "NAME_TRIES",
+    "NOUNS",
+    "PRIORITIES",
+    "RESERVED",
+    "RESTORE_KEEP",
+    "Priority",
+    "QueueRuleError",
+    "check_max_running",
+    "check_name",
+    "check_weight",
+    "generate_name",
+    "name_from_route",
+    "new_id",
+    "parse_max_running",
+    "pick_queue",
+]
+
+Priority = Literal["high", "normal", "low"]
+PRIORITIES: tuple[str, ...] = get_args(Priority)
+
+NAME_PATTERN = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+MAX_NAME = 32
+DEFAULT_NAME = "default"
+#: Names no queue may have; ``default`` is allowed for the default queue only.
+RESERVED = frozenset({"new", "all", "any", "none", "queue", "held"})
+#: How long the old name of a renamed queue keeps working, and nobody else may take it.
+ALIAS_KEEP = timedelta(days=30)
+#: How long a deleted queue can be restored; its name stays reserved in that time.
+RESTORE_KEEP = timedelta(days=7)
+#: Drawn names tried before ``queue-<n>``.
+NAME_TRIES = 40
+ID_PREFIX = "q_"
+ID_LENGTH = 6
+_ID_CHARS = string.ascii_lowercase + string.digits
+
+_ADJECTIVE_TEXT = """
+amber blue breezy bright brisk calm clear cloudy cool copper coral cosmic crisp dusty gentle golden
+green hazel indigo ivory jade jolly kind light lilac lively lunar mellow merry minty misty mossy
+nimble olive opal orange pearl plain polar proud purple quiet rosy round ruby rustic sandy silver
+snowy solar spring steady sunny teal tidy velvet violet warm windy winter yellow zesty
+"""
+_NOUN_TEXT = """
+acorn anchor apricot badger banana basil beacon birch brook canyon cedar cherry clover comet cricket
+daisy dolphin falcon fern finch forest fox garden harbor heron island juniper kiwi lagoon lantern
+lark lemon lily lotus mango maple meadow melon otter panda peach pebble pepper pine planet plum pond
+poppy quartz rabbit raven reef river robin sparrow spruce summit tulip turtle walnut willow wren
+"""
+#: The words of made-up names (``generate_name``), exactly as the QUEUES-STORE ticket lists them.
+ADJECTIVES: tuple[str, ...] = tuple(_ADJECTIVE_TEXT.split())
+NOUNS: tuple[str, ...] = tuple(_NOUN_TEXT.split())
+
+
+class QueueRuleError(ValueError):
+    """A name or a setting that the rules do not allow. The message is shown to the user."""
+
+
+def check_name(name: str, *, default: bool = False) -> str:
+    """``name`` if it is a valid queue name; ``default`` says the queue is the default queue."""
+    if len(name) > MAX_NAME:
+        raise QueueRuleError(f"queue name {name!r} is longer than {MAX_NAME} characters")
+    if NAME_PATTERN.fullmatch(name) is None:
+        raise QueueRuleError(
+            f"queue name {name!r} is not valid: use lower-case letters, digits and single "
+            "hyphens, starting with a letter"
+        )
+    if name in RESERVED:
+        raise QueueRuleError(f"queue name {name!r} is reserved")
+    if name == DEFAULT_NAME and not default:
+        raise QueueRuleError(f"queue name {DEFAULT_NAME!r} is for the default queue only")
+    return name
+
+
+def check_weight(weight: int) -> int:
+    if weight < 1:
+        raise QueueRuleError(f"weight must be 1 or more, not {weight}")
+    return weight
+
+
+def check_max_running(limit: int | None) -> int | None:
+    if limit is not None and limit < 0:
+        raise QueueRuleError(f"max running must be 0 or more, or none, not {limit}")
+    return limit
+
+
+def parse_max_running(text: str) -> int | None:
+    """``N`` or ``none`` (no limit)."""
+    if text.strip().lower() == "none":
+        return None
+    try:
+        return check_max_running(int(text))
+    except ValueError:
+        raise QueueRuleError(f'expected a number or "none", not {text!r}') from None
+
+
+def name_from_route(route: str, *, default: bool = False) -> str:
+    """A valid queue name for ``route``: the route's name when it is one, else close to it."""
+    text = re.sub(r"[^a-z0-9]+", "-", route.lower()).strip("-")
+    text = re.sub(r"^[0-9-]+", "", text) if text and not text[0].isalpha() else text
+    if not text:
+        text = "route"
+    text = text[:MAX_NAME].rstrip("-")
+    if text in RESERVED or (text == DEFAULT_NAME and not default):
+        text = f"{text}-route"
+    return check_name(text, default=default)
+
+
+def generate_name(taken: Callable[[str], bool], rng: random.Random) -> str:
+    """An adjective-noun name that is not ``taken``; after :data:`NAME_TRIES` draws ``queue-<n>``
+    with the smallest free ``n``."""
+    for _ in range(NAME_TRIES):
+        name = f"{rng.choice(ADJECTIVES)}-{rng.choice(NOUNS)}"
+        if not taken(name):
+            return name
+    n = 1
+    while taken(f"queue-{n}"):
+        n += 1
+    return f"queue-{n}"
+
+
+def new_id(rng: random.Random) -> str:
+    """A new queue id: ``q_`` and random characters. The store checks that it was never used."""
+    return ID_PREFIX + "".join(rng.choice(_ID_CHARS) for _ in range(ID_LENGTH))
+
+
+def pick_queue(moved: str | None, project: str | None, route: str | None, default: str) -> str:
+    """The queue of a ticket: the one a person moved it to, else its project's stored queue, else
+    the queue made from its route, else the default queue."""
+    for found in (moved, project, route):
+        if found is not None:
+            return found
+    return default

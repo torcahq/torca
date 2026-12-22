@@ -1,0 +1,1 @@
+Ticket queues: `torca queue list | show | add | set | rename | rm | restore | assign` make, name and change named lines of ready tickets, kept in the Bridge store; each configured route gets its queue on upgrade, and nothing about which ticket starts next changes yet ([ticket queues](docs/ticket-queues.md)). (QUEUES-STORE)

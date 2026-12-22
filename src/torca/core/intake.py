@@ -44,13 +44,14 @@ ticket.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from torca import paths
+from torca import paths, queue_store
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -80,7 +81,7 @@ from torca.plugins import (
     WorkItem,
 )
 from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
-from torca.store import Event, Store
+from torca.store import Event, Store, StoreError
 from torca.testing import faults
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
@@ -188,6 +189,11 @@ def default_deps(config: TorcaConfig) -> IntakeDeps:
     from torca.core.code_refresh import default_refresher
 
     store = Store.in_data_dir(config.bridge.data_dir)
+    try:
+        # Each route of the config has its ticket queue (docs/ticket-queues.md); idempotent.
+        queue_store.ensure_route_queues(store, config)
+    except (sqlite3.Error, StoreError, queue_store.QueueConflict) as error:
+        _log.warning("could not make the queues of the configured routes: %s", error)
     tracker = TicketsTracker(name=tracker_name(config), store=store)
     uses_repos = any(
         (pub := config.publishers.get(proj.publisher)) is not None and pub.type == "repos"
