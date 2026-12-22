@@ -28,6 +28,8 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 
+from pydantic import BaseModel, ConfigDict, ValidationError
+
 from torca.host.load import BusyState, LoadReading, LoadSampler
 
 __all__ = ["ENV_VAR", "SETTLE_S", "STEP", "GateSettings", "LoadGate"]
@@ -60,20 +62,30 @@ class GateSettings:
     def from_env(cls, environ: Mapping[str, str]) -> GateSettings | None:
         """The settings in ``environ``, or ``None`` (gate off) when there are none.
 
-        Raises ``ValueError`` (or ``TypeError``/``KeyError``) on a malformed value."""
+        Raises ``ValueError`` on a malformed value (naming the fields, not the value)."""
         raw = environ.get(ENV_VAR)
         if not raw:
             return None
-        data = json.loads(raw)
-        settings = cls(
-            busy_above_pct=float(data["busy_above_pct"]),
-            resume_below_pct=float(data["resume_below_pct"]),
-            start_step=int(data.get("start_step", STEP)),
-            start_settle_s=float(data.get("start_settle_s", SETTLE_S)),
-        )
-        if settings.start_step < 1 or settings.start_settle_s < 0:
-            raise ValueError(f"bad {ENV_VAR}: {raw}")
-        return settings
+        try:
+            env = _GateEnv.model_validate_json(raw)
+        except ValidationError as exc:
+            fields = sorted({".".join(str(p) for p in e["loc"]) or "(root)" for e in exc.errors()})
+            raise ValueError(f"bad {ENV_VAR}: {', '.join(fields)}") from None
+        if env.start_step < 1 or env.start_settle_s < 0:
+            raise ValueError(f"bad {ENV_VAR}: start_step or start_settle_s out of range")
+        return cls(env.busy_above_pct, env.resume_below_pct, env.start_step, env.start_settle_s)
+
+
+class _GateEnv(BaseModel):
+    """:data:`ENV_VAR` as the Watchkeeper writes it (:meth:`GateSettings.to_env`); a missing step
+    (older Watchkeeper) gets its default, unknown keys (newer one) are ignored."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+
+    busy_above_pct: float
+    resume_below_pct: float
+    start_step: int = STEP
+    start_settle_s: float = SETTLE_S
 
 
 class LoadGate:

@@ -119,7 +119,8 @@ from torca.host.process import kill_group as _kill_group
 from torca.host.slots import ENV_VAR as SLOTS_ENV
 from torca.host.slots import Settings as SlotsSettings
 from torca.host.slots_io import make_slots
-from torca.model import JobPhase, Pause
+from torca.host.workspace import read_job_meta
+from torca.model import JobPhase, Outcome, Pause
 from torca.paths import DRAIN_FILE, HOLD_FILE
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
@@ -463,9 +464,10 @@ class JobMeta:
 
     root: Path
     job_key: str
-    phase: str
+    phase: JobPhase | str
+    """A phase that this version does not know stays as written; the job then counts as running."""
     pgid: int | None
-    outcome: str | None
+    outcome: Outcome | str | None
     updated_at: float
     """Wall time of the last update (``updated_at``, else the file's mtime)."""
     created_at: float | None
@@ -495,34 +497,25 @@ def _iso_ts(value: object) -> float | None:
     return parsed.timestamp()
 
 
-def _int_or_none(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _read_meta(root: Path) -> JobMeta | None:
     path = root / "meta.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        meta = read_job_meta(path)
         mtime = path.stat().st_mtime
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
-        return None
-    spec = data.get("spec")
-    cleanup = spec.get("cleanup") if isinstance(spec, dict) else None
-    keep = cleanup.get("keep_failed_h") if isinstance(cleanup, dict) else None
-    outcome = data.get("outcome")
+    keep = meta.keep_failed_h
     return JobMeta(
         root=root,
-        job_key=str(data.get("job_key") or root.name),
-        phase=str(data.get("phase") or ""),
-        pgid=_int_or_none(data.get("pgid")),
-        outcome=outcome if isinstance(outcome, str) and outcome else None,
-        updated_at=_iso_ts(data.get("updated_at")) or mtime,
-        created_at=_iso_ts(data.get("created_at")),
-        keep_failed_h=float(keep) if isinstance(keep, int | float) and keep >= 0 else 48.0,
-        slot=_int_or_none(data.get("slot")),
-        data=data,
+        job_key=meta.job_key or root.name,
+        phase=meta.phase,
+        pgid=meta.pgid,
+        outcome=meta.outcome or None,
+        updated_at=_iso_ts(meta.updated_at) or mtime,
+        created_at=_iso_ts(meta.created_at),
+        keep_failed_h=keep if keep is not None and keep >= 0 else 48.0,
+        slot=meta.slot,
+        data=meta.data,
     )
 
 

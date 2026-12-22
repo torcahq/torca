@@ -55,6 +55,8 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 
+from pydantic import BaseModel, ConfigDict, ValidationError
+
 __all__ = [
     "BURSTS_AT_ONCE",
     "DEFAULT_JOB_BYTES",
@@ -254,20 +256,30 @@ class Settings:
     def from_env(cls, environ: Mapping[str, str]) -> Settings | None:
         """The settings in ``environ``, or ``None`` (fixed slots) when there are none.
 
-        Raises ``ValueError`` (or ``TypeError``/``KeyError``) on a malformed value."""
+        Raises ``ValueError`` on a malformed value (naming the fields, not the value)."""
         raw = environ.get(ENV_VAR)
         if not raw:
             return None
-        data = json.loads(raw)
-        settings = cls(
-            limit=int(data["limit"]),
-            min_free_ram_gb=float(data["min_free_ram_gb"]),
-            scratch=str(data["scratch"]),
-            state_dir=str(data["state_dir"]),
-        )
-        if settings.limit < 1 or settings.min_free_ram_gb < 0:
-            raise ValueError(f"bad {ENV_VAR}: {raw}")
-        return settings
+        try:
+            env = _SettingsEnv.model_validate_json(raw)
+        except ValidationError as exc:
+            fields = sorted({".".join(str(p) for p in e["loc"]) or "(root)" for e in exc.errors()})
+            raise ValueError(f"bad {ENV_VAR}: {', '.join(fields)}") from None
+        if env.limit < 1 or env.min_free_ram_gb < 0:
+            raise ValueError(f"bad {ENV_VAR}: limit or min_free_ram_gb out of range")
+        return cls(env.limit, env.min_free_ram_gb, env.scratch, env.state_dir)
+
+
+class _SettingsEnv(BaseModel):
+    """:data:`ENV_VAR` as the Watchkeeper writes it (:meth:`Settings.to_env`); unknown keys from
+    a newer Watchkeeper are ignored."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+
+    limit: int
+    min_free_ram_gb: float
+    scratch: str
+    state_dir: str
 
 
 class Slots:

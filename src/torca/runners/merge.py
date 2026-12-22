@@ -26,17 +26,17 @@ so the publisher's fast-forward push to ``push_to`` never needs force.
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.contracts.base import DETAIL_MAX_BYTES, truncate_utf8
 from torca.host.process import ProcessResult, scrub_env
+from torca.host.workspace import read_job_meta
 from torca.landing import paths_overlap
 from torca.plugins import (
     CredentialPlan,
@@ -319,11 +319,9 @@ class _Git:
 def _spec_base(req: RunnerRequest) -> str | None:
     """``repo.base_branch`` of the JobSpec the worker keeps in the workspace's ``meta.json``."""
     try:
-        meta: Any = json.loads((req.workspace.parent / "meta.json").read_text(encoding="utf-8"))
-        base = meta["spec"]["repo"]["base_branch"]
-    except (OSError, ValueError, KeyError, TypeError):
+        return read_job_meta(req.workspace.parent / "meta.json").base_branch
+    except (OSError, ValueError):
         return None
-    return base if isinstance(base, str) and base else None
 
 
 def _result(outcome: Outcome, detail: str, error_kind: str | None) -> RunnerResult:
