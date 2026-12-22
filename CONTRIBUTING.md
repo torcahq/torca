@@ -38,7 +38,11 @@ uv run pytest
 
 - A plain `pytest` runs the unit and conformance tests. Use `-m integration`, `-m chaos` or `-m live` for the others.
   Tests under `tests/integration/` and `tests/chaos/` are marked automatically.
-- `mypy` is strict on `src/` and relaxed on `tests/`.
+- `mypy` is strict on `src/` and relaxed on `tests/`. New code may not use explicit `Any` (`torca.testing` may), and
+  ruff bans `typing.cast`. The long module list in the `[[tool.mypy.overrides]]` blocks of `pyproject.toml` names the
+  old modules that still fail; do not add to it.
+- Keep types tight: parse outside data (files, JSON, API answers) into a Pydantic model where it enters, and decide by
+  type, never by the wording of a message. Internal values may be frozen dataclasses.
 - The version comes from git tags, so build from a full clone.
 - Optional: `uvx pre-commit install` runs ruff and gitleaks before each commit.
 

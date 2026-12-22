@@ -11,7 +11,7 @@ Bridge.
 import contextlib
 import sqlite3
 from collections.abc import Iterator, Sequence
-from typing import Literal, cast
+from typing import Literal, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import plugins
 from torca.codestore import CodeStore, CodeStoreError

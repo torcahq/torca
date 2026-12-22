@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import cast
+from typing import cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca.core.host_forget import ForgetPort, forget, known_hosts
 from torca.core.reconcile_steps import StepContext

@@ -31,7 +31,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal, cast
+from typing import Literal, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import plugins
 from torca.config.schema import ProjectConfig, TorcaConfig
