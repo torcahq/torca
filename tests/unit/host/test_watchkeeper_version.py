@@ -19,9 +19,11 @@ from tests.unit.host.test_watchkeeper import (
     spawner,
     write_meta,
 )
-from torca import prefect_io
+from tests.unit.host.test_watchkeeper_drain import queued_run
+from torca import paths, prefect_io
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.host.watchkeeper import INSTALL_CHECK_TTL_S, Watchkeeper
+from torca.prefect_io import StateType
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 __all__ = ["checks", "clock", "fake", "killed", "spawner"]  # fixtures shared with test_watchkeeper
@@ -75,16 +77,25 @@ def test_too_old_stops_child_keeps_jobs(
     publish(fake, "0.3.0")
     clock.advance(INSTALL_CHECK_TTL_S)
     keeper.tick()
-    # Stopped at once although a job runs; the job's process group is not touched.
-    assert child.stopped
-    assert keeper.child is None
+    # Held at once: the child takes nothing new, the report names the refusal, and the running
+    # job finishes; its process group is not touched.
+    hold = keeper.state_dir / paths.HOLD_FILE
+    assert hold.exists()
+    assert "too old for the Bridge" in hold.read_text()
+    assert not child.stopped
     assert killed == []
-    assert (job / "meta.json").exists()
     assert keeper.last_report is not None
     assert keeper.last_report.accepting is False
     [detail] = version_rows(keeper)
     assert "0.3.0 or newer" in detail
     assert OWN in detail
+
+    # The job ends: now the child stops.
+    (job / "meta.json").unlink()
+    clock.advance(1)
+    keeper.tick()
+    assert child.stopped
+    assert keeper.child is None
 
     # Not started again while the check fails.
     for _ in range(4):
@@ -141,3 +152,36 @@ def test_unreadable_variable_keeps_running(
     keeper.tick()
     assert keeper.child is child
     assert not child.stopped
+
+
+def test_too_old_waits_for_a_run_the_child_may_be_starting(
+    keeper: Watchkeeper, fake: FakePrefectIO, spawner: Spawner, clock: FakeClock
+) -> None:
+    """CHILD-STOP-GUARD: stopping the child while it starts a run leaves that run Pending."""
+    keeper.tick()
+    child = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    run_id = queued_run(keeper, fake, StateType.PENDING)  # just taken, no meta.json yet
+
+    publish(fake, "0.3.0")
+    clock.advance(INSTALL_CHECK_TTL_S)
+    keeper.tick()
+    assert hold.exists()  # nothing new is taken
+    assert not child.stopped
+    assert version_rows(keeper)  # named at once, while the child still waits
+
+    # While Prefect cannot answer, the child stays and still takes nothing new.
+    fake.unavailable = True
+    clock.advance(INSTALL_CHECK_TTL_S)
+    keeper.tick()
+    assert not child.stopped
+    assert hold.exists()
+    fake.unavailable = False
+
+    fake.set_run_state(run_id, StateType.COMPLETED, force=True)
+    clock.advance(30)
+    keeper.tick()
+    assert child.stopped
+    assert keeper.child is None
+    assert hold.exists()
+    assert len(spawner.children) == 1

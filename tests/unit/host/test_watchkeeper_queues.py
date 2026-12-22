@@ -19,10 +19,12 @@ from tests.unit.host.test_watchkeeper import (
     spawner,
     write_meta,
 )
+from tests.unit.host.test_watchkeeper_drain import queued_run
+from torca import paths
 from torca.config.schema import RunnerConfig
 from torca.host.watchkeeper import BACKOFF_START_S, Watchkeeper, set_auth_flag
 from torca.plugins import RunnerProbe
-from torca.prefect_io import RouteInfo
+from torca.prefect_io import RouteInfo, StateType
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 __all__ = ["checks", "clock", "fake", "killed", "spawner"]  # fixtures shared with test_watchkeeper
@@ -141,3 +143,101 @@ def test_bare_queue_polled_while_kept(
     clock.advance(BACKOFF_START_S)
     keeper.tick()
     assert queues_of(spawner.calls[1][0]) == ["default@claude", "default@codex"]
+
+
+def test_runner_set_change_waits_for_a_run_the_child_may_be_starting(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    """CHILD-STOP-GUARD: no meta.json yet does not mean the child is idle."""
+    available = {"claude": True, "codex": False}
+    keeper = _keeper(tmp_path, fake, clock, spawner, checks, killed, available)
+    keeper.start()
+    keeper.tick()
+    first = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    run_id = queued_run(keeper, fake, StateType.PENDING)  # just taken by the child
+
+    available["codex"] = True
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert hold.exists()  # it takes nothing new
+    assert not first.stopped
+    clock.advance(1)
+    keeper.tick()
+    assert not first.stopped
+    assert len(spawner.calls) == 1
+
+    fake.set_run_state(run_id, StateType.COMPLETED, force=True)
+    clock.advance(10)
+    keeper.tick()
+    assert first.stopped
+    assert len(spawner.calls) == 2
+    assert queues_of(spawner.calls[1][0]) == ["default@claude", "default@codex"]
+    assert not hold.exists()
+
+
+def test_runner_set_change_is_not_put_off_for_ever_by_a_busy_host(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    available = {"claude": True, "codex": False}
+    keeper = _keeper(tmp_path, fake, clock, spawner, checks, killed, available)
+    keeper.runner_set_wait_s = 600
+    keeper.start()
+    keeper.tick()
+    first = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    job = write_meta(keeper.scratch, "job-1", updated=clock.time())
+
+    available["codex"] = True
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert not hold.exists()  # it keeps taking work, as before
+    clock.advance(600)
+    keeper.tick()
+    assert hold.exists()  # waited long enough: nothing new, so the host drains
+    assert not first.stopped  # the running job finishes first
+
+    (job / "meta.json").unlink()
+    clock.advance(1)
+    keeper.tick()
+    assert first.stopped
+    assert queues_of(spawner.calls[1][0]) == ["default@claude", "default@codex"]
+    assert not hold.exists()
+
+
+def test_runner_set_change_back_lifts_the_hold(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    available = {"claude": True, "codex": False}
+    keeper = _keeper(tmp_path, fake, clock, spawner, checks, killed, available)
+    keeper.start()
+    keeper.tick()
+    first = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    queued_run(keeper, fake, StateType.PENDING)
+
+    available["codex"] = True
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert hold.exists()
+    available["codex"] = False
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert not hold.exists()
+    assert keeper.child is first
+    assert not first.stopped

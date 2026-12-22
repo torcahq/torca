@@ -199,3 +199,43 @@ def test_a_hold_file_is_written_at_the_start_of_a_paused_host(
     keeper.tick()
     assert keeper.child is None
     assert spawner.children == []
+
+
+# -------------------------------------------------------------- two reasons (CHILD-STOP-GUARD)
+
+
+def test_the_hold_stays_until_the_second_reason_is_gone(
+    keeper: Watchkeeper,
+    fake: FakePrefectIO,
+    spawner: Spawner,
+    checks: Checks,
+    clock: FakeClock,
+) -> None:
+    keeper.start()
+    keeper.tick()
+    child = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    queued_run(keeper, fake, StateType.PENDING)  # keeps the child alive
+
+    fail_and_check(keeper, checks, clock)
+    keeper.version_refusal = "the Bridge needs torca 9.0.0 or newer"
+    clock.advance(30)
+    keeper.tick()
+    assert hold.read_text().splitlines() == [
+        "a hard host check fails",
+        "this torca is too old for the Bridge: the Bridge needs torca 9.0.0 or newer",
+    ]
+
+    checks.hard_fail = False
+    clock.advance(30)
+    keeper.tick()
+    assert hold.exists()  # the refused version is still a reason
+    assert hold.read_text().startswith("this torca is too old")
+    assert not child.stopped
+
+    keeper.version_refusal = None
+    clock.advance(30)
+    keeper.tick()
+    assert not hold.exists()
+    assert keeper.child is child
+    assert not child.stopped
