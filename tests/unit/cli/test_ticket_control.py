@@ -335,6 +335,40 @@ def test_move_needs_top_or_before(store: Store) -> None:
     ticket = add(store)
     assert run("move", str(ticket)).exit_code == 2
     assert run("move", str(ticket), "--top", "--before", "1").exit_code == 2
+    assert run("move", str(ticket), "--top", "--bottom").exit_code == 2
+    assert run("move", str(ticket), "--bottom", "--before", "1").exit_code == 2
+
+
+def test_move_bottom_goes_last_of_its_priority_and_keeps_it(store: Store) -> None:
+    a, b, c = add(store), add(store), add(store)
+    low = add(store, priority=20)
+
+    view = ok_json("move", str(a), "--bottom")
+
+    assert (view["changed"], view["old_position"], view["position"]) == (True, 1, 3)
+    assert (view["old_priority"], view["priority"]) == (50, 50)
+    assert view["old_before"] == b
+    assert line(store) == [b, c, a, low]
+    [event] = changes(store, a)
+    assert (event["change"], event["old_priority"], event["new_priority"]) == ("place", 50, 50)
+
+    again = ok_json("move", str(a), "--bottom")
+    assert again["changed"] is False
+    assert again["old_before"] is None
+    assert len(changes(store, a)) == 1  # a second call records nothing
+    assert line(store) == [b, c, a, low]
+    assert "moved to the bottom" in run("move", str(b), "--bottom").stdout
+    assert line(store) == [c, a, b, low]
+
+
+def test_move_bottom_of_a_ticket_moved_before_comes_after_the_others(store: Store) -> None:
+    a, b, c = add(store), add(store), add(store)
+    ok_json("move", str(c), "--top")
+    assert line(store) == [c, a, b]
+    ok_json("move", str(c), "--bottom")
+    assert line(store) == [a, b, c]
+    ok_json("move", str(a), "--bottom")
+    assert line(store) == [b, c, a]
 
 
 def test_show_prints_band_and_who_set_it(store: Store, config_file: Path) -> None:

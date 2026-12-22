@@ -9,7 +9,7 @@ import getpass
 import json
 import socket
 import sqlite3
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Protocol
@@ -49,6 +49,27 @@ class TicketError(Exception):
 
 class UnknownChoice(TicketError):
     """A tier or size the configuration does not have (exit 2)."""
+
+
+class Stale(TicketError):
+    """What the caller saw of a ticket is no longer true (a web request's ``expect`` or digest)."""
+
+
+#: Called with the ticket as read inside the transaction that changes it; raises :class:`Stale`
+#: when the change must not be made. A web request checks what the person saw with it.
+Guard = Callable[["Ticket"], None]
+
+
+def _signed(who: str, request_id: str | None) -> str:
+    """``who`` for a ticket event body, with the web request id when there is one."""
+    return who if request_id is None else f"{who} (request {request_id})"
+
+
+def _who_data(who: str, request_id: str | None) -> dict[str, Any]:
+    data: dict[str, Any] = {"by": who}
+    if request_id is not None:
+        data["request_id"] = request_id
+    return data
 
 
 # --------------------------------------------------------------------------------------- input
@@ -234,6 +255,8 @@ class SkippedView(ViewModel):
 class ApproveView(ViewModel):
     approved: list[int]
     skipped: list[SkippedView]
+    #: Ready already, so nothing to do. Not in the command's JSON, which lists them as skipped.
+    unchanged: list[int] = Field(default_factory=list, exclude=True)
 
 
 class ApprovalPlanView(ViewModel):
@@ -645,20 +668,49 @@ def approval_plan(config_path: str | None, ticket_ids: Sequence[int]) -> Approva
     return redact_model(ApprovalPlanView(held=held, skipped=skipped))
 
 
-def approve(config_path: str | None, ticket_ids: Sequence[int]) -> ApproveView:
-    """Make ``held`` tickets ``ready`` (T15); the others are skipped with a reason."""
+def approve(
+    config_path: str | None,
+    ticket_ids: Sequence[int],
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+    guard: Guard | None = None,
+) -> ApproveView:
+    """Make ``held`` tickets ``ready`` (T15); the others are skipped with a reason.
+
+    A ticket that is ``ready`` already is ``unchanged``. ``guard`` sees each held ticket inside the
+    transaction that would approve it; a :class:`Stale` from it skips the ticket with its message.
+    """
     ctx = _open(config_path)
+    who = by or _creator()
     approved: list[int] = []
+    unchanged: list[int] = []
     skipped: list[SkippedView] = []
     for ticket_id in dict.fromkeys(ticket_ids):
         with _errors(), ctx.store.transaction() as db:
             ticket = _find(ctx.store, db, ticket_id)
+            if ticket is not None and ticket.state is ItemState.READY:
+                unchanged.append(ticket_id)
+                continue
             if reason := _not_held(ticket_id, ticket):
                 skipped.append(reason)
-            elif ticket is not None:
-                ctx.store.move(db, ticket, ItemState.READY, body=f"approved by {_creator()}")
-                approved.append(ticket_id)
-    return ApproveView(approved=approved, skipped=skipped)
+                continue
+            assert ticket is not None  # noqa: S101 - _not_held said so
+            if guard is not None:
+                try:
+                    guard(ticket)
+                except Stale as stale:
+                    skipped.append(SkippedView(id=ticket_id, reason=str(stale)))
+                    continue
+            ctx.store.move(
+                db,
+                ticket,
+                ItemState.READY,
+                body=f"approved by {_signed(who, request_id)}",
+                data=None if request_id is None else _who_data(who, request_id),
+            )
+            approved.append(ticket_id)
+    return ApproveView(approved=approved, skipped=skipped, unchanged=unchanged)
 
 
 # -------------------------------------------------------------------------- cancel and requeue
@@ -791,6 +843,9 @@ class LineChangeView(ViewModel):
     position: int
     #: The ticket it now goes right before (``move`` only).
     before: int | None = None
+    #: The next ticket of the same priority before the change, ``None`` when it was the last of
+    #: its priority: what an undo moves it back before (after setting ``old_priority`` again).
+    old_before: int | None = None
     #: What a person should know, such as a band that changed with the move.
     notes: list[str] = Field(default_factory=list)
 
@@ -822,7 +877,13 @@ def _hold_refusal(ticket_id: int, ticket: Ticket | None) -> SkippedView | None:
     return SkippedView(id=ticket_id, reason=reason)
 
 
-def hold(config_path: str | None, ticket_ids: Sequence[int], *, by: str | None = None) -> HoldView:
+def hold(
+    config_path: str | None,
+    ticket_ids: Sequence[int],
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+) -> HoldView:
     """Hold ``ready`` tickets again (T16) until ``ticket approve``; others are skipped.
 
     A ticket that is ``held`` already is left as it is and records nothing.
@@ -840,15 +901,25 @@ def hold(config_path: str | None, ticket_ids: Sequence[int], *, by: str | None =
             elif ticket is not None and ticket.state is ItemState.HELD:
                 unchanged.append(ticket_id)
             elif ticket is not None:
-                ctx.store.move(db, ticket, ItemState.HELD, body=f"held by {who}", data={"by": who})
+                ctx.store.move(
+                    db,
+                    ticket,
+                    ItemState.HELD,
+                    body=f"held by {_signed(who, request_id)}",
+                    data=_who_data(who, request_id),
+                )
                 held.append(ticket_id)
     return HoldView(held=held, unchanged=unchanged, skipped=skipped)
 
 
-def _line_ticket(ctx: _Context, db: sqlite3.Connection, ticket_id: int) -> Ticket:
+def _line_ticket(
+    ctx: _Context, db: sqlite3.Connection, ticket_id: int, guard: Guard | None = None
+) -> Ticket:
     ticket = _find(ctx.store, db, ticket_id)
     if ticket is None:
         raise NotFound(f"no ticket {ticket_id}")
+    if guard is not None:
+        guard(ticket)
     if ticket.state not in _IN_LINE:
         raise _not_in_line(ticket)
     return ticket
@@ -858,8 +929,21 @@ def _position(line: Sequence[Ticket], ticket_id: int) -> int:
     return next(i for i, t in enumerate(line, start=1) if t.id == ticket_id)
 
 
+def _next_same(line: Sequence[Ticket], ticket: Ticket) -> int | None:
+    """The ticket right after ``ticket`` when it has the same priority, else ``None``."""
+    at = _position(line, ticket.id)
+    if at < len(line) and line[at].priority == ticket.priority:
+        return line[at].id
+    return None
+
+
 def _record_change(
-    ctx: _Context, db: sqlite3.Connection, view: LineChangeView, change: str, who: str
+    ctx: _Context,
+    db: sqlite3.Connection,
+    view: LineChangeView,
+    change: str,
+    who: str,
+    request_id: str | None = None,
 ) -> None:
     """The ticket event of a priority or place change: who, and the old and new values.
 
@@ -868,15 +952,15 @@ def _record_change(
     old = f"{view.old_priority} ({view.old_band})"
     new = f"{view.priority} ({view.band})"
     if change == "priority":
-        body = f"priority {old} -> {new}, set by {who}"
+        body = f"priority {old} -> {new}, set by {_signed(who, request_id)}"
     else:
         body = (
             f"moved from place {view.old_position} to {view.position} in the line of "
-            f"{view.project}, priority {old} -> {new}, by {who}"
+            f"{view.project}, priority {old} -> {new}, by {_signed(who, request_id)}"
         )
     data: dict[str, Any] = {
         "change": change,
-        "by": who,
+        **_who_data(who, request_id),
         "old_priority": view.old_priority,
         "new_priority": view.priority,
         "old_band": view.old_band,
@@ -912,22 +996,31 @@ def _change_view(
 
 
 def set_priority(
-    config_path: str | None, ticket_id: int, value: str, *, by: str | None = None
+    config_path: str | None,
+    ticket_id: int,
+    value: str,
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+    guard: Guard | None = None,
 ) -> LineChangeView:
     """Set a ``held`` or ``ready`` ticket's priority to a word or a number (see
     :func:`priority_value`). Its place starts afresh, at its age among that priority.
 
-    The same priority again changes and records nothing.
+    The same priority again changes and records nothing. ``guard`` sees the ticket inside the
+    transaction, before anything else is checked.
     """
     ctx = _open(config_path)
     who = by or _creator()
     number = priority_value(ctx.config, value)
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
-        ticket = _line_ticket(ctx, db, ticket_id)
-        old_position = _position(ctx.store.line(db, ticket.project), ticket.id)
+        ticket = _line_ticket(ctx, db, ticket_id, guard)
+        line = ctx.store.line(db, ticket.project)
+        old_position = _position(line, ticket.id)
+        old_before = _next_same(line, ticket)
         if number == ticket.priority:
-            return _change_view(ticket, urgent, old_position)
+            return _change_view(ticket, urgent, old_position, old_before=old_before)
         ctx.store.set_priority(db, ticket.id, number, place=0, by=who, at=ctx.store.clock())
         view = _change_view(
             ticket,
@@ -936,8 +1029,9 @@ def set_priority(
             changed=True,
             priority=number,
             position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            old_before=old_before,
         )
-        _record_change(ctx, db, view, "priority", who)
+        _record_change(ctx, db, view, "priority", who, request_id)
     return view
 
 
@@ -965,27 +1059,66 @@ def _move_target(
     return target
 
 
+def _renumber(
+    ctx: _Context,
+    db: sqlite3.Connection,
+    group: Sequence[Ticket],
+    ticket: Ticket,
+    priority: int,
+    who: str,
+) -> None:
+    """Store ``group`` (tickets of one priority, ``ticket`` among them) in this order."""
+    now = ctx.store.clock()
+    # The end of the group that is in order of age keeps place 0, as every new ticket has, and
+    # what comes before it counts up to -1: a ticket added later goes last, not ahead of these.
+    tail = len(group) - 1
+    while tail > 0 and (group[tail - 1].created_at, group[tail - 1].id) < (
+        group[tail].created_at,
+        group[tail].id,
+    ):
+        tail -= 1
+    for i, t in enumerate(group):
+        place = min(0, i - tail)
+        if t.id == ticket.id:
+            ctx.store.set_priority(db, t.id, priority, place=place, by=who, at=now)
+        elif t.place != place:
+            ctx.store.set_place(db, t.id, place)
+
+
 def move(
     config_path: str | None,
     ticket_id: int,
     *,
     before: int | None = None,
+    bottom: bool = False,
     by: str | None = None,
+    request_id: str | None = None,
+    guard: Guard | None = None,
 ) -> LineChangeView:
-    """Move a ``held`` or ``ready`` ticket to the top of its project's line, or right before
-    ``before`` (a held or ready ticket of the same project).
+    """Move a ``held`` or ``ready`` ticket to the top of its project's line, right before
+    ``before`` (a held or ready ticket of the same project), or with ``bottom`` to the end.
 
     The ticket takes the priority of the one it goes before, so going above a higher band raises
     its band. A move never makes a ticket urgent: before an urgent ticket it goes to the top of
     the tickets that are not. The order between projects stays the fair share's. A ticket that
     is in that place already changes and records nothing.
+
+    ``bottom`` never changes the priority: the ticket goes after every other ticket of its
+    priority, so it is last of the line unless tickets of a lower priority wait below it.
+    ``guard`` sees the ticket inside the transaction, before anything else is checked.
     """
+    if bottom and before is not None:
+        raise TicketError("give a place to move to, or bottom, not both")
     ctx = _open(config_path)
     who = by or _creator()
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
-        ticket = _line_ticket(ctx, db, ticket_id)
+        ticket = _line_ticket(ctx, db, ticket_id, guard)
         line = ctx.store.line(db, ticket.project)
+        old_position = _position(line, ticket.id)
+        old_before = _next_same(line, ticket)
+        if bottom:
+            return _to_bottom(ctx, db, ticket, line, urgent, who, request_id)
         others = [t for t in line if t.id != ticket.id]
         target = _move_target(ctx, db, ticket, others, before)
         notes: list[str] = []
@@ -995,7 +1128,6 @@ def move(
                 f"ticket {ticket.id} goes to the top of the tickets that are not"
             )
             target = next((t for t in others if t.priority < urgent), None)
-        old_position = _position(line, ticket.id)
         already = target is None or (
             old_position < len(line) and line[old_position].id == target.id
         )
@@ -1006,25 +1138,12 @@ def move(
                 old_position,
                 before=None if target is None else target.id,
                 notes=notes,
+                old_before=old_before,
             )
         priority = target.priority
         group = [t for t in others if t.priority == priority]
         group.insert(group.index(target), ticket)
-        now = ctx.store.clock()
-        # The end of the group that is in order of age keeps place 0, as every new ticket has, and
-        # what comes before it counts up to -1: a ticket added later goes last, not ahead of these.
-        tail = len(group) - 1
-        while tail > 0 and (group[tail - 1].created_at, group[tail - 1].id) < (
-            group[tail].created_at,
-            group[tail].id,
-        ):
-            tail -= 1
-        for i, t in enumerate(group):
-            place = min(0, i - tail)
-            if t.id == ticket.id:
-                ctx.store.set_priority(db, t.id, priority, place=place, by=who, at=now)
-            elif t.place != place:
-                ctx.store.set_place(db, t.id, place)
+        _renumber(ctx, db, group, ticket, priority, who)
         old_band, new_band = band(ticket.priority, urgent), band(priority, urgent)
         if new_band != old_band:
             verb = "raised" if priority > ticket.priority else "lowered"
@@ -1040,6 +1159,35 @@ def move(
             position=_position(ctx.store.line(db, ticket.project), ticket.id),
             before=target.id,
             notes=notes,
+            old_before=old_before,
         )
-        _record_change(ctx, db, view, "place", who)
+        _record_change(ctx, db, view, "place", who, request_id)
+    return view
+
+
+def _to_bottom(
+    ctx: _Context,
+    db: sqlite3.Connection,
+    ticket: Ticket,
+    line: Sequence[Ticket],
+    urgent: int,
+    who: str,
+    request_id: str | None,
+) -> LineChangeView:
+    """``move --bottom``: last of the tickets of its own priority, which stays as it is."""
+    old_position = _position(line, ticket.id)
+    old_before = _next_same(line, ticket)
+    if old_before is None:
+        return _change_view(ticket, urgent, old_position)
+    group = [t for t in line if t.priority == ticket.priority and t.id != ticket.id] + [ticket]
+    _renumber(ctx, db, group, ticket, ticket.priority, who)
+    view = _change_view(
+        ticket,
+        urgent,
+        old_position,
+        changed=True,
+        position=_position(ctx.store.line(db, ticket.project), ticket.id),
+        old_before=old_before,
+    )
+    _record_change(ctx, db, view, "place", who, request_id)
     return view
