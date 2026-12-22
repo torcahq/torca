@@ -1,0 +1,1 @@
+A streamed log is now redacted exactly like the same text redacted at once, also where tokens touch without a space: the stream no longer takes a word glued to the text before it (such as `Bearer` right after a secret value) for the start of a token, which made it redact a long run from there while the part already sent stayed readable. (REDACT-STREAM-ADJACENT)
