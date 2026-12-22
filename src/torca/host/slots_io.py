@@ -13,7 +13,6 @@ own borrows those of its repository, known from the running jobs' specs or its o
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Callable
@@ -22,12 +21,9 @@ from pathlib import Path
 from torca.host.load import LoadReading
 from torca.host.slots import GIB, RECENT_S, Inputs, Running, Settings, Slots
 from torca.host.usage import UsageStore, expected, project_repos, read_now, repo_key
-from torca.model import JobPhase
+from torca.host.workspace import read_job_meta
 
 __all__ = ["make_slots", "read_inputs", "running_jobs"]
-
-_TERMINAL = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
-"""As :data:`torca.host.watchkeeper.TERMINAL_PHASES`."""
 
 
 def running_jobs(scratch: Path) -> list[Running]:
@@ -41,20 +37,12 @@ def running_jobs(scratch: Path) -> list[Running]:
     found: list[Running] = []
     for root in roots:
         try:
-            data = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+            meta = read_job_meta(root / "meta.json")
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
+        if not meta.active:
             continue
-        if str(data.get("phase") or "") in _TERMINAL or data.get("outcome"):
-            continue
-        spec = data.get("spec")
-        project = spec.get("project") if isinstance(spec, dict) else None
-        repo = spec.get("repo") if isinstance(spec, dict) else None
-        url = repo.get("url") if isinstance(repo, dict) else None
-        found.append(
-            Running(project if isinstance(project, str) else None, read_now(root), repo_key(url))
-        )
+        found.append(Running(meta.project, read_now(root), repo_key(meta.repo_url)))
     return found
 
 

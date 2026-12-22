@@ -79,7 +79,9 @@ class Repo:
         job = self.tmp / "job"
         job.mkdir()
         (job / "logs").mkdir()
-        (job / "meta.json").write_text(json.dumps({"spec": {"repo": {"base_branch": "main"}}}))
+        (job / "meta.json").write_text(
+            json.dumps({"phase": "agent_running", "spec": {"repo": {"base_branch": "main"}}})
+        )
         # Clone first, then move the base, so the runner's fetch has something to bring.
         git(job, "clone", "--quiet", "--origin", "origin", str(self.origin), "repo")
         repo = job / "repo"
