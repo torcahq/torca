@@ -389,13 +389,15 @@ def _publisher_rows(config: TorcaConfig, public: dict[str, bool]) -> list[Doctor
 
 
 def check_lending(config: TorcaConfig) -> CheckResult | None:
-    """Projects whose own publisher has ``auth = "app"`` get their tokens through the gateway,
-    so it should run. None when no project needs it."""
-    lent = sorted(
-        name
-        for name, project in config.projects.items()
-        if (own := config.publishers.get(project.publisher)) is not None and own.auth == "app"
-    )
+    """Projects whose own publisher has ``auth = "app"``, or whose merger tests with one, get
+    their tokens through the gateway, so it should run. None when no project needs it."""
+    lent = []
+    for name, project in sorted(config.projects.items()):
+        used = [project.publisher]
+        if config.merger_of(name).enabled:
+            used.append(config.merger_test_publisher(project))
+        if any((p := config.publishers.get(u)) is not None and p.auth == "app" for u in used):
+            lent.append(name)
     if not lent:
         return None
     if not config.gateway.enabled:

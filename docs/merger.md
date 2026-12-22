@@ -89,6 +89,12 @@ require = ["proof", "ticket", "checks"]
 | `retarget_from` | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | `true` | delete the head branch after the merge (only branches under `branch_prefix`) |
 
+`[projects.<name>.merger]` only:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `publisher` | `promote_via`, else the project's `publisher` | the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging while the workers publish with another. It must be on the same GitHub as the project's publisher and be able to merge in the project's `repo`. Nothing else of the project changes: test runs clone with the project's forge publisher (`promote_via`, else `publisher`), as its workers already do |
+
 `[merger]` only:
 
 | Key | Default | Meaning |
@@ -104,7 +110,9 @@ Settings that are refused with a message that names the key:
 - `method = "rebase"`;
 - a `base_branch` that matches `never_merge_into`, with the merger on;
 - the merger and the merge gate on for the same project;
-- the merger on with a publisher that has no merger methods (see below).
+- a `publisher` in `[projects.<name>.merger]` with no `[publishers.<name>]` table, or in `[merger]`;
+- the merger on with a publisher that has no merger methods (see below); the message names the
+  publisher the merger would really use.
 
 ## What it keeps
 

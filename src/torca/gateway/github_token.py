@@ -18,8 +18,8 @@ of one job; :class:`Lender` answers only if all of these hold:
    any host could claim a job it did not take.
 
 A test run of the merger (``docs/merger.md``) has no claimed item: its project is the one of its
-``merger_runs`` row, the publisher the merger's, and it gets **read** access only, also for the
-project's own repository, because it pushes nothing.
+``merger_runs`` row, the publisher the one test runs clone with, and it gets **read** access only,
+also for the project's own repository, because it pushes nothing.
 
 The project and the repositories come from the Bridge's ``torca.toml`` and store, never from the
 run's parameters, tags or name, which any host could change through the Prefect API.
@@ -226,7 +226,7 @@ class Lender:
         project = self._config.projects.get(project_name)
         name = None
         if project is not None:
-            name = self._config.merger_publisher(project) if test else project.publisher
+            name = self._config.merger_test_publisher(project) if test else project.publisher
         publisher = self._config.publishers.get(name) if name else None
         if project is None or publisher is None:
             raise Refused(f"project {project_name} or its publisher is not configured")
