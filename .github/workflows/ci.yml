@@ -376,10 +376,13 @@ jobs:
           bad=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
             | "\(.key)=\(.value.result)"' <<<"$NEEDS")
           if [ "$bad" = "unit-macos=cancelled" ]; then
-            started=$(gh api "$RUN/jobs?filter=latest&per_page=100" --jq '[.jobs[]
-              | select(.name == "unit-macos")
-              | select((.runner_id // 0) != 0 or (.steps | length) > 0)] | length')
-            if [ "$started" = 0 ]; then
+            # Anything but exactly one such job (renamed, a matrix, an empty answer) fails.
+            state=$(gh api "$RUN/jobs?filter=latest&per_page=100" --jq '[.jobs[]
+              | select(.name == "unit-macos")]
+              | if length == 1 and .[0].conclusion == "cancelled"
+                  and (.[0].runner_id // 0) == 0 and (.[0].steps | length) == 0
+                then "never started" else "started or unknown" end')
+            if [ "$state" = "never started" ]; then
               echo "::warning::GitHub had no macOS runner: the macOS unit tests did not run."
               exit 0
             fi
