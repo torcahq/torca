@@ -71,6 +71,7 @@ __all__ = [
     "Publisher",
     "PublisherAuthError",
     "PublisherError",
+    "PublisherUnavailable",
     "PullRequest",
     "PullRequestState",
     "QuotaSignal",
@@ -113,6 +114,17 @@ class PublisherError(Exception):
 
 class PublisherAuthError(PublisherError):
     """The publisher's credentials are missing, expired or lack a needed right."""
+
+
+class PublisherUnavailable(PublisherError):
+    """The forge cannot serve the request now but may later: a used-up or secondary rate limit,
+    a server error (5xx) or no connection. ``retry_after_s`` is how long the forge asked to wait
+    (from its reset time or ``Retry-After``), or None when it named no time. The job flow waits
+    and publishes again (``docs/outages.md``)."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        self.retry_after_s = None if retry_after_s is None else max(0.0, float(retry_after_s))
+        super().__init__(message)
 
 
 class WorkflowPushRefused(PublisherError):

@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta
 
 from torca.codestore import CodeStoreError
-from torca.plugins import Notification, PublisherAuthError, PublisherError
+from torca.plugins import Notification, PublisherAuthError, PublisherError, PublisherUnavailable
 from torca.redact import redact
 from torca.store import Store
 
@@ -25,7 +25,7 @@ STATE_EVENT = "outage.state"
 THRESHOLD = 3
 """Consecutive failed passes before the operator is told."""
 
-# The publisher and git have no error class for "GitHub is down"; these are their messages.
+# PublisherUnavailable says "GitHub is down"; for older raisers and git, these are the messages.
 _API_DOWN = re.compile(
     r"GitHub is unreachable|GitHub answered (5\d\d|429)\b|GitHub answered 403 .*rate limit",
     re.IGNORECASE,
@@ -45,6 +45,8 @@ def is_outage(error: Exception) -> bool:
     """
     if isinstance(error, PublisherAuthError):
         return False
+    if isinstance(error, PublisherUnavailable):
+        return True
     if isinstance(error, PublisherError):
         return _API_DOWN.search(str(error)) is not None
     return isinstance(error, CodeStoreError) and _GIT_DOWN.search(str(error)) is not None

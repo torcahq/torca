@@ -34,6 +34,7 @@ from torca.host.guards import (
 from torca.host.guards_sandbox import SandboxGuard
 from torca.model import Pause
 from torca.plugins import CheckResult, RunnerProbe
+from torca.publishers.github_limits import is_rate_limited
 from torca.publishers.repos import LsRemoteFailure, ReposPublisher
 
 __all__ = [
@@ -207,11 +208,8 @@ def forge_tokens(host_cfg: HostConfig, *, resolver: SecretResolver | None = None
                 status = response.status_code
                 if status == 200:
                     readers.append(name)
-                elif (
-                    status == 429
-                    or status >= 500
-                    or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0")
-                ):
+                elif status >= 500 or is_rate_limited(response):
+                    # A used-up or secondary limit is not a missing right (PUBLISH-RATE-LIMIT).
                     unanswered = status
             if readers:
                 lines.append(f"{repo}: readable with {', '.join(readers)}")
