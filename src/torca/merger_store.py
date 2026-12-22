@@ -82,8 +82,10 @@ __all__ = [
     "Run",
     "Saved",
     "StaleRowError",
+    "cause_runs",
     "causes",
     "causes_since",
+    "closed_causes",
     "entries",
     "entries_in",
     "entry_by_pr",
@@ -771,6 +773,27 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
             (project,),
         ).fetchall()
     return [_cause(r) for r in rows]
+
+
+def closed_causes(store: Store, project: str, limit: int) -> list[Cause]:
+    """The newest ``limit`` closed causes of ``project``, newest first."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT * FROM merger_causes WHERE project = ? AND state = 'closed'"
+            " ORDER BY id DESC LIMIT ?",
+            (project, max(limit, 0)),
+        ).fetchall()
+    return [_cause(r) for r in rows]
+
+
+def cause_runs(store: Store, cause_id: int, limit: int) -> list[Run]:
+    """The newest ``limit`` runs attached to cause ``cause_id``, newest first."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT * FROM merger_runs WHERE cause_id = ? ORDER BY id DESC LIMIT ?",
+            (cause_id, max(limit, 0)),
+        ).fetchall()
+    return [_run(r) for r in rows]
 
 
 def causes_since(db: sqlite3.Connection, project: str, since: datetime | None) -> list[Cause]:

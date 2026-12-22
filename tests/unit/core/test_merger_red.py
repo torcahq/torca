@@ -228,7 +228,10 @@ def test_attempts_used_up_need_a_person_once(tmp_path: Path) -> None:
         env.run()
     assert len(fix_tickets(env)) == 2
     assert notices(env) == ["merger_red", "merger_needs_you"]
-    assert "Test again" in env.notices[-1].body_md
+    body = env.notices[-1].body_md
+    cause_id = causes(env)[-1].id
+    assert f"`torca merger retry {cause_id}`" in body
+    assert f"`torca merger close {cause_id}`" in body
     number = env.pr()
     env.run()
     entry = merger_store.entry_by_pr(env.store, "app", number)

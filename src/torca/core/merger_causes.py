@@ -31,7 +31,8 @@ ticket is done without a merged fix. A fix whose checks failed or that has a con
 :data:`FIX_WAIT` is a failed attempt, and its pull request is closed. One that waits that long for
 another reason (approval, pending checks) gives one notice and stays the fix, so that it merges as
 soon as it may. :func:`retry` (one
-more attempt) and :func:`close_by_person` are what a person can do.
+more attempt) and :func:`close_by_person` are what a person can do (``torca merger retry``
+and ``close``).
 
 The third ``flaky`` result of one signature within seven days opens one ticket to make the test
 deterministic (``merger-flaky:<project>:<digest>``).
@@ -87,9 +88,11 @@ __all__ = [
     "CauseError",
     "Repair",
     "close_by_person",
+    "failed_run",
     "fix_body",
     "fix_ref",
     "flaky_ref",
+    "merged_range",
     "retry",
 ]
 
@@ -280,7 +283,7 @@ def _fix_entry(entries: Iterable[Entry], ticket_id: int) -> Entry | None:
     return max(mine, key=lambda e: e.id or 0) if mine else None
 
 
-def _range(store: Store, project: str, run: Run | None) -> list[RangeEntry]:
+def merged_range(store: Store, project: str, run: Run | None) -> list[RangeEntry]:
     """The merged entries the failing run covers, with the files their tickets changed."""
     if run is None or not run.entry_ids:
         return []
@@ -299,7 +302,7 @@ def _range(store: Store, project: str, run: Run | None) -> list[RangeEntry]:
     return found
 
 
-def _failed_run(runs: Iterable[Run], cause: Cause) -> Run | None:
+def failed_run(runs: Iterable[Run], cause: Cause) -> Run | None:
     """The newest failed run of the cause, else its first run."""
     mine = [r for r in runs if r.cause_id == cause.id and r.state is RunState.FAILED]
     if mine:
@@ -344,7 +347,7 @@ class _Ticketing:
             commands=merger_runs.test_commands(self.config, self.project),
             cause=cause,
             run=run,
-            merged=_range(self.store, self.project, run),
+            merged=merged_range(self.store, self.project, run),
             attempt=attempt,
             previous=previous,
         )
@@ -579,7 +582,7 @@ class Repair:
 
     def _needs_you_notice(self, cause: Cause) -> None:
         runs = self._runs()
-        merged = _range(self.store, self.project, _failed_run(runs, cause))
+        merged = merged_range(self.store, self.project, failed_run(runs, cause))
         listed = ", ".join(f"#{r.entry.pr_number}" for r in merged[:_LISTED]) or "none"
         self.notice(
             Notification(
@@ -591,13 +594,16 @@ class Repair:
                     f"since {_short(cause.red_sha)} (cause {cause.id}): "
                     f"{redact(cause.needs_you_reason or '')}. Merged in the range from "
                     f"{_short(cause.green_sha)}: {listed}. Either revert the pull request that "
-                    'broke it, or fix it and press "Test again".'
+                    f"broke it or fix it by hand, then `torca merger close {cause.id}`; or run "
+                    f"`torca merger retry {cause.id}` for one more fix attempt. "
+                    f"`torca merger cause {cause.id}` shows the cause."
                 ),
                 dedup_key=f"merger_needs_you:{self.project}:cause:{cause.id}:{cause.fix_attempts}",
                 facts={
                     "project": self.project,
                     "sha": cause.red_sha or "",
                     "cause": str(cause.id),
+                    "next": f"torca merger retry {cause.id}",
                 },
             )
         )
@@ -671,7 +677,8 @@ class Repair:
                     f"`{redact(self.base)}` is red and its fix, ticket #{ticket.id} "
                     f"({redact(ticket.pr_url or '')}), is not merged: "
                     f"{redact(why or 'it is about to be merged')}. Other pull requests wait for "
-                    "it. Once that is dealt with, the merger merges it by itself."
+                    "it. Once that is dealt with, the merger merges it by itself; "
+                    f"`torca merger cause {cause.id}` shows the cause."
                 ),
                 dedup_key=(
                     f"merger_needs_you:{self.project}:cause:{cause.id}:{cause.fix_attempts}:waits"
@@ -700,7 +707,7 @@ class Repair:
         with self.store.transaction() as db:
             lane = _lane_in(db, lane)
             notice = self._attempt(
-                db, lane, cause, cause.fix_attempts + 1, _failed_run(runs, cause), previous
+                db, lane, cause, cause.fix_attempts + 1, failed_run(runs, cause), previous
             )
             made = merger_store.find_cause(db, cause.id or 0)
         if notice is not None:
@@ -921,7 +928,7 @@ def retry(config: TorcaConfig, store: Store, project: str, cause_id: int, *, by:
     attempt = cause.fix_attempts + 1
     tickets = _Ticketing(config, store, project)
     with store.transaction() as db:
-        ticket = tickets.make(db, cause, attempt, _failed_run(runs, cause), previous)
+        ticket = tickets.make(db, cause, attempt, failed_run(runs, cause), previous)
         fixing = replace(
             cause,
             state=_C.FIXING,

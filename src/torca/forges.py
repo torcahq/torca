@@ -175,7 +175,8 @@ MESSAGE_MAX = 4000
 """Longest merge commit message sent."""
 LABEL_MAX = 50
 LOGIN_MAX = 100
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+"""Control characters, the 8-bit ones (C1, U+0080 to U+009F) too; tab and line feed stay."""
 
 
 def never_merge_into(branch: str) -> bool:
@@ -189,6 +190,11 @@ def in_prefix(branch: str, prefix: str) -> bool:
     return bool(prefix) and branch.startswith(f"{prefix}/") and len(branch) > len(prefix) + 1
 
 
+def strip_control(text: str) -> str:
+    """``text`` without control characters (also U+0080 to U+009F); tab and line feed stay."""
+    return _CONTROL.sub("", text)
+
+
 def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) -> str:
     """Text from outside (a title, a branch name, a login, test output), made safe to store and
     show: secrets redacted, control characters removed, at most ``limit`` characters.
@@ -196,7 +202,7 @@ def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) ->
     text = redact(text)
     if one_line:
         text = " ".join(text.split())
-    text = _CONTROL.sub("", text)
+    text = strip_control(text)
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
