@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,10 +14,18 @@ import pytest
 from tests.unit.core.test_merger_head import INSTALLATION, REPO, Env, make_config
 from torca import merger_store
 from torca.contracts.jobresult import JobResult, VerifyResult
-from torca.core import merger_causes
+from torca.core import merger_causes, merger_runs
 from torca.core.merger import Reason
 from torca.core.report import FINISHED_EVENT, report_pass
-from torca.merger_model import CauseClosedAs, CauseState, EntryState, LaneState, RunKind
+from torca.merger_model import (
+    CauseClosedAs,
+    CauseState,
+    EntryState,
+    LaneState,
+    MergerEventType,
+    RunKind,
+    RunState,
+)
 from torca.model import ItemState, Outcome
 from torca.plugins import PublishRequest
 from torca.store import Store, Ticket
@@ -442,3 +451,94 @@ def test_installation_is_used_for_confirm_keys(tmp_path: Path) -> None:
     set_state(env, ticket, ItemState.BLOCKED, outcome=Outcome.NO_CHANGES.value)
     env.run()
     assert list(env.prefect.jobs)[-1].startswith(f"torca:{INSTALLATION}:merger:app.confirm.")
+
+
+def merge_a_fix(env: Env, tail: str) -> None:
+    """The newest fix ticket's pull request merges, and the head fails with ``tail``."""
+    open_fix_pr(env, fix_tickets(env)[-1])
+    env.run()
+    red(env, tail)
+
+
+def test_a_failure_that_changes_with_each_fix_uses_up_the_same_attempts(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path))
+    merge_a_fix(env, OTHER_TAIL)
+    assert len(fix_tickets(env)) == 2
+    merge_a_fix(env, TAIL)  # back to the first failure: a new cause, no third ticket
+    for _ in range(3):
+        env.run()
+    assert len(fix_tickets(env)) == 2
+    last = causes(env)[-1]
+    assert last.state is CauseState.NEEDS_YOU
+    assert last.needs_you_reason == "2 fix attempts did not make the base pass"
+    assert env.lane().state is LaneState.NEEDS_YOU
+    assert notices(env).count("merger_needs_you") == 1
+
+
+def test_a_passed_head_gives_the_attempts_back(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path, make_config(max_fix_attempts=1)))
+    open_fix_pr(env, fix_tickets(env)[-1])
+    env.run()
+    env.settle()
+    report(env)
+    env.run()
+    assert env.lane().state is LaneState.GREEN
+    env.pr()
+    env.run()
+    red(env)
+    assert len(fix_tickets(env)) == 2
+    assert causes(env)[-1].state is CauseState.FIXING
+
+
+def test_a_cause_closed_by_a_person_gives_the_attempts_back(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path, make_config(max_fix_attempts=1)))
+    [cause] = causes(env)
+    merger_causes.close_by_person(env.store, "app", cause.id or 0, by="cli:t")
+    red(env)
+    assert len(fix_tickets(env)) == 2
+    assert causes(env)[-1].state is CauseState.FIXING
+
+
+@pytest.mark.parametrize(
+    ("state", "times"),
+    [
+        (RunState.LOST, merger_runs.MAX_LOST),
+        (RunState.CANCELLED, merger_causes.MAX_CANCELLED),
+    ],
+)
+def test_a_confirm_run_without_a_verdict_is_no_failed_attempt(
+    tmp_path: Path, state: RunState, times: int
+) -> None:
+    env = broken(Env(tmp_path))
+    [ticket] = fix_tickets(env)
+    set_state(env, ticket, ItemState.BLOCKED, outcome=Outcome.NO_CHANGES.value)
+    for _ in range(times):
+        env.run()
+        assert causes(env)[-1].state is CauseState.FIXING
+        confirm = env.runs()[-1]
+        assert confirm.kind is RunKind.CONFIRM
+        event = merger_store.MergerEvent(MergerEventType.RUN_FINISHED, f"test:{confirm.id}")
+        ended = replace(confirm, state=state, finished_at=env.clock[0])
+        merger_store.save_run(env.store, ended, event)
+    for _ in range(3):
+        env.run()
+    assert sum(r.kind is RunKind.CONFIRM for r in env.runs()) == times
+    assert len(fix_tickets(env)) == 1
+    [cause] = causes(env)
+    assert (cause.state, cause.fix_attempts) == (CauseState.NEEDS_YOU, 1)
+    assert "without a verdict" in (cause.needs_you_reason or "")
+    assert env.lane().state is LaneState.NEEDS_YOU
+    assert notices(env) == ["merger_red", "merger_needs_you"]
+
+
+def test_an_old_fix_ticket_is_ordinary_work(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path))
+    [first] = fix_tickets(env)
+    set_state(env, first, ItemState.BLOCKED, outcome=Outcome.TASK_FAILED.value)
+    env.run()
+    late = open_fix_pr(env, first)  # its pull request comes after the next attempt began
+    env.run()
+    entry = merger_store.entry_by_pr(env.store, "app", late)
+    assert entry is not None
+    assert entry.kind.value == "work"
+    assert entry.reason == Reason.BASE_RED

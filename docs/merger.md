@@ -84,7 +84,7 @@ require = ["proof", "ticket", "checks"]
 | `while_red` | `hold` | `hold`: ordinary pull requests wait while the head is red; `merge`: they go on. Fixes always may |
 | `on_red` | `fix` | when the head is red, open a fix ticket |
 | `retest_red` | `1` | retries of a red run on the same commit before it counts (0-2) |
-| `max_fix_attempts` | `2` | fix tickets per cause before it needs a person (0-5) |
+| `max_fix_attempts` | `2` | fix tickets while the head stays red, over all its causes, before it needs a person (0-5) |
 | `on_draft` | `rebuild` | a draft pull request (its verify failed): rebuild its ticket, or `leave` it and only list it |
 | `retarget_from` | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | `true` | delete the head branch after the merge (only branches under `branch_prefix`) |
@@ -288,13 +288,18 @@ nothing new is made. With `on_red = "fix"`:
   same signature: the next attempt, whose text has the previous attempt's summary. Red with
   another signature: the old cause is closed as `fixed` and a new one opens.
 - **`no_changes`**: the head is tested once more (a `confirm` run). Passed: the cause is closed as
-  `passed_on_retest` and the fix ticket `done`; failed: the attempt failed.
+  `passed_on_retest` and the fix ticket `done`; failed: the attempt failed. Lost three times or
+  cancelled twice, it gave no verdict: no attempt is counted and the cause needs a person.
 - **Verify failed** (a draft pull request), **any other failure**, `in_review` without a pull
   request after one pass, or a fix pull request closed without merge: the attempt failed. The
   draft of a failed attempt is closed as superseded.
 - **Cancelled by a person**: no further ticket; the cause needs a person.
 
-After `max_fix_attempts` failed attempts (`0`: at once) the cause and the lane are `needs_you`, with
+Only the current fix ticket of an open cause counts as a fix. One that still runs after its cause
+closed or after a later attempt began is ordinary work, and its pull request waits like any other.
+
+After `max_fix_attempts` failed attempts (`0`: at once; the attempts of all causes since the head
+last passed, or since a person closed one, count together) the cause and the lane are `needs_you`, with
 one notice `merger_needs_you` that names the cause, the pull requests in the range and what a
 person can do: revert the pull request that broke it, or fix it and test again
 (`torca.control.merger.test_now`). A head that passes closes every open cause. In

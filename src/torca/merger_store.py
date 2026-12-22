@@ -81,6 +81,7 @@ __all__ = [
     "Saved",
     "StaleRowError",
     "causes",
+    "causes_since",
     "entries",
     "entries_in",
     "entry_by_pr",
@@ -102,6 +103,7 @@ __all__ = [
     "save_entry",
     "save_lane",
     "save_run",
+    "stamp",
     "write_cause",
     "write_entry",
     "write_lane",
@@ -282,7 +284,8 @@ class Saved[R: Row]:
 # ------------------------------------------------------------------------------------- text
 
 
-def _stamp(when: datetime) -> str:
+def stamp(when: datetime) -> str:
+    """``when`` as the store writes times; it sorts as text."""
     if when.tzinfo is None:
         raise ValueError("times must carry a time zone")
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -315,7 +318,7 @@ def _tail(text: str) -> str:
 
 def _sql(value: object) -> object:
     if isinstance(value, datetime):
-        return _stamp(value)
+        return stamp(value)
     if isinstance(value, StrEnum):
         return value.value
     if isinstance(value, bool):
@@ -616,6 +619,16 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
     return [_cause(r) for r in rows]
 
 
+def causes_since(db: sqlite3.Connection, project: str, since: datetime | None) -> list[Cause]:
+    """The causes of ``project`` opened at or after ``since`` (None: all), oldest first, inside
+    an open transaction."""
+    rows = db.execute(
+        "SELECT * FROM merger_causes WHERE project = ? AND opened_at >= ? ORDER BY id",
+        (project, stamp(since) if since is not None else ""),
+    ).fetchall()
+    return [_cause(r) for r in rows]
+
+
 FINAL_ENTRY_STATES = frozenset({EntryState.LANDED, EntryState.REVERTED, EntryState.CLOSED})
 FINAL_RUN_STATES = frozenset(set(RunState) - {RunState.QUEUED, RunState.RUNNING})
 FINAL_CAUSE_STATES = frozenset({CauseState.CLOSED})
@@ -633,7 +646,7 @@ def _recent(
     return db.execute(
         f"SELECT * FROM {table} WHERE project = ?"  # noqa: S608 - fixed names, placeholders only
         f" AND (state NOT IN ({marks}) OR updated_at >= ?) ORDER BY {order}",
-        (project, *sorted(s.value for s in final), _stamp(since)),
+        (project, *sorted(s.value for s in final), stamp(since)),
     ).fetchall()
 
 

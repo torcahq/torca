@@ -24,7 +24,10 @@ How a fix ticket can end, and what the merger does:
 - cancelled by a person: the cause needs a person, no further ticket.
 
 After ``max_fix_attempts`` failed attempts the cause and the lane are ``needs_you`` with one
-notice. :func:`retry` (one more attempt) and :func:`close_by_person` are what a person can do.
+notice. The attempts of every cause since the head last passed count together: a failure that
+changes its signature with each fix does not start again at one. A ``confirm`` run without a
+verdict is no failed attempt; when it cannot be had, the cause needs a person. :func:`retry` (one
+more attempt) and :func:`close_by_person` are what a person can do.
 
 The third ``flaky`` result of one signature within seven days opens one ticket to make the test
 deterministic (``merger-flaky:<project>:<digest>``).
@@ -80,7 +83,6 @@ __all__ = [
     "fix_body",
     "fix_ref",
     "flaky_ref",
-    "is_fix_ticket",
     "retry",
 ]
 
@@ -106,6 +108,8 @@ INSTRUCTION = (
     "Make the listed commands pass on the current base. Open a pull request. Never push to the "
     "base branch. If they already pass, change nothing and say so."
 )
+MAX_CANCELLED = 2
+"""Cancelled ``confirm`` runs of one fix ticket before its cause needs a person."""
 _TAIL = 4000
 _SUMMARY = 2000
 _LISTED = 20
@@ -130,12 +134,6 @@ def flaky_ref(project: str, signature: str) -> str:
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-def is_fix_ticket(ticket: Ticket) -> bool:
-    """Whether ``ticket`` is a fix ticket of the merger (of its own project)."""
-    ref = ticket.external_ref or ""
-    return ref.startswith(f"{FIX_PREFIX}{ticket.project}:")
 
 
 # ------------------------------------------------------------------------------------- text
@@ -521,8 +519,9 @@ class Repair:
         """Make the fix ticket of ``attempt``, or, when the attempts are used up, make the cause
         and the lane ``needs_you``: the cause to notify about, else None. Inside ``db``."""
         assert cause.id is not None  # noqa: S101 - a stored cause
-        if attempt > self.settings.max_fix_attempts:
-            why = f"{cause.fix_attempts} fix attempts did not make the base pass"
+        spent = self._spent_before(db, lane, cause)
+        if spent + attempt > self.settings.max_fix_attempts:
+            why = f"{spent + cause.fix_attempts} fix attempts did not make the base pass"
             return self._needs_you(db, lane, cause, why)
         ticket = self.tickets.make(db, cause, attempt, run, previous)
         fixing = replace(cause, state=_C.FIXING, fix_attempts=attempt, fix_ticket_id=ticket.id)
@@ -531,6 +530,18 @@ class Repair:
         if lane.state is _L.RED:
             self._lane_to(db, lane, _L.FIXING, _W.FIX_TICKET, f"{cause.id}:{attempt}")
         return None
+
+    def _spent_before(self, db: sqlite3.Connection, lane: Lane, cause: Cause) -> int:
+        """The fix attempts of the other causes since the head last passed, or since a person
+        closed one ("dealt with": the count starts again)."""
+        others = [
+            c
+            for c in merger_store.causes_since(db, self.project, lane.green_at)
+            if c.id != cause.id
+        ]
+        by_person = [c.id or 0 for c in others if c.closed_as is CauseClosedAs.BY_PERSON]
+        after = max(by_person, default=0)
+        return sum(c.fix_attempts for c in others if (c.id or 0) > after)
 
     def _needs_you(
         self, db: sqlite3.Connection, lane: Lane, cause: Cause, why: str
@@ -667,11 +678,19 @@ class Repair:
             self._passed_again(lane, cause, ticket, last)
             return
         lost = sum(1 for r in mine if r.state is RunState.LOST)
-        if last is not None and (last.state is RunState.FAILED or lost >= merger_runs.MAX_LOST):
+        cancelled = sum(1 for r in mine if r.state is RunState.CANCELLED)
+        if last is not None and last.state is RunState.FAILED:
             self._failed(lane, cause, "the fix ticket changed nothing and the base still fails")
             return
-        if last is not None and last.state is RunState.CANCELLED:
-            return  # a person cancelled it
+        # Neither is a verdict on the base: tested again, then a person looks.
+        if lost >= merger_runs.MAX_LOST or cancelled >= MAX_CANCELLED:
+            self._stop(
+                lane,
+                cause,
+                "the fix ticket changed nothing, and the test of the base ended "
+                f"{lost + cancelled} times without a verdict",
+            )
+            return
         tries = merger_runs.next_tries(runs, RunKind.CONFIRM, head)
         key = merger_runs.run_job_key(self.installation, self.project, RunKind.CONFIRM, head, tries)
         run = Run(
@@ -714,15 +733,13 @@ class Repair:
         prefix = f"merger:{self.project}:lane:{_W.FLAKY.value}:"
         with self.store.read() as db:
             rows = db.execute(
-                "SELECT id, ts, data_json FROM events WHERE type = ? AND dedup_key LIKE ?"
-                " ESCAPE '\\' ORDER BY id",
-                (_W.FLAKY.type, _like(prefix) + "%"),
+                "SELECT id, ts, data_json FROM events WHERE type = ? AND ts >= ?"
+                " AND dedup_key LIKE ? ESCAPE '\\' ORDER BY id",
+                (_W.FLAKY.type, merger_store.stamp(since), _like(prefix) + "%"),
             ).fetchall()
         groups: dict[str, list[tuple[str, str]]] = {}
         for row in rows:
             ts = datetime.fromisoformat(str(row["ts"]).replace("Z", "+00:00"))
-            if ts < since:
-                continue
             data = json.loads(row["data_json"] or "{}")
             sig = data.get("signature")
             if isinstance(sig, str) and sig:

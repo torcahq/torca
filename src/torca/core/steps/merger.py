@@ -58,7 +58,6 @@ from torca.core.merger import (
     round_open,
     untested,
 )
-from torca.core.merger_causes import is_fix_ticket
 from torca.core.merger_runs import TESTS
 from torca.core.pull_snapshots import PassPulls
 from torca.core.reconcile_steps import StepContext
@@ -68,6 +67,7 @@ from torca.core.steps.landing_detect import CONFLICT
 from torca.forges import GuardedMerge, MergerForge, in_prefix, merge_refusal
 from torca.host.workspace import email_allowed
 from torca.merger_model import (
+    CauseState,
     EntryKind,
     EntryState,
     LaneState,
@@ -79,6 +79,7 @@ from torca.merger_model import (
 )
 from torca.merger_store import (
     BY_PERSON,
+    Cause,
     Entry,
     EventValue,
     Lane,
@@ -303,10 +304,13 @@ class _Lane:
 
     # ------------------------------------------------------------------------------ tickets
 
-    def _tickets(self) -> dict[str, tuple[int, bool]]:
-        """The ``in_review`` tickets of the project by branch, and whether each is a fix."""
+    def _tickets(self, causes: list[Cause]) -> dict[str, tuple[int, bool]]:
+        """The ``in_review`` tickets of the project by branch, and whether each is a fix: the
+        current fix ticket of a cause being repaired. The ticket of a closed cause or of an
+        earlier attempt, still running, is ordinary work."""
+        fixes = {c.fix_ticket_id for c in causes if c.state is CauseState.FIXING}
         return {
-            t.branch: (t.id, is_fix_ticket(t))
+            t.branch: (t.id, t.id in fixes)
             for t in self.store.list_tickets([ItemState.IN_REVIEW])
             if t.project == self.name and t.branch
         }
@@ -366,14 +370,13 @@ class _Lane:
                 self._left(forge, entry)
         for pull in aimed:
             self._retarget(forge, lane, rows.get(pull.number), pull)
-        tickets = self._tickets()
+        causes = merger_store.causes(self.store, self.name, open_only=True)
+        tickets = self._tickets(causes)
         count = untested(rows.values())
         is_open = round_open(lane, self.settings.interval, self.now)
         base_sha = head or lane.head_sha
         # Red until a passed run closes its causes: the head after a fix is not green yet.
-        red = lane.state in RED_STATES or bool(
-            merger_store.causes(self.store, self.name, open_only=True)
-        )
+        red = lane.state in RED_STATES or bool(causes)
         for pull in here:
             entry = rows.get(pull.number)
             self._judge(forge, lane, entry, pull, tickets, count, is_open, base_sha, red)
