@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from torca.cloud.commands._host import host_errors
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.host_actions import PauseHostArgs
 from torca.control import pauses
 from torca.model import PauseScope
@@ -18,9 +18,7 @@ class PauseHost(RequestHandler[PauseHostArgs]):
     SETTING = "host_actions"
     Args = PauseHostArgs
 
-    def run(
-        self, ctx: RequestContext, args: PauseHostArgs, expect: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: PauseHostArgs, expect: Expect) -> dict[str, Any]:
         request = ctx.request
         who = request.created_by
         with host_errors():

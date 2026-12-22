@@ -439,19 +439,18 @@
       "type": "object"
     },
     "Expect": {
-      "description": "What the person saw when they asked (SPEC-R3-UI §6.4). Only the fields given are checked.\n\nA service must not rely on an ``expect`` field added in a later minor with a Bridge whose\n``hello`` names an older torca: an older Bridge ignores fields it does not know.",
+      "description": "What the person saw when they asked (SPEC-R3-UI §6.4). Only the fields given are checked.\n\nA service must not rely on an ``expect`` field added in a later minor with a Bridge whose\n``hello`` names an older torca: an older Bridge ignores fields it does not know.\n\n``state`` is a ticket state this torca knows: a request with another one does not match the\nschema and is refused as ``bad_request`` (that request only, see :class:`SyncAnswer`).",
       "properties": {
         "state": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "#/$defs/ItemState"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "State"
+          "default": null
         },
         "changed_at": {
           "anyOf": [
@@ -1062,6 +1061,22 @@
       },
       "title": "Intervals",
       "type": "object"
+    },
+    "ItemState": {
+      "description": "torca's view of a work item (SPEC §4.6).\n\n``retry`` is the internal hold left by ``release(to=\"retry\")``. A ``held`` item waits for a\nperson to approve it (SPEC §5.1b).",
+      "enum": [
+        "held",
+        "ready",
+        "claimed",
+        "running",
+        "in_review",
+        "done",
+        "blocked",
+        "cancelled",
+        "retry"
+      ],
+      "title": "ItemState",
+      "type": "string"
     },
     "Limits": {
       "description": "Limits the service enforces (SPEC-R3-UI §3.4); sent in ``hello`` so they can change.",

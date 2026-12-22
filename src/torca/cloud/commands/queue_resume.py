@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from torca.cloud.commands._queue_pause import live_queue
 from torca.cloud.commands._queues import QUEUE_SETTING, queue_refusals, record
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.queues import ResumeQueueArgs
 from torca.control import NotFound, pauses
 from torca.model import PauseScope
@@ -18,9 +17,7 @@ class ResumeQueue(RequestHandler[ResumeQueueArgs]):
     SETTING = QUEUE_SETTING
     Args = ResumeQueueArgs
 
-    def run(
-        self, ctx: RequestContext, args: ResumeQueueArgs, expect: Mapping[str, object]
-    ) -> dict[str, object]:
+    def run(self, ctx: RequestContext, args: ResumeQueueArgs, expect: Expect) -> dict[str, object]:
         with queue_refusals():
             queue = live_queue(ctx.config_path, args.queue, expect)
             try:
