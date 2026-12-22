@@ -315,7 +315,9 @@ def run(ctx: typer.Context) -> None:
                     state_path=loop.state_path(prepared.state_dir),
                     record_event=(
                         _event_writer(prepared.data_dir)
-                        if prepared.settings.host_actions or prepared.settings.ticket_actions
+                        if prepared.settings.host_actions
+                        or prepared.settings.ticket_actions
+                        or prepared.settings.queue_actions
                         else None
                     ),
                     event_filter=functools.partial(

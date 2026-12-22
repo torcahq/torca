@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable
 
 from torca.cloud.allowlist import restrict
-from torca.cloud.collect._common import config_of, open_store
+from torca.cloud.collect._common import config_of, open_store, queue_lookup
 from torca.cloud.collect._tickets import digest, digest_key
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.ticket import TicketData
+from torca.control.tickets import band
 from torca.model import ItemState, TicketSource
 from torca.plan import REASON_CODES
+from torca.queue_store import QueueMap
 from torca.store import Ticket, WaitReasonRow
 
 _PLAIN_CODES = frozenset(REASON_CODES) - {"overlap", "other"}
@@ -28,10 +30,18 @@ def waiting_text(row: WaitReasonRow, shared: Collection[str]) -> str:
     return "not started"
 
 
-def ticket_data(ticket: Ticket, key: bytes, waiting: str | None = None) -> TicketData:
+def ticket_data(
+    ticket: Ticket,
+    key: bytes,
+    waiting: str | None = None,
+    *,
+    queues: QueueMap | None = None,
+    urgent_priority: int | None = None,
+) -> TicketData:
     """The record of ``ticket``; ``waiting`` is why it waits (the text of the last intake pass),
     kept only while the ticket is ``ready``. Only the text goes, so a record is sent again when
-    the reason changes, not at every pass. ``touches`` stays empty."""
+    the reason changes, not at every pass. ``touches`` stays empty. ``queues`` (read once for
+    every ticket) gives the ticket's queue, ``urgent_priority`` its band."""
     source = ticket.source or TicketSource()
     return TicketData(
         id=ticket.id,
@@ -60,6 +70,10 @@ def ticket_data(ticket: Ticket, key: bytes, waiting: str | None = None) -> Ticke
         group=ticket.group,
         release=ticket.release,
         waiting_reason=waiting if ticket.state is ItemState.READY else None,
+        queue=None if queues is None else queues.of(ticket).id,
+        band=None if urgent_priority is None else band(ticket.priority, urgent_priority),
+        priority_set_by=ticket.priority_set_by,
+        priority_set_at=ticket.priority_set_at,
     )
 
 
@@ -71,7 +85,12 @@ class TicketCollector(Collector):
         store = open_store(config)
         key = digest_key(config)
         waiting = {i: waiting_text(row, ctx.shared) for i, row in store.wait_reasons().items()}
+        queues = queue_lookup(store, config)  # once, not once per ticket
+        urgent = config.intake.urgent_priority
         return [
-            restrict(ticket_data(t, key, waiting.get(t.id)), ctx.shared)
+            restrict(
+                ticket_data(t, key, waiting.get(t.id), queues=queues, urgent_priority=urgent),
+                ctx.shared,
+            )
             for t in store.list_tickets()
         ]

@@ -142,7 +142,7 @@ class RequestHandler[A: RequestArgs](ABC):
 
     SETTING: ClassVar[str | None] = None
     """The boolean of ``[cloud]`` that turns this request on (``host_actions``,
-    ``ticket_actions``); ``None``: no setting does, it never runs."""
+    ``ticket_actions``, ``queue_actions``); ``None``: no setting does, it never runs."""
 
     @abstractmethod
     def run(self, ctx: RequestContext, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:

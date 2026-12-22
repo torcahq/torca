@@ -55,7 +55,9 @@ Of the `tickets` requests this torca runs two kinds, each only with its own swit
 (default `false`, set by hand in `torca.toml`; the service cannot change it): with
 `host_actions = true`, `pause_host` and `resume_host` for one named worker (see
 [Host actions](#host-actions)); with `ticket_actions = true`, approve, hold, reprioritise and move
-tickets (see [Ticket actions](#ticket-actions)). With one on, the requests of the other are refused.
+tickets (see [Ticket actions](#ticket-actions)); with `queue_actions = true`, make, change and pause
+ticket queues (see [Queue actions](#queue-actions)). With one on, the requests of the others are
+refused.
 
 Whoever may write and approve tickets (`author`) can make an agent run any instruction on your
 workers.
@@ -250,7 +252,8 @@ run `torca cloud connect` again before host actions work.
 
 The web app can approve, hold, reprioritise and move tickets, the same as `torca ticket approve`,
 `torca ticket hold`, `torca ticket set --priority` and `torca ticket move --top | --bottom | --before`.
-Nothing else: no cancel, requeue or new tickets, no queues or projects.
+Nothing else: no cancel, requeue or new tickets, no projects (queues have their own switch, see
+[Queue actions](#queue-actions)).
 
 ```toml
 [cloud]
@@ -281,3 +284,36 @@ alone does not run `pause_host`). Then:
 To do this, `torca cloud run` opens the Bridge's store for writing while a ticket request runs. The
 protocol, results and what the service must do are in
 [cloud-protocol.md](cloud-protocol.md#ticket-requests).
+
+## Queue actions
+
+The web app shows the [ticket queues](ticket-queues.md) (record `tqueue`, and each ticket's and
+project's queue) whenever the Bridge is connected. To let it change them as well:
+
+```toml
+[cloud]
+accept = ["tickets"]
+queue_actions = true    # default false
+```
+
+It can then make, change, rename, delete, restore and assign queues and pause and resume them, the
+same as `torca queue add | set | rename | rm | restore | assign` and `torca pause | resume
+queue:<q>`. Nothing else: a project's own weight and limit stay in `torca.toml`.
+
+**Only administrators may change queues, and the Bridge cannot check that.** It cannot see a
+member's role: it runs any `queue.*` request that the service signed. Whoever turns this setting on
+trusts the service to sign queue requests only for the account's administrators. A queue change
+decides what starts first on every worker, for every project.
+
+The checks are those of [host actions](#host-actions); the three settings are independent. Then:
+
+- Queues are named by id only; a name, or a queue that is deleted or unknown, is refused.
+- A change whose `expect.changed_at` is not the queue's `changed_at` now is refused and changes
+  nothing; so is a name that is taken, reserved or not valid, and deleting the default queue, with
+  the command's sentence.
+- The queue's history names who asked (`cloud:<member>`), and each request writes one Bridge event
+  (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request
+  id and who asked. The result carries what the web app needs to undo the change.
+
+The protocol, results and what the service must do are in
+[cloud-protocol.md](cloud-protocol.md#queue-requests).

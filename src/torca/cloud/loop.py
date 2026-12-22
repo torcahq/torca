@@ -13,12 +13,12 @@ whose answer is lost is sent again as it was; the service ignores what it alread
 
 It runs the signed requests whose handler (:mod:`torca.cloud.commands`) is turned on: the host
 actions (``pause_host``, ``resume_host``) with ``[cloud] host_actions``, the ticket requests
-(``ticket.approve``, ``ticket.hold``, ``ticket.set_priority``, ``ticket.move``) with
-``[cloud] ticket_actions``, each only with ``tickets`` accepted (:func:`.actions.enabled`). Each
-request is checked (signature, Bridge, epoch, expiry, scope), written to the ledger in
-``cloud-state.json`` before it runs, and its result goes into the next ``sync``. With both
-settings off, requests and ``rotate`` in an answer are logged once and dropped. Topics are answered
-after each sync pass by the discovered topic sources
+(``ticket.approve``, ``ticket.hold``, ``ticket.set_priority``, ``ticket.move``) with ``[cloud]
+ticket_actions``, the queue requests (``queue.*``) with ``[cloud] queue_actions``, each only with
+``tickets`` accepted (:func:`.actions.enabled`). Each request is checked (signature, Bridge, epoch,
+expiry, scope), written to the ledger in ``cloud-state.json`` before it runs, and its result goes
+into the next ``sync``. With every setting off, requests and ``rotate`` in an answer are logged once
+and dropped. Topics are answered after each sync pass by the discovered topic sources
 (:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
 (:mod:`torca.cloud.topics.log`), only with ``logs`` shared and only for this installation's runs,
 with a bounded number of ``logs`` calls per topic and pass. With ``logs`` shared the connector also
@@ -185,6 +185,8 @@ class Settings:
     """``[cloud] host_actions``: run ``pause_host`` and ``resume_host`` requests."""
     ticket_actions: bool = False
     """``[cloud] ticket_actions``: run the ``ticket.*`` requests."""
+    queue_actions: bool = False
+    """``[cloud] queue_actions``: run the ``queue.*`` requests."""
     keys_file: Path | None = None
     """The service signing keys pinned at ``torca cloud connect``."""
 
@@ -438,6 +440,9 @@ class Connector:
                         ticket_actions=any(
                             h.SETTING == "ticket_actions" for h in self._handlers().values()
                         ),
+                        queue_actions=any(
+                            h.SETTING == "queue_actions" for h in self._handlers().values()
+                        ),
                         requests=sorted(self._handlers()),
                     ),
                     clock=self.clock(),
@@ -645,6 +650,7 @@ class Connector:
             {
                 "host_actions": self.settings.host_actions,
                 "ticket_actions": self.settings.ticket_actions,
+                "queue_actions": self.settings.queue_actions,
             },
             self.settings.accept,
         )
@@ -988,6 +994,7 @@ def prepare(config_path: str | os.PathLike[str] | None = None) -> Prepared:
         config_path=os.fspath(config_path) if config_path is not None else None,
         host_actions=cloud.host_actions,
         ticket_actions=cloud.ticket_actions,
+        queue_actions=cloud.queue_actions,
         keys_file=state_dir / KEYS_FILE,
     )
     return Prepared(settings, token, state_dir, config.bridge.data_dir)

@@ -50,10 +50,19 @@
     "run": "#/$defs/RunData",
     "sample": "#/$defs/SampleData",
     "ticket": "#/$defs/TicketData",
-    "ticket_text": "#/$defs/TicketTextData"
+    "ticket_text": "#/$defs/TicketTextData",
+    "tqueue": "#/$defs/TicketQueueData"
   },
   "x-torca-requests": {
     "pause_host": "#/$defs/PauseHostArgs",
+    "queue.add": "#/$defs/AddQueueArgs",
+    "queue.assign": "#/$defs/AssignQueueArgs",
+    "queue.delete": "#/$defs/DeleteQueueArgs",
+    "queue.pause": "#/$defs/PauseQueueArgs",
+    "queue.rename": "#/$defs/RenameQueueArgs",
+    "queue.restore": "#/$defs/RestoreQueueArgs",
+    "queue.resume": "#/$defs/ResumeQueueArgs",
+    "queue.set": "#/$defs/SetQueueArgs",
     "resume_host": "#/$defs/ResumeHostArgs",
     "ticket.approve": "#/$defs/ApproveTicketsArgs",
     "ticket.hold": "#/$defs/HoldTicketsArgs",
@@ -61,6 +70,70 @@
     "ticket.set_priority": "#/$defs/SetPriorityArgs"
   },
   "$defs": {
+    "AddQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one\ntransaction. ``name`` null makes one up.",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "description": "A new queue name; the Bridge checks it as `torca queue` does.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "priority": {
+          "default": "normal",
+          "enum": [
+            "high",
+            "normal",
+            "low"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "weight": {
+          "default": 1,
+          "exclusiveMaximum": 2147483648,
+          "minimum": 1,
+          "title": "Weight",
+          "type": "integer"
+        },
+        "max_running": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Running"
+        },
+        "projects": {
+          "items": {
+            "description": "A project name.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Projects",
+          "type": "array"
+        }
+      },
+      "title": "AddQueueArgs",
+      "type": "object"
+    },
     "ApproveTicketsArgs": {
       "additionalProperties": false,
       "description": "``ticket.approve``: make held tickets ready, each only if its text still has ``digest``.\n\nThe same as ``torca ticket approve``. An id may be named twice only with the same digest.",
@@ -104,6 +177,44 @@
         "digest"
       ],
       "title": "ApprovedTicket",
+      "type": "object"
+    },
+    "AssignQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.assign``: the same as ``torca queue assign``; at least one project or ticket.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        },
+        "projects": {
+          "items": {
+            "description": "A project name.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Projects",
+          "type": "array"
+        },
+        "ticket_ids": {
+          "items": {
+            "description": "A ticket id.",
+            "exclusiveMaximum": 9223372036854775808,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 50,
+          "title": "Ticket Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "AssignQueueArgs",
       "type": "object"
     },
     "BudgetData": {
@@ -213,6 +324,23 @@
         }
       },
       "title": "ByeAnswer",
+      "type": "object"
+    },
+    "DeleteQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.delete``: the same as ``torca queue rm``.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "DeleteQueueArgs",
       "type": "object"
     },
     "EventPosition": {
@@ -1269,6 +1397,23 @@
       "title": "PauseHostArgs",
       "type": "object"
     },
+    "PauseQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.pause``: the same as ``torca pause queue:<q>``.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "PauseQueueArgs",
+      "type": "object"
+    },
     "PlanData": {
       "description": "The forecast of the intake pass whose picture last changed. Key: ``current``.\n\nIt is sent again only when a position, reason, host or the minute of an expected start\nchanged (or the forecast became old), so ``at`` is the pass of that change.",
       "properties": {
@@ -1466,6 +1611,12 @@
           "title": "Ticket Actions",
           "type": "boolean"
         },
+        "queue_actions": {
+          "default": false,
+          "description": "The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, `queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, `queue.resume`). Only administrators may change queues: the service checks the member's role before it signs.",
+          "title": "Queue Actions",
+          "type": "boolean"
+        },
         "requests": {
           "description": "Sorted names of the requests the Bridge runs now. The service must not send a request that is not listed (a Bridge of 1.5 and older does not send it: there, `host_actions` true means `pause_host` and `resume_host`).",
           "items": {
@@ -1549,6 +1700,19 @@
           ],
           "default": null,
           "title": "Limits"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The id of the queue (`tqueue`) of the project's tickets.",
+          "title": "Queue"
         }
       },
       "required": [
@@ -1796,6 +1960,31 @@
       "title": "RemovedRecord",
       "type": "object"
     },
+    "RenameQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.rename``: the same as ``torca queue rename``.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        },
+        "name": {
+          "description": "A new queue name; the Bridge checks it as `torca queue` does.",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue",
+        "name"
+      ],
+      "title": "RenameQueueArgs",
+      "type": "object"
+    },
     "Request": {
       "description": "A signed request from the service to one Bridge (SPEC-R3-UI §7.2).\n\nThe signature covers ``signed_bytes(<the request object as received>, \"request\")``; verify\nagainst the raw JSON object, never against this model (it drops unknown fields).",
       "properties": {
@@ -1932,6 +2121,23 @@
       "title": "RequestResult",
       "type": "object"
     },
+    "RestoreQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.restore``: the same as ``torca queue restore``.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "RestoreQueueArgs",
+      "type": "object"
+    },
     "ResultData": {
       "description": "Branch, pull request and gate state of a ticket. Key: the ticket id as a decimal string.\n\nBranch names, PR links and changed file names are in the shared section ``tickets``.",
       "properties": {
@@ -2044,6 +2250,23 @@
         "host"
       ],
       "title": "ResumeHostArgs",
+      "type": "object"
+    },
+    "ResumeQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.resume``: the same as ``torca resume queue:<q>``.",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "ResumeQueueArgs",
       "type": "object"
     },
     "Rotate": {
@@ -2388,6 +2611,81 @@
       "title": "SetPriorityArgs",
       "type": "object"
     },
+    "SetQueueArgs": {
+      "additionalProperties": false,
+      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running`` and ``default``. Left out keeps a setting; ``max_running`` null is no limit;\n``default`` may only be ``true`` (another queue is made the default to undo it).",
+      "properties": {
+        "queue": {
+          "description": "A queue id (record `tqueue`).",
+          "pattern": "^q_[a-z0-9]{1,32}$",
+          "title": "Queue",
+          "type": "string"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "high",
+                "normal",
+                "low"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Priority"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weight"
+        },
+        "max_running": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Running"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "title": "SetQueueArgs",
+      "type": "object"
+    },
     "SigningKey": {
       "description": "A service signing key (SPEC-R3-UI §7.2).\n\n``hello_answer`` lists the current key and, when one is planned, the next. The next key carries\n``signed_by`` (the current key id) and ``signature``: the current key's signature over\n``signed_bytes(<this object>, \"key\")`` (see :mod:`.signing`). A key that does not chain to a\npinned one needs ``torca cloud connect`` again.",
       "properties": {
@@ -2598,7 +2896,7 @@
       "type": "object"
     },
     "TicketData": {
-      "description": "A ticket. Key: the ticket id as a decimal string.\n\n``title``, ``branch``, ``pr_url``, ``touches``, ``group``, ``release`` and every ``source_*``\nfield but ``source_system`` and ``source_type`` belong to the shared section ``tickets``\n(SPEC-R3-UI §4.3); they are ``null`` when the Bridge does not share it. ``source_*`` names the\nitem of another tracker the ticket came from, in that tracker's own words; ``group`` and\n``release`` name the sets the ticket belongs to. ``digest`` is a hash of the ticket text that\nan approval must name (SPEC-R3-UI §6.4); it reveals nothing of the text.\n``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,\n``in_review``, ``done`` …); a receiver keeps a state it does not know.",
+      "description": "A ticket. Key: the ticket id as a decimal string.\n\n``title``, ``branch``, ``pr_url``, ``touches``, ``group``, ``release`` and every ``source_*``\nfield but ``source_system`` and ``source_type`` belong to the shared section ``tickets``\n(SPEC-R3-UI §4.3); they are ``null`` when the Bridge does not share it. ``source_*`` names the\nitem of another tracker the ticket came from, in that tracker's own words; ``group`` and\n``release`` name the sets the ticket belongs to. ``digest`` is a hash of the ticket text that\nan approval must name (SPEC-R3-UI §6.4); it reveals nothing of the text.\n``queue`` is the id of the ticket's queue, decided as for the planner; ``band`` follows\n``[intake] urgent_priority``.\n``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,\n``in_review``, ``done`` …); a receiver keeps a state it does not know.",
       "properties": {
         "id": {
           "minimum": 1,
@@ -2892,6 +3190,58 @@
           ],
           "default": null,
           "title": "Release"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The id of the ticket queue (`tqueue`) the ticket is in.",
+          "title": "Queue"
+        },
+        "band": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`urgent`, `high`, `normal` or `low`: the band of `priority` on this Bridge.",
+          "title": "Band"
+        },
+        "priority_set_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who last set the priority by hand, e.g. `cli:…` or `cloud:…`.",
+          "title": "Priority Set By"
+        },
+        "priority_set_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Priority Set At"
         }
       },
       "required": [
@@ -2899,6 +3249,155 @@
         "state"
       ],
       "title": "TicketData",
+      "type": "object"
+    },
+    "TicketQueueData": {
+      "description": "A ticket queue, as ``torca queue list`` shows it. Key: the queue id (``q_...``).\n\n``share_pct`` is the queue's weight over the weights of the live queues of the same priority,\nas the planner shares. A deleted queue is sent with ``deleted_at`` while it can be restored\n(7 days), then removed. ``old_names`` maps each old name that still finds the queue to the\ntime it stops doing so. ``paused`` is true while a pause of ``queue:<id>`` holds.",
+      "properties": {
+        "id": {
+          "pattern": "^q_[a-z0-9]+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "priority": {
+          "description": "`high`, `normal` or `low`.",
+          "minLength": 1,
+          "title": "Priority",
+          "type": "string"
+        },
+        "weight": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Weight",
+          "type": "integer"
+        },
+        "share_pct": {
+          "default": 0.0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Share Pct",
+          "type": "number"
+        },
+        "max_running": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`null`: no limit.",
+          "title": "Max Running"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The route the queue was made for.",
+          "title": "Route"
+        },
+        "default": {
+          "type": "boolean",
+          "default": false,
+          "title": "Default"
+        },
+        "paused": {
+          "default": false,
+          "title": "Paused",
+          "type": "boolean"
+        },
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Projects",
+          "type": "array"
+        },
+        "running": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Running",
+          "type": "integer"
+        },
+        "ready": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Ready",
+          "type": "integer"
+        },
+        "held": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Held",
+          "type": "integer"
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed At"
+        },
+        "changed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed By"
+        },
+        "deleted_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deleted At"
+        },
+        "old_names": {
+          "additionalProperties": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": "Old Names",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "priority"
+      ],
+      "title": "TicketQueueData",
       "type": "object"
     },
     "TicketTextData": {

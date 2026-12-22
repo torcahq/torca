@@ -72,7 +72,7 @@ def expect_guard(expect: Mapping[str, Any]) -> control.Guard:
             raise control.Stale(
                 f"ticket {ticket.id} is {ticket.state.value} now, not {state}; nothing was changed"
             )
-        if changed_at is not None and not _same_time(changed_at, ticket.updated_at):
+        if changed_at is not None and not same_time(changed_at, ticket.updated_at):
             raise control.Stale(
                 f"ticket {ticket.id} changed after it was shown; nothing was changed"
             )
@@ -80,7 +80,7 @@ def expect_guard(expect: Mapping[str, Any]) -> control.Guard:
     return guard
 
 
-def _same_time(given: object, actual: datetime) -> bool:
+def same_time(given: object, actual: datetime) -> bool:
     if isinstance(given, str):
         try:
             given = datetime.fromisoformat(given)

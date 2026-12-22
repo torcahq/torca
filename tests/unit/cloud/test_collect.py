@@ -12,6 +12,7 @@ from torca.cloud import allowlist
 from torca.cloud.collect._common import SourceUnavailable, collect_all
 from torca.cloud.collect.events import event_row, event_rows
 from torca.cloud.registry import Collector, collectors
+from torca.config.load import load_config
 from torca.contracts.cloud.base import EventRow, KindData
 from torca.contracts.cloud.kinds import all_kinds, parse_record
 from torca.contracts.hostreport import GuardStatus, HostReport, RunnerStatus, RunningJob, SlotInfo
@@ -19,6 +20,7 @@ from torca.control import pauses
 from torca.core.report import FINISHED_EVENT
 from torca.model import ItemState, JobPhase
 from torca.prefect_io import JOB_DEPLOYMENT, StateType
+from torca.queue_store import ensure_route_queues
 from torca.store import Event, Store, TicketEvent
 from torca.testing.fake_prefect_io import FakePrefectIO
 
@@ -129,6 +131,7 @@ def test_every_record_validates_against_the_protocol(
     store.upsert_quota_windows("claude", [("five_hour", 0.5, NOW + timedelta(hours=1))], NOW)
     prefect.publish_host_report(report())
     pauses.pause("{}".format(home / "config" / "torca.toml"), _scope("project:api"))
+    ensure_route_queues(store, load_config(str(home / "config" / "torca.toml")))
 
     result = collect_all(ctx(home, "tickets", "config"))
 
@@ -136,6 +139,7 @@ def test_every_record_validates_against_the_protocol(
     assert kinds_of(result.records) == {
         "host",
         "project",
+        "tqueue",
         "ticket",
         "ticket_text",
         "run",
@@ -192,7 +196,7 @@ def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None
     (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
     assert bare.model_dump() == {
         "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": None,
-        "limits": None,
+        "limits": None, "queue": None,
     }  # fmt: skip
     assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
 
@@ -561,10 +565,12 @@ def test_waiting_reason_is_sent_again_only_when_it_changes(
     from torca.config.schema import TorcaConfig
     from torca.core.intake import IntakeDeps, intake_pass
     from torca.model import Pause, PauseReason
+    from torca.queue_store import ensure_route_queues
     from torca.trackers.tickets import TicketsTracker
 
     store.add_ticket(project="api", title="t", created_by="cli:x")
     config = TorcaConfig.model_validate(tomllib.loads(CONFIG))
+    ensure_route_queues(store, config)  # as a Bridge that has started once
 
     def a_pass(minutes: int) -> KindData:
         deps = IntakeDeps(

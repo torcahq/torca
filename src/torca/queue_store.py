@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -31,6 +31,7 @@ __all__ = [
     "QueueEvent",
     "QueueMap",
     "QueueNotFound",
+    "QueueStale",
     "add_queue",
     "assign_queue",
     "delete_queue",
@@ -45,6 +46,7 @@ __all__ = [
     "rename_queue",
     "restore_queue",
     "set_queue",
+    "share_pct",
 ]
 
 #: Who made the queues of the configured routes.
@@ -54,6 +56,10 @@ MOVABLE_STATES = (ItemState.HELD, ItemState.READY)
 
 Keep = Literal["keep"]
 
+Guard = Callable[["Queue"], None]
+"""Runs inside the transaction of a change with the queue as it is there; raises
+:class:`QueueStale` when it is no longer as the person saw it (a request's ``expect``)."""
+
 
 class QueueNotFound(LookupError):
     """No queue, old name or id matches (or no ticket with that id)."""
@@ -61,6 +67,10 @@ class QueueNotFound(LookupError):
 
 class QueueConflict(ValueError):
     """The change does not fit the present state, such as a name that is taken."""
+
+
+class QueueStale(QueueConflict):
+    """The queue changed after the person who asked saw it (raised by a :data:`Guard`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +402,21 @@ def queue_id_of_item(
     return lookup.of_item(ticket, project, route).id
 
 
+def share_pct(queue: Queue, queues: Iterable[Queue]) -> float:
+    """The share of ``queue``, in per cent, as the planner gives it: its weight over the weights
+    of the live queues of the same priority (a higher priority goes first, whatever the weights).
+    A deleted queue has none. Rounded to one place, so the same queues always give the same
+    number."""
+    if queue.deleted_at is not None:
+        return 0.0
+    total = sum(
+        max(1, q.weight)
+        for q in queues
+        if q.deleted_at is None and q.priority == queue.priority and q.id != queue.id
+    ) + max(1, queue.weight)
+    return round(100 * max(1, queue.weight) / total, 1)
+
+
 #: The settings whose change by a person turns on the queue rule of the planner.
 _SHARE_SETTINGS = ("priority", "weight", "max_running")
 
@@ -482,8 +507,13 @@ def add_queue(
     default: bool = False,
     actor: str,
     rng: random.Random | None = None,
+    projects: Sequence[str] = (),
+    config: TorcaConfig | None = None,
 ) -> Change:
-    """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`)."""
+    """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`).
+
+    ``projects`` are stored in the new queue in the same transaction (an ``assign`` event): all of
+    it is done, or nothing. The caller checks that they exist."""
     rng = rng or random.SystemRandom()
     _check_priority(priority)
     rules.check_weight(weight)
@@ -513,7 +543,13 @@ def add_queue(
             old["default_was"] = _make_default(db, queue_id, now, actor)
         queue = _get(db, queue_id)
         _event(db, queue_id, now, actor, "add", old, queue.settings())
-        return Change(queue, True)
+        detail: dict[str, Any] = {}
+        if old.get("default_was") is not None:
+            detail["default_was"] = old["default_was"]
+        if projects:
+            assigned = _assign_in(db, queue, None, projects, (), now, actor, config)
+            detail.update(assigned.detail)
+        return Change(queue, True, detail=detail)
 
 
 def set_queue(
@@ -525,8 +561,12 @@ def set_queue(
     max_running: int | Keep | None = "keep",
     default: bool = False,
     actor: str,
+    guard: Guard | None = None,
 ) -> Change:
-    """Change a queue's settings; ``default`` moves the default flag to it."""
+    """Change a queue's settings; ``default`` moves the default flag to it.
+
+    ``detail`` holds ``old`` and ``new``: the settings that changed, before and after
+    (``default_was`` is the queue that was the default before)."""
     if priority is not None:
         _check_priority(priority)
     if weight is not None:
@@ -536,6 +576,8 @@ def set_queue(
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
         wanted: dict[str, Any] = {}
         if priority is not None:
             wanted["priority"] = priority
@@ -557,15 +599,19 @@ def set_queue(
             db.execute(f"UPDATE queues SET {column} = ? WHERE id = ?", (value, queue.id))  # noqa: S608
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
-        return Change(_get(db, queue.id), True, alias)
+        return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
 
 
-def rename_queue(store: Store, ref: str, new_name: str, *, actor: str) -> Change:
+def rename_queue(
+    store: Store, ref: str, new_name: str, *, actor: str, guard: Guard | None = None
+) -> Change:
     """Give a queue a new name. The id stays; the old name is an alias for
-    :data:`torca.queues.ALIAS_KEEP`."""
+    :data:`torca.queues.ALIAS_KEEP`. ``detail["old_name"]`` is the name it had."""
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
         rules.check_name(new_name, default=queue.is_default)
         if new_name == queue.name:
             return Change(queue, False, alias)
@@ -579,14 +625,16 @@ def rename_queue(store: Store, ref: str, new_name: str, *, actor: str) -> Change
         db.execute("UPDATE queues SET name = ? WHERE id = ?", (new_name, queue.id))
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "rename", {"name": queue.name}, {"name": new_name})
-        return Change(_get(db, queue.id), True, alias)
+        return Change(_get(db, queue.id), True, alias, detail={"old_name": queue.name})
 
 
-def delete_queue(store: Store, ref: str, *, actor: str) -> Change:
+def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = None) -> Change:
     """Delete a queue (softly): its projects and moved tickets go to the default queue."""
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
         if queue.is_default:
             raise QueueConflict(
                 f"queue {queue.name!r} is the default queue and cannot be deleted; "
@@ -623,13 +671,15 @@ def delete_queue(store: Store, ref: str, *, actor: str) -> Change:
         return Change(_get(db, queue.id), True, alias, detail=moved)
 
 
-def restore_queue(store: Store, ref: str, *, actor: str) -> Change:
+def restore_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = None) -> Change:
     """Bring back a deleted queue within :data:`torca.queues.RESTORE_KEEP`: its id, name and
     settings, the projects still in the queue they were moved to, and the moved tickets that have
     not started."""
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now, deleted=True)
+        if guard is not None:
+            guard(queue)
         if queue.deleted_at is None:
             return Change(queue, False, alias)
         if queue.deleted_at <= now - rules.RESTORE_KEEP:
@@ -707,40 +757,70 @@ def assign_queue(
     projects: Iterable[str] = (),
     tickets: Iterable[int] = (),
     actor: str,
+    guard: Guard | None = None,
+    config: TorcaConfig | None = None,
 ) -> Change:
     """Store ``projects`` in the queue ``ref`` and move ``tickets`` to it, in one transaction.
 
-    The caller checks that the projects exist; each ticket must exist and be held or ready.
+    The caller checks that the projects exist; each ticket must exist and be held or ready. With
+    ``config``, ``detail`` also holds ``old_projects`` and ``old_tickets``: the queue each one was
+    in before (by :meth:`QueueMap.of`, so also when no person had chosen it), for an undo.
     """
     now = store.clock()
-    project_list = list(dict.fromkeys(projects))
-    ticket_list = list(dict.fromkeys(tickets))
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
-        for ticket_id in ticket_list:
-            ticket = Store.find_ticket(db, ticket_id)
-            if ticket is None:
-                raise QueueNotFound(f"no ticket {ticket_id}")
-            if ticket.state not in MOVABLE_STATES:
-                raise QueueConflict(
-                    f"ticket {ticket_id} is {ticket.state.value}; only a held or ready ticket "
-                    "can be moved to another queue"
-                )
-        old: dict[str, Any] = {}
-        new: dict[str, Any] = {}
-        detail: dict[str, Any] = {}
-        moved = _assign(db, "project_queues", "project", project_list, queue, now, actor)
-        if moved:
-            old["projects"], new["projects"] = moved, dict.fromkeys(moved, queue.id)
-            detail["projects"] = sorted(moved)
-        moved = _assign(db, "ticket_queues", "ticket_id", ticket_list, queue, now, actor)
-        if moved:
-            old["tickets"], new["tickets"] = moved, dict.fromkeys(moved, queue.id)
-            detail["tickets"] = sorted(int(t) for t in moved)
-        if not new:
-            return Change(queue, False, alias)
-        _event(db, queue.id, now, actor, "assign", old, new)
-        return Change(queue, True, alias, detail=detail)
+        if guard is not None:
+            guard(queue)
+        return _assign_in(db, queue, alias, projects, tickets, now, actor, config)
+
+
+def _assign_in(
+    db: sqlite3.Connection,
+    queue: Queue,
+    alias: str | None,
+    projects: Iterable[str],
+    tickets: Iterable[int],
+    now: datetime,
+    actor: str,
+    config: TorcaConfig | None,
+) -> Change:
+    project_list = list(dict.fromkeys(projects))
+    ticket_list = list(dict.fromkeys(tickets))
+    found: list[Ticket] = []
+    for ticket_id in ticket_list:
+        ticket = Store.find_ticket(db, ticket_id)
+        if ticket is None:
+            raise QueueNotFound(f"no ticket {ticket_id}")
+        if ticket.state not in MOVABLE_STATES:
+            raise QueueConflict(
+                f"ticket {ticket_id} is {ticket.state.value}; only a held or ready ticket "
+                "can be moved to another queue"
+            )
+        found.append(ticket)
+    before: dict[str, dict[str, str]] = {}
+    if config is not None and (project_list or found):
+        lookup = _queue_map(db, config)
+        before["projects"] = {p: lookup.project_queue(p).id for p in project_list}
+        before["tickets"] = {str(t.id): lookup.of(t).id for t in found}
+    old: dict[str, Any] = {}
+    new: dict[str, Any] = {}
+    detail: dict[str, Any] = {}
+    moved = _assign(db, "project_queues", "project", project_list, queue, now, actor)
+    if moved:
+        old["projects"], new["projects"] = moved, dict.fromkeys(moved, queue.id)
+        detail["projects"] = sorted(moved)
+        if before:
+            detail["old_projects"] = {p: before["projects"][p] for p in sorted(moved)}
+    moved = _assign(db, "ticket_queues", "ticket_id", ticket_list, queue, now, actor)
+    if moved:
+        old["tickets"], new["tickets"] = moved, dict.fromkeys(moved, queue.id)
+        detail["tickets"] = sorted(int(t) for t in moved)
+        if before:
+            detail["old_tickets"] = {t: before["tickets"][t] for t in sorted(moved, key=int)}
+    if not new:
+        return Change(queue, False, alias)
+    _event(db, queue.id, now, actor, "assign", old, new)
+    return Change(queue, True, alias, detail=detail)
 
 
 # ----------------------------------------------------------------------------- from config

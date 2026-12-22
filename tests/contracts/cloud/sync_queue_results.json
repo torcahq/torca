@@ -1,0 +1,131 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX9A0TZ6H7V8W9X0Y1Z2A3B",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "changed": true,
+        "changed_at": "2026-12-16T10:00:08.120000+00:00",
+        "projects": [
+          "api"
+        ],
+        "old_projects": {
+          "api": "q_d3f4ul"
+        }
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A1TA7J8W9X0Y1Z2A3B4C",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "changed": true,
+        "changed_at": "2026-12-16T10:00:08.120000+00:00",
+        "old": {
+          "weight": 2
+        },
+        "new": {
+          "weight": 3
+        }
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A2TB8K9X0Y1Z2A3B4C5D",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "'fast-lane' is the old name of queue 'slow' until 2027-01-10",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A3TC9M0Y1Z2A3B4C5D6E",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "changed": true,
+        "changed_at": "2026-12-16T10:00:08.120000+00:00",
+        "old_projects": {
+          "web": "q_d3f4ul"
+        },
+        "old_tickets": {
+          "42": "q_d3f4ul"
+        }
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A4TDAN1Z2A3B4C5D6E7F",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "paused": true,
+        "since": "2026-12-16T10:00:08+00:00"
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A5TEBP2A3B4C5D6E7F8G",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "paused": false,
+        "removed": 1
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A6TFCQ3B4C5D6E7F8G9H",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "queue 'brisk-otter' changed after it was shown; nothing was changed",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9A7TGDR4C5D6E7F8G9H0J",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "queue": "q_7fk2mz",
+        "name": "brisk-otter",
+        "changed": false,
+        "changed_at": "2026-12-16T10:00:08.120000+00:00",
+        "restored_projects": 0,
+        "restored_tickets": 0
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    }
+  ]
+}

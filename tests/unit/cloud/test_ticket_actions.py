@@ -31,6 +31,14 @@ TOKEN = "torca_c_" + "FAKE" * 10 + "tkt"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"
 ALL_REQUESTS = [
     "pause_host",
+    "queue.add",
+    "queue.assign",
+    "queue.delete",
+    "queue.pause",
+    "queue.rename",
+    "queue.restore",
+    "queue.resume",
+    "queue.set",
     "resume_host",
     "ticket.approve",
     "ticket.hold",
@@ -350,7 +358,10 @@ def test_every_combination_runs_only_what_hello_lists(
         name
         for name in ALL_REQUESTS
         if "tickets" in accept
-        and ((host_actions and name.endswith("_host")) or (ticket_actions and "." in name))
+        and (
+            (host_actions and name.endswith("_host"))
+            or (ticket_actions and name.startswith("ticket."))
+        )
     ]
     assert listed == expected
     assert env.policy()["ticket_actions"] is (ticket_actions and "tickets" in accept)
@@ -663,7 +674,7 @@ def test_unchanged_host_handlers_are_found_by_name() -> None:
     from torca.cloud import registry
 
     found = registry.handlers()
-    assert sorted(found) == ALL_REQUESTS
+    assert sorted(found) == sorted(ALL_REQUESTS)
     assert {n for n, h in found.items() if h.SETTING == "host_actions"} == {
         "pause_host",
         "resume_host",

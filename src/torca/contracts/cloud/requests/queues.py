@@ -1,0 +1,145 @@
+"""Queue requests: make, change, rename, delete, restore, assign, pause and resume ticket queues.
+
+Each is the same as one ``torca queue`` (or ``torca pause``/``resume queue:<q>``) command and runs
+the same code on the Bridge. They need ``[cloud] queue_actions = true`` and the ``tickets`` scope,
+granted and accepted. Queues are named by id (``q_...``), never by name: a name can change, and an
+id cannot be mistaken for one (names have no ``_``). Only administrators may change queues; the
+Bridge cannot see a member's role, so the service checks it before it signs.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, ClassVar, Literal, Self
+
+from pydantic import Field, model_validator
+
+from torca.contracts.cloud.requests import RequestArgs
+from torca.contracts.cloud.requests.tickets import TicketId
+
+MAX_NAMED = 50
+"""Most projects, and most tickets, one ``queue.add`` or ``queue.assign`` names."""
+
+QueueId = Annotated[
+    str, Field(pattern=r"^q_[a-z0-9]{1,32}$", description="A queue id (record `tqueue`).")
+]
+QueueName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=64,
+        description="A new queue name; the Bridge checks it as `torca queue` does.",
+    ),
+]
+ProjectName = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", description="A project name.")
+]
+Priority = Literal["high", "normal", "low"]
+Weight = Annotated[int, Field(strict=True, ge=1, lt=2**31)]
+MaxRunning = Annotated[int, Field(strict=True, ge=0, lt=2**31)]
+
+
+class AddQueueArgs(RequestArgs):
+    """``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one
+    transaction. ``name`` null makes one up."""
+
+    NAME: ClassVar[str] = "queue.add"
+    SCOPE: ClassVar[str] = "tickets"
+
+    name: QueueName | None = None
+    priority: Priority = "normal"
+    weight: Weight = 1
+    max_running: MaxRunning | None = None
+    projects: list[ProjectName] = Field(default_factory=list, max_length=MAX_NAMED)
+
+
+class SetQueueArgs(RequestArgs):
+    """``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,
+    ``max_running`` and ``default``. Left out keeps a setting; ``max_running`` null is no limit;
+    ``default`` may only be ``true`` (another queue is made the default to undo it)."""
+
+    NAME: ClassVar[str] = "queue.set"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+    priority: Priority | None = None
+    weight: Weight | None = None
+    max_running: MaxRunning | None = None
+    default: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        given = self.model_fields_set & {"priority", "weight", "max_running", "default"}
+        if not given:
+            raise ValueError("give one or more of priority, weight, max_running and default")
+        for name in ("priority", "weight", "default"):
+            if name in given and getattr(self, name) is None:
+                raise ValueError(f"{name} may not be null")
+        return self
+
+    @property
+    def keeps_max_running(self) -> bool:
+        """``max_running`` was left out (null is given: no limit)."""
+        return "max_running" not in self.model_fields_set
+
+
+class RenameQueueArgs(RequestArgs):
+    """``queue.rename``: the same as ``torca queue rename``."""
+
+    NAME: ClassVar[str] = "queue.rename"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+    name: QueueName
+
+
+class DeleteQueueArgs(RequestArgs):
+    """``queue.delete``: the same as ``torca queue rm``."""
+
+    NAME: ClassVar[str] = "queue.delete"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+
+
+class RestoreQueueArgs(RequestArgs):
+    """``queue.restore``: the same as ``torca queue restore``."""
+
+    NAME: ClassVar[str] = "queue.restore"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+
+
+class AssignQueueArgs(RequestArgs):
+    """``queue.assign``: the same as ``torca queue assign``; at least one project or ticket."""
+
+    NAME: ClassVar[str] = "queue.assign"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+    projects: list[ProjectName] = Field(default_factory=list, max_length=MAX_NAMED)
+    ticket_ids: list[TicketId] = Field(default_factory=list, max_length=MAX_NAMED)
+
+    @model_validator(mode="after")
+    def _one_at_least(self) -> Self:
+        if not self.projects and not self.ticket_ids:
+            raise ValueError("name at least one project or ticket")
+        return self
+
+
+class PauseQueueArgs(RequestArgs):
+    """``queue.pause``: the same as ``torca pause queue:<q>``."""
+
+    NAME: ClassVar[str] = "queue.pause"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId
+
+
+class ResumeQueueArgs(RequestArgs):
+    """``queue.resume``: the same as ``torca resume queue:<q>``."""
+
+    NAME: ClassVar[str] = "queue.resume"
+    SCOPE: ClassVar[str] = "tickets"
+
+    queue: QueueId

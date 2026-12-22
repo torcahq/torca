@@ -823,6 +823,11 @@ class CloudConfig(_Table):
     #: requests from the service (needs ``tickets`` in ``accept``): web accounts can then start
     #: work on the workers. Off unless the owner turns it on.
     ticket_actions: bool = False
+    #: Run the ``queue.*`` requests from the service (needs ``tickets`` in ``accept``): web
+    #: accounts can then make, change, delete and pause ticket queues. Only administrators should;
+    #: the Bridge cannot see a member's role and trusts the service to check it. Off unless the
+    #: owner turns it on.
+    queue_actions: bool = False
 
 
 #: Entries that exist even when the file does not mention them.
