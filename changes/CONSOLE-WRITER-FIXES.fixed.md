@@ -1,1 +1,0 @@
-The `claude_agent` console log no longer shows terminal colour codes or cursor moves as `?[32m`: escape sequences are removed whole before redaction, so a secret split by a colour code is still redacted. Cut text is now marked by its own line `[cut] <n> bytes of output <N> not kept` (was `[out N] [cut]`); the caps are unchanged. (CONSOLE-WRITER-FIXES)
