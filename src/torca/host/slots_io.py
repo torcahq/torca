@@ -5,7 +5,9 @@ The Watchkeeper (for the host report) and the worker child (when it chooses runs
 sources: memory from :mod:`torca.host.load` (which counts the ZFS cache that ZFS gives back as
 available), running jobs from the ``meta.json`` files under ``<scratch>/jobs``, their present use
 from :func:`torca.host.usage.read_now`, and the expected peak and typical use per project from the
-:class:`~torca.host.usage.UsageStore` in the state folder. Whatever cannot be read makes
+:class:`~torca.host.usage.UsageStore` in the state folder (a project with too few records of its
+own borrows those of its repository, known from the running jobs' specs or its own records:
+:func:`torca.host.usage.expected`). Whatever cannot be read makes
 :meth:`Slots.update` fall back to ``limit``.
 """
 
@@ -19,7 +21,7 @@ from pathlib import Path
 
 from torca.host.load import LoadReading
 from torca.host.slots import GIB, RECENT_S, Inputs, Running, Settings, Slots
-from torca.host.usage import UsageStore, expected_peak, expected_typical, read_now
+from torca.host.usage import UsageStore, expected, project_repos, read_now, repo_key
 from torca.model import JobPhase
 
 __all__ = ["make_slots", "read_inputs", "running_jobs"]
@@ -48,7 +50,11 @@ def running_jobs(scratch: Path) -> list[Running]:
             continue
         spec = data.get("spec")
         project = spec.get("project") if isinstance(spec, dict) else None
-        found.append(Running(project if isinstance(project, str) else None, read_now(root)))
+        repo = spec.get("repo") if isinstance(spec, dict) else None
+        url = repo.get("url") if isinstance(repo, dict) else None
+        found.append(
+            Running(project if isinstance(project, str) else None, read_now(root), repo_key(url))
+        )
     return found
 
 
@@ -71,14 +77,24 @@ def read_inputs(
     since = (time.time() if now is None else now) - RECENT_S
     running = running_jobs(Path(settings.scratch))
     active = {job.project for job in running}
-    store = UsageStore(Path(settings.state_dir))
-    recent = {
-        project: records
-        for project, records in store.all().items()
-        if project in active or any(r.ended_at >= since for r in records)
-    }
-    peaks = {project: expected_peak(records) for project, records in recent.items()}
-    typicals = {project: expected_typical(records) for project, records in recent.items()}
+    records = UsageStore(Path(settings.state_dir)).all()
+    repos = project_repos(
+        records, {job.project: job.repo for job in running if job.project is not None}
+    )
+    recent = [
+        project
+        for project, recs in records.items()
+        if project in active or any(r.ended_at >= since for r in recs)
+    ]
+    peaks: dict[str, int | None] = {}
+    typicals: dict[str, int | None] = {}
+    for project in recent:
+        peaks[project], typicals[project] = expected(project, records, repos)
+    for project in sorted(p for p in active if p is not None and p not in records):
+        # A running job of a project without any record: its repository's history, if any.
+        peak, typical = expected(project, records, repos)
+        if peak is not None:
+            peaks[project], typicals[project] = peak, typical
     return Inputs(
         total_bytes=int(reading.mem_total_gb * GIB),
         available_bytes=int(reading.mem_free_gb * GIB),

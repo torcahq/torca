@@ -29,6 +29,12 @@ a running job with what it really uses.
 Records written before SLOTS-TYPICAL have no ``avg_bytes``; they load with ``None``. A record
 without an average is written without the key, and the key is only added: an older torca reads the
 new file (it ignores the key) and keeps working, but drops the averages when it adds a record.
+
+SLOTS-REPO-HISTORY adds ``repo`` the same way: the repository of the job (:func:`repo_key` of its
+clone URL), ``None`` in older records and written without the key then. :func:`expected` gives a
+project with fewer than :data:`MIN_JOBS` records of its own the numbers of all records of its
+repository. An older torca reads the new file and drops the key when it adds a record; the records
+of a project without a ``repo`` then count for the repository the project is known to use.
 """
 
 from __future__ import annotations
@@ -64,9 +70,12 @@ __all__ = [
     "UsageMeter",
     "UsageRecord",
     "UsageStore",
+    "expected",
     "expected_peak",
     "expected_typical",
+    "project_repos",
     "read_now",
+    "repo_key",
     "tree_pids",
     "write_now",
 ]
@@ -105,12 +114,26 @@ class UsageRecord:
     ended_at: float  # unix time
     avg_bytes: int | None = None
     """The time-weighted average memory of the job; ``None`` in records before SLOTS-TYPICAL."""
+    repo: str | None = None
+    """The repository of the job (:func:`repo_key`); ``None`` in records before
+    SLOTS-REPO-HISTORY."""
 
-    def to_json(self) -> dict[str, float | int]:
+    def to_json(self) -> dict[str, float | int | str]:
         data = asdict(self)
-        if self.avg_bytes is None:
-            del data["avg_bytes"]
+        for key in ("avg_bytes", "repo"):
+            if data[key] is None:
+                del data[key]
         return data
+
+
+def repo_key(url: object) -> str | None:
+    """The repository of a clone URL, so that two spellings of one URL match: without trailing
+    ``/`` and ``.git``. ``None`` for anything that is not a non-empty string."""
+    if not isinstance(url, str):
+        return None
+    key = url.strip().rstrip("/")
+    key = key.removesuffix(".git").rstrip("/")
+    return key or None
 
 
 # ------------------------------------------------------------------------------------- sampling
@@ -409,6 +432,7 @@ def _valid(raw: object) -> UsageRecord | None:
             duration_s=float(raw["duration_s"]),
             ended_at=float(raw["ended_at"]),
             avg_bytes=None if raw.get("avg_bytes") is None else int(raw["avg_bytes"]),
+            repo=repo_key(raw.get("repo")),
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -483,8 +507,12 @@ class UsageStore:
         cpu_seconds: float,
         duration_s: float,
         avg_bytes: int | None = None,
+        repo: str | None = None,
     ) -> None:
-        self.add(project, UsageRecord(peak_bytes, cpu_seconds, duration_s, time.time(), avg_bytes))
+        record = UsageRecord(
+            peak_bytes, cpu_seconds, duration_s, time.time(), avg_bytes, repo_key(repo)
+        )
+        self.add(project, record)
 
 
 def expected_peak(records: list[UsageRecord], quantile: float = 0.8) -> int | None:
@@ -519,3 +547,55 @@ def expected_typical(records: list[UsageRecord], quantile: float = 0.8) -> int |
         return None if peak is None else peak // 2
     typical = _quantile(avgs, quantile)
     return typical if peak is None else min(typical, peak)
+
+
+def project_repos(
+    records: Mapping[str, list[UsageRecord]], known: Mapping[str, str | None] | None = None
+) -> dict[str, str]:
+    """The repository of each project: from ``known`` (the specs of running jobs) first, else from
+    its newest record that has one. A project with neither has no entry: its repository is never
+    guessed (not from its name either)."""
+    repos: dict[str, str] = {}
+    for project, recs in records.items():
+        repo = next((r.repo for r in reversed(recs) if r.repo is not None), None)
+        if repo is not None:
+            repos[project] = repo
+    for project, repo in (known or {}).items():
+        if (key := repo_key(repo)) is not None:
+            repos[project] = key
+    return repos
+
+
+def expected(
+    project: str,
+    records: Mapping[str, list[UsageRecord]],
+    repos: Mapping[str, str],
+) -> tuple[int | None, int | None]:
+    """``(expected_peak, expected_typical)`` of a new job of ``project``.
+
+    From its own records when it has :data:`MIN_JOBS` of them. Otherwise from the records of all
+    projects of its repository (``repos``, from :func:`project_repos`; a record without ``repo``
+    counts for the repository of its project), itself included, but never less than its own jobs
+    used: one that is heavier than the rest of its repository counts as heavy. ``(None, None)``
+    when these are too few as well, or its repository is unknown: SLOTS-AUTO then counts the
+    default, as before.
+    """
+    own = records.get(project, [])
+    if len(own) >= MIN_JOBS:
+        return expected_peak(own), expected_typical(own)
+    repo = repos.get(project)
+    if repo is None:
+        return expected_peak(own), expected_typical(own)
+    pooled = [
+        r
+        for name, recs in records.items()
+        for r in recs
+        if (r.repo if r.repo is not None else repos.get(name)) == repo
+    ]
+    peak, typical = expected_peak(pooled), expected_typical(pooled)
+    if peak is None or typical is None:
+        return peak, typical
+    # Never below what the project's own few jobs really used: the pool must not thin them out.
+    peak = max([peak, *(r.peak_bytes for r in own)])
+    typical = max([typical, *(r.avg_bytes for r in own if r.avg_bytes is not None)])
+    return peak, min(typical, peak)

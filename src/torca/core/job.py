@@ -1494,6 +1494,7 @@ class _Job:
                 cpu_seconds=cpu,
                 duration_s=max(0.0, time.monotonic() - self.meter_started),
                 avg_bytes=avg,
+                repo=spec.repo.url,
             )
         except Exception as exc:
             log.warning("could not record the usage of %s: %s", spec.job_key, exc)
