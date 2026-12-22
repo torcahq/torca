@@ -1043,3 +1043,27 @@ def test_the_child_writes_every_field_the_present_version_wrote(h: Harness) -> N
     assert written["schema"] == "torca.claude_agent.evidence/1"
     assert set(written) - {"windows"} == set(before)
     assert isinstance(written["result"]["session_id"], str)
+
+
+# ------------------------------------------------------------ refused tool calls (DENIED-CALLS)
+
+_DENIED = {"permission_denials": [{"tool_name": "Bash"}, {"tool_name": "Bash"}]}
+
+
+def test_a_call_refused_by_a_hook_does_not_fail_a_session_that_never_prompts() -> None:
+    init = {"permissionMode": "bypassPermissions"}
+    done = {**RESULT_OK, **_DENIED, "result": "DONE"}
+    res = map_evidence(_ev({"init": init, "result": done}))
+    assert (res.outcome, res.error_kind, res.summary_md) == (Outcome.SUCCESS, None, "DONE")
+    assert res.detail == "agent finished; 2 tool call(s) refused by a rule or hook: Bash"
+
+    failed = {**RESULT_ERR, **_DENIED, "subtype": "error_during_execution"}
+    res = map_evidence(_ev({"init": init, "result": failed}))
+    assert (res.outcome, res.error_kind) == (Outcome.TASK_FAILED, "error_during_execution")
+
+
+@pytest.mark.parametrize("init", [None, {}, {"permissionMode": "default"}, {"permissionMode": 1}])
+def test_a_refused_prompt_still_fails_the_job(init: dict[str, Any] | None) -> None:
+    res = map_evidence(_ev({"init": init, "result": {**RESULT_OK, **_DENIED}}))
+    assert (res.outcome, res.error_kind) == (Outcome.TASK_FAILED, "permission_denied")
+    assert res.detail == "2 tool call(s) refused by the permission mode: Bash"
