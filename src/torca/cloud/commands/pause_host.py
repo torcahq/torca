@@ -33,4 +33,10 @@ class PauseHost(RequestHandler[PauseHostArgs]):
             "cloud.host_paused",
             {"host": args.host, "request_id": request.id, "requested_by": who},
         )
-        return {"host": args.host, "paused": True, "since": done.pause.since.isoformat()}
+        return {
+            "host": args.host,
+            "paused": True,
+            "since": done.pause.since.isoformat(),
+            # Undo: ``resume_host`` with this as ``expect.pause_changed_at``.
+            "changed_at": done.pause.changed_at.isoformat(),
+        }

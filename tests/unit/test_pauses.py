@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from torca.contracts.jobspec import JobSpec
+from torca.contracts.pauses import PausesEnvelope
 from torca.model import Pause, PauseReason, PauseScope
 from torca.pauses import add_pause, covers, expire, merge
 
@@ -124,3 +125,74 @@ def test_manual_pause_never_expires() -> None:
         kept, expired = expire(pauses, when)
         assert kept == pauses
         assert expired == []
+
+
+def test_a_shorter_later_pause_changes_the_mark() -> None:
+    """A pause without an end, then one of the same scope for two hours: the first still decides
+    how long it holds, but the merged pause no longer has the first one's mark."""
+    first = _pause("host:w1", auto_resume=False, reason=PauseReason.MANUAL)
+    later = _pause(
+        "host:w1", since=NOW + H1, until=NOW + 3 * H1, auto_resume=False, reason=PauseReason.MANUAL
+    )
+    merged = merge(first, later)
+    assert (merged.since, merged.until) == (first.since, None)
+    assert first.mark == NOW
+    assert merged.changed_at == later.since
+    assert merged.mark != first.mark
+    # Another newer pause moves it on again, though it ends sooner and changes nothing else.
+    newest = _pause("host:w1", since=NOW + 2 * H1, until=NOW + 3 * H1, auto_resume=False)
+    again = merge(merged, newest)
+    assert again.mark == newest.since
+    assert again.model_copy(update={"changed_at": merged.changed_at}) == merged
+
+
+def test_a_replayed_pause_keeps_the_mark() -> None:
+    pause = _pause("runner:claude", until=NOW + H1)
+    assert merge(pause, pause) == pause
+    merged = merge(pause, _pause("runner:claude", since=NOW + H1, until=NOW + 2 * H1))
+    assert merge(merged, merged.model_copy(update={"changed_at": None})) == merged
+
+
+@pytest.mark.parametrize("hours", [1, 3])  # it ends before, or after, the pause it is merged into
+def test_a_pause_merged_in_before_changes_nothing_when_it_comes_again(hours: int) -> None:
+    """A worker's result can be read twice: a resume with the mark from between must still pass."""
+    held = _pause("runner:claude", until=NOW + 2 * H1)
+    new = _pause("runner:claude", since=NOW + H1 / 2, until=NOW + hours * H1)
+    merged = merge(held, new)
+    assert merged.mark != held.mark
+    assert merge(merged, new) == merged
+
+
+def test_an_envelope_of_the_version_before_reads_merges_and_is_written_back() -> None:
+    stored = {
+        "schema": "torca.pauses/1",
+        "installation": "inst01",
+        "pauses": [
+            {
+                "scope": "host:w1",
+                "reason": "manual",
+                "since": "2026-12-16T10:00:00Z",
+                "until": None,
+                "set_by": "cloud:mem_1",
+                "auto_resume": False,
+                "note": "",
+            }
+        ],
+    }
+    envelope = PausesEnvelope.model_validate(stored)
+    [old] = envelope.pauses
+    assert old.changed_at is None  # missing: never merged
+    assert old.mark == NOW
+    # Untouched, it is written back as it was read.
+    assert envelope.model_dump(mode="json", by_alias=True)["pauses"] == stored["pauses"]
+
+    later = _pause("host:w1", since=NOW + H1, until=NOW + 2 * H1, auto_resume=False)
+    written = envelope.model_copy(update={"pauses": add_pause(envelope.pauses, later)})
+    wire = written.model_dump(mode="json", by_alias=True)
+    assert wire["pauses"][0]["changed_at"] == "2026-12-16T11:00:00Z"
+    [back] = PausesEnvelope.model_validate(wire).pauses
+    assert (back.mark, back.until) == (NOW + H1, None)
+
+    # A worker of the version before reads it with this same model minus the field: its
+    # ``extra="ignore"`` drops ``changed_at``.
+    assert Pause.model_config.get("extra") == "ignore"

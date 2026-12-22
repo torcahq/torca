@@ -37,9 +37,10 @@ import fcntl
 import logging
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Protocol, runtime_checkable
 
 from torca import merger_store
@@ -70,7 +71,14 @@ from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT
 from torca.core.steps.landing_act import REBUILD_WANTED
 from torca.core.steps.landing_detect import CONFLICT
-from torca.forges import GuardedMerge, MergerForge, PullFilesReader, in_prefix, merge_refusal
+from torca.forges import (
+    GuardedMerge,
+    MergerForge,
+    PullFilesReader,
+    in_prefix,
+    merge_refusal,
+    outside_text,
+)
 from torca.host.workspace import email_allowed
 from torca.merger_model import (
     CauseState,
@@ -91,6 +99,7 @@ from torca.merger_store import (
     Lane,
     MergerEvent,
     MergerStoreError,
+    PassHealth,
     PullFiles,
     Run,
     Saved,
@@ -100,6 +109,7 @@ from torca.plugins import (
     Notification,
     OpenPull,
     OpenPulls,
+    PublisherAuthError,
     PublisherError,
     PublisherUnavailable,
     PullRequestState,
@@ -154,6 +164,22 @@ a person is told."""
 
 class MergerError(Exception):
     """One or more lanes could not be handled in this pass (the others were)."""
+
+
+STUCK_AFTER = timedelta(minutes=10)
+"""How long passes of a project fail without a good one before ``merger_stuck`` tells a person
+(``docs/merger.md``, MERGER-STUCK)."""
+PERIOD_GAP = 2 * STUCK_AFTER
+"""With no pass for this long (the merger was off, or the Bridge) a failure period is over."""
+_PASS_FAILURES = (
+    MergerError,
+    MergerStoreError,
+    PrefectError,
+    PublisherError,
+    StoreError,
+    sqlite3.Error,
+)
+"""What ends the pass of one project; the others still run."""
 
 
 LOCK_NAME = "merger.lock"
@@ -461,10 +487,17 @@ class _Lane:
     def run(self) -> None:
         forge = self.pulls.publisher(self.publisher_name)
         if not isinstance(forge, _Forge):
-            raise MergerError(f"publisher {self.publisher_name!r} cannot merge")
+            why = self.pulls.build_failure(self.publisher_name) if forge is None else None
+            raise MergerError(
+                f"publisher {self.publisher_name!r} cannot merge" + (f": {why}" if why else "")
+            )
         snapshot = self.pulls.snapshot(self.publisher_name, self.repo)
         if snapshot is None:
-            raise MergerError("the open pull requests were not read in this pass")
+            failure = self.pulls.failure(self.publisher_name, self.repo)
+            why = f": {redact(str(failure)) or type(failure).__name__}" if failure else ""
+            raise MergerError(f"the open pull requests were not read in this pass{why}") from (
+                failure
+            )
         rows = {e.pr_number: e for e in merger_store.entries(self.store, self.name)}
         head = self._head(forge, snapshot, rows.values())
         lane = self._lane(forge, head)
@@ -480,23 +513,58 @@ class _Lane:
         open_numbers = {p.number for p in (*here, *aimed)}
         for entry in rows.values():
             if entry.pr_number not in open_numbers:
-                self._left(forge, entry)
+                self._alone(entry.pr_number, partial(self._left, forge, entry))
         for pull in aimed:
-            self._retarget(forge, lane, rows.get(pull.number), pull)
+            self._alone(
+                pull.number, partial(self._retarget, forge, lane, rows.get(pull.number), pull)
+            )
         causes = merger_store.causes(self.store, self.name, open_only=True)
         tickets = self._tickets(causes)
-        count = untested(rows.values())
+        # A dry run starts no test run, so what people merge meanwhile stays untested: counted, it
+        # would stop at ``max_untested`` for good and no longer show what a live lane would do.
+        count = 0 if self.dry else untested(rows.values())
         is_open = round_open(lane, self.settings.interval, self.now)
         base_sha = head or lane.head_sha
         # Red until a passed run closes its causes: the head after a fix is not green yet.
         red = lane.state in RED_STATES or bool(causes)
+        judged: set[int] = set()
         for pull in here:
-            entry = rows.get(pull.number)
-            self._judge(forge, lane, entry, pull, tickets, count, is_open, base_sha, red)
-        self._merge_round(forge, lane)
+            done = self._alone(
+                pull.number,
+                partial(
+                    self._judge,
+                    *(forge, lane, rows.get(pull.number), pull, tickets, count, is_open),
+                    base_sha,
+                    red,
+                ),
+            )
+            if done:
+                judged.add(pull.number)
+        self._merge_round(forge, lane, judged)
         self._delete_branches(forge)
         if not self.dry:
             self._tests(forge)
+
+    def _alone(self, number: int, call: Callable[[], None]) -> bool:
+        """Handle one pull request: a forge call about it that fails is logged and the others
+        go on. False when it failed: this pass knows nothing new about it. A failure of the
+        credential itself, or a rate limit with a known end, is not about this pull request: it
+        ends the pass."""
+        try:
+            call()
+        except PublisherAuthError:
+            raise
+        except PublisherUnavailable as exc:
+            if exc.retry_after_s is not None:
+                raise
+            _log.warning("merger %s: #%d skipped in this pass: %s", self.name, number, exc)
+        except PublisherError as exc:
+            _log.warning(
+                "merger %s: #%d skipped in this pass: %s", self.name, number, redact(str(exc))
+            )
+        else:
+            return True
+        return False
 
     # --------------------------------------------------------------------------- left / new
 
@@ -701,10 +769,13 @@ class _Lane:
 
     # -------------------------------------------------------------------------------- merge
 
-    def _merge_round(self, forge: _Forge, lane: Lane) -> None:
+    def _merge_round(self, forge: _Forge, lane: Lane, judged: Collection[int]) -> None:
+        """Merge the next ``ready`` pull requests of those ``judged`` in this pass. The row of
+        another one may say ``ready`` from a pass before (it could not be read now): not merged."""
         if lane.paused:
             return
-        ready = merge_order(merger_store.entries(self.store, self.name, [_E.READY]))
+        rows = merger_store.entries(self.store, self.name, [_E.READY])
+        ready = merge_order([e for e in rows if e.pr_number in judged])
         if self.dry:
             ready = [e for e in ready if not self._reported(e.pr_number, e.head_sha)]
         for entry in ready[: self.settings.batch_size]:
@@ -716,7 +787,7 @@ class _Lane:
                 )
                 self.round.merged += 1
                 continue
-            self._merge(forge, entry)
+            self._alone(entry.pr_number, partial(self._merge, forge, entry))
         if self.round.merged:
             lane = merger_store.get_lane(self.store, self.name) or lane
             stamped = replace(lane, last_round_at=self.now)
@@ -1179,14 +1250,119 @@ def _pass(ctx: StepContext, projects: Iterable[str]) -> None:
     for name in projects:
         try:
             _Lane(ctx, pulls, name).run()
-        except (
-            MergerError,
-            MergerStoreError,
-            PrefectError,
-            PublisherError,
-            StoreError,
-            sqlite3.Error,
-        ) as exc:
-            failed.append(f"{name}: {redact(str(exc)) or type(exc).__name__}")
+        except _PASS_FAILURES as exc:
+            reason = redact(str(exc)) or type(exc).__name__
+            failed.append(f"{name}: {reason}")
+            _record(ctx, name, exc, reason)
+            continue
+        except Exception as exc:
+            _record(ctx, name, exc, type(exc).__name__)
+            raise
+        _record(ctx, name, None, "")
     if failed:
         raise MergerError("; ".join(failed))
+
+
+# ------------------------------------------------------------------------ is it running
+
+
+def _retry_after(exc: BaseException | None) -> float | None:
+    """The wait the forge named for ``exc`` (or the failure it came from), if any."""
+    while exc is not None:
+        if isinstance(exc, PublisherUnavailable) and exc.retry_after_s is not None:
+            return exc.retry_after_s
+        exc = exc.__cause__
+    return None
+
+
+def next_health(
+    old: PassHealth | None, project: str, error: BaseException | None, reason: str, now: datetime
+) -> tuple[PassHealth, str | None]:
+    """The pass row after a pass of ``project`` that ended well (``error`` None) or failed, and
+    the notice that is due now: ``"stuck"``, ``"going"`` or None. Pure.
+
+    ``stuck``: once per failure period, :data:`STUCK_AFTER` after its first failed pass, and
+    not before the end a rate limit named. ``going``: the first good pass after a ``stuck``.
+    A failed pass after :data:`PERIOD_GAP` without any pass begins a new period: what failed
+    before the merger was switched off says nothing about now."""
+    old = old or PassHealth(project=project)
+    if error is None:
+        due = "going" if old.stuck_noticed_at is not None else None
+        return PassHealth(project=project, last_good_at=now), due
+    if old.updated_at is not None and now - old.updated_at > PERIOD_GAP:
+        old = PassHealth(project=project, last_good_at=old.last_good_at)
+    since = old.failing_since or now
+    wait = _retry_after(error)
+    quiet = now + timedelta(seconds=wait) if wait is not None else None
+    if quiet is None and old.quiet_until is not None and old.quiet_until > now:
+        quiet = old.quiet_until
+    noticed = old.stuck_noticed_at
+    due = None
+    if noticed is None and now - since >= STUCK_AFTER and (quiet is None or now >= quiet):
+        due, noticed = "stuck", now
+    new = replace(
+        old,
+        failing_since=since,
+        failures=old.failures + 1,
+        reason=outside_text(reason, 300),
+        quiet_until=quiet,
+        stuck_noticed_at=noticed,
+    )
+    return new, due
+
+
+def _record(ctx: StepContext, project: str, error: BaseException | None, reason: str) -> None:
+    """Remember how the pass of ``project`` ended and send the notice that is due. The row is
+    written before the notice, so a Bridge that restarts never sends it twice. A store that
+    cannot be written is logged: the pass's own failure is what counts."""
+    store: Store = ctx.deps.store
+    try:
+        old = merger_store.pass_health(store, project)
+        new, due = next_health(old, project, error, reason, ctx.now)
+        merger_store.save_pass_health(store, new, ctx.now)
+    except (StoreError, sqlite3.Error, MergerStoreError) as exc:
+        _log.warning("merger %s: the pass was not recorded: %s", project, redact(str(exc)))
+        return
+    if due == "stuck":
+        ctx.notice(_stuck_notice(new))
+    elif due == "going" and old is not None and old.failing_since is not None:
+        ctx.notice(_going_notice(old, ctx.now))
+
+
+def _hhmm(at: datetime | None) -> str:
+    return "-" if at is None else at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _stuck_notice(health: PassHealth) -> Notification:
+    since = health.last_good_at or health.failing_since
+    word = "since" if health.last_good_at is not None else "yet; failing since"
+    return Notification(
+        kind="merger_stuck",
+        severity="error",
+        title=f"merger: {health.project} stands still",
+        body_md=(
+            f"No good merger pass {word} {_hhmm(since)} ({health.failures} passes failed): "
+            f"{health.reason}. Nothing is merged until a pass ends well again; "
+            "`torca merger status` and `torca doctor` say more."
+        ),
+        dedup_key=f"merger_stuck:{health.project}:{_hhmm(health.failing_since)}",
+        facts={
+            "project": health.project,
+            "failures": str(health.failures),
+            "failing_since": _hhmm(health.failing_since),
+        },
+    )
+
+
+def _going_notice(old: PassHealth, now: datetime) -> Notification:
+    return Notification(
+        kind="merger_stuck",
+        severity="info",
+        title=f"merger: {old.project} goes on again",
+        body_md=(
+            f"A merger pass ended well at {_hhmm(now)}, after {old.failures} failed passes"
+            f" since {_hhmm(old.failing_since)}."
+        ),
+        dedup_key=f"merger_stuck:{old.project}:{_hhmm(old.failing_since)}:going",
+        facts={"project": old.project, "failures": str(old.failures)},
+    )
