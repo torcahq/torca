@@ -1,1 +1,0 @@
-A GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) glued to the text before it, such as `count=42ghp_…`, is now redacted in the live and the final log when it has the real token length; shorter or longer runs, identifiers, commit ids and base64 stay readable. (REDACT-GLUED-TOKEN)
