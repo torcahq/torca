@@ -60,6 +60,8 @@ __all__ = [
     "MergeResult",
     "MergedPull",
     "MergerForge",
+    "PullCommits",
+    "PullCommitsReader",
     "PullFiles",
     "PullFilesReader",
     "Retarget",
@@ -324,6 +326,32 @@ class PullFilesReader(Protocol):
 
     def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
         """The changed files of the open pull request ``pr_url`` at its current head. An answer
+        that does not fit raises :class:`~torca.plugins.PublisherError`."""
+        ...
+
+
+class PullCommits(BaseModel):
+    """The author and committer e-mails of a pull request's commits, as the forge lists them for
+    one head commit (the merger's identity guard without a torca repos entry). Never shown: the
+    e-mails are left out of ``repr`` and go to no event, log line or reason."""
+
+    model_config = ConfigDict(frozen=True)
+
+    head_sha: str
+    """The head commit the list is of."""
+    base: str
+    """The branch the pull request goes into."""
+    emails: tuple[str, ...] | None = Field(default=None, repr=False)
+    """The author and the committer e-mail of every commit; None when they are not all known (a
+    field the credential may not read, more commits than were read, an empty e-mail)."""
+
+
+@runtime_checkable
+class PullCommitsReader(Protocol):
+    """The optional read of a pull request's commit e-mails (the merger's ``allowed_emails``)."""
+
+    def pull_commits(self, repo: RepoRef, pr_url: str) -> PullCommits:
+        """The commit e-mails of the open pull request ``pr_url`` at its current head. An answer
         that does not fit raises :class:`~torca.plugins.PublisherError`."""
         ...
 

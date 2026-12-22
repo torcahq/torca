@@ -37,6 +37,7 @@ import fcntl
 import logging
 import os
 import sqlite3
+import weakref
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -74,6 +75,7 @@ from torca.core.steps.landing_detect import CONFLICT
 from torca.forges import (
     GuardedMerge,
     MergerForge,
+    PullCommitsReader,
     PullFilesReader,
     in_prefix,
     merge_refusal,
@@ -139,6 +141,28 @@ _OURS = frozenset({EntryKind.WORK, EntryKind.FIX})
 _SAME = ("state", "reason", "detail", "kind", "ticket_id", "proof", "head_sha")
 FILES_RETRY = timedelta(minutes=15)
 """How long a file list the forge could not give is not asked again for the same head."""
+COMMITS_RETRY = timedelta(minutes=15)
+"""How long commit e-mails the forge could not give are not asked again for the same head."""
+_COMMITS_KEPT = 1000
+"""Most commit reads kept per store; more and all are forgotten (each costs 1 point again)."""
+
+
+@dataclass(frozen=True)
+class _CommitsRead:
+    """One read of a pull request's commit e-mails, for one head (memory only: e-mails are
+    never written to the store, an event, a log line or a reason)."""
+
+    head_sha: str
+    base: str
+    emails: tuple[str, ...] | None
+    read_at: datetime
+
+
+_COMMITS: weakref.WeakKeyDictionary[Store, dict[tuple[str, int], _CommitsRead]] = (
+    weakref.WeakKeyDictionary()
+)
+"""Per store (one per state directory): (project, pull request number) -> its last read."""
+
 _FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
 """Reasons a person lifts with ``torca merger release`` (``hold_paths``)."""
 
@@ -387,20 +411,60 @@ class _Lane:
         commands = list(self.proj.verify.commands)
         return TicketView(tid, find_proof(finished, pull.head, pull.head_sha, commands), fix)
 
-    def _authors_ok(self, pull: OpenPull, base_sha: str | None) -> bool | None:
+    def _authors_ok(self, forge: _Forge, pull: OpenPull, base_sha: str | None) -> bool | None:
         """The identity guard: every commit of the head that the base lacks is by an allowed
-        e-mail. None: it cannot be told (the commits are not in the torca repos entry)."""
+        e-mail (author and committer). From the torca repos entry when there is one; else from
+        the forge (:class:`~torca.forges.PullCommitsReader`). None: it cannot be told."""
         git = self.git
         if git is None:
             return True
         code_store = self.ctx.deps.code_store
-        if code_store is None or not base_sha or not code_store.exists(self.name):
+        if code_store is not None and code_store.exists(self.name):
+            if not base_sha:
+                return None
+            try:
+                found = commit_emails(code_store.entry_path(self.name), pull.head_sha, base_sha)
+            except CodeStoreError:
+                return None
+            return all(email_allowed(a, git) and email_allowed(c, git) for _s, a, c in found)
+        if not isinstance(forge, PullCommitsReader):
             return None
+        emails = self._commit_emails(forge, pull)
+        if emails is None:
+            return None
+        return all(email_allowed(e, git) for e in emails)
+
+    def _commit_emails(self, forge: PullCommitsReader, pull: OpenPull) -> tuple[str, ...] | None:
+        """The commit e-mails of the head of ``pull``: kept from an earlier read of this head (one
+        that could not give them is asked again after :data:`COMMITS_RETRY`), else one read.
+        None: not known in this pass. Only the number of the pull request is logged."""
+        if not pull.head_sha:
+            return None
+        kept_all = _COMMITS.setdefault(self.store, {})
+        key = (self.name, pull.number)
+        kept = kept_all.get(key)
+        if (
+            kept is not None
+            and (kept.head_sha, kept.base) == (pull.head_sha, pull.base)
+            and (kept.emails is not None or self.now - kept.read_at < COMMITS_RETRY)
+        ):
+            return kept.emails
         try:
-            found = commit_emails(code_store.entry_path(self.name), pull.head_sha, base_sha)
-        except CodeStoreError:
+            got = forge.pull_commits(self.repo, pull.url)
+        except PublisherUnavailable as exc:
+            _log.info("merger %s: #%d: commit authors not read: %s", self.name, pull.number, exc)
             return None
-        return all(email_allowed(a, git) and email_allowed(c, git) for _s, a, c in found)
+        except PublisherError as exc:
+            _log.info("merger %s: #%d: commit authors not read: %s", self.name, pull.number, exc)
+            emails = None
+        else:
+            if (got.head_sha, got.base) != (pull.head_sha, pull.base):
+                return None  # the head or the base changed: the next pass judges the new one
+            emails = got.emails
+        if len(kept_all) >= _COMMITS_KEPT:
+            kept_all.clear()
+        kept_all[key] = _CommitsRead(pull.head_sha, pull.base, emails, self.now)
+        return emails
 
     # --------------------------------------------------------------------------- hold_paths
 
@@ -677,13 +741,14 @@ class _Lane:
             return
         ticket = self._ticket(tickets, pull)
         judging = entry
+        authors = None if self.git is None else partial(self._authors_ok, forge, pull, base_sha)
         judged = judge(
             pull,
             settings=self.settings,
             branch_prefix=self.proj.branch_prefix,
             lane=lane,
             ticket=ticket,
-            authors_ok=None if self.git is None else lambda: self._authors_ok(pull, base_sha),
+            authors_ok=authors,
             untested_count=count,
             # A dry run merges nothing: what it reported stays ready between its rounds.
             round_is_open=is_open or (self.dry and self._reported(pull.number, pull.head_sha)),
