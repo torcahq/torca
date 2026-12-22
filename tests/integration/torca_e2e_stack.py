@@ -66,6 +66,8 @@ class Stack:
 
     INFRA_BACKOFF: tuple[int, ...] = (6, 6, 6)
     """``[retry] infra_backoff``: seconds before the next run after an infra failure."""
+    WORKER_NAMES: tuple[str, ...] = WORKERS
+    """The workers :meth:`start` starts."""
 
     def __init__(self, server: PrefectServer, root: Path) -> None:
         self.server = server
@@ -162,9 +164,9 @@ class Stack:
         self.write_config()
         self._spawn("bridge", ["bridge", "run"], self.root / "bridge", None)
         wait_until(lambda: self._bridge_ready() == "ready", 60, what="the bridge to serve intake")
-        for name in WORKERS:
+        for name in self.WORKER_NAMES:
             self._spawn(name, ["worker", "run"], self.root / name, self.write_host(name))
-        wait_until(self._hosts_reported, 90, what="both workers to report")
+        wait_until(self._hosts_reported, 90, what="the workers to report")
 
     def seed_repo_if_needed(self) -> None:
         if not (self.root / "seed").exists():
@@ -190,7 +192,7 @@ class Stack:
                 extra["TORCA_TEST_CODEX_FIXTURE"] = str(
                     FIXTURES / "runner_output" / "codex_cli" / "success.jsonl"
                 )
-        cmd = [torca_exe(), "--config", str(self.config)]
+        cmd = [self.executable(name), "--config", str(self.config)]
         self.processes[name] = self.server.start_process(
             [*cmd, *args], name=name, scratch_dir=home / "prefect-scratch", extra_env=extra
         )
@@ -206,7 +208,11 @@ class Stack:
         assert done.returncode == 0, done.stderr
         hosts = json.loads(done.stdout)["hosts"]
         names = {h["host"] for h in hosts if h["accepting"] and not h["stale"]}
-        return set(WORKERS) <= names
+        return set(self.WORKER_NAMES) <= names
+
+    def executable(self, name: str) -> str:
+        """The ``torca`` command of process ``name`` (``bridge``, a worker, or ``cli``)."""
+        return torca_exe()
 
     def stop(self) -> None:
         for proc in reversed(list(self.processes.values())):
@@ -217,7 +223,7 @@ class Stack:
     def cli(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """``torca --config <torca.toml> <args>`` in its own process, as a user runs it."""
         done = subprocess.run(  # noqa: S603 - our own CLI
-            [torca_exe(), "--config", str(self.config), *args],
+            [self.executable("cli"), "--config", str(self.config), *args],
             env=build_env(
                 self.server.api_url,
                 self.server.home,

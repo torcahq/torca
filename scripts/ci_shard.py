@@ -21,8 +21,11 @@ from pathlib import Path
 
 DURATIONS = Path(__file__).resolve().parent.parent / "tests" / "ci_durations.json"
 DEFAULT_S = 60.0
-OWN_JOB = frozenset({"tests/integration/test_load_burst.py"})
-"""Modules that alone take longer than a whole shard: one test holds a runner for minutes."""
+OWN_JOB = frozenset(
+    {"tests/integration/test_load_burst.py", "tests/integration/test_version_compat.py"}
+)
+"""Modules that alone take longer than a whole shard (one test holds a runner for minutes), or
+that need what only the job ``load`` has: ``test_version_compat`` needs the release tags."""
 
 
 def shards(modules: list[str], times: dict[str, float], count: int) -> list[list[str]]:

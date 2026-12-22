@@ -171,7 +171,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Integration tests that keep a runner busy for minutes (OWN_JOB in scripts/ci_shard.py).
+  # Integration tests that keep a runner busy for minutes, and the version compatibility test that
+  # installs the newest release from its tag (OWN_JOB in scripts/ci_shard.py).
   load:
     if: ${{ !(github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/')) }}
     runs-on: ubuntu-24.04
@@ -182,6 +183,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release tags: test_version_compat installs the newest one.
+          fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
