@@ -91,6 +91,7 @@ __all__ = [
     "open_cause",
     "run_by_job_key",
     "runs",
+    "runs_in",
     "save_cause",
     "save_entry",
     "save_lane",
@@ -548,6 +549,18 @@ def runs(store: Store, project: str, states: Sequence[RunState] | None = None) -
             f"SELECT * FROM merger_runs WHERE project = ?{where} ORDER BY id",  # noqa: S608 - placeholders only
             (project, *params),
         ).fetchall()
+    return [_run(r) for r in rows]
+
+
+def runs_in(
+    db: sqlite3.Connection, project: str, states: Sequence[RunState] | None = None
+) -> list[Run]:
+    """:func:`runs` inside an open transaction."""
+    where, params = _states(states)
+    rows = db.execute(
+        f"SELECT * FROM merger_runs WHERE project = ?{where} ORDER BY id",  # noqa: S608 - placeholders only
+        (project, *params),
+    ).fetchall()
     return [_run(r) for r in rows]
 
 

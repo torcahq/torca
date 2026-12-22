@@ -4,6 +4,9 @@ These set the rows the reconcile step reads: a lane's ``paused`` flag, an entry'
 Each change is a row and an event in one transaction (:mod:`torca.merger_store`). The commands
 that call them come later; until then they are the only way to set them.
 
+:func:`test_now` queues a test run of the lane's head at once, without waiting for
+``test_delay``; the next pass submits it.
+
 A pause is not a pause of the pool: tickets keep being built, only the merger stops merging,
 retargeting and asking for rebuilds.
 """
@@ -14,11 +17,12 @@ from dataclasses import replace
 
 from torca import merger_store
 from torca.control import ControlError, NotFound
-from torca.merger_model import EntryState, LaneState, MergerEventType
-from torca.merger_store import Entry, Lane, MergerEvent
+from torca.core.merger_runs import ACTIVE, TESTS, next_tries, run_job_key
+from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
+from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.store import Store
 
-__all__ = ["hold", "pause", "release", "resume"]
+__all__ = ["hold", "pause", "release", "resume", "test_now"]
 
 _HOLDABLE = frozenset({EntryState.WAITING, EntryState.READY, EntryState.CONFLICT})
 
@@ -83,3 +87,54 @@ def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
     changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
     event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
     return merger_store.save_entry(store, changed, event).row
+
+
+_TESTABLE = frozenset({LaneState.GREEN, LaneState.UNTESTED, LaneState.RED, LaneState.NEEDS_YOU})
+
+
+def test_now(store: Store, project: str, *, by: str, installation: str) -> Run:
+    """Queue a head run of ``project``'s base head now (a paused lane too). With a head run
+    already queued or running, that run is returned and nothing is written. The lane becomes
+    ``testing``; the next pass submits the job and reads its verdict."""
+    lane = merger_store.get_lane(store, project)
+    if lane is None or not lane.head_sha:
+        raise NotFound(f"the merger of {project!r} has not seen its base head yet")
+    runs = merger_store.runs(store, project)
+    active = [r for r in runs if r.kind in TESTS and r.state in ACTIVE]
+    if active:
+        return active[-1]
+    if lane.state not in _TESTABLE:
+        raise ControlError(f"the lane of {project!r} is {lane.state.value}: it is not tested now")
+    head = lane.head_sha
+    tries = next_tries(runs, RunKind.HEAD, head)
+    key = run_job_key(installation, project, RunKind.HEAD, head, tries)
+    now = store.clock()
+    run = Run(
+        project=project,
+        kind=RunKind.HEAD,
+        sha=head,
+        state=RunState.QUEUED,
+        queued_at=now,
+        tries=tries,
+        green_sha=lane.green_sha,
+        job_key=key,
+    )
+    with store.transaction() as db:
+        saved = merger_store.write_run(
+            store, db, run, MergerEvent(MergerEventType.RUN_QUEUED, key, {"by": by})
+        )
+        current = lane
+        if current.state is not LaneState.UNTESTED:
+            current = merger_store.write_lane(
+                store,
+                db,
+                replace(current, state=LaneState.UNTESTED),
+                MergerEvent(MergerEventType.HEAD, f"test_now:{key}", {"by": by}, subject="lane"),
+            ).row
+        merger_store.write_lane(
+            store,
+            db,
+            replace(current, state=LaneState.TESTING),
+            MergerEvent(MergerEventType.RUN_QUEUED, key, {"by": by, "sha": head}, subject="lane"),
+        )
+    return saved.row

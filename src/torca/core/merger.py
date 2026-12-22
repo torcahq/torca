@@ -43,9 +43,9 @@ __all__ = [
 APPROVED_LABEL = "approved"
 """The label that counts as an approval (as the batch train's)."""
 
-HEAD_TESTS = False
-"""Whether the base head is tested yet. Until it is, no merged entry ever gets a verdict, so
-``max_untested`` would stop every lane after its first merges: the check is kept, and off."""
+HEAD_TESTS = True
+"""Whether the base head is tested, so that merged entries get a verdict and ``max_untested`` is
+in force."""
 
 RED_STATES = frozenset({LaneState.RED, LaneState.BISECTING, LaneState.FIXING})
 """Lane states in which the head is red."""
