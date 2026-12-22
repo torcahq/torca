@@ -29,6 +29,7 @@ A forge that can run the [merger](merger.md) also has these methods (`torca.forg
 | `open_pulls(repo)` | `OpenPulls` | Every open pull request in one read, with title, author, labels, review decision, checks and base heads. |
 | `merge_at(repo, pr_url, *, base, expected_head, method, title, message)` | `GuardedMerge` | Merges only while the head is `expected_head`, with that commit title and message. `outcome` is `merged`, `head_moved`, `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule`, `workflow_refused`, `denied` or `refused` (a `base` of `main`, `master`, `production` or `release/*`, or not the pull request's base: no call is made). |
 | `merged_pull(repo, pr_url)` | `MergedPull` or None | The base branch and the merge commit of a merged pull request; None when it is not merged. A read: it never merges. |
+| `contains(repo, sha, commit)` | `bool` | Whether `commit` is `sha` or one of its ancestors. One read. |
 | `retarget(repo, pr_url, base)` | `Retarget` | Changes the base of an open pull request: `retargeted`, `unchanged`, `not_open`, `refused` or `denied`. |
 | `delete_branch(repo, name, expected_head, *, branch_prefix)` | `BranchDelete` | Deletes a branch under `<branch_prefix>/` that is still at `expected_head`: `deleted`, `gone`, `kept` (protected, or the base of an open pull request), `moved`, `outside_prefix` (no call) or `denied`. |
 

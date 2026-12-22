@@ -43,9 +43,9 @@ __all__ = [
 APPROVED_LABEL = "approved"
 """The label that counts as an approval (as the batch train's)."""
 
-HEAD_TESTS = False
-"""Whether the base head is tested yet. Until it is, no merged entry ever gets a verdict, so
-``max_untested`` would stop every lane after its first merges: the check is kept, and off."""
+HEAD_TESTS = True
+"""Whether the base head is tested, so that merged entries get a verdict and ``max_untested`` is
+in force."""
 
 RED_STATES = frozenset({LaneState.RED, LaneState.BISECTING, LaneState.FIXING})
 """Lane states in which the head is red."""
@@ -77,6 +77,7 @@ class Reason:
     HEAD_MOVED = "head moved before the merge: proof void"
     WORKFLOW = "changes workflow files: merge it by hand"
     LEFT = "no longer open"
+    NOT_IN_BASE = "merged, but the base branch went back: it is not in it any more"
 
 
 @dataclass(frozen=True)
@@ -151,8 +152,8 @@ def find_proof(
 
 
 def untested(entries: Iterable[Entry]) -> int:
-    """Merged entries without a verdict yet."""
-    return sum(1 for e in entries if e.state is EntryState.MERGED)
+    """Merged entries that are in the base branch and have no verdict yet."""
+    return sum(1 for e in entries if e.state is EntryState.MERGED and not e.reason)
 
 
 def round_open(lane: Lane | None, interval_s: int, now: datetime) -> bool:

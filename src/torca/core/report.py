@@ -40,6 +40,8 @@ from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.core import verify_pause
+from torca.core.merger_runs import MERGER_TRACKER
+from torca.core.merger_runs import record_report as merger_record_report
 from torca.core.train import TRAIN_TRACKER, record_report
 from torca.model import (
     ITEM_TRANSITIONS,
@@ -406,6 +408,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     if key.tracker == TRAIN_TRACKER:
         # A batch train's test job (docs/gate.md): its result belongs to a candidate, not a ticket.
         record_report(deps.store, key.id, key.run, result)
+        return ReportOutcome(result.job_key, result.outcome, None)
+    if key.tracker == MERGER_TRACKER:
+        # A merger's test run of the base branch (docs/merger.md): its result belongs to a run.
+        merger_record_report(deps.store, key.id, key.run, result)
         return ReportOutcome(result.job_key, result.outcome, None)
     ref = ItemRef(tracker=key.tracker, id=key.id)
     item = deps.tracker.get(ref)

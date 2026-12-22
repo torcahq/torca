@@ -85,7 +85,7 @@ from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
 from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import DECLINE_PAUSED, VERIFY_TAIL_MAX_BYTES, JobResult, VerifyResult
-from torca.contracts.jobspec import JobSpec
+from torca.contracts.jobspec import PUBLISH_NONE, JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.repo_allow import disallowed
 from torca.host.guards import GuardResult, mark_auth_failed
@@ -679,7 +679,8 @@ def publish(
     A push refused for workflow files is ``task_failed`` with detail ``workflow_push_refused: …``.
     A rejected forge token is ``auth_expired`` with detail ``publisher auth: …``; any other
     publishing error is ``infra_failure``. With no ``publisher`` the commits stay in the workspace
-    (``torca dev run-job``).
+    (``torca dev run-job``); with ``publish.type = "none"`` nothing is pushed either, whatever the
+    publisher (a test of a commit that exists already).
     """
     redact = get_redactor().redact
     try:
@@ -708,6 +709,9 @@ def publish(
         else:
             detail = "verify failed (ignored)"
 
+    if spec.publish.type == PUBLISH_NONE:
+        log.info("job %s: publish type none; nothing is pushed", spec.job_key)
+        return PublishOutcome(Outcome.SUCCESS, detail, verify)
     if publisher is None:
         log.info("job %s: no publisher; the commits stay in the workspace", spec.job_key)
         return PublishOutcome(Outcome.SUCCESS, detail, verify)
