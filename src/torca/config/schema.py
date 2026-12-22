@@ -392,11 +392,18 @@ class ProjectMergerConfig(_Table):
     delete_branch: bool | None = None
     #: Write what would be merged as rows and events; call nothing that writes to the forge.
     dry_run: bool | None = None
+    #: The ``[publishers.<name>]`` the merger works through, before ``promote_via`` and the
+    #: project's own publisher. Only here, not in ``[merger]``: it is no default of every project.
+    publisher: Name | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _not_yet(cls, data: Any) -> Any:  # noqa: ANN401 - raw input of any shape
         return _refuse_not_yet(data)
+
+
+#: Keys of ``[projects.<p>.merger]`` that ``[merger]`` has no default for.
+PROJECT_ONLY_MERGER_KEYS = frozenset({"publisher"})
 
 
 class MergerConfig(_Table):
@@ -430,6 +437,11 @@ class MergerConfig(_Table):
     @model_validator(mode="before")
     @classmethod
     def _not_yet(cls, data: Any) -> Any:  # noqa: ANN401 - raw input of any shape
+        if isinstance(data, dict):
+            for key in PROJECT_ONLY_MERGER_KEYS & data.keys():
+                raise ValueError(
+                    f"{key} is a key of [projects.<p>.merger] only: move it to the project"
+                )
         return _refuse_not_yet(data)
 
     @model_validator(mode="after")
@@ -1070,7 +1082,13 @@ class TorcaConfig(_Table):
         own = self.projects[project].merger
         if own is None:
             return defaults
-        return defaults.model_copy(update={name: value for name, value in own if value is not None})
+        return defaults.model_copy(
+            update={
+                name: value
+                for name, value in own
+                if value is not None and name not in PROJECT_ONLY_MERGER_KEYS
+            }
+        )
 
     def merger_projects(self) -> list[str]:
         """The projects that have the merger on, by name."""
@@ -1092,16 +1110,22 @@ class TorcaConfig(_Table):
         return self
 
     def merger_publisher(self, project: ProjectConfig) -> str:
-        """The publisher the merger of ``project`` works through: ``promote_via``, else the
-        project's own."""
-        return project.promote_via or project.publisher
+        """The publisher the merger of ``project`` works through: ``[projects.<p>.merger]``
+        ``publisher``, else ``promote_via``, else the project's own. Only the merger and its test
+        runs use it; publishing, promote and landing keep the project's publishers."""
+        own = project.merger.publisher if project.merger is not None else None
+        return own or project.promote_via or project.publisher
 
     def _merger_problems(self, project_name: str) -> list[tuple[tuple[str, ...], str]]:
         """``(key, message)`` for each problem of one project with the merger on."""
+        project = self.projects[project_name]
+        chosen = project.merger.publisher if project.merger is not None else None
+        if chosen is not None and chosen not in self.publishers:
+            unknown = f'unknown publisher "{chosen}": there is no [publishers.{chosen}] table'
+            return [(("merger", "publisher"), unknown)]
         settings = self.merger_of(project_name)
         if not settings.enabled:
             return []
-        project = self.projects[project_name]
         problems: list[tuple[tuple[str, ...], str]] = []
         pattern = protected_branch(project.base_branch, settings.never_merge_into)
         if pattern is not None:
@@ -1145,7 +1169,7 @@ class TorcaConfig(_Table):
         if lacks is not None:
             problems.append(
                 (
-                    ("merger",),
+                    ("merger", "publisher") if chosen is not None else ("merger",),
                     f'publisher "{name}" (type = "{target.type}") cannot merge: {lacks}',
                 )
             )

@@ -17,6 +17,7 @@ def make(project: dict[str, Any], **top: Any) -> TorcaConfig:
                 "github": {"type": "github"},
                 "gitea": {"type": "gitea", "api_url": "https://forge.example.com"},
                 "store": {"type": "repos"},
+                "app": {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k"},
             },
             "projects": {"app": {"repo": REPO, "publisher": "github", **project}},
             **top,
@@ -175,3 +176,44 @@ def test_a_merger_nobody_set_is_not_shown() -> None:
     shown = make({}).model_dump(mode="json", exclude_none=True)
     assert "merger" not in shown
     assert "merger" not in shown["projects"]["app"]
+
+
+def test_a_project_merger_publisher_comes_first() -> None:
+    cfg = make({**ON, "merger": {"enabled": True, "publisher": "app"}})
+    project = cfg.projects["app"]
+    assert cfg.merger_publisher(project) == "app"
+    assert project.publisher == "github"  # what its jobs publish through
+    cfg = make(
+        {**ON, "publisher": "store", "promote_via": "github", "merger": {"publisher": "app"}}
+    )
+    project = cfg.projects["app"]
+    assert cfg.merger_publisher(project) == "app"
+    assert (project.publisher, project.promote_via) == ("store", "github")
+    # The key is no merger setting: merger_of has nothing of it.
+    assert not hasattr(cfg.merger_of("app"), "publisher")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_unknown_merger_publisher(enabled: bool) -> None:
+    ((loc, msg),) = errors({**ON, "merger": {"enabled": enabled, "publisher": "nope"}})
+    assert loc == "projects.app.merger.publisher"
+    assert 'unknown publisher "nope"' in msg
+    assert "[publishers.nope]" in msg
+
+
+def test_a_merger_publisher_that_cannot_merge() -> None:
+    ((loc, msg),) = errors({**ON, "merger": {"enabled": True, "publisher": "gitea"}})
+    assert loc == "projects.app.merger.publisher"
+    assert 'publisher "gitea"' in msg
+    assert "merge_at" in msg
+    # The publisher really used is checked, not the project's own (a gitea that cannot merge).
+    make({**ON, "publisher": "gitea", "merger": {"enabled": True, "publisher": "app"}})
+    ((loc, msg),) = errors({**ON, "publisher": "gitea", "merger": {"enabled": True}})
+    assert loc == "projects.app.merger"
+    assert 'publisher "gitea"' in msg
+
+
+def test_the_merger_publisher_is_not_a_default() -> None:
+    ((loc, msg),) = errors({}, merger={"publisher": "app"})
+    assert loc == "merger"
+    assert "[projects.<p>.merger] only" in msg

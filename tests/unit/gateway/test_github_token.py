@@ -40,13 +40,14 @@ LENT = "ghs_FAKE_lent_" + "A" * 24
 EXPIRES = datetime(2030, 1, 1, 12, tzinfo=UTC).timestamp()
 
 
-def config(**publisher: Any) -> TorcaConfig:
+def config(merger: dict[str, Any] | None = None, **publisher: Any) -> TorcaConfig:
     gh = {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k.pem", **publisher}
     return TorcaConfig.model_validate(
         {
             "publishers": {
                 "gh": gh,
                 "tok": {"type": "github", "token": "env:GH_TOKEN"},
+                "merging": {"type": "github", "auth": "app", "app_id": 8, "private_key": "file:/m"},
             },
             "projects": {
                 "web": {
@@ -56,6 +57,7 @@ def config(**publisher: Any) -> TorcaConfig:
                         {"url": CONTEXT, "dest": "ctx/docs"},
                         {"url": "https://git.example.org/team/notes.git", "dest": "ctx/notes"},
                     ],
+                    **({"merger": merger} if merger else {}),
                 },
                 "api": {"repo": "https://github.com/example-org/api", "publisher": "tok"},
             },
@@ -553,3 +555,50 @@ def test_endpoint_rate_limit_per_host(
         other = _ask(client, "torca_h_two").status_code
     assert codes == [200, 200, 200, 429]
     assert other == 403  # another host has its own budget (and is not entitled)
+
+
+def test_a_test_run_borrows_from_the_merger_publisher(tmp_path: Path) -> None:
+    """With ``[projects.web.merger] publisher``, a test run reads with that app; a job of the
+    project still borrows from the project's own publisher."""
+    cfg = config(merger={"publisher": "merging"})
+    store = Store(tmp_path / DB_NAME)
+    store.append_event(
+        "item.claimed", job_key=JOB, dedup_key=f"intake.claim:{JOB}", data={"project": "web"}
+    )
+    store.claim_run(RUN_ID, "worker-1")
+    used: list[int | None] = []
+    fake = FakeApp()
+
+    def app_for(publisher: PublisherConfig) -> Any:
+        used.append(publisher.app_id)
+        return fake
+
+    def find(key: str) -> RunInfo | None:
+        return run_info() if key == JOB else None
+
+    lend = Lender(cfg, store, find_run=find, app_for=app_for)
+    assert lend.lend("worker-1", JOB, REPO).access == "write"
+    assert used == [7]
+
+    test_job = "torca:merger:web:head:1"
+    lane = merger_store.Lane(project="web", state=LaneState.UNTESTED, head_sha="a" * 40)
+    merger_store.save_lane(store, lane, MergerEvent(MergerEventType.SEEN, "lane", subject="lane"))
+    run = merger_store.Run(
+        project="web",
+        kind=RunKind.HEAD,
+        sha="a" * 40,
+        state=RunState.QUEUED,
+        queued_at=datetime.now(UTC),
+        job_key=test_job,
+    )
+    merger_store.save_run(store, run, MergerEvent(MergerEventType.RUN_QUEUED, test_job))
+    other = "1b6b2f4e-1111-4222-8333-944455556666"
+    store.claim_run(other, "worker-1")
+    lend = Lender(
+        cfg,
+        store,
+        find_run=lambda key: run_info(run_id=other) if key == test_job else None,
+        app_for=app_for,
+    )
+    assert lend.lend("worker-1", test_job, REPO).access == "read"
+    assert used == [7, 8]

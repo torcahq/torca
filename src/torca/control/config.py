@@ -3,7 +3,13 @@
 import os
 
 from torca.config.load import ConfigError, load_config, load_host_config
-from torca.config.schema import HostConfig, ProjectConfig, ProjectMergerConfig, TorcaConfig
+from torca.config.schema import (
+    PROJECT_ONLY_MERGER_KEYS,
+    HostConfig,
+    ProjectConfig,
+    ProjectMergerConfig,
+    TorcaConfig,
+)
 from torca.control import NotFound, ViewModel
 from torca.redact import redact, redact_model
 
@@ -61,9 +67,13 @@ def _resolved_merger(name: str, config: TorcaConfig) -> ProjectMergerConfig | No
     if config.merger is None and config.projects[name].merger is None:
         return None
     settings = config.merger_of(name)
-    return ProjectMergerConfig.model_validate(
-        {key: getattr(settings, key) for key in ProjectMergerConfig.model_fields}
-    )
+    resolved = {
+        key: getattr(settings, key)
+        for key in ProjectMergerConfig.model_fields
+        if key not in PROJECT_ONLY_MERGER_KEYS
+    }
+    resolved["publisher"] = config.merger_publisher(config.projects[name])
+    return ProjectMergerConfig.model_validate(resolved)
 
 
 def _resolve(name: str, project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:
