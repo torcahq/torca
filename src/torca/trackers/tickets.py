@@ -116,6 +116,15 @@ class NextRun:
 def previous_attempt_text(prev: Mapping[str, Any]) -> str:
     """The paragraph a rebuild adds to the task: reuse the old branch's work, do not push."""
     branch, base = str(prev.get("branch") or ""), str(prev.get("base") or "")
+    if prev.get("why") == "verify_failed":
+        return (
+            "## Previous attempt\n\n"
+            f"An earlier run of this ticket produced the branch `{branch}`, whose verify "
+            "commands failed, so its pull request stayed a draft and was not merged. This run "
+            "starts from the current base. Look at what failed in the earlier pull request, "
+            "reuse the earlier work where it is right, and make the verify commands pass. "
+            "Do not push: torca publishes the result."
+        )
     paths = [str(p) for p in prev.get("paths") or []]
     named = ", ".join(f"`{p}`" for p in paths[:20]) or "not known"
     if len(paths) > 20:

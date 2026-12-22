@@ -1,0 +1,1 @@
+The merger merges the ready pull requests of a project that turns it on, oldest first, with the test proof in the merge message; `dry_run = true` only records what it would merge ([merger](docs/merger.md)). (MERGER-CORE)

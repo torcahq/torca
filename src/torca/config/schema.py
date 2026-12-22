@@ -390,6 +390,8 @@ class ProjectMergerConfig(_Table):
     on_draft: Literal["leave", "rebuild"] | None = None
     retarget_from: list[Name] | None = None
     delete_branch: bool | None = None
+    #: Write what would be merged as rows and events; call nothing that writes to the forge.
+    dry_run: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -418,6 +420,8 @@ class MergerConfig(_Table):
     on_draft: Literal["leave", "rebuild"] = "rebuild"
     retarget_from: list[Name] = []
     delete_branch: bool = True
+    #: Write what would be merged as rows and events; call nothing that writes to the forge.
+    dry_run: bool = False
     #: Calls per hour the merger leaves to the rest of torca.
     api_reserve: NonNegativeInt = 1000
     #: Branches the merger never merges into; the built-in ones cannot be taken out.

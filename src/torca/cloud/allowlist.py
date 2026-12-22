@@ -268,6 +268,8 @@ _GATE_LANDING: Mapping[str, Mapping[str, str]] = {
             "landing.landed_checked",
             "landing.merge_queued",
             "landing.rebuild",
+            "landing.rebuild_wanted",
+            "landing.ready_checked",
             "landing.blocked",
             "landing.superseded",
             "landing.superseded_closed",

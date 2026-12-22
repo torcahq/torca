@@ -373,3 +373,26 @@ def test_github_close_superseded(tmp_path: Path) -> None:
 
     assert comment.calls.last.request.content == b'{"body":"Superseded by ' + PR2.encode() + b'."}'
     assert close.calls.last.request.content == b'{"state":"closed"}'
+
+
+def test_merger_draft_rebuild_skips_the_merge_run_even_without_auto_resolve(
+    tmp_path: Path,
+) -> None:
+    env = Env(tmp_path, auto_resolve=False)
+    env.run(pr_url=PR1)
+    branch = env.item().extra["branch"]
+    env.store.append_event(
+        landing_act.REBUILD_WANTED,
+        dedup_key=f"{landing_act.REBUILD_WANTED}:{env.tid}:{branch}:{'a' * 40}",
+        ticket_id=env.tid,
+        data={"branch": branch, "base": BASE1, "pr_url": PR1},
+    )
+
+    env.step()
+    env.step()
+
+    assert env.events(landing_act.MERGE_QUEUED) == []
+    rebuilds = env.events(landing_act.REBUILD)
+    assert len(rebuilds) == 1
+    assert rebuilds[0]["previous_attempt"]["why"] == "verify_failed"
+    assert "verify commands failed" in env.item().body
