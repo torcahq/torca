@@ -62,6 +62,7 @@ from torca.redact import redact
 from torca.store import Store
 
 __all__ = [
+    "BY_PERSON",
     "MAX_FAILING",
     "MAX_OUTPUT_TAIL",
     "MAX_TITLE",
@@ -100,6 +101,8 @@ __all__ = [
     "write_run",
 ]
 
+BY_PERSON = "person"
+"""``by`` in the data of a ``merger.merged`` event: a person merged it on the forge."""
 MAX_TITLE = 300
 MAX_OUTPUT_TAIL = 8 * 1024
 """Bytes of UTF-8 kept of a run's output: the end of it."""
@@ -645,6 +648,21 @@ def write_lane(store: Store, db: sqlite3.Connection, lane: Lane, event: MergerEv
     return Saved(stored, written=True)
 
 
+def _check_merged_by_hand(entry: Entry, event: MergerEvent, never: Sequence[str]) -> None:
+    """Refuse ``merged`` without ``merging`` before it, unless it records a person's merge on the
+    forge: the merger's own merge must not skip its intent row and the check of the base."""
+    if event.data.get("by") != BY_PERSON or not entry.merge_sha:
+        raise MergerStoreError(
+            f"pull request {entry.pr_number}: merged without merging before it needs an event"
+            f" with by = {BY_PERSON!r} and the merge commit"
+        )
+    if pattern := protected_branch(entry.base, never):
+        raise MergerStoreError(
+            f"pull request {entry.pr_number}: a person merged it into {entry.base!r} (matches"
+            f" {pattern!r}), which the merger does not follow: record it as closed"
+        )
+
+
 def write_entry(
     store: Store,
     db: sqlite3.Connection,
@@ -686,6 +704,8 @@ def write_entry(
             raise MergerStoreError(f"merger entry {old.id} belongs to another pull request")
         if old.state != entry.state:
             check_entry_transition(old.state, entry.state)
+            if entry.state is EntryState.MERGED and old.state is not EntryState.MERGING:
+                _check_merged_by_hand(entry, event, never)
     _check_fresh(subject, None if old is None else old.event_id, entry.event_id)
     facts: dict[str, EventValue] = {
         "project": entry.project,
@@ -832,7 +852,9 @@ def save_entry(
     """Write ``entry`` (``id`` None: new) and ``event`` in one transaction (see the module).
 
     An entry in ``merging`` whose base is one of the branches the merger never merges into is
-    refused, whatever the config says; ``never`` adds the branches of ``never_merge_into``."""
+    refused, whatever the config says. ``merged`` comes after ``merging``, or records a person's
+    merge (``by`` = :data:`BY_PERSON` in the event's data, with ``merge_sha``). ``never`` adds
+    the branches of ``never_merge_into``."""
     with store.transaction() as db:
         return write_entry(store, db, entry, event, never)
 

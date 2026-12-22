@@ -143,7 +143,11 @@ def _walk(store: Store, table: str, states: list[StrEnum]):
     _, _, make, save = TABLES[table]
     saved = save(store, _in_state(make(), states[0]), _event())
     for state in states[1:]:
-        saved = save(store, _in_state(saved.row, state), _event())
+        row, event = _in_state(saved.row, state), _event()
+        if state is EntryState.MERGED:  # from any state but merging: a merge by hand
+            row = replace(row, merge_sha=SHA)
+            event = replace(event, data={"by": "person"})
+        saved = save(store, row, event)
         assert saved.written
     return saved.row
 
@@ -190,12 +194,26 @@ def test_a_new_row_starts_in_a_start_state(store: Store, table: str) -> None:
     assert store.list_events() == []
 
 
-@pytest.mark.parametrize("state", ["waiting", "ready", "merging", "conflict", "held"])
-def test_a_merge_by_hand_is_recorded_from_every_open_state(store: Store, state: str) -> None:
-    src = EntryState(state)
-    entry = _walk(store, "entry", _path(ENTRY_STARTS, ENTRY_TRANSITIONS, src))
+BY_HAND = MergerEvent(MergerEventType.MERGED, discriminator="by-hand", data={"by": "person"})
+
+
+@pytest.mark.parametrize("state", ["waiting", "ready", "conflict", "held"])
+def test_a_merge_by_hand_is_recorded_and_nothing_else_skips_merging(
+    store: Store, state: str
+) -> None:
+    entry = _walk(store, "entry", _path(ENTRY_STARTS, ENTRY_TRANSITIONS, EntryState(state)))
     merged = replace(entry, state=EntryState.MERGED, merge_sha=SHA, merged_at=NOW)
-    assert merger_store.save_entry(store, merged, _event(MergerEventType.MERGED)).written
+    before = store.list_events()
+    with pytest.raises(MergerStoreError, match="merged without merging"):
+        merger_store.save_entry(store, merged, _event(MergerEventType.MERGED))
+    with pytest.raises(MergerStoreError, match="merged without merging"):
+        merger_store.save_entry(store, replace(merged, merge_sha=None), BY_HAND)
+    for base, never in (("main", []), ("develop", ["dev*"])):
+        with pytest.raises(MergerStoreError, match="record it as closed"):
+            merger_store.save_entry(store, replace(merged, base=base), BY_HAND, never)
+    assert store.list_events() == before
+    assert merger_store.save_entry(store, merged, BY_HAND).written
+    assert store.list_events()[-1].data["by"] == "person"
 
 
 def test_nothing_merged_is_ever_merged_again() -> None:

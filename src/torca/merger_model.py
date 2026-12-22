@@ -262,8 +262,9 @@ ENTRY_TRANSITIONS: tuple[Transition[EntryState], ...] = (
     _ET("E16", _E.HELD, _E.MERGED, "a person merged it on the forge"),
 )
 """Allowed entry transitions. ``landed``, ``reverted`` and ``closed`` are final. The merger's own
-merges pass through ``merging``; ``E16`` only records a merge that is already on the forge, so the
-pull request is tested, and can be named as a culprit, like any other."""
+merges pass through ``merging``; ``E16`` only records a merge a person made on the forge
+(:mod:`torca.merger_store` refuses it for anything else), so the pull request is
+tested, and can be named as a culprit, like any other."""
 
 _R = RunState
 _RT = Transition[RunState]
