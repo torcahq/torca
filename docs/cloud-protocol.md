@@ -142,7 +142,7 @@ change made at the Bridge: the local user and host name are never sent. `weight`
 that is paused already is merged into the first (the one that lasts longer decides `until`, `set_by` and
 `note`), so a later pause that ends sooner shows nowhere else; `changed_at` is `since` until a pause is merged
 in, then the time of the last merge, and it moves on with every merge. A pause set again after a resume has a
-new `since`, so a mark never names another pause. A Bridge before 1.6 sends no `changed_at`. The pauses
+new `since`, so a mark never names another pause. A Bridge before 1.5.9 sends no `changed_at`. The pauses
 store (`torca_pauses`) keeps the mark as `changed_at` of each pause once one was merged in; a pause stored
 without it (by the version before) was never merged, and a worker that does not know the field ignores it,
 so the store needs no newer `min_worker_version`.
@@ -218,7 +218,7 @@ The service sends requests to a Bridge in `sync_answer.requests`:
 
 `expect` is what the person saw; only the members given are checked. A service must not rely on an
 `expect` member added in a later minor with a Bridge whose `hello` names an older torca.
-`expect.pause_changed_at` (1.6) is the mark (`changed_at`) of the pause the person saw; only
+`expect.pause_changed_at` (1.5.9) is the mark (`changed_at`) of the pause the person saw; only
 `resume_host` and `queue.resume` check it (see [the Undo of a pause](#undo-of-a-pause)). A member that
 is `null` or left out is not checked.
 `expect.state` is a ticket state (`held`, `ready`, `claimed`, `running`, `in_review`, `done`,
@@ -329,7 +329,7 @@ Bridge never checks a mark.
 **Undo of `queue.pause`** when `changed`: `queue.resume` with the result's `changed_at` as
 `expect.pause_changed_at` (and `expect.changed_at` as for every queue request). **A Resume button**
 sends the `changed_at` of the record `pause` it shows. Send `expect.pause_changed_at` only to a Bridge
-whose `hello` names torca 1.6 or later: an older one ignores it and lifts whatever pause holds the
+whose `hello` names torca 1.5.9 or later: an older one ignores it and lifts whatever pause holds the
 scope, so do not offer the Undo there.
 
 ## Ticket requests
