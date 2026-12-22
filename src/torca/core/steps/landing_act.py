@@ -66,6 +66,10 @@ SUPERSEDED = "landing.superseded"
 """A result branch (and its pull request) was replaced by a rebuild."""
 SUPERSEDED_CLOSED = "landing.superseded_closed"
 """The superseded pull request was closed."""
+REBUILD_WANTED = "landing.rebuild_wanted"
+"""The merger asks for a rebuild of a draft pull request whose verify failed (``data``: ``branch``,
+``base``, ``pr_url``); handled like a conflict, without a ``merge`` run and whatever
+``auto_resolve`` says (the merger's ``on_draft`` decided it)."""
 MERGE_TRIES = 3
 """At most this many ``merge`` runs per result branch and base commit that did not get to merge."""
 
@@ -136,10 +140,10 @@ class _Act:
             return
         events = self.store.list_events(int(tid))
         self._close_superseded(item, proj, events)
-        if not proj.landing.auto_resolve:
-            return
-        conflict = _last(events, CONFLICT)
+        conflict = _last(events, CONFLICT, REBUILD_WANTED)
         if conflict is None:
+            return
+        if conflict.type == CONFLICT and not proj.landing.auto_resolve:
             return
         last = _last(events, *_ACTIONS)
         if last is None or last.id < conflict.id:
@@ -160,6 +164,9 @@ class _Act:
     ) -> None:
         branch, base = str(conflict.data.get("branch")), str(conflict.data.get("base"))
         paths = [str(p) for p in conflict.data.get("paths") or []]
+        if conflict.type == REBUILD_WANTED:
+            self._rebuild_or_block(item, proj, branch, base, paths, events, why="verify_failed")
+            return
         runner = self.merge_runner()
         if runner is not None and not self._merges(events, branch, base):
             self._queue_merge(item, runner, branch, base)
@@ -235,6 +242,7 @@ class _Act:
         base: str,
         paths: list[str],
         events: list[Event],
+        why: str | None = None,
     ) -> None:
         tid = item.ref.id
         blocked = _last(events, BLOCKED)
@@ -245,7 +253,9 @@ class _Act:
             self._block(item, branch, base, paths, rebuilds)
             return
         run = item.runs + 1
-        prev = {"branch": branch, "base": base, "paths": paths}
+        prev: dict[str, Any] = {"branch": branch, "base": base, "paths": paths}
+        if why is not None:
+            prev["why"] = why
         new = self.store.append_event(
             REBUILD,
             dedup_key=f"{REBUILD}:{tid}:{run}",
@@ -402,7 +412,8 @@ def step(ctx: StepContext) -> None:
         return  # requeueing with a one-run override needs torca tickets
     with ctx.deps.store.read() as db:
         started = db.execute(
-            "SELECT 1 FROM events WHERE type IN (?, ?) LIMIT 1", (CONFLICT, SUPERSEDED)
+            "SELECT 1 FROM events WHERE type IN (?, ?, ?) LIMIT 1",
+            (CONFLICT, SUPERSEDED, REBUILD_WANTED),
         ).fetchone()
     if started is None:
         return  # no conflict was ever detected: nothing to act on

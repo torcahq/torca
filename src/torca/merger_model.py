@@ -165,7 +165,11 @@ class MergerEventType(StrEnum):
     """The ``<what>`` of the ``merger.<what>`` events."""
 
     SEEN = "seen"
+    HEAD = "head"
+    WAITING = "waiting"
     READY = "ready"
+    MERGING = "merging"
+    CLOSED = "closed"
     RETARGETED = "retargeted"
     MERGED = "merged"
     MERGE_REFUSED = "merge_refused"
