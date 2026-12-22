@@ -31,6 +31,8 @@ PUBLIC_HOSTS = {
     "raw.githubusercontent.com",
     "www.prefect.io",
 }
+#: GitHub's own committer of commits made in the browser: nobody's address, the same everywhere.
+PUBLIC_EMAILS = {"noreply@github.com"}
 #: Names that look like hosts but are not: the protocol `torca.cloud/1` and Python module paths.
 NOT_HOSTS = {"torca.cloud", "torca.contracts.cloud"}
 _RESERVED = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net|internal)|localhost)$")
@@ -56,7 +58,7 @@ def _allowed_host(host: str) -> bool:
 
 
 def problems(text: str) -> list[str]:
-    found = [f"e-mail {m}" for m in _EMAIL.findall(text)]
+    found = [f"e-mail {m}" for m in _EMAIL.findall(text) if m not in PUBLIC_EMAILS]
     found += [f"host {h}" for h in _URL_HOST.findall(text) if not _allowed_host(h)]
     found += [f"host {h}" for h in _BARE_HOST.findall(text) if not _allowed_host(h)]
     for candidate in _IPV4.findall(text) + _IPV6.findall(text):
@@ -78,6 +80,8 @@ def test_docs_hygiene(path: Path) -> None:
     "text",
     [
         "ssh build-box.lan",
+        "1+someone@users.noreply.github.com",
+        "someone@github.com",
         "http://buildbox:4210",
         "see host.example-corp.com",
         "listen on 10.1.2.3",

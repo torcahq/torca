@@ -22,7 +22,7 @@ from torca.control import merger as control
 from torca.core.reconcile import ReconcileDeps
 from torca.core.report import FINISHED_EVENT
 from torca.core.steps import merger as merger_step
-from torca.forges import PullFilesReader
+from torca.forges import PullCommits, PullFilesReader
 from torca.merger_model import EntryKind, EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.model import ItemState
@@ -428,6 +428,23 @@ def test_dry_run_reads_the_changed_files(
     assert said in view["actions"], view
     assert "changed files not known" not in str(view)
     assert _writes(forge) == []
+
+
+def test_dry_run_reads_the_commit_authors(
+    store: Store, config_folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pull_commits(self: Forge, repo: RepoRef, pr_url: str) -> PullCommits:
+        pr = self._by_url(pr_url)
+        mails = ("a@example.org", "a@example.org")
+        return PullCommits(head_sha=self.head_of(repo, pr.head), base=pr.base, emails=mails)
+
+    with (config_folder / "torca.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[projects.app.git]\nallowed_emails = ["*@example.org"]\n')
+    setup_pass(store, monkeypatch)
+    assert "commit authors not known" in str(as_json("pass", "--dry-run")["actions"])
+    monkeypatch.setattr(Forge, "pull_commits", pull_commits, raising=False)
+    view = as_json("pass", "--dry-run")
+    assert "app #1: ready (would merge)" in view["actions"], view
 
 
 def test_the_dry_run_wrapper_has_the_optional_read_only_when_the_forge_has_it() -> None:

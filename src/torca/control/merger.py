@@ -35,7 +35,14 @@ from torca.core import merger_causes
 from torca.core.merger import Reason
 from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job_key
 from torca.core.steps.merger import BUSY, REFUSED
-from torca.forges import MergedPull, MergerForge, PullFilesReader, is_merger_forge, outside_text
+from torca.forges import (
+    MergedPull,
+    MergerForge,
+    PullCommitsReader,
+    PullFilesReader,
+    is_merger_forge,
+    outside_text,
+)
 from torca.merger_model import CauseState, EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Cause, Entry, Lane, MergerEvent, PassHealth, Run
 from torca.notify import notify
@@ -942,6 +949,8 @@ class _ReadOnly:
         self._inner = inner
         if isinstance(inner, PullFilesReader):  # an optional read: only when ``inner`` has it
             self.pull_files = inner.pull_files
+        if isinstance(inner, PullCommitsReader):
+            self.pull_commits = inner.pull_commits
 
     def git_auth(self, repo: RepoRef) -> SecretValue | None:
         return self._inner.git_auth(repo)
