@@ -240,7 +240,8 @@ After the merges, the same pass looks at the head of the base branch:
 - **Passed**: the lane is `green`, and the pull requests the run covers are `landed`. A run is
   stored with the merged pull requests that its commit contains; nothing else is landed by it.
   When the base branch goes back (a push that takes commits away), a merged pull request that is
-  not in it any more keeps the state `merged` with that reason, and no run lands it.
+  not in it any more keeps the state `merged` with that reason, no run lands it (also not one
+  that already covered it), and a notice names it.
 - **Failed**: with `retest_red` left, the same commit is tested again (a `retest` run). A retest
   that passes makes both runs `flaky` and the lane `green`, with the event `merger.flaky` and the
   failing step's signature. Failing every retest makes the lane `red` (`merger.red`) and sends one
@@ -248,6 +249,8 @@ After the merges, the same pass looks at the head of the base branch:
   `base is red`.
 - **Lost** (declined, host lost, an infrastructure failure: no verdict): the run is repeated, at
   most three times in a row, then the lane is `needs_you` with one notice `merger_needs_you`.
+- **No end**: a job that has not ended one hour after its timeout (all workers busy, for example)
+  is not lost, but a notice names it. When it is cancelled, the commit is tested again.
 - **`max_untested`**: while more merged pull requests than this have no passed run, the others
   wait with `max_untested reached`.
 

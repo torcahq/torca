@@ -130,6 +130,11 @@ class _BaseHead(Protocol):
     def base_head(self, repo: RepoRef, base: str) -> str: ...
 
 
+NO_END_AFTER = timedelta(hours=1)
+"""A test job may take this much longer than its timeout (waiting for a worker, the clone) before
+a person is told."""
+
+
 class MergerError(Exception):
     """One or more lanes could not be handled in this pass (the others were)."""
 
@@ -238,12 +243,33 @@ class _Lane:
             if fresh != head and (fresh == old or forge.contains(self.repo, fresh, old)):
                 return fresh
             head = fresh
+        missing = []
         for entry in merged:
             if entry.merge_sha and forge.contains(self.repo, head, entry.merge_sha):
                 continue
             gone = replace(entry, reason=Reason.NOT_IN_BASE)
             self._save(gone, _W.HEAD, f"{entry.event_id}:not-in-base", sha=head)
+            missing.append(entry.pr_number)
+        if missing:
+            self._not_in_base(head, missing)
         return head
+
+    def _not_in_base(self, head: str, numbers: list[int]) -> None:
+        listed = ", ".join(f"#{n}" for n in numbers[:20]) + (" …" if len(numbers) > 20 else "")
+        self.ctx.notice(
+            Notification(
+                kind="merger_needs_you",
+                severity="warning",
+                title=f"merger: merged work is not in the base of {self.name} any more",
+                body_md=(
+                    f"`{redact(self.base)}` went back to {head[:12]} (a push took commits away). "
+                    f"These merged pull requests are not in it: {listed}. Merge them again if "
+                    "their work is still wanted."
+                ),
+                dedup_key=f"merger_needs_you:{self.name}:{head}:not_in_base:{numbers[0]}",
+                facts={"project": self.name, "sha": head, "missing": str(len(numbers))},
+            )
+        )
 
     def _moved(self, lane: Lane, head: str) -> tuple[Lane, MergerEvent]:
         """``lane`` with the base head ``head``: a tested lane becomes ``untested``."""
@@ -748,6 +774,7 @@ class _Lane:
             state = jobs[-1].state if jobs else None
             if jobs:
                 if state is None or not state.type.is_final or state.timestamp is None:
+                    self._no_end(run, state.name if state is not None else "without a state")
                     continue
                 if self.now - state.timestamp < grace:
                     continue  # its report may still come
@@ -761,6 +788,34 @@ class _Lane:
             except merger_store.StaleRowError as exc:  # the report came after all
                 _log.info("merger %s: %s", self.name, exc)
 
+    def _no_end(self, run: Run, state: str) -> None:
+        """Say once per run that its job has not ended for long. It is not ``lost``: it may wait
+        for a busy worker, and a second job would only wait behind it."""
+        config = self.ctx.deps.config
+        limit = self.settings.test_timeout or config.projects[self.name].verify.timeout_s
+        if run.started_at is None:
+            return
+        if self.now - run.started_at < timedelta(seconds=limit) + NO_END_AFTER:
+            return
+        key = f"merger:{self.name}:run:{run.job_key}:no_end"
+        data = {"project": self.name, "state": "no_end", "job_key": run.job_key}
+        if not self.store.append_event(_W.NEEDS_YOU.type, dedup_key=key, data=data):
+            return
+        self.ctx.notice(
+            Notification(
+                kind="merger_needs_you",
+                severity="warning",
+                title=f"merger: the test of {self.name} does not end",
+                body_md=(
+                    f"The job `{run.job_key}` was submitted {run.started_at:%Y-%m-%d %H:%M} UTC "
+                    f"and is still {state}. Look whether a worker is free for it. When the job is "
+                    "cancelled, the commit is tested again."
+                ),
+                dedup_key=f"merger_needs_you:{self.name}:{run.job_key}:no_end",
+                facts={"project": self.name, "sha": run.sha},
+            )
+        )
+
     def _land(self, runs: list[Run]) -> None:
         """The merged entries that a passed run covers are ``landed``."""
         good: dict[int, Run] = {}
@@ -771,9 +826,9 @@ class _Lane:
             return
         for entry in merger_store.entries(self.store, self.name, [_E.MERGED]):
             passed = good.get(entry.id or 0)
-            if passed is None:
-                continue
-            landed = replace(entry, state=_E.LANDED, reason="", landed_at=self.now)
+            if passed is None or entry.reason:
+                continue  # covered, but the base went back meanwhile: it is not in it any more
+            landed = replace(entry, state=_E.LANDED, landed_at=self.now)
             self._save(landed, _W.LANDED, f"run:{passed.id}", run_id=passed.id, sha=passed.sha)
 
     def _decide(self, lane: Lane, runs: list[Run]) -> None:
@@ -928,7 +983,15 @@ class _Lane:
         for run in merger_store.runs(self.store, self.name, [_R.QUEUED]):
             spec = merger_runs.run_job(deps.config, run, deps.installation_id())
             if spec.job_key != run.job_key:
+                # Queued under another installation id: its report would not find the row. The
+                # next pass queues the commit again under the key of now.
                 _log.warning("merger %s: run %s has another job key", self.name, run.id)
+                event = MergerEvent(_W.RUN_FINISHED, f"{run.job_key}:other-key")
+                old = replace(run, state=_R.CANCELLED, finished_at=self.now)
+                try:
+                    merger_store.save_run(self.store, old, event)
+                except merger_store.StaleRowError as exc:
+                    _log.info("merger %s: %s", self.name, exc)
                 continue
             deps.prefect.submit_job(spec)
             started = replace(run, state=_R.RUNNING, started_at=self.now)

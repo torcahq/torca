@@ -414,6 +414,58 @@ def test_a_base_that_went_back_lands_nothing_it_lacks(tmp_path: Path) -> None:
     assert (entry.state, entry.reason) == (EntryState.MERGED, Reason.NOT_IN_BASE)
 
 
+def test_a_run_does_not_land_what_the_base_lost_while_it_ran(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    before, after = _merged_on(env)
+    env.settle()
+    env.settle()
+    [run] = env.runs()
+    assert (run.sha, run.covers) == (after, 1)
+    env.forge.not_contained |= {(before, after)}
+    env.forge._heads[(REPO.url, "develop")] = before
+    env.run()
+    env.report(key=run.job_key)
+    env.run()
+    [entry] = merger_store.entries(env.store, "app")
+    assert (entry.state, entry.reason) == (EntryState.MERGED, Reason.NOT_IN_BASE)
+    [notice] = env.notices
+    assert "#1" in notice.body_md
+
+
+def test_a_run_queued_under_another_installation_id_is_queued_again(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pr()
+    env.run()
+    control.test_now(
+        env.store, "app", by="cli:t", installation="old1", settings=env.config.merger_of("app")
+    )
+    env.run()
+    env.run()
+    assert [r.state for r in env.runs()] == [RunState.CANCELLED, RunState.RUNNING]
+    [key] = env.prefect.jobs
+    assert INSTALLATION in key
+    env.report()
+    env.run()
+    assert env.states() == [EntryState.LANDED]
+
+
+def test_a_job_that_does_not_end_is_told_once_and_not_repeated(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pr()
+    env.run()
+    env.settle()
+    env.run(minutes=80)
+    env.run(minutes=20)
+    assert env.notices == []
+    for _ in range(5):
+        env.run(minutes=60)
+    assert [n.kind for n in env.notices] == ["merger_needs_you"]
+    assert len(env.prefect.jobs) == 1
+    env.report()
+    env.run()
+    assert env.states() == [EntryState.LANDED]
+
+
 def test_a_list_older_than_the_merge_is_not_a_base_that_went_back(tmp_path: Path) -> None:
     env = Env(tmp_path)
     before, after = _merged_on(env)
