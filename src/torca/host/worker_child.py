@@ -20,6 +20,10 @@ runs nothing), at most a step of a few otherwise. Runs it does not take stay Sch
 queue; nothing is declined. A failure of the gate means no limit, so it never stops the worker
 from taking work.
 
+While the host drains (``torca worker drain``: the file :data:`torca.paths.DRAIN_FILE`, checked at
+every poll) no new run starts, whatever the gate and the slots say, so that a busy pool cannot keep
+the host from becoming empty.
+
 With ``slots = "auto"`` (SLOTS-AUTO, :mod:`torca.host.slots`) the child also works out at every poll
 how many jobs fit on this machine now, with the same rule as the Watchkeeper's host report.
 Prefect's own ``--limit`` stays ``host.toml`` ``limit`` (the most), so the child is never restarted
@@ -43,7 +47,7 @@ import anyio.to_thread
 from prefect.settings import PREFECT_WORKER_QUERY_SECONDS
 from prefect.workers.process import ProcessWorker
 
-from torca import prefect_io
+from torca import paths, prefect_io
 from torca.host import spread
 from torca.host.load import LoadReading, LoadSampler
 from torca.host.load_gate import GateSettings, LoadGate
@@ -66,6 +70,15 @@ MINE_TTL_S = 600.0
 
 
 _monotonic = time.monotonic
+
+
+def _draining() -> bool:
+    """Whether ``torca worker drain`` is on; ``False`` when that cannot be read."""
+    try:
+        return (paths.state_dir() / paths.DRAIN_FILE).exists()
+    except OSError as exc:
+        log.warning("cannot check whether this host drains, taking work: %s", exc)
+        return False
 
 
 def _make_gate() -> LoadGate | None:
@@ -127,6 +140,7 @@ with warnings.catch_warnings():
             """Runs this worker passed on to be submitted, and when."""
             self._torca_gate = _make_gate()
             self._torca_was_busy = False
+            self._torca_was_draining = False
             self._torca_slots = _make_slots(self._torca_gate)
             self._torca_effective: int | None = self._torca_limit
             """The effective number of slots at the last poll (SLOTS-AUTO)."""
@@ -142,8 +156,18 @@ with warnings.catch_warnings():
                 return self._torca_fallback(responses, take)
 
         async def _torca_take(self) -> int | None:
-            """How many new runs the load gate lets start now; ``None`` is no limit (no gate, or
-            it failed)."""
+            """How many new runs may start now: none while the host drains, else what the load
+            gate allows; ``None`` is no limit (no gate, or it failed)."""
+            draining = _draining()
+            if draining != self._torca_was_draining:
+                self._torca_was_draining = draining
+                log.info(
+                    "this host drains: taking no new run"
+                    if draining
+                    else "this host no longer drains: taking new runs again"
+                )
+            if draining:
+                return 0
             gate = self._torca_gate
             if gate is None:
                 return None
@@ -214,10 +238,10 @@ with warnings.catch_warnings():
             limit = self._torca_effective if self._torca_slots is not None else self._torca_limit
             if limit is None:
                 return responses if take is None else self._torca_keep(responses, ids, take)
-            if take == 0:  # the load gate lets nothing start: leave every new run in its queue
+            if take == 0:  # draining, busy or full: leave every new run in its queue
                 left = sum(1 for i in ids if i not in self._torca_mine)
                 if left:
-                    log.debug("machine busy: leaving %d waiting run(s) in the queue", left)
+                    log.debug("taking none: leaving %d waiting run(s) in the queue", left)
                 return self._torca_keep(responses, ids, 0)
             others, active = await anyio.to_thread.run_sync(_shared_snapshot, self.name)
             load = int(self.limiter.borrowed_tokens)
