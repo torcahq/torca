@@ -319,7 +319,10 @@ class _Lane:
                 )
                 self._change(entry, waiting, _W.WAITING)
         else:  # still open on another base, or merged in a dry run: not asked again
-            self._change(entry, replace(entry, reason=Reason.LEFT), _W.WAITING, pr_state=state)
+            # and never ``ready``, or the round would still ask for its merge.
+            kept = entry.state if entry.state is _E.HELD else _E.WAITING
+            left = replace(entry, state=kept, reason=Reason.LEFT, ready_at=None)
+            self._change(entry, left, _W.WAITING, pr_state=state)
 
     def _retarget(self, forge: _Forge, lane: Lane, entry: Entry | None, pull: OpenPull) -> None:
         """A pull request aimed at a branch of ``retarget_from``: retarget it to the base, once."""
@@ -466,7 +469,7 @@ class _Lane:
             return
         ready = merge_order(merger_store.entries(self.store, self.name, [_E.READY]))
         for entry in ready[: self.settings.batch_size]:
-            if self.round.stopped:
+            if self.round.stopped or self._paused():
                 break
             if self.dry:
                 self._save(
@@ -487,6 +490,12 @@ class _Lane:
                 merger_store.save_lane(self.store, stamped, event)
             except merger_store.StaleRowError as exc:
                 _log.info("merger %s: %s", self.name, exc)
+
+    def _paused(self) -> bool:
+        """Whether the lane is paused now: a pause set during the pass stops the merges that
+        have not started."""
+        lane = merger_store.get_lane(self.store, self.name)
+        return lane is not None and lane.paused
 
     def _merge(self, forge: _Forge, entry: Entry) -> None:
         refusal = merge_refusal(entry.base, self.base, self.never)

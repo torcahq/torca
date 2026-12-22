@@ -363,6 +363,37 @@ def test_held_and_paused(tmp_path: Path) -> None:
 # ------------------------------------------------------------------------------------- crashes
 
 
+def test_a_pause_during_the_pass_stops_the_merges_not_started(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    numbers = [env.pr(n) for n in (1, 2, 3)]
+    real = env.forge.merge_at
+
+    def merge_then_pause(*args: Any, **kwargs: Any) -> GuardedMerge:
+        answer = real(*args, **kwargs)
+        control.pause(env.store, "app", by="cli:t")
+        return answer
+
+    env.forge.merge_at = merge_then_pause  # type: ignore[method-assign]
+    env.run()
+    assert env.forge.merged() == numbers[:1]
+
+
+def test_a_ready_pull_request_that_left_the_base_is_not_ready_any_more(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config({"dry_run": True}))
+    moved, merged = env.pr(1), env.pr(2)
+    env.run()
+    assert env.entry(moved).state is env.entry(merged).state is EntryState.READY
+    env.forge.prs[moved - 1].base = "other"
+    env.forge.prs[merged - 1].state = "merged"
+    env.run()
+    events = env.event_count()
+    env.run()
+    assert env.event_count() == events
+    for n in (moved, merged):
+        assert (env.entry(n).state, env.entry(n).reason) == (EntryState.WAITING, "no longer open")
+    assert env.writes() == []
+
+
 class Killed(Exception):
     pass
 
