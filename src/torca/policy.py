@@ -16,10 +16,15 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, assert_never
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
+from torca.contracts.cause import BUDGET_STOP_DETAIL as BUDGET_STOP_DETAIL
+from torca.contracts.cause import HOST_LOST_DETAIL as HOST_LOST_DETAIL
+from torca.contracts.cause import PUBLISHER_AUTH_DETAIL as PUBLISHER_AUTH_DETAIL
+from torca.contracts.cause import WORKFLOW_PUSH_DETAIL as WORKFLOW_PUSH_DETAIL
+from torca.contracts.cause import Cause
+from torca.contracts.jobresult import DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
@@ -42,21 +47,9 @@ BUDGET_ENFORCED = True
 """V12 (e) in ``docs/agent-sdk-notes.md``: ``max_budget_usd`` is enforced, also under a
 subscription login. So a run can be stopped by its budget, and the budget branch below exists."""
 
-BUDGET_STOP_DETAIL = "budget limit reached"
-"""``JobResult.detail`` of a run its budget stopped (F18). Such a run is ``task_failed``, never
-``quota_exhausted``: a budget stop must not pause the runner."""
-
-PUBLISHER_AUTH_DETAIL = "publisher auth:"
-"""Prefix of ``JobResult.detail`` when ``auth_expired`` came from the publisher (forge 401/403 at
-clone, push or PR), not from the agent's login. The job flow writes it (M1-E7-S5)."""
-
-WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
-"""Prefix of ``JobResult.detail`` of a ``task_failed`` run whose result changes CI workflow files
-that the worker may not push. The item is blocked at once: a retry would be refused again."""
-
-HOST_LOST_DETAIL = "host lost:"
-"""Prefix of ``JobResult.detail`` of the ``infra_failure`` result the reconciler writes for a run
-whose host lost its lease or crashed (J10/J11, M1-E7-S7). Its first retry is immediate."""
+# The old ``detail`` prefixes (BUDGET_STOP_DETAIL, PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL,
+# HOST_LOST_DETAIL) live in torca.contracts.cause; they are re-exported here for the writers of
+# the sentences. Decisions read JobResult.cause (see cause_for), never the text.
 
 MERGE_RUNNER_TYPE = "merge"
 """``RunnerSpec.type`` of the ``merge`` runner, whose runs the landing step queues."""
@@ -142,19 +135,69 @@ def _release_id(src: ItemState) -> str:
     return "T3" if src is ItemState.CLAIMED else "T6"
 
 
+def cause_speaks_for(cause: Cause, outcome: Outcome) -> bool:
+    """Whether ``cause`` changes what follows a result with ``outcome`` (one row per cause).
+
+    A cause on another outcome is ignored, as the old text prefixes were.
+    """
+    match cause:
+        case Cause.PUBLISHER_AUTH:
+            return outcome is Outcome.AUTH_EXPIRED
+        case Cause.WORKFLOW_PUSH_REFUSED:
+            return outcome in (Outcome.TASK_FAILED, Outcome.TIMEOUT)
+        case Cause.MERGE_CONFLICT:
+            # Read by the landing step from a merge run's result, never by decide().
+            return False
+        case Cause.BUDGET_STOP:
+            # V12 (e): only when the budget is enforced (BUDGET_ENFORCED).
+            return BUDGET_ENFORCED and outcome in (
+                Outcome.TASK_FAILED,
+                Outcome.TIMEOUT,
+                Outcome.QUOTA_EXHAUSTED,
+            )
+        case Cause.HOST_LOST:
+            return outcome is Outcome.INFRA_FAILURE
+        case Cause.PAUSED:
+            return outcome is Outcome.DECLINED
+        case _:
+            assert_never(cause)
+
+
+def cause_for(result: JobResult) -> Cause | None:
+    """The cause of ``result`` that :func:`decide` acts on, or ``None``.
+
+    ``JobResult.cause`` when set, else worked out from an older worker's text
+    (:func:`torca.contracts.cause.legacy_cause`); ``None`` when it does not speak for the outcome.
+    """
+    cause, _ = result.why()
+    if cause is None or not cause_speaks_for(cause, result.outcome):
+        return None
+    return cause
+
+
 def is_budget_stop(result: JobResult) -> bool:
     """True if the run was stopped by its budget (only when :data:`BUDGET_ENFORCED`)."""
-    return BUDGET_ENFORCED and result.detail.startswith(BUDGET_STOP_DETAIL)
+    return cause_for(result) is Cause.BUDGET_STOP
 
 
 def is_publisher_auth(result: JobResult) -> bool:
     """True if an ``auth_expired`` result came from the publisher, not from the agent."""
-    return result.detail.startswith(PUBLISHER_AUTH_DETAIL)
+    return cause_for(result) is Cause.PUBLISHER_AUTH
 
 
 def is_host_lost(result: JobResult) -> bool:
     """True if the reconciler wrote this result for a run whose host was lost."""
-    return result.detail.startswith(HOST_LOST_DETAIL)
+    return cause_for(result) is Cause.HOST_LOST
+
+
+def is_workflow_push_refused(result: JobResult) -> bool:
+    """True if the result changes CI workflow files the worker may not push."""
+    return cause_for(result) is Cause.WORKFLOW_PUSH_REFUSED
+
+
+def is_paused(result: JobResult) -> bool:
+    """True if the run was declined because an active pause covers it."""
+    return cause_for(result) is Cause.PAUSED
 
 
 def decline_backoff(job_key: str, delay_s: int) -> int:
@@ -243,9 +286,10 @@ def decide(
     """
     src = item.state
     outcome = result.outcome
+    cause = cause_for(result)
 
     # Budget stop (F18): a task failure, never a quota pause.
-    if outcome is Outcome.QUOTA_EXHAUSTED and is_budget_stop(result):
+    if outcome is Outcome.QUOTA_EXHAUSTED and cause is Cause.BUDGET_STOP:
         outcome = Outcome.TASK_FAILED
 
     # An item cancelled meanwhile (T13 is terminal) is left alone; the facts still count.
@@ -253,7 +297,7 @@ def decide(
         pause = None
         if outcome is Outcome.QUOTA_EXHAUSTED:
             pause = quota_pause(result, spec, quota_cfg, now)
-        elif outcome is Outcome.AUTH_EXPIRED and is_publisher_auth(result):
+        elif outcome is Outcome.AUTH_EXPIRED and cause is Cause.PUBLISHER_AUTH:
             pause = publisher_auth_pause(spec, now)
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
 
@@ -271,7 +315,7 @@ def decide(
     # these declines when it counts the row, so they never add up to `max_declines`.
     if (
         outcome is Outcome.DECLINED
-        and result.decline_reason == DECLINE_PAUSED
+        and cause is Cause.PAUSED
         and result.decline_scope == DECLINE_SCOPE_HOST
     ):
         return Decision(
@@ -285,7 +329,7 @@ def decide(
 
     # A pause is an operator decision: nothing counts, and no next run is submitted here. The
     # ticket is `ready` again, and intake leaves it there while the pause holds.
-    if outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+    if outcome is Outcome.DECLINED and cause is Cause.PAUSED:
         edge = _edge(src, ItemState.READY, _release_id(src), "deferred: declined, paused")
         return Decision(outcome, edge, "ready", Counted.NONE)
 
@@ -324,9 +368,9 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
-            if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+            if cause is Cause.WORKFLOW_PUSH_REFUSED:
                 return _blocked(outcome, src, "blocked")
-            comment = "budget_stop" if is_budget_stop(result) else "retry"
+            comment = "budget_stop" if cause is Cause.BUDGET_STOP else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:
                 return _requeue(outcome, src, Counted.ATTEMPT, 0, comment)
             return _blocked(outcome, src, "budget_stop" if comment == "budget_stop" else "blocked")
@@ -334,7 +378,9 @@ def decide(
         case Outcome.INFRA_FAILURE:
             used = item.infra_failures
             if used < len(retry_cfg.infra_backoff):
-                backoff = 0 if is_host_lost(result) and used == 0 else retry_cfg.infra_backoff[used]
+                backoff = (
+                    0 if cause is Cause.HOST_LOST and used == 0 else retry_cfg.infra_backoff[used]
+                )
                 decision = _requeue(outcome, src, Counted.INFRA, backoff, "retry")
             else:
                 decision = Decision(
@@ -345,7 +391,7 @@ def decide(
                     notify_kinds=("blocked",),
                     comment_kind="blocked",
                 )
-            if is_host_lost(result):
+            if cause is Cause.HOST_LOST:
                 kinds: tuple[NoticeKind, ...] = (*decision.notify_kinds, "host_offline")
                 decision = replace(decision, notify_kinds=kinds)
             return decision
@@ -363,7 +409,7 @@ def decide(
 
         case Outcome.AUTH_EXPIRED:
             edge = _edge(src, ItemState.READY, _release_id(src), "deferred: login rejected")
-            if is_publisher_auth(result):
+            if cause is Cause.PUBLISHER_AUTH:
                 return Decision(
                     outcome,
                     edge,

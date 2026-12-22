@@ -13,6 +13,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
@@ -394,6 +395,7 @@ def test_decline_scope_of_a_host_pause(
     result = run(spec, ports, state=state, scratch=scratch, env=env, host_cfg=host())
 
     assert (result.decline_reason, result.decline_scope) == (DECLINE_PAUSED, scope)
+    assert result.cause is Cause.PAUSED
     assert [r.decline_scope for r in ports.reports] == [scope]
 
 

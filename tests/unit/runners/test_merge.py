@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from torca.contracts.cause import Cause
 from torca.contracts.parts import Limits
 from torca.host.process import ProcessHost
 from torca.model import Outcome
@@ -196,6 +197,8 @@ def test_non_additive_conflict_fails_with_paths(tmp_path: Path) -> None:
 
     assert res.outcome is Outcome.TASK_FAILED
     assert res.detail == "merge_conflict: x.py, y.py"
+    assert res.cause is Cause.MERGE_CONFLICT
+    assert res.cause_paths == ["x.py", "y.py"]
     assert git(repo, "rev-parse", "HEAD") == head
     assert git(repo, "status", "--porcelain") == ""  # merge aborted
 

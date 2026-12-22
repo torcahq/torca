@@ -36,6 +36,7 @@ from typing import Any, ClassVar
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.contracts.base import DETAIL_MAX_BYTES, truncate_utf8
+from torca.contracts.cause import CONFLICT_PREFIX, Cause
 from torca.host.process import ProcessResult, scrub_env
 from torca.landing import paths_overlap
 from torca.plugins import (
@@ -56,8 +57,8 @@ __all__ = [
     "resolve_additive",
 ]
 
-CONFLICT_PREFIX = "merge_conflict: "
-"""Machine-readable start of the detail of a merge this runner could not resolve."""
+# CONFLICT_PREFIX: the start of the detail of a merge this runner could not resolve, kept for
+# older Bridges. The landing step reads RunnerResult.cause and cause_paths instead.
 
 DEDUP_SUFFIXES = frozenset({".py", ".toml", ".json"})
 """Files whose resolved blocks lose exact duplicate lines; never prose."""
@@ -82,9 +83,17 @@ class MergeOptions(BaseModel):
 
 
 class _Failed(Exception):
-    def __init__(self, outcome: Outcome, detail: str, error_kind: str) -> None:
+    def __init__(
+        self,
+        outcome: Outcome,
+        detail: str,
+        error_kind: str,
+        cause: Cause | None = None,
+        cause_paths: list[str] | None = None,
+    ) -> None:
         super().__init__(detail)
         self.outcome, self.detail, self.error_kind = outcome, detail, error_kind
+        self.cause, self.cause_paths = cause, list(cause_paths or [])
 
 
 # ---------------------------------------------------------------------------------- resolution
@@ -197,7 +206,7 @@ class MergeRunner:
                 return _result(Outcome.SUCCESS, "nothing to merge; testing the candidate", None)
             return result
         except _Failed as exc:
-            return _result(exc.outcome, exc.detail, exc.error_kind)
+            return _result(exc.outcome, exc.detail, exc.error_kind, exc.cause, exc.cause_paths)
 
     def _merge(self, git: _Git, base: str, keep_both: list[str]) -> RunnerResult:
         fetched = git.run("fetch", "--quiet", "--no-tags", "origin", base, check=False)
@@ -218,7 +227,9 @@ class MergeRunner:
         if unresolved:
             git.run("merge", "--abort", check=False)
             detail = truncate_utf8(CONFLICT_PREFIX + ", ".join(unresolved), DETAIL_MAX_BYTES)
-            raise _Failed(Outcome.TASK_FAILED, detail, "merge_conflict")
+            raise _Failed(
+                Outcome.TASK_FAILED, detail, "merge_conflict", Cause.MERGE_CONFLICT, unresolved
+            )
         git.run("add", "--", *conflicted)
         git.run("commit", "--quiet", "--no-edit", "--no-verify", "--no-gpg-sign")
         return _result(
@@ -326,10 +337,18 @@ def _spec_base(req: RunnerRequest) -> str | None:
     return base if isinstance(base, str) and base else None
 
 
-def _result(outcome: Outcome, detail: str, error_kind: str | None) -> RunnerResult:
+def _result(
+    outcome: Outcome,
+    detail: str,
+    error_kind: str | None,
+    cause: Cause | None = None,
+    cause_paths: list[str] | None = None,
+) -> RunnerResult:
     return RunnerResult(
         outcome=outcome,
         detail=detail,
+        cause=cause,
+        cause_paths=list(cause_paths or []),
         usage=Usage(cost_usd=0.0, cost_is_estimate=False, tokens_in=0, tokens_out=0, turns=0),
         windows=[],
         error_kind=error_kind,

@@ -21,7 +21,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from torca.contracts.parts import QuotaKind, QuotaWindow
-from torca.plugins import Outcome, QuotaSignal, RunnerResult, Usage
+from torca.plugins import Cause, Outcome, QuotaSignal, RunnerResult, Usage
 from torca.runners.stream import Side, StreamEvidence
 
 __all__ = [
@@ -270,6 +270,7 @@ def map_evidence(
         return RunnerResult(
             outcome=Outcome.TASK_FAILED,
             detail="budget limit reached" + (f" ({errors})" if errors else ""),
+            cause=Cause.BUDGET_STOP,
             error_kind=subtype,
             **common,
         )

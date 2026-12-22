@@ -14,6 +14,8 @@ from torca.contracts.base import (
     WireModel,
     truncate_utf8_tail,
 )
+from torca.contracts.cause import DECLINE_PAUSED as DECLINE_PAUSED
+from torca.contracts.cause import Cause, cause_of
 from torca.contracts.event import JobEvent
 from torca.contracts.parts import QuotaSignal, QuotaWindow, Usage
 from torca.model import Outcome
@@ -24,9 +26,8 @@ VERIFY_TAIL_MAX_BYTES = 4 * 1024
 MAX_RESULT_EVENTS = 50
 """A result carries at most this many host-side events; older ones are dropped."""
 
-
-DECLINE_PAUSED = "paused"
-"""``decline_reason`` of a run declined because an active pause covers it: it counts nowhere."""
+MAX_CAUSE_PATHS = 100
+"""``JobResult.cause_paths`` keeps at most this many paths; a cut list ends with ``"…"``."""
 
 DECLINE_SCOPE_HOST = "host"
 """``decline_scope`` of a :data:`DECLINE_PAUSED` run that only a pause of its host covered. Intake
@@ -46,6 +47,10 @@ class VerifyResult(WireModel):
     tail: Annotated[str, AfterValidator(_tail)] = ""
 
 
+def _cut_paths(paths: list[str]) -> list[str]:
+    return paths if len(paths) <= MAX_CAUSE_PATHS else [*paths[: MAX_CAUSE_PATHS - 1], "…"]
+
+
 def _last_events(events: list[JobEvent]) -> list[JobEvent]:
     return events[-MAX_RESULT_EVENTS:]
 
@@ -55,8 +60,10 @@ class JobResult(Contract):
 
     An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
     ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows``,
-    ``base_commit``, ``decline_reason``, ``decline_scope`` and ``changed_files`` were added within
-    major 1: an older Bridge ignores them, and a result without them reads as empty.
+    ``base_commit``, ``decline_reason``, ``decline_scope``, ``changed_files``, ``cause`` and
+    ``cause_paths`` were added within major 1: an older Bridge ignores them, and a result without
+    them reads as empty. An unknown ``cause`` (a newer worker's) reads as ``None``. Decide on
+    :meth:`why`, never on ``detail``.
     """
 
     contract_name: ClassVar[str] = "jobresult"
@@ -71,6 +78,10 @@ class JobResult(Contract):
     decline_scope: str | None = None
     """With :data:`DECLINE_PAUSED`: :data:`DECLINE_SCOPE_HOST` when only a pause of the host
     covered the run, else ``None``."""
+    cause: Cause | None = None
+    """Why the run ended, where code decides on it; ``None`` from older workers (:meth:`why`)."""
+    cause_paths: Annotated[list[str], AfterValidator(_cut_paths)] = Field(default_factory=list)
+    """With :attr:`Cause.MERGE_CONFLICT` and :attr:`Cause.WORKFLOW_PUSH_REFUSED`: the files."""
     summary_md: SummaryMd = ""
     host: str = ""
     worker_version: str = ""
@@ -91,6 +102,19 @@ class JobResult(Contract):
     """Usage windows the runner last saw; empty from runners (and workers) that report none."""
     log_path: str | None = None
     events: Annotated[list[JobEvent], AfterValidator(_last_events)] = Field(default_factory=list)
+
+    def why(self) -> tuple[Cause | None, list[str]]:
+        """The cause and its paths: ``cause`` when set, else worked out from an older text."""
+        return cause_of(self.cause, self.cause_paths, self.detail, self.decline_reason)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unknown_cause(cls, data: object) -> object:
+        """An unknown cause reads as none (with no facts): this version cannot act on it."""
+        cause = data.get("cause") if isinstance(data, dict) else None
+        if isinstance(data, dict) and cause is not None and Cause.read(cause) is None:
+            data = {**data, "cause": None, "cause_paths": []}
+        return data
 
     @model_validator(mode="before")
     @classmethod
