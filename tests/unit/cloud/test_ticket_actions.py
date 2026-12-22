@@ -592,12 +592,24 @@ def test_an_entry_with_no_usable_expiry_outlives_its_request(env: Env, expires_a
 
     # The signed request may be sent again for as long as any request can be valid.
     now = datetime.now(UTC)
-    connector._prune_actions(now + actions.MAX_SKEW + actions.MAX_LIFETIME)
+    limit = now + actions.MAX_SKEW + actions.MAX_LIFETIME
+    connector.clock = lambda: limit
+    connector._prune_actions(limit)
     assert request["id"] in connector.state.actions
-    connector._prune_actions(
-        now + actions.MAX_SKEW + actions.MAX_LIFETIME + loop.ACTION_KEEP + timedelta(minutes=1)
-    )
+    connector.clock = lambda: limit + loop.ACTION_KEEP + timedelta(minutes=1)
+    connector._prune_actions(limit)
     assert request["id"] not in connector.state.actions  # not kept for good
+
+
+def test_the_services_clock_cannot_make_the_bridge_forget_a_request(env: Env) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id), ttl=timedelta(minutes=50))
+    connector = env.run()
+    assert connector.state.actions[request["id"]].reported
+
+    connector._prune_actions(datetime.now(UTC) + timedelta(hours=5))  # the service says so
+    assert request["id"] in connector.state.actions
+    assert loop.ACTION_KEEP > actions.MAX_SKEW  # so check() refuses what was dropped
 
 
 def test_a_ticket_claimed_at_the_same_moment_is_refused(env: Env) -> None:

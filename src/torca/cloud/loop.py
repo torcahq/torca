@@ -697,7 +697,7 @@ class Connector:
         if not self._acting():
             return
         now = self.clock() + self._skew
-        self._prune_actions(max(now, self.clock()))
+        self._prune_actions(now)
         for raw in self.client.raw_requests[:MAX_REQUESTS_PER_SYNC]:
             rid = raw.get("id")
             if not actions.is_request_id(rid):
@@ -712,16 +712,21 @@ class Connector:
         self._save()
 
     def _prune_actions(self, now: datetime) -> None:
-        """Drop reported requests that expired a while ago.
+        """Drop reported requests that can no longer be accepted.
+
+        Only the Bridge's own clock decides that: ``now`` is corrected by the service's clock, and
+        a wrong one must not make the Bridge forget a request that is still valid.
+        :data:`ACTION_KEEP` is longer than ``actions.MAX_SKEW``, so :func:`.actions.check` refuses
+        a dropped request as expired by the same clock.
 
         An entry whose expiry is not known (it did not load, or its time has no zone) gets the
-        latest one its request can have, so that it outlives the signed request: the service, or
-        anyone who kept a copy, could otherwise have it run a second time.
+        latest one its request can have, so that it outlives the signed request too.
         """
+        local = self.clock()
         for rid, entry in list(self.state.actions.items()):
             if entry.expires_at is None or entry.expires_at.tzinfo is None:
-                entry.expires_at = now + actions.MAX_SKEW + actions.MAX_LIFETIME
-            if entry.reported and now - entry.expires_at > ACTION_KEEP:
+                entry.expires_at = max(now, local) + actions.MAX_SKEW + actions.MAX_LIFETIME
+            if entry.reported and local - entry.expires_at > ACTION_KEEP:
                 del self.state.actions[rid]
 
     def _run_request(self, rid: str, raw: Mapping[str, Any], now: datetime) -> None:
