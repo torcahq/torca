@@ -213,6 +213,7 @@ class Redactor:
         *,
         hold_touching: bool = False,
         from_context: bool = False,
+        scan_from: int = 0,
     ) -> tuple[str, int]:
         """Redact ``text[start:n]`` for the largest ``n <= end`` that no match crosses.
 
@@ -221,18 +222,46 @@ class Redactor:
         With ``hold_touching`` a match that ends exactly at ``end`` is held too: it may go on
         (a PEM key whose next line is not read yet). With ``from_context`` a match that begins in
         the context and goes on after ``start`` (a value whose first part was already emitted) is
-        replaced too: its part after ``start`` becomes :data:`REDACTED`.
+        replaced too: its part after ``start`` becomes :data:`REDACTED`. Such a match may begin no
+        earlier than ``scan_from``: where a scan of the whole text would look for the next match
+        (see :meth:`_scan_prefix`).
         """
+        out, used, _ = self._scan_prefix(
+            text,
+            end,
+            start,
+            hold_touching=hold_touching,
+            from_context=from_context,
+            scan_from=scan_from,
+        )
+        return out, used
+
+    def _scan_prefix(
+        self,
+        text: str,
+        end: int,
+        start: int,
+        *,
+        hold_touching: bool,
+        from_context: bool,
+        scan_from: int,
+    ) -> tuple[str, int, int]:
+        """:meth:`redact_prefix`, and also where the last match it saw ends (``scan_from`` if it
+        saw none): a scan of the whole text looks for the next match from there, as a match never
+        begins inside the one before it."""
         out: list[str] = []
         pos = start
-        for m in self.pattern.finditer(text, 0 if from_context else start):
+        last = scan_from if from_context else start
+        for m in self.pattern.finditer(text, last):
             if m.end() <= start:
+                last = m.end()
                 continue
             if m.start() >= end:
                 break
             if m.end() > end or (hold_touching and m.end() >= end):
                 end = max(m.start(), start)
                 break
+            last = m.end()
             if m.start() < start:
                 keep = m.end("bearer") if m.group("bearer") else m.end("urlpre")
                 out.append(
@@ -244,7 +273,7 @@ class Redactor:
             out.append(_replacement(m))
             pos = m.end()
         out.append(text[pos:end])
-        return "".join(out), max(end, start)
+        return "".join(out), max(end, start), min(last, max(end, start))
 
 
 def _replacement(m: re.Match[str]) -> str:
@@ -276,19 +305,33 @@ class StreamRedactor:
         self._pending = ""
         # The last raw characters already emitted, so that look-behinds see what came before.
         self._context = ""
+        # Where in the context a match may begin: after the last match (a scan of the whole text
+        # never starts one inside the one before), and never at the first character of a context
+        # that was cut from longer text, whose look-behinds and `\b` would see a false start.
+        self._scan = 0
+
+    def _emit(self, end: int, *, hold_touching: bool = False) -> str:
+        """Redact the pending text up to ``end`` (an index into context + pending) as far as no
+        match crosses it, and keep what is left pending."""
+        buf = self._context + self._pending
+        start = len(self._context)
+        out, used, last = self._redactor._scan_prefix(
+            buf, end, start, hold_touching=hold_touching, from_context=True, scan_from=self._scan
+        )
+        cut = max(0, used - self._redactor.context_len())
+        if cut > 0:
+            cut -= 1  # one character more, only for the look-behinds of a match after it
+        self._context = buf[cut:used]
+        self._scan = max(last - cut, 1 if cut > 0 or self._scan > 0 else 0)
+        self._pending = buf[used:]
+        return out
 
     def feed(self, text: str) -> str:
         """Add ``text``; return the redacted text that is now final (possibly empty)."""
         self._pending += text
         if len(self._pending) <= 2 * self._hold:
             return ""
-        buf = self._context + self._pending
-        start = len(self._context)
-        out, used = self._redactor.redact_prefix(
-            buf, len(buf) - self._hold, start, from_context=True
-        )
-        self._context = buf[max(0, used - self._redactor.context_len()) : used]
-        self._pending = buf[used:]
+        out = self._emit(len(self._context) + len(self._pending) - self._hold)
         if len(self._pending) > _MAX_PENDING:
             # One match keeps growing (a huge token-like run): emit it rather than buffer it all.
             out += self.flush()
@@ -308,19 +351,13 @@ class StreamRedactor:
         end = buf.rfind("\n") + 1
         if end <= start:
             return ""
-        hold = max(start, self._redactor.open_start(buf, end))
-        out, used = self._redactor.redact_prefix(
-            buf, hold, start, hold_touching=True, from_context=True
-        )
-        self._context = buf[max(0, used - self._redactor.context_len()) : used]
-        self._pending = buf[used:]
-        return out
+        return self._emit(max(start, self._redactor.open_start(buf, end)), hold_touching=True)
 
     def flush(self) -> str:
         """Return the rest, redacted. Call once at the end of the stream."""
-        buf = self._context + self._pending
-        out, _ = self._redactor.redact_prefix(buf, len(buf), len(self._context), from_context=True)
+        out = self._emit(len(self._context) + len(self._pending))
         self._pending = self._context = ""
+        self._scan = 0
         return out
 
 
