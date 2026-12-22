@@ -51,7 +51,12 @@ from torca.runners.claude_agent.child import (
     RESULT_FILE,
     SESSION_ENV,
 )
-from torca.runners.claude_agent.mapping import LOGIN_HINT_API_KEY, LOGIN_HINT_HOST, map_evidence
+from torca.runners.claude_agent.mapping import (
+    LOGIN_HINT_API_KEY,
+    LOGIN_HINT_HOST,
+    ClaudeEvidence,
+    map_evidence,
+)
 from torca.runners.claude_agent.options import (
     ChildOptions,
     ClaudeAgentConfig,
@@ -89,7 +94,7 @@ _DEEP_PROBE_PROMPT = "Reply with exactly the word OK and nothing else. Do not us
 _DEEP_PROBE_MODEL = "haiku"
 
 
-class ClaudeAgentRunner(StreamRunner):
+class ClaudeAgentRunner(StreamRunner[ClaudeEvidence]):
     """Runs one Claude Agent SDK session per job (SPEC §5.2, R31).
 
     ``name`` is the runner's config name (the sticky auth flag is kept per name); ``config`` is its
@@ -106,6 +111,7 @@ class ClaudeAgentRunner(StreamRunner):
     PROGRESS_FILE: ClassVar[str] = PROGRESS_FILE
     EVENTS_FILE: ClassVar[str] = EVENTS_FILE
     CONSOLE_FILE: ClassVar[str | None] = "console.log"
+    evidence_model = ClaudeEvidence
     PLUGIN_NAME = "claude_agent"
 
     ConfigModel: ClassVar[type[BaseModel]] = ClaudeAgentConfig
@@ -357,7 +363,7 @@ class ClaudeAgentRunner(StreamRunner):
                 )
             ) from exc
 
-    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+    def map_events(self, events: ClaudeEvidence | None, end: StreamEnd) -> RunnerResult:
         """The SPEC §5.2 table (:func:`map_evidence`); it has its own no-result rule."""
         return map_evidence(
             events,

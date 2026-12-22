@@ -4,15 +4,18 @@ A stream runner starts one child process per job, in its own process group, thro
 ``ctx.process`` (scrubbed environment, time limit, redacted log). While the child runs,
 :class:`StreamRunner` forwards its progress lines (``PROGRESS_FILE``) through ``ctx.emit``, and on
 ``ctx.cancel_requested()`` it signals the child's group (``SIGTERM``, then ``SIGKILL`` after a grace
-period). When the child has ended it reads the final evidence (``RESULT_FILE``) and hands it to
-:meth:`StreamRunner.map_events`, the runner's mapping table.
+period). When the child has ended it reads the final evidence (``RESULT_FILE``) into the runner's
+evidence model (:attr:`StreamRunner.evidence_model`, a :class:`StreamEvidence`) and hands it to
+:meth:`StreamRunner.map_events`, the runner's mapping table. The child writes the same model, so
+writer and reader share one type.
 
-A subclass sets :attr:`~StreamRunner.provider`, :attr:`~StreamRunner.TESTED_VERSIONS` and the file
-names, and implements :meth:`~StreamRunner.argv`, :meth:`~StreamRunner.env` and
-:meth:`~StreamRunner.map_events`. ``docs/runners-stream.md`` explains how to write one.
+A subclass sets :attr:`~StreamRunner.provider`, :attr:`~StreamRunner.TESTED_VERSIONS`,
+:attr:`~StreamRunner.evidence_model` and the file names, and implements
+:meth:`~StreamRunner.argv`, :meth:`~StreamRunner.env` and :meth:`~StreamRunner.map_events`.
+``docs/runners-stream.md`` explains how to write one.
 
 Import boundary: like every plug-in module, this one imports only ``torca.contracts``,
-``torca.plugins`` and the standard library (plus ``packaging``).
+``torca.plugins`` and the standard library (plus ``packaging`` and ``pydantic``).
 """
 
 from __future__ import annotations
@@ -29,10 +32,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult
 from torca.redact import Redactor, get_redactor
@@ -46,7 +56,9 @@ __all__ = [
     "ConsoleForwarder",
     "ProgressForwarder",
     "SetupFailed",
+    "Side",
     "StreamEnd",
+    "StreamEvidence",
     "StreamRunner",
     "no_result",
     "read_evidence",
@@ -61,6 +73,21 @@ POLL_S = 0.25
 """How often the watcher reads progress and checks for a cancel."""
 CANCEL_GRACE_S = 10.0
 """Seconds between ``SIGTERM`` and ``SIGKILL`` to the child's group after a cancel."""
+
+
+def _none_if_misfit(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+    try:
+        return handler(value)
+    except ValidationError:
+        return None
+
+
+type Side[T] = Annotated[T | None, WrapValidator(_none_if_misfit)]
+"""An evidence field that does not decide the outcome (tokens, cost, usage windows, texts).
+
+A value that does not fit is dropped alone, as ``None``: an agent CLI that changes one number must
+not turn finished work into a run without a result. Fields that decide the outcome are strict.
+"""
 
 
 class ProgressForwarder:
@@ -325,6 +352,21 @@ class StreamEnd:
     stderr_tail: str
 
 
+class StreamEvidence(BaseModel):
+    """The base of a runner's evidence model: what its child writes to ``RESULT_FILE``.
+
+    The child builds the model and writes it; :func:`read_evidence` parses the file into it once,
+    and the mapping reads attributes. Fields a newer child adds are ignored by an older reader;
+    fields an older child did not write get their defaults.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    console_forward_error: str | None = None
+    """Why the run log stopped taking the console early (:attr:`ConsoleForwarder.error`); added by
+    :meth:`StreamRunner.run`, not by the child."""
+
+
 class SetupFailed(Exception):
     """Raised by a hook (:meth:`~StreamRunner.stdin`, ``env``, ``argv``) to end the run before the
     child starts; ``run`` returns ``result``."""
@@ -334,14 +376,16 @@ class SetupFailed(Exception):
         self.result = result
 
 
-class StreamRunner(ABC):
+class StreamRunner[E: StreamEvidence](ABC):
     """Generic part of a runner whose agent is a child process writing JSON files (R28 (1)).
 
-    Subclasses must set :attr:`provider` and implement :meth:`argv`, :meth:`env` and
-    :meth:`map_events`. They implement ``probe`` and ``credentials`` of
+    Subclasses must set :attr:`provider` and :attr:`evidence_model` and implement :meth:`argv`,
+    :meth:`env` and :meth:`map_events`. They implement ``probe`` and ``credentials`` of
     :class:`~torca.plugins.Runner` themselves.
     """
 
+    evidence_model: type[E]
+    """The model of ``RESULT_FILE``, written by the child and read by :meth:`run`."""
     provider: ClassVar[str]
     """The quota account family of this runner (``anthropic``, ``openai``, ``google``; R28 (4))."""
     TESTED_VERSIONS: ClassVar[str] = ""
@@ -375,10 +419,11 @@ class StreamRunner(ABC):
         return None
 
     @abstractmethod
-    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+    def map_events(self, events: E | None, end: StreamEnd) -> RunnerResult:
         """Map the child's evidence and how it ended to a :class:`RunnerResult`.
 
-        ``events`` is ``None`` when the child wrote no evidence; :func:`no_result` is the default
+        ``events`` is ``None`` when the child wrote no evidence, or none that fits
+        :attr:`evidence_model`; :func:`no_result` is the default
         rule for that case (timeout, cancel, otherwise ``INFRA_FAILURE`` with ``no_result``).
         """
 
@@ -486,9 +531,9 @@ class StreamRunner(ABC):
             signal=proc.signal,
             stderr_tail=proc.stderr_tail,
         )
-        evidence = read_evidence(log_dir / self.RESULT_FILE)
+        evidence = read_evidence(log_dir / self.RESULT_FILE, self.evidence_model)
         if evidence is not None and console is not None and console.error is not None:
-            evidence["console_forward_error"] = console.error
+            evidence = evidence.model_copy(update={"console_forward_error": console.error})
             _write_evidence(log_dir / self.RESULT_FILE, evidence)
         return self.map_events(evidence, end)
 
@@ -521,8 +566,11 @@ def no_result(end: StreamEnd, **common: Any) -> RunnerResult:  # noqa: ANN401
     )
 
 
-def read_evidence(path: Path) -> dict[str, Any] | None:
-    """The JSON object in ``path``, or ``None`` if it is missing, broken or not an object.
+def read_evidence[E: StreamEvidence](path: Path, model: type[E]) -> E | None:
+    """The evidence in ``path`` as ``model``, or ``None`` if it is missing, broken or does not fit.
+
+    Evidence that does not fit ``model`` (``result`` a list where an object belongs, say) is
+    treated like missing evidence: the mapping's no-result row, never an exception.
 
     The agent writes in the same folder, so the file may be a symlink, a FIFO, a hard link to some
     other file or a huge file. Only a regular file with one link and at most 4 MiB is read, and
@@ -538,16 +586,19 @@ def read_evidence(path: Path) -> dict[str, Any] | None:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _EVIDENCE_MAX:
                 return None
-            value = json.loads(f.read(_EVIDENCE_MAX + 1).decode("utf-8"))
-    except (OSError, ValueError):
+            data = f.read(_EVIDENCE_MAX + 1)
+    except OSError:
         return None
-    return value if isinstance(value, dict) else None
+    try:
+        return model.model_validate_json(data)
+    except ValidationError:  # also broken JSON and a JSON value that is not an object
+        return None
 
 
 _EVIDENCE_MAX = 4 * 1024 * 1024
 
 
-def _write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:
+def _write_evidence(path: Path, evidence: StreamEvidence) -> None:
     """Write ``evidence`` back to ``path`` (atomically); a failure leaves the file as it was.
 
     The temporary file gets a random name and is created exclusively, so a symlink the agent may
@@ -557,7 +608,7 @@ def _write_evidence(path: Path, evidence: Mapping[str, Any]) -> None:
     tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(evidence))
+            f.write(evidence.model_dump_json(by_alias=True, exclude_unset=True))
         os.replace(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
