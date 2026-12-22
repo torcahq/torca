@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
@@ -65,6 +66,13 @@ COMMENT_PATHS = 20
 """At most this many paths are named in the ticket comment."""
 EVENT_PATHS = 500
 """At most this many paths are kept in the ``landing.conflict`` event."""
+
+
+@runtime_checkable
+class LandedFinisher(Protocol):
+    """The optional tracker method that finishes a ticket only if it is still as it was seen."""
+
+    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool: ...
 
 
 @dataclass
@@ -352,14 +360,19 @@ class _Detect:
         ref = str(data.get("ref"))
         if pr_url:
             self._close(project, str(pr_url), ref, tid)
-        itemref = ItemRef(tracker=item.ref.tracker, id=tid)
-        self.deps.tracker.comment(
-            itemref,
+        note = f"landed elsewhere: {ref}"
+        body = (
             f"Already in the base branch: `{branch}` landed as {ref} ({data.get('how')}). "
-            "The ticket is done and torca does not run it again.",
-            f"{LANDED}:{branch}",
+            "The ticket is done and torca does not run it again."
         )
-        self.deps.tracker.set_state(itemref, ItemState.DONE, f"landed elsewhere: {ref}")
+        tracker, key = self.deps.tracker, f"{LANDED}:{branch}"
+        if isinstance(tracker, LandedFinisher):
+            if not tracker.finish_landed(item, note, body, key):
+                _log.info("landing: ticket %s moved on while its proof was read", item.ref)
+            return
+        itemref = ItemRef(tracker=item.ref.tracker, id=tid)
+        tracker.set_state(itemref, ItemState.DONE, note)
+        tracker.comment(itemref, body, key)
 
     def _close(self, project: str, pr_url: str, ref: str, tid: str) -> None:
         """Best effort: a pull request that cannot be closed does not keep the ticket open."""

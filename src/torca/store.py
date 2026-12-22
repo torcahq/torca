@@ -28,7 +28,15 @@ from typing import Any, Literal
 from pydantic import TypeAdapter
 
 from torca import store_migrations
-from torca.model import ItemState, TicketOverrides, TicketSource, Touches, check_item_transition
+from torca.model import (
+    LANDED_TRANSITION,
+    InvalidTransition,
+    ItemState,
+    TicketOverrides,
+    TicketSource,
+    Touches,
+    check_item_transition,
+)
 from torca.paths import data_dir
 from torca.redact import redact
 
@@ -652,16 +660,21 @@ class Store:
         body: str = "",
         data: Mapping[str, Any] | None = None,
         clear_claim: bool = False,
+        landed: bool = False,
     ) -> None:
         """Change a ticket's state inside a transaction and record it in ``ticket_events``.
 
         ``to`` may equal the current state, which only records the event (and clears the claim if
         asked). Any other change must be allowed by :data:`torca.model.ITEM_TRANSITIONS`, else
-        :class:`torca.model.InvalidTransition` is raised.
+        :class:`torca.model.InvalidTransition` is raised. ``blocked → done`` (T17) also needs
+        ``landed``: only the landing step has the proof, so no other caller can finish a ticket
+        that was blocked after it looked.
         """
         extra = dict(data or {})
         if to != ticket.state:
-            check_item_transition(ticket.state, to)
+            rows = check_item_transition(ticket.state, to)
+            if not landed and all(row.id == LANDED_TRANSITION for row in rows):
+                raise InvalidTransition("item", ticket.state, to)
             extra |= {"from": ticket.state.value, "to": to.value}
         claim_id = None if clear_claim else ticket.claim_id
         db.execute(

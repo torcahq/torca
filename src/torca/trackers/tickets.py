@@ -309,6 +309,23 @@ class TicketsTracker:
             ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
             self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
 
+    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool:
+        """Make the ticket ``done`` because its work is proven in the base branch, with the comment
+        ``body_md``, in one transaction.
+
+        ``False``, with nothing changed, if the ticket is no longer in the state and run of
+        ``seen``: a person requeued or cancelled it while the proof was read. This is the only way
+        to take ``blocked → done`` (T17).
+        """
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, seen.ref)
+            if ticket.state != seen.state or ticket.runs != seen.runs:
+                return False
+            self.store.move(db, ticket, ItemState.DONE, body=note, landed=True)
+            key = f"comment:{ticket.id}:{dedup_key}"
+            self.store.record(db, ticket.id, "comment", body=body_md, dedup_key=key)
+        return True
+
     def comment(self, ref: ItemRef, body_md: str, dedup_key: str) -> None:
         """Add a comment once per ``dedup_key`` and ticket."""
         with _errors(), self.store.transaction() as db:

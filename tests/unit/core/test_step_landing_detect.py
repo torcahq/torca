@@ -20,7 +20,14 @@ from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import landing_detect
 from torca.model import ItemState, WorkItem, check_item_transition, job_key
-from torca.plugins import ItemRef, Landed, MergeCheck, Notification, PublisherError
+from torca.plugins import (
+    ItemRef,
+    Landed,
+    MergeCheck,
+    Notification,
+    PublisherError,
+    TrackerError,
+)
 from torca.publishers.github import GithubPublisher
 from torca.store import Store
 from torca.trackers.tickets import TicketsTracker
@@ -991,3 +998,38 @@ def test_real_tracker_not_proven_stays_blocked(tmp_path: Path, repos: Repos) -> 
     assert run.events("landing.landed") == []
     assert forge.closed == []
     assert str(run.waiting) not in run.ready_ids()
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_real_tracker_ticket_requeued_while_the_proof_is_read_is_left_alone(
+    tmp_path: Path, repos: Repos, started: bool
+) -> None:
+    """A person requeues the ticket (and it may start) between the proof and the move."""
+    _landed_base(repos)
+
+    class RequeuedMeanwhile(MergedPulls):
+        def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+            run.real.requeue(run.ref)
+            if started:
+                run._claim(3)
+
+    run = RealPass(tmp_path, repos, RequeuedMeanwhile({}))
+    run.rebuild_ended_no_changes()
+
+    run.run()
+
+    want = (ItemState.RUNNING, 3) if started else (ItemState.READY, 2)
+    assert (run.item().state, run.item().runs) == want
+    assert not [c for k, c, _ in run.history() if k == "comment" and "is done" in c]
+    before = run.history()
+    run.run()
+    assert run.history() == before
+
+
+def test_real_tracker_set_state_never_takes_blocked_to_done(tmp_path: Path, repos: Repos) -> None:
+    """What reconcile, ``torca review`` and the batch step call after an older look."""
+    run = RealPass(tmp_path, repos, MergedPulls({}))
+    run.rebuild_ended_no_changes()
+    with pytest.raises(TrackerError):
+        run.real.set_state(run.ref, ItemState.DONE, "pull request merged")
+    assert run.item().state is ItemState.BLOCKED
