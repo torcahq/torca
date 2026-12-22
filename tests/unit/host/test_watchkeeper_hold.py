@@ -199,3 +199,76 @@ def test_a_hold_file_is_written_at_the_start_of_a_paused_host(
     keeper.tick()
     assert keeper.child is None
     assert spawner.children == []
+
+
+# -------------------------------------------------------------- two reasons (CHILD-STOP-GUARD)
+
+
+def test_the_hold_stays_until_the_second_reason_is_gone(
+    keeper: Watchkeeper,
+    fake: FakePrefectIO,
+    spawner: Spawner,
+    checks: Checks,
+    clock: FakeClock,
+) -> None:
+    keeper.start()
+    keeper.tick()
+    child = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    queued_run(keeper, fake, StateType.PENDING)  # keeps the child alive
+
+    fail_and_check(keeper, checks, clock)
+    keeper.version_refusal = "the Bridge needs torca 9.0.0 or newer"
+    clock.advance(30)
+    keeper.tick()
+    assert hold.read_text().splitlines() == [
+        "a hard host check fails",
+        "this torca is too old for the Bridge: the Bridge needs torca 9.0.0 or newer",
+    ]
+
+    checks.hard_fail = False
+    clock.advance(30)
+    keeper.tick()
+    assert hold.exists()  # the refused version is still a reason
+    assert hold.read_text().startswith("this torca is too old")
+    assert not child.stopped
+
+    keeper.version_refusal = None
+    clock.advance(30)
+    keeper.tick()
+    assert not hold.exists()
+    assert keeper.child is child
+    assert not child.stopped
+
+
+def test_a_held_child_asks_an_unreachable_prefect_only_at_the_checks(
+    keeper: Watchkeeper,
+    fake: FakePrefectIO,
+    spawner: Spawner,
+    checks: Checks,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each question can take its whole time-out, so asking every few seconds blocks the loop."""
+    keeper.start()
+    keeper.tick()
+    fail_and_check(keeper, checks, clock)
+    asked: list[bool] = []
+    drained = keeper._drained
+
+    def count() -> bool:
+        asked.append(True)
+        return drained()
+
+    monkeypatch.setattr(keeper, "_drained", count)
+    fake.unavailable = True
+    for _ in range(60):
+        clock.advance(1)
+        keeper.tick()
+    assert 1 <= len(asked) <= 3
+    assert not spawner.last.stopped
+
+    fake.unavailable = False
+    clock.advance(30)
+    keeper.tick()
+    assert spawner.last.stopped
