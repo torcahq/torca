@@ -177,6 +177,10 @@ class Expect(CloudModel):
     state: ItemState | None = None
     changed_at: datetime | None = None
     digest: str | None = None
+    pause_changed_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    """For ``resume_host`` and ``queue.resume``: the pause's ``changed_at`` as shown (record
+    ``pause``, or the result of ``pause_host`` and ``queue.pause``). Another one, or no pause: the
+    request is refused as ``changed`` and nothing is lifted."""
 
 
 class Request(CloudModel):

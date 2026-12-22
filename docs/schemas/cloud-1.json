@@ -480,6 +480,19 @@
           ],
           "default": null,
           "title": "Digest"
+        },
+        "pause_changed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pause Changed At"
         }
       },
       "title": "Expect",
@@ -2359,6 +2372,19 @@
           "default": true,
           "title": "Active",
           "type": "boolean"
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed At"
         }
       },
       "required": [

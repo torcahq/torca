@@ -510,6 +510,21 @@ class Pause(BaseModel):
     set_by: str
     auto_resume: bool = False
     note: str = ""
+    changed_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    """When the last pause of the same scope was merged into this one (:func:`torca.pauses.merge`);
+    None: never merged. Also set on a new pause whose ``since`` is not later than the mark of the
+    one before it (the clock did not move on). Left out of the envelope while
+    None, so an envelope that was never merged is written as before; a reader
+    that does not know it ignores it (SPEC §4 rule 2)."""
+
+    @property
+    def mark(self) -> datetime:
+        """What a resume compares with ``expect.pause_changed_at``: ``changed_at``, else ``since``.
+
+        It changes with every pause merged in, and a pause set again after a resume (or after it
+        ran out) has a new ``since``, so a mark is never given to another pause of the scope.
+        """
+        return self.changed_at or self.since
 
     def active_at(self, now: datetime) -> bool:
         """True if the pause holds at ``now`` (``until`` null means until a manual resume)."""

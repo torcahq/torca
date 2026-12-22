@@ -14,8 +14,12 @@ from torca import doctor, prefect_io
 from torca.backup import LAST_BACKUP_FILE
 from torca.cli.main import app
 from torca.config.load import load_config
+from torca.config.schema import MergerConfig, PublisherConfig
 from torca.contracts.hostreport import HostReport, SlotInfo
+from torca.contracts.jobspec import RepoRef
 from torca.control import pauses
+from torca.plugins import CheckResult, PublishRequest
+from torca.testing.fake_forge import FakeForge
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 HEALTH = "http://127.0.0.1:4210/api/health"
@@ -339,11 +343,13 @@ def test_merger_credential_may_merge_without_merging(
     fake: Prefect,
     http: respx.MockRouter,
     config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
     permissions: dict[str, bool],
     ok: bool,
     words: str,
 ) -> None:
     config_file.write_text(MERGER_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(doctor, "check_merger_reads", lambda *a: CheckResult(ok=True, detail="r"))
     http.get("https://api.github.com/user").mock(
         return_value=httpx.Response(200, json={"login": "torca-bot"})
     )
@@ -362,3 +368,85 @@ def test_no_merger_no_row_and_no_call(fake: Prefect, http: respx.MockRouter) -> 
     rows = {row.name for row in doctor.diagnose().checks}
     assert not any(name.startswith("merger:") for name in rows)
     assert not any(call.request.url.path == "/user" for call in http.calls)
+
+
+READ_ONLY_MERGER = """
+[publishers.github]
+type = "github"
+read_token = "env:DOCTOR_TEST_TOKEN"
+
+[projects.app]
+repo = "https://github.com/example-org/app.git"
+publisher = "github"
+base_branch = "stage"
+merger = { enabled = true, dry_run = DRY }
+"""
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_merger_with_only_a_read_token_is_fine_for_a_dry_run_only(
+    fake: Prefect,
+    http: respx.MockRouter,
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry: bool,
+) -> None:
+    config_file.write_text(READ_ONLY_MERGER.replace("DRY", str(dry).lower()), encoding="utf-8")
+    reads: list[str] = []
+
+    def checked(publisher: PublisherConfig, repo: RepoRef, settings: MergerConfig) -> CheckResult:
+        reads.append(repo.url)
+        return CheckResult(ok=True, detail="reads open pull requests, base head")
+
+    monkeypatch.setattr(doctor, "check_merger_reads", checked)
+
+    rows = {row.name: row for row in doctor.diagnose().checks}
+
+    assert reads == ["https://github.com/example-org/app.git"]
+    assert rows["merger:app:reads"].ok is True
+    row = rows["merger:app"]
+    if dry:
+        assert row.ok is True
+        assert "dry run" in row.detail
+    else:
+        assert row.ok is False
+        assert "only a read_token" in row.detail
+        assert row.hard is True
+    assert not any(call.request.url.path == "/user" for call in http.calls)
+
+
+REPO_REF = RepoRef(url="https://github.com/example-org/app.git", base_branch="stage")
+READ_ONLY = PublisherConfig(type="github", read_token="env:DOCTOR_TEST_TOKEN")  # noqa: S106
+
+
+def _forge() -> FakeForge:
+    forge = FakeForge()
+    forge.seed_branch(REPO_REF, "stage")
+    forge.seed_branch(REPO_REF, "torca/1-fix/r1")
+    forge.open_pull_request(
+        PublishRequest(repo=REPO_REF, branch="torca/1-fix/r1", base="stage", title="Fix 1")
+    )
+    return forge
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_merger_reads_of_a_dry_run(hold: bool) -> None:
+    forge = _forge()
+    settings = MergerConfig(dry_run=True, hold_paths=["db/**"] if hold else [])
+
+    result = doctor.check_merger_reads(READ_ONLY, REPO_REF, settings, forge)  # type: ignore[arg-type]
+
+    assert result.ok is True, result.detail
+    wanted = ["open_pulls", "merged_pull", *(["pull_files"] if hold else [])]
+    assert [n for n in forge.names() if n in wanted] == wanted
+    assert not any(n in ("merge_at", "merge", "retarget", "delete_branch") for n in forge.names())
+
+
+def test_merger_reads_that_fail_say_why() -> None:
+    forge = _forge()
+    forge.auth_ok = False
+
+    result = doctor.check_merger_reads(READ_ONLY, REPO_REF, MergerConfig(), forge)  # type: ignore[arg-type]
+
+    assert result.ok is False
+    assert "a dry run cannot read" in result.detail

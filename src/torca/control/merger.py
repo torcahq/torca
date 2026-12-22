@@ -20,7 +20,7 @@ import sqlite3
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
@@ -34,7 +34,7 @@ from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job
 from torca.core.steps.merger import BUSY, REFUSED
 from torca.forges import MergedPull, MergerForge, is_merger_forge, outside_text
 from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
-from torca.merger_store import Entry, Lane, MergerEvent, Run
+from torca.merger_store import Entry, Lane, MergerEvent, PassHealth, Run
 from torca.notify import notify
 from torca.plugins import (
     CheckResult,
@@ -140,14 +140,67 @@ def hold(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
     return merger_store.save_entry(store, changed, event).row
 
 
-def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
-    """Let a held pull request be merged again (it waits; the next pass judges it)."""
+_FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
+
+
+def release_command(entry: Entry) -> str:
+    """The command that lets ``entry`` go; one that waits for its files names the head seen."""
+    command = f"torca merger release {entry.project}#{entry.pr_number}"
+    if entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON:
+        return f"{command} --head {entry.head_sha}"
+    return command
+
+
+def _check_head(entry: Entry, head: str | None) -> None:
+    ref = f"{entry.project}#{entry.pr_number}"
+    if head is None:
+        raise ControlError(
+            f"{ref} waits because of the files it changes: name the head commit you looked at, "
+            f"`{release_command(entry)}`"
+        )
+    # The whole id: a shorter one could be made to fit another commit.
+    if head.lower() != entry.head_sha.lower():
+        raise ControlError(
+            f"the head of {ref} is {entry.head_sha} now, not {head}: nothing was released; look "
+            f"at it again (torca merger show {ref}). --head takes the whole commit id"
+        )
+
+
+def release(
+    store: Store, project: str, pr_number: int, *, by: str, head: str | None = None
+) -> Entry:
+    """Let a held pull request be merged again (it waits; the next pass judges it).
+
+    A hold by hand is lifted, and only that. A pull request that waits for a person because of
+    ``hold_paths`` (``changes held paths``, ``changed files not known``) is let go for ``head``,
+    the commit the person saw (its whole id): who and when are kept, and
+    a new head waits again. Without ``head``, or when it is not the head any more, that is
+    refused, so a commit that came meanwhile is never let go unseen."""
     entry = _entry(store, project, pr_number)
-    if entry.state is not EntryState.HELD:
-        return entry
-    changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
-    event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
-    return merger_store.save_entry(store, changed, event).row
+    waits = entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON
+    if waits or (head is not None and entry.state is EntryState.HELD):
+        _check_head(entry, head)
+    if entry.state is EntryState.HELD:
+        changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
+        event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
+        return merger_store.save_entry(store, changed, event).row
+    if waits:
+        if entry.paths_released_sha == entry.head_sha:
+            return entry
+        freed = replace(
+            entry,
+            paths_released_sha=entry.head_sha,
+            paths_released_by=by,
+            paths_released_at=store.clock(),
+        )
+        data: dict[str, merger_store.EventValue] = {
+            "by": by,
+            "paths": True,
+            "head_sha": entry.head_sha,
+        }
+        event = MergerEvent(MergerEventType.RELEASED, f"paths:{_stamp(store)}", data)
+        return merger_store.save_entry(store, freed, event).row
+    return entry
 
 
 _TESTABLE = frozenset({LaneState.GREEN, LaneState.UNTESTED, LaneState.RED, LaneState.NEEDS_YOU})
@@ -243,6 +296,11 @@ _WORDS: dict[str, str] = {
     Reason.HEAD_MOVED: "a new commit came after the check: it is checked again",
     Reason.WORKFLOW: "it changes workflow files, which the merger does not merge: merge it by hand",
     Reason.LEFT: "the pull request is no longer open",
+    Reason.HELD_PATHS: "it changes files of hold_paths: a person lets it go (torca merger release)",
+    Reason.FILES_UNKNOWN: (
+        "its changed files could not all be read, so hold_paths cannot be checked: a person lets "
+        "it go (torca merger release)"
+    ),
     Reason.NOT_IN_BASE: "it was merged, but the base branch went back and lost it",
 }
 
@@ -270,6 +328,8 @@ def why(entry: Entry, lane: Lane | None) -> str:
     if reason.startswith(REFUSED):
         outcome = reason.removeprefix(REFUSED)
         return f"GitHub refused the merge ({outcome}); it is asked again later"
+    if reason in _FOR_A_PERSON and entry.detail:
+        return f"{_WORDS[reason]}; {entry.detail}"
     if reason:
         return _WORDS.get(reason, reason)
     return _STATE_WORDS.get(entry.state, entry.state.value)
@@ -357,6 +417,17 @@ class LaneView(ViewModel):
     api_resets_at: datetime | None
     numbers: list[str]
     """The last day in numbers, each with its period and sample."""
+    last_good_pass_at: datetime | None = None
+    """When a merger pass of this project last ended well (None: none since the upgrade)."""
+    failing_since: datetime | None = None
+    """The first failed pass of the passes failing now; None while they end well, or
+    while the merger is off."""
+    failed_passes: int = 0
+    """Passes failed since ``failing_since``."""
+    failure_reason: str = ""
+    """Why the last pass failed (redacted, cut)."""
+    stuck: str = ""
+    """``no pass since 11:00 (66 passes failed): <reason>`` while passes fail, else empty."""
     line: str
     """The one line of ``torca status``."""
 
@@ -380,6 +451,8 @@ class EntryLine(ViewModel):
     """The short reason as stored."""
     why: str
     """The reason in words."""
+    detail: str
+    """More about the reason: the first held files of ``changes held paths``."""
     ticket_id: int | None
     head_sha: str
     age_s: int | None
@@ -416,6 +489,12 @@ class EntryDetail(EntryLine):
     landed_at: datetime | None
     held_by: str | None
     held_at: datetime | None
+    release_command: str | None
+    """The command that lets it go, when it waits for a person's release."""
+    paths_released_sha: str | None
+    """The head commit a person let merge although it changes held paths."""
+    paths_released_by: str | None
+    paths_released_at: datetime | None
     cause_id: int | None
     history: list[HistoryLine]
 
@@ -462,10 +541,33 @@ def _short(sha: str | None) -> str:
     return sha[:7] if sha else "-"
 
 
+def _clock(at: datetime, now: datetime) -> str:
+    """``11:00`` today (UTC), else the day too."""
+    at, now = at.astimezone(UTC), now.astimezone(UTC)
+    return at.strftime("%H:%M" if at.date() == now.date() else "%Y-%m-%d %H:%M")
+
+
+def stuck_text(health: PassHealth | None, now: datetime) -> str:
+    """``no pass since 11:00 (66 passes failed): <reason>`` while the passes of a project fail;
+    empty when the last one ended well or none ran."""
+    if health is None or health.failing_since is None:
+        return ""
+    noun = "pass" if health.failures == 1 else "passes"
+    if health.last_good_at is not None:
+        head = f"no pass since {_clock(health.last_good_at, now)}"
+        count = f"{health.failures} {noun} failed"
+    else:
+        head = "no good pass yet"
+        count = f"{health.failures} {noun} failed since {_clock(health.failing_since, now)}"
+    return f"{head} ({count}): {health.reason or 'unknown'}"
+
+
 def _status_line(view: LaneView) -> str:
     if not view.enabled and view.state is None:
         return f"merger {view.project}: off"
     parts = [view.state or "not seen yet"]
+    if view.stuck:
+        parts.insert(0, view.stuck)
     if not view.enabled:
         parts.append("off")
     elif view.dry_run:
@@ -495,6 +597,9 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
     counts = merger_store.entry_counts(store, project)
     counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
     running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
+    health = merger_store.pass_health(store, project)
+    # Switched off, no pass runs: the failures of before are not a state of now.
+    failing = health if settings.enabled else None
     periods = merger_stats.red_periods(merger_stats.lane_changes(store, project, since), now, since)
     numbers = [
         merger_stats.wait_to_merge(entries, now).text,
@@ -522,6 +627,11 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
         api_limit=None if lane is None else lane.api_limit,
         api_resets_at=None if lane is None else lane.api_resets_at,
         numbers=numbers,
+        last_good_pass_at=None if health is None else health.last_good_at,
+        failing_since=None if failing is None else failing.failing_since,
+        failed_passes=0 if failing is None else failing.failures,
+        failure_reason="" if failing is None else failing.reason,
+        stuck=stuck_text(failing, now),
         line="",
     )
     return redact_model(view.model_copy(update={"line": _status_line(view)}))
@@ -546,6 +656,7 @@ def _entry_line(entry: Entry, lane: Lane | None, now: datetime) -> dict[str, obj
         "label": _label(entry, lane),
         "reason": entry.reason,
         "why": why(entry, lane),
+        "detail": entry.detail,
         "ticket_id": entry.ticket_id,
         "head_sha": entry.head_sha,
         "age_s": _seconds(entry.first_seen_at, now),
@@ -654,6 +765,12 @@ def show(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> Entry
             "landed_at": entry.landed_at,
             "held_by": entry.held_by,
             "held_at": entry.held_at,
+            "release_command": release_command(entry)
+            if entry.state is EntryState.HELD or entry.reason in _FOR_A_PERSON
+            else None,
+            "paths_released_sha": entry.paths_released_sha,
+            "paths_released_by": entry.paths_released_by,
+            "paths_released_at": entry.paths_released_at,
             "cause_id": entry.cause_id,
             "history": _history(store, entry),
         }
@@ -734,9 +851,11 @@ def hold_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> E
     return redact_model(EntryLine.model_validate(_entry_line(held, lane, now)))
 
 
-def release_ref(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> EntryLine:
+def release_ref(
+    config: TorcaConfig, store: Store, ref: str, *, now: datetime, head: str | None = None
+) -> EntryLine:
     entry = find(config, store, ref)
-    freed = release(store, entry.project, entry.pr_number, by=BY_PERSON)
+    freed = release(store, entry.project, entry.pr_number, by=BY_PERSON, head=head)
     lane = merger_store.get_lane(store, entry.project)
     return redact_model(EntryLine.model_validate(_entry_line(freed, lane, now)))
 

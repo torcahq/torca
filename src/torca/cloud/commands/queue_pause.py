@@ -36,12 +36,14 @@ class PauseQueue(RequestHandler[PauseQueueArgs]):
             )
         record(ctx, "cloud.queue_paused", queue.id, not done.kept)
         until = done.pause.until
-        # Undo: ``queue.resume`` when ``changed``, else nothing.
+        # Undo: ``queue.resume`` with ``changed_at`` as ``expect.pause_changed_at`` when
+        # ``changed``, else nothing.
         return {
             "queue": queue.id,
             "name": queue.name,
             "paused": True,
             "changed": not done.kept,
             "since": done.pause.since.isoformat(),
+            "changed_at": done.pause.changed_at.isoformat(),
             "until": None if until is None else until.isoformat(),
         }
