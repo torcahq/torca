@@ -1,1 +1,0 @@
-When the agent's `console.log` shrank while console lines were still held back for the second redaction pass, those lines reached the run log after `[console forwarding stopped] console file shrank`, so the reason was no longer the last line. The held-back lines now go out first and the reason always comes last. (CONSOLE-SHRINK-RACE)
