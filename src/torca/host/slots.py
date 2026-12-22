@@ -4,22 +4,35 @@
 the worker works out a smaller number from its machine and from what the jobs of each project
 really used (:mod:`torca.host.usage`); ``slots = "fixed"`` uses ``limit`` as before.
 
-**The rule** (:func:`fit`). Every job is counted with its *expected peak* memory
-(:func:`torca.host.usage.expected_peak` of its project, or :data:`DEFAULT_JOB_BYTES` without
-history), not with what it uses at this moment:
+**The rule** (:func:`fit`, SLOTS-TYPICAL). Jobs use far less than their peak most of the time, and
+their peaks (type checks, builds) are short, so they rarely come at the same moment. Each job is
+therefore counted with its *typical* memory, and on top there is room for the two largest
+*bursts* at once:
 
-1. The memory still free for jobs is ``available - min_free_ram_gb``. Available memory (from
-   :mod:`torca.host.load`, ZFS cache counted) already lacks what the running jobs use *now*, so
-   each running job reserves only the part of its peak it does not use yet:
-   ``max(0, peak - now)``. A job whose present use is unknown reserves its whole peak: its present
-   use is then counted twice, so the estimate errs towards fewer jobs. A run that was just handed
-   to Prefect but has no job folder yet (``starting``) reserves the size of a new job.
-2. New jobs fit into what is left, each with the size of a new job: the largest expected need
-   among the projects that ran here lately (a usage record in the last :data:`RECENT_S`) or run
-   now, because the project of the next job is not known. A new job also brings its own torca
-   Python process (:data:`TORCA_PROCESS_BYTES`), which the usage records leave out.
-3. Bounds: at most :data:`JOBS_PER_CPU` per CPU, at most ``limit``, and never fewer than one.
-   Total memory only checks the reading: available memory above it is an error (``limit``).
+- The *peak* of a job of a project is :func:`torca.host.usage.expected_peak` (or
+  :data:`DEFAULT_JOB_BYTES` without history), its *typical* use
+  :func:`torca.host.usage.expected_typical` (the 80th percentile of the jobs' averages, or half
+  the peak while too few jobs have one), never above the peak. A job's *burst* is its peak minus
+  what it is counted with. A project without any history counts with its whole default peak and
+  no burst, as before SLOTS-TYPICAL: on a new worker the default may be far below the real peaks
+  (a simulated 40 GB worker with "web" jobs ran out of memory with half of it as typical).
+- A running job counts with the larger of its typical and its present use. Available memory (from
+  :mod:`torca.host.load`, ZFS cache counted) already lacks what it uses now, so only the rest,
+  ``max(typical, now) - now``, is taken from it: memory is never counted twice. A running job whose
+  present use is unknown counts with its whole peak and no burst (its present use is then counted
+  twice, so the estimate errs towards fewer jobs).
+- A new job counts like a job of the heaviest project: the largest peak and the largest typical
+  among the projects that ran here lately (a usage record in the last :data:`RECENT_S`) or run
+  now, because the project of the next job is not known. A new job also brings its own torca
+  Python process (:data:`TORCA_PROCESS_BYTES`), which the usage records leave out. A run that was
+  just handed to Prefect but has no job folder yet (``starting``) counts as a new job: the worker
+  child sees it as starting, the Watchkeeper (which does not know it) as one of the new jobs, and
+  both get the same number.
+- ``n`` new jobs fit when ``available - min_free_ram_gb`` holds what the running jobs still take,
+  ``(starting + n)`` new jobs at their typical use, and the two largest bursts among all of them,
+  new ones included. One job alone thus has room for its whole peak.
+- Bounds: at most :data:`JOBS_PER_CPU` per CPU, at most ``limit``, and never fewer than one.
+  Total memory only checks the reading: available memory above it is an error (``limit``).
 
 The result counts the running jobs too: it may fall below them. Then nothing new starts and nothing
 running is stopped.
@@ -42,6 +55,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 
 __all__ = [
+    "BURSTS_AT_ONCE",
     "DEFAULT_JOB_BYTES",
     "ENV_VAR",
     "JOBS_PER_CPU",
@@ -54,6 +68,7 @@ __all__ = [
     "Slots",
     "Steady",
     "fit",
+    "new_job",
     "new_job_bytes",
 ]
 
@@ -67,7 +82,8 @@ DEFAULT_JOB_BYTES = 4 * GIB
 """The expected peak of a job of a project without enough history (fewer than
 :data:`torca.host.usage.MIN_JOBS` jobs). Two real workers with 10 and 12 agent jobs used about
 2 GB per job at a random moment; a job's peak (tests, builds) is higher, so twice that is careful
-without making a new worker take only one or two jobs."""
+without making a new worker take only one or two jobs. Such a job counts with all of it: without
+history its typical use and its bursts are unknown (SLOTS-TYPICAL)."""
 
 TORCA_PROCESS_BYTES = 300 * 1024**2
 """The job's own torca Python process (Prefect's flow run with the job core), which is about
@@ -77,6 +93,10 @@ itself, so the recorded peaks leave it out; a new job needs it on top of its exp
 JOBS_PER_CPU = 1.0
 """Most jobs per CPU. An agent mostly waits for its model, but its verify commands (tests, builds)
 use whole CPUs; more than one job per CPU makes them all slow even with enough memory."""
+
+BURSTS_AT_ONCE = 2
+"""How many jobs :func:`fit` leaves room for to be at their peak at the same moment. Peaks (type
+checks, builds) are short, so more at once are rare; ``min_free_ram_gb`` takes what is beyond."""
 
 RECENT_S = 7 * 24 * 3600.0
 """How recent a project's last usage record must be for its expected peak to size a new job. The
@@ -110,6 +130,9 @@ class Inputs:
     means no history."""
     starting: int = 0
     """Runs that hold a slot but have no job folder yet."""
+    typicals: Mapping[str, int | None] = field(default_factory=dict)
+    """Expected typical use per project (:func:`torca.host.usage.expected_typical`); ``None`` or
+    missing means half the expected peak."""
 
 
 def _need(project: str | None, peaks: Mapping[str, int | None]) -> int:
@@ -118,11 +141,37 @@ def _need(project: str | None, peaks: Mapping[str, int | None]) -> int:
     return DEFAULT_JOB_BYTES if peak is None else max(0, peak)
 
 
+def _typical(
+    project: str | None, peaks: Mapping[str, int | None], typicals: Mapping[str, int | None]
+) -> int:
+    """The expected typical use of a job of ``project``, never above its peak. Unknown: half of
+    its expected peak, or the whole :data:`DEFAULT_JOB_BYTES` when that is unknown too."""
+    need = _need(project, peaks)
+    typical = typicals.get(project) if project is not None else None
+    if typical is not None:
+        return min(need, max(0, typical))
+    peak = peaks.get(project) if project is not None else None
+    return need if peak is None else need // 2
+
+
 def new_job_bytes(peaks: Mapping[str, int | None], projects: Iterable[str | None] = ()) -> int:
-    """The memory a new job is counted with: the largest expected peak among the projects in
+    """The peak a new job is counted with: the largest expected peak among the projects in
     ``peaks`` and ``projects`` (the running ones), or the default, plus its torca process."""
     needs = [_need(p, peaks) for p in {*peaks, *projects}]
     return max(needs, default=DEFAULT_JOB_BYTES) + TORCA_PROCESS_BYTES
+
+
+def new_job(
+    peaks: Mapping[str, int | None],
+    typicals: Mapping[str, int | None],
+    projects: Iterable[str | None] = (),
+) -> tuple[int, int]:
+    """``(typical, peak)`` of a new job: the largest of each among the projects in ``peaks``,
+    ``typicals`` and ``projects`` (the running ones), each with its torca process."""
+    names = {*peaks, *typicals, *projects}
+    peak = new_job_bytes(peaks, names)
+    typical = max((_typical(p, peaks, typicals) for p in names), default=DEFAULT_JOB_BYTES)
+    return min(peak, typical + TORCA_PROCESS_BYTES), peak
 
 
 def fit(inputs: Inputs, *, limit: int, min_free_bytes: int) -> int:
@@ -131,20 +180,37 @@ def fit(inputs: Inputs, *, limit: int, min_free_bytes: int) -> int:
         raise ValueError("limit must be at least 1")
     if not 0 <= inputs.available_bytes <= inputs.total_bytes:
         raise ValueError("available memory is not between 0 and the total")
-    peaks = inputs.peaks
-    new_job = new_job_bytes(peaks, (r.project for r in inputs.running))
-    reserve = inputs.starting * new_job
+    peaks, typicals = inputs.peaks, inputs.typicals
+    new_typical, new_peak = new_job(peaks, typicals, (r.project for r in inputs.running))
+    new_burst = new_peak - new_typical
+    taken = 0  # what the jobs still take out of available memory, bursts aside
+    bursts: list[int] = []
     for job in inputs.running:
         need = _need(job.project, peaks)
-        # Unknown present use: reserve the whole peak. What the job uses now is then counted
-        # twice (it is missing from available memory too), so this errs towards fewer jobs.
-        now = 0 if job.now_bytes is None else max(0, job.now_bytes)
-        reserve += max(0, need - now)
-    spare = inputs.available_bytes - min_free_bytes - reserve
-    new = max(0, spare // new_job)
-    count = len(inputs.running) + inputs.starting + new
+        if job.now_bytes is None:
+            # Unknown present use: the whole peak. What the job uses now is then counted twice
+            # (it is missing from available memory too), so this errs towards fewer jobs.
+            taken += need
+            continue
+        now = max(0, job.now_bytes)
+        counted = max(_typical(job.project, peaks, typicals), now)
+        taken += counted - now  # ``now`` is already gone from available memory
+        bursts.append(max(0, need - counted))
+    taken += inputs.starting * new_typical
+    bursts += [new_burst] * min(BURSTS_AT_ONCE, inputs.starting)
+    top = sorted(bursts, reverse=True)[:BURSTS_AT_ONCE]
+    spare = inputs.available_bytes - min_free_bytes - taken
     by_cpu = math.floor(max(1, inputs.cpus) * JOBS_PER_CPU)
-    return max(1, min(limit, count, by_cpu))
+    cap = min(limit, by_cpu)
+    have = len(inputs.running) + inputs.starting
+    new = 0
+    while have + new < cap:
+        more = new + 1
+        both = [*top, *[new_burst] * min(BURSTS_AT_ONCE, more)]
+        if more * new_typical + sum(sorted(both, reverse=True)[:BURSTS_AT_ONCE]) > spare:
+            break
+        new = more
+    return max(1, min(limit, have + new, by_cpu))
 
 
 class Steady:

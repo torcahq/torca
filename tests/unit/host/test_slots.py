@@ -24,10 +24,11 @@ from torca.host.slots import (
     Slots,
     Steady,
     fit,
+    new_job,
     new_job_bytes,
 )
 from torca.host.spread import Peer, Waiting, choose
-from torca.host.usage import UsageRecord, UsageStore, write_now
+from torca.host.usage import KEEP, UsageRecord, UsageStore, write_now
 from torca.host.watchkeeper import slots_env
 
 GB = GIB
@@ -38,36 +39,89 @@ def peaks(**projects: float | None) -> dict[str, int | None]:
     return {p: None if gb is None else int(gb * GB) for p, gb in projects.items()}
 
 
+# In the comments: T = TORCA_PROCESS_BYTES = 0.29 GB; a new job counts with typical + T and its
+# burst is peak - typical; min_free_ram_gb is 4 GB throughout; "spare" = available - 4 - what
+# running jobs still take.
 @pytest.mark.parametrize(
     ("name", "inputs", "limit", "expected"),
     [
-        # 40 GB machine, nothing running, 3 GB jobs: (40 - 4) / (3 GB + torca process) = 10.
-        ("40 GB, 3 GB jobs", Inputs(40 * GB, 40 * GB, 16, peaks=peaks(a=3)), 20, 10),
-        # Other programs use 10 GB of the 40: 26 / 3.3 = 7.
-        ("40 GB, 10 GB in use", Inputs(40 * GB, 30 * GB, 16, peaks=peaks(a=3)), 20, 7),
-        # 125 GB, 24 CPUs, 2 GB jobs: memory gives 51, the CPUs 24.
-        ("125 GB, 24 CPUs", Inputs(125 * GB, 120 * GB, 24, peaks=peaks(a=2)), 40, 24),
+        # 40 GB idle, jobs typically 1 GB and peaking at 3: new job 1.29 GB, burst 2 GB.
+        # (36 - 2 bursts 4) / 1.29 = 24.7: 24.
+        (
+            "40 GB, typical 1, peak 3",
+            Inputs(40 * GB, 40 * GB, 32, peaks=peaks(a=3), typicals=peaks(a=1)),
+            30,
+            24,
+        ),
+        # Other programs use 10 GB of the 40: (26 - 4) / 1.29 = 17.0: 17.
+        (
+            "40 GB, 10 GB in use",
+            Inputs(40 * GB, 30 * GB, 32, peaks=peaks(a=3), typicals=peaks(a=1)),
+            30,
+            17,
+        ),
+        # 125 GB, 24 CPUs, 1/2 GB jobs: memory gives (116 - 2) / 1.29 = 88, the CPUs 24.
+        (
+            "125 GB, 24 CPUs",
+            Inputs(125 * GB, 120 * GB, 24, peaks=peaks(a=2), typicals=peaks(a=1)),
+            40,
+            24,
+        ),
         # The same machine with limit 16: never above limit.
-        ("125 GB, limit 16", Inputs(125 * GB, 120 * GB, 24, peaks=peaks(a=2)), 16, 16),
+        (
+            "125 GB, limit 16",
+            Inputs(125 * GB, 120 * GB, 24, peaks=peaks(a=2), typicals=peaks(a=1)),
+            16,
+            16,
+        ),
         # One job needs more than the machine has: still one.
         ("job larger than machine", Inputs(16 * GB, 15 * GB, 8, peaks=peaks(a=40)), 8, 1),
-        # No history: the default (4 GB) per job: 60 / 4.3 = 13.
-        ("no history", Inputs(64 * GB, 64 * GB, 32, peaks={}), 20, 13),
+        # Only two bursts at once: typical 1, peak 5, spare 12. 3 jobs: 3 * 1.29 + 2 * 4 = 11.9
+        # fits, 4: 13.2 does not. (Each at its peak, as before SLOTS-TYPICAL: 12 / 5.29 = 2.)
+        (
+            "two bursts at once",
+            Inputs(16 * GB, 16 * GB, 8, peaks=peaks(a=5), typicals=peaks(a=1)),
+            8,
+            3,
+        ),
+        # One job alone has room for its whole peak: 9.29 GB in a spare of 9.5.
+        (
+            "one job, its whole peak",
+            Inputs(16 * GB, int(13.5 * GB), 8, peaks=peaks(a=9), typicals=peaks(a=1)),
+            8,
+            1,
+        ),
+        # No history: the whole default peak (4 GB) per job, no burst, as before SLOTS-TYPICAL:
+        # 60 / 4.29 = 13.
+        ("no history", Inputs(64 * GB, 64 * GB, 32, peaks={}), 30, 13),
         # Too few jobs recorded counts as no history.
-        ("too little history", Inputs(64 * GB, 64 * GB, 32, peaks=peaks(a=None)), 20, 13),
-        # Mixed projects: a 2 GB job of a runs (using 1 GB now) and a 6 GB job of b (5 GB now).
-        # Reserve 1 + 1 = 2 GB; a new job counts with the largest, 6.3 GB: (50-4-2)/6.3 = 6 new.
+        ("too little history", Inputs(64 * GB, 64 * GB, 32, peaks=peaks(a=None)), 30, 13),
+        # Mixed projects: a job of a (typical 1, peak 2) uses 1.5 GB now, one of b (typical 3,
+        # peak 6) 2 GB. a is above its typical: takes nothing more, burst 0.5. b takes 3 - 2 = 1
+        # GB more, burst 3. A new job counts as b, the heaviest: 3.29, burst 3.
+        # Spare 50 - 4 - 1 = 45; (45 - 3 - 3) / 3.29 = 11.9: 11 new, 13 in all.
         (
             "mixed projects",
             Inputs(
                 64 * GB,
                 50 * GB,
                 32,
-                running=[Running("a", 1 * GB), Running("b", 5 * GB)],
+                running=[Running("a", int(1.5 * GB)), Running("b", 2 * GB)],
                 peaks=peaks(a=2, b=6),
+                typicals=peaks(a=1, b=3),
             ),
             20,
-            8,
+            13,
+        ),
+        # A running job with unknown present use takes its whole peak (6) and has no burst:
+        # spare 50 - 4 - 6 = 40; (40 - 3 - 3) / 3.29 = 10.3: 10 new, 11 in all.
+        (
+            "unknown present use",
+            Inputs(
+                64 * GB, 50 * GB, 32, running=[Running("b")], peaks=peaks(b=6), typicals=peaks(b=3)
+            ),
+            20,
+            11,
         ),
         # Memory cannot even hold min_free_ram_gb: one.
         ("no memory left", Inputs(8 * GB, 2 * GB, 8, peaks=peaks(a=1)), 8, 1),
@@ -82,30 +136,71 @@ def test_new_job_size_is_the_largest_known_project() -> None:
     assert new_job_bytes(peaks(a=2, b=6)) == 6 * GB + NEW
     # A running project without history counts with the default.
     assert new_job_bytes(peaks(a=2), ["new"]) == DEFAULT_JOB_BYTES + NEW
+    # Typical: the largest too, half the peak where unknown, never above the peak. Without any
+    # history the whole default: no burst.
+    assert new_job({}, {}) == (DEFAULT_JOB_BYTES + NEW, DEFAULT_JOB_BYTES + NEW)
+    assert new_job({}, {}, ["new"]) == (DEFAULT_JOB_BYTES + NEW, DEFAULT_JOB_BYTES + NEW)
+    assert new_job(peaks(a=2, b=6), peaks(a=1.5)) == (3 * GB + NEW, 6 * GB + NEW)
+    assert new_job(peaks(a=2), peaks(a=9)) == (2 * GB + NEW, 2 * GB + NEW)
 
 
-def test_reserve_is_neither_forgotten_nor_counted_twice() -> None:
-    """Twelve jobs use 2 GB now and should peak at 5 GB: each still needs 3 GB."""
+def test_memory_in_use_is_neither_forgotten_nor_counted_twice() -> None:
+    """Twelve jobs (typical 2 GB, peak 5) on 128 GB; spare = available - 4 - what they still take,
+    a new job 2.29 GB with a 3 GB burst."""
     total = 128 * GB
-    available = total - 12 * 2 * GB  # what the twelve use now is already gone
-    running = [Running("a", 2 * GB) for _ in range(12)]
-    inputs = Inputs(total, available, 64, running=running, peaks=peaks(a=5))
-    # Free for jobs: 104 - 4 min_free - 12 * 3 reserve = 64 GB; a new job needs 5.3 GB: 12 more.
-    assert fit(inputs, limit=100, min_free_bytes=4 * GB) == 12 + 12
-    # Forgetting the reserve would give 12 + 18; counting present use twice 12 + 7.
-    # Unknown present use reserves the whole peak, so it errs towards fewer jobs.
-    unknown = Inputs(total, available, 64, running=[Running("a")] * 12, peaks=peaks(a=5))
-    assert fit(unknown, limit=100, min_free_bytes=4 * GB) == 12 + 7
-    # A job above its expected peak reserves nothing (and gives nothing back).
-    over = Inputs(
-        total, total - 12 * 9 * GB, 64, running=[Running("a", 9 * GB)] * 12, peaks=peaks(a=5)
-    )
-    assert fit(over, limit=100, min_free_bytes=4 * GB) == 12 + 3  # (20 - 4) / 5.3
+
+    def count(now_gb: float | None) -> int:
+        running = [Running("a", None if now_gb is None else int(now_gb * GB))] * 12
+        used = 12 * (5 if now_gb is None else now_gb) * GB  # their present use is gone already
+        inputs = Inputs(
+            total, int(total - used), 64, running=running, peaks=peaks(a=5), typicals=peaks(a=2)
+        )
+        return fit(inputs, limit=100, min_free_bytes=4 * GB)
+
+    # At their typical: spare 128 - 24 - 4 = 100; (100 - 6) / 2.29 = 40.99: 40 new.
+    assert count(2) == 12 + 40
+    # Below it (1 GB now): available is 12 GB higher but each still takes 1 GB: the same.
+    assert count(1) == 12 + 40
+    # Above it (4 GB now): counted with 4, burst 1 each. 128 - 48 - 4 = 76; (76 - 6) / 2.29 = 30.
+    assert count(4) == 12 + 30
+    # Unknown present use (say they are at 5 now): each takes its whole peak again, 5 GB: the
+    # 60 GB are counted twice. 128 - 60 - 4 - 60 = 4: no new job fits (2.29 + 3).
+    assert count(None) == 12
 
 
-def test_starting_runs_reserve_a_new_job() -> None:
-    inputs = Inputs(40 * GB, 40 * GB, 16, peaks=peaks(a=3), starting=3)
-    assert fit(inputs, limit=20, min_free_bytes=4 * GB) == 10
+def _store_with(state: Path, project: str, typical_gb: float, peak_gb: float, at: float) -> None:
+    store = UsageStore(state)
+    for _ in range(KEEP):
+        store.add(project, UsageRecord(int(peak_gb * GB), 1.0, 1.0, at, int(typical_gb * GB)))
+
+
+def test_starting_runs_count_as_new_jobs_so_both_users_agree(tmp_path: Path) -> None:
+    """Runs handed to Prefect between two polls have no job folder yet. The worker child passes
+    them as ``held`` (``starting``); the Watchkeeper does not know them and counts them among the
+    new jobs. Both get the same number, and the child takes no run beyond it."""
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _store_with(state, "web", 2.9, 7.4, 1_800_000_000.0)
+    settings = Settings(16, 6, str(scratch), str(state))
+    reading = LoadReading(mem_free_gb=35.5, mem_total_gb=40.0)
+
+    def number(held: int) -> int:
+        inputs = slots_io.read_inputs(settings, reading, held=held, cpus=24, now=1_800_000_000.0)
+        return fit(inputs, limit=16, min_free_bytes=6 * GB)
+
+    idle = number(0)
+    assert idle == 6
+    for held in range(1, 20):
+        child = number(held)
+        # Never more free slots than the Watchkeeper sees, so starts between polls cannot pass.
+        assert max(0, child - held) == max(0, idle - held)
+        assert child == max(idle, min(held, 16))  # held beyond it: none free, none stopped
+
+    # And through Slots, as both build it (make_slots): the same number.
+    def read(held: int) -> Inputs:
+        return slots_io.read_inputs(settings, reading, held, 24, 1_800_000_000.0)
+
+    wk, child_slots = Slots(16, 6, read), Slots(16, 6, read)
+    assert wk.update(0.0) == child_slots.update(0.0, held=4) == idle
 
 
 def test_number_may_fall_below_the_running_jobs() -> None:
@@ -147,7 +242,11 @@ def test_unreadable_inputs_give_limit_at_once() -> None:
     assert slots.update(0) == 12
     assert slots.error == "no memory"
     fail = False
-    assert slots.update(1) == 10
+    assert slots.update(1) == 12  # (36 - 2 * 1.5) / 1.79 = 18, so the limit
+    slots = Slots(20, 34, read)
+    assert slots.update(0) == 1  # one job: room for its whole peak (3.29 GB) is missing, still 1
+    slots = Slots(12, 4, read)
+    fail = True
     assert slots.error is None
     fail = True
     assert slots.update(2) == 12
