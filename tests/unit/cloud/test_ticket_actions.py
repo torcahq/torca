@@ -522,6 +522,40 @@ def test_a_stale_expect_is_refused(
     assert env.events == []
 
 
+def test_an_expect_state_torca_does_not_know_is_a_bad_request_for_that_request_only(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A newer service may send a state this torca's schema does not list.
+    monkeypatch.setattr(env.fake, "validate", lambda _message: None)
+    ticket_id = env.add(held=False)
+    args = {"ticket_id": ticket_id}
+    bad = env.ask("ticket.set_priority", {**args, "priority": "high"}, expect={"state": "x"})
+    good = env.ask("ticket.set_priority", {**args, "priority": "low"}, expect={"state": "ready"})
+    env.run()
+
+    assert env.result(bad)["state"] == "refused"
+    assert env.result(bad)["refusal"]["code"] == "bad_request"
+    assert env.result(good)["state"] == "done"
+    assert env.ticket(ticket_id).priority == 20
+
+
+def test_a_ledger_entry_that_does_not_load_is_unknown_and_not_run(env: Env) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id))
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"][request["id"]] = {"state": "half-done", "expires_at": 5}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    env.run(rounds=4)
+
+    assert env.ticket(ticket_id).state is ItemState.HELD
+    assert env.result(request)["state"] == "unknown"
+    state = load_state(path)
+    assert state is not None
+    assert state.epoch == data["epoch"]
+
+
 def test_a_ticket_claimed_at_the_same_moment_is_refused(env: Env) -> None:
     ticket_id = env.add(held=False)
     request = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "priority": "high"})

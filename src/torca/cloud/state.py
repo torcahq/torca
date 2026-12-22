@@ -15,14 +15,17 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import secrets
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from torca.contracts.cloud.messages import RequestResult
 
 __all__ = [
     "MAX_ACTIONS",
@@ -30,6 +33,7 @@ __all__ = [
     "STATE_FILE",
     "STATE_VERSION",
     "ActionEntry",
+    "ActionState",
     "ConnectorState",
     "Mark",
     "Stop",
@@ -38,6 +42,8 @@ __all__ = [
     "save_state",
     "token_mark",
 ]
+
+log = logging.getLogger(__name__)
 
 STATE_FILE = "cloud-state.json"
 """The state file, in the state folder."""
@@ -75,17 +81,23 @@ MAX_ACTIONS = 500
 """Most requests kept in :attr:`ConnectorState.actions`; also the most one answer may start."""
 
 
+ActionState = Literal["started", "done", "refused", "failed", "unknown"]
+"""Where a request of the ledger is; every state but ``started`` has a result to report."""
+
+
 class ActionEntry(_Model):
     """A request that was started: kept so that it never runs twice, also after a restart.
 
     ``state`` is ``started`` until the handler returned. A ``started`` entry found at the next
     start means the connector stopped in the middle: it is reported as ``unknown`` and not run
-    again. ``result`` is the :class:`~torca.contracts.cloud.messages.RequestResult` as JSON.
+    again. ``result`` is what is reported for it.
     """
 
-    state: str
-    expires_at: str
-    result: dict[str, Any] | None = None
+    state: ActionState
+    expires_at: datetime | None
+    """The request's ``expires_at``; ``None`` only for an entry that did not load (see
+    :attr:`ConnectorState.actions`) until the connector starts."""
+    result: RequestResult | None = None
     reported: bool = False
     """True once a ``sync`` carrying the result was answered."""
 
@@ -120,7 +132,31 @@ class ConnectorState(_Model):
     tailed: list[str] = Field(default_factory=list)
     """Job keys whose log tail was sent, newest last (at most :data:`MAX_TAILED`)."""
     actions: dict[str, ActionEntry] = Field(default_factory=dict)
-    """Request id to what was done with it, oldest first (at most :data:`MAX_ACTIONS`)."""
+    """Request id to what was done with it, oldest first (at most :data:`MAX_ACTIONS`).
+
+    An entry that does not load (written by hand, or by a later torca) does not lose the rest:
+    it is kept as ``started`` with no time, so the request is reported ``unknown`` and never run
+    again."""
+
+    @field_validator("actions", mode="before")
+    @classmethod
+    def _each_action(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        kept: dict[object, ActionEntry] = {}
+        for rid, raw in value.items():
+            try:
+                kept[rid] = ActionEntry.model_validate(raw)
+            except ValidationError as error:
+                fields = sorted({".".join(map(str, e["loc"])) or "entry" for e in error.errors()})
+                log.warning(
+                    "%s: request %s does not load (%s); it is reported as unknown",
+                    STATE_FILE,
+                    rid,
+                    ", ".join(fields),
+                )
+                kept[rid] = ActionEntry(state="started", expires_at=None)
+        return kept
 
     @classmethod
     def fresh(cls, url: str | None = None) -> ConnectorState:

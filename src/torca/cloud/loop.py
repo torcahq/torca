@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import json
 import logging
 import os
 import random
@@ -43,7 +42,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, assert_never
 
 from torca import __version__, paths
 from torca.cloud import actions, registry
@@ -63,6 +62,7 @@ from torca.cloud.state import (
     MAX_TAILED,
     STATE_FILE,
     ActionEntry,
+    ActionState,
     ConnectorState,
     Mark,
     Stop,
@@ -91,7 +91,7 @@ from torca.contracts.cloud.messages import (
     SyncAnswer,
 )
 from torca.control import ControlError, NotFound, PrefectUnavailable
-from torca.control.cloud import KEYS_FILE
+from torca.control.cloud import KEYS_FILE, PinnedKey, read_pinned
 from torca.redact import get_redactor, redact
 from torca.store import Event, Store, TicketEvent
 
@@ -189,6 +189,21 @@ class Settings:
     """``[cloud] queue_actions``: run the ``queue.*`` requests."""
     keys_file: Path | None = None
     """The service signing keys pinned at ``torca cloud connect``."""
+
+
+_Final = Literal["done", "refused", "failed", "unknown"]
+"""The :data:`~torca.cloud.state.ActionState` values of a request that has a result."""
+
+
+def _finished(state: ActionState) -> bool:
+    """Whether a ledger entry in ``state`` has a result to report (``started`` has none yet)."""
+    match state:
+        case "started":
+            return False
+        case "done" | "refused" | "failed" | "unknown":
+            return True
+        case _:
+            assert_never(state)
 
 
 EventWriter = Callable[[str, dict[str, Any], str], None]
@@ -369,12 +384,12 @@ class Connector:
     def _recover_actions(self) -> None:
         """A request started before a stop is reported as ``unknown`` and never run again."""
         for rid, entry in self.state.actions.items():
-            if entry.state == "started":
+            if entry.expires_at is None:  # an entry that did not load: keep it a while
+                entry.expires_at = self.clock()
+            if not _finished(entry.state):
                 entry.state = "unknown"
                 entry.reported = False
-                entry.result = RequestResult(
-                    id=rid, state="unknown", finished_at=self.clock()
-                ).model_dump(mode="json")
+                entry.result = RequestResult(id=rid, state="unknown", finished_at=self.clock())
 
     def _new_epoch(self) -> None:
         self.state = ConnectorState(epoch=new_epoch(self.clock()), url=self.settings.url)
@@ -659,20 +674,15 @@ class Connector:
         """Some request runs: the owner turned a kind on, and accepts its scope."""
         return bool(self._handlers())
 
-    def _pinned_keys(self) -> list[dict[str, Any]]:
-        path = self.settings.keys_file
-        try:
-            keys = json.loads(path.read_text(encoding="utf-8")).get("keys") if path else None
-        except (OSError, ValueError, AttributeError):
-            return []
-        return [k for k in keys if isinstance(k, dict)] if isinstance(keys, list) else []
+    def _pinned_keys(self) -> list[PinnedKey]:
+        return read_pinned(self.settings.keys_file).keys
 
     def _results(self) -> list[RequestResult]:
         """Results not yet reported, for the next ``sync``."""
         out = list(self._unsigned)
         for entry in self.state.actions.values():
-            if entry.result is not None and not entry.reported and entry.state != "started":
-                out.append(RequestResult.model_validate(entry.result))
+            if entry.result is not None and not entry.reported and _finished(entry.state):
+                out.append(entry.result)
         return out[:MAX_RESULTS]
 
     def _reported(self, results: list[RequestResult]) -> None:
@@ -697,7 +707,7 @@ class Connector:
                 continue
             entry = self.state.actions.get(str(rid))
             if entry is not None:  # the service still sends it: it has not seen the result
-                if entry.state != "started":
+                if _finished(entry.state):
                     entry.reported = False
                 continue
             self._run_request(str(rid), raw, now)
@@ -706,8 +716,8 @@ class Connector:
     def _prune_actions(self, now: datetime) -> None:
         for rid, entry in list(self.state.actions.items()):
             try:
-                over = now - datetime.fromisoformat(entry.expires_at) > ACTION_KEEP
-            except ValueError:
+                over = entry.expires_at is None or now - entry.expires_at > ACTION_KEEP
+            except TypeError:  # a time without a zone
                 over = True
             if entry.reported and over:
                 del self.state.actions[rid]
@@ -737,14 +747,16 @@ class Connector:
         if len(self.state.actions) >= MAX_ACTIONS:
             log.warning("request %s dropped: %d requests are open", rid, MAX_ACTIONS)
             return
-        entry = ActionEntry(state="started", expires_at=request.expires_at.isoformat())
+        entry = ActionEntry(state="started", expires_at=request.expires_at)
         self.state.actions[rid] = entry  # written before it runs: a crash must not run it again
         self._save()
         writer = self.record_event or _no_event_writer
+        state: _Final
         try:
+            state = "done"
             done = self._result(
                 rid,
-                "done",
+                state,
                 result=actions.perform(
                     self._context(),
                     request,
@@ -755,24 +767,22 @@ class Connector:
             )
         except actions.Refused as refused:
             log.warning("request %s %s: %s", rid, refused.state, refused)
-            done = self._result(rid, refused.state, refused, refused.result)
-        entry.state = done.state
-        entry.result = done.model_dump(mode="json")
-        log.info("request %s (%s %s): %s", rid, request.name, request.created_by, done.state)
+            state = refused.state
+            done = self._result(rid, state, refused, refused.result)
+        entry.state = state
+        entry.result = done
+        log.info("request %s (%s %s): %s", rid, request.name, request.created_by, state)
 
     def _keep(self, rid: str, expires_at: datetime, result: RequestResult) -> None:
+        """Keep a refusal of a request that verified, so the same id is not checked again."""
         if len(self.state.actions) >= MAX_ACTIONS:
             return
-        self.state.actions[rid] = ActionEntry(
-            state=result.state,
-            expires_at=expires_at.isoformat(),
-            result=result.model_dump(mode="json"),
-        )
+        self.state.actions[rid] = ActionEntry(state="refused", expires_at=expires_at, result=result)
 
     def _result(
         self,
         rid: str,
-        state: str,
+        state: _Final,
         refused: actions.Refused | None = None,
         result: dict[str, Any] | None = None,
     ) -> RequestResult:
@@ -982,13 +992,11 @@ def prepare(config_path: str | os.PathLike[str] | None = None) -> Prepared:
     installation = config.bridge.installation or paths.installation_id(
         paths.data_dir(config.bridge.data_dir)
     )
-    pinned_at = None
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        pinned_at = json.loads((state_dir / KEYS_FILE).read_text(encoding="utf-8")).get("pinned_at")
+    pinned_at = read_pinned(state_dir / KEYS_FILE).pinned_at
     settings = Settings(
         url=cloud.url,
         installation=installation,
-        token_mark=token_mark(token, pinned_at if isinstance(pinned_at, str) else None),
+        token_mark=token_mark(token, pinned_at),
         accept=frozenset(cloud.accept),
         share=frozenset(cloud.share),
         config_path=os.fspath(config_path) if config_path is not None else None,
