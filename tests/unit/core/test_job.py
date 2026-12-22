@@ -619,6 +619,28 @@ def test_auth_expired_sets_sticky_flag(remote: str, state: Path, scratch: Path, 
     assert flag.exists()  # and the runner's own flag file
 
 
+class ForgeAuthFake(FakeRunner):
+    """A runner plug-in that sets no ``cause``: only its text says that the forge refused."""
+
+    def run(self, req: RunnerRequest, ctx: RunContext) -> RunnerResult:
+        return RunnerResult(outcome=Outcome.AUTH_EXPIRED, detail="publisher auth: 401 for the push")
+
+
+def test_a_forge_refusal_without_a_cause_sets_no_auth_flag(
+    remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    result = run(
+        make_spec(remote, "success"),
+        Ports(),
+        state=state,
+        scratch=scratch,
+        env=env,
+        runner_factory=lambda setup: ForgeAuthFake(),
+    )
+    assert (result.outcome, result.cause) == (Outcome.AUTH_EXPIRED, None)
+    assert auth_failed_at(state, "fake") is None  # the agent's login is fine
+
+
 def test_other_outcomes_set_no_auth_flag(
     remote: str, state: Path, scratch: Path, env: dict
 ) -> None:

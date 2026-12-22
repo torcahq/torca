@@ -83,7 +83,7 @@ from torca import __version__
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
-from torca.contracts.cause import Cause
+from torca.contracts.cause import Cause, cause_of
 from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import (
     DECLINE_PAUSED,
@@ -1020,7 +1020,7 @@ class _Job:
         finally:
             usage = self._stop_meter()
             try:
-                self._finish(spec, outcome, delivered, fenced=fenced is not None)
+                self._finish(spec, outcome, delivered, detail=detail, fenced=fenced is not None)
             finally:
                 self._record_usage(spec, usage)
         if fenced is not None:
@@ -1544,6 +1544,7 @@ class _Job:
         outcome: Outcome,
         delivered: bool,
         *,
+        detail: str = "",
         fenced: bool = False,
     ) -> None:
         ws = self.ws
@@ -1580,7 +1581,9 @@ class _Job:
                     ws.update_meta(report_delivered=False)
             except Exception as exc:
                 log.warning("could not write the final phase: %s", exc)
-        if outcome is Outcome.AUTH_EXPIRED and self.cause is not Cause.PUBLISHER_AUTH:
+        # A runner plug-in may set no cause yet: its text then counts, as for the Bridge's policy.
+        cause, _ = cause_of(self.cause, self.cause_paths, detail)
+        if outcome is Outcome.AUTH_EXPIRED and cause is not Cause.PUBLISHER_AUTH:
             # The agent's login (SPEC §9.1). A rejected forge token is not this runner's problem.
             self._set_auth_flag(spec.runner.name)
         if self.slot is not None:
