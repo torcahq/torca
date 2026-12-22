@@ -355,12 +355,36 @@ jobs:
       [lint, types, unit, unit-macos, integration, load, chaos, plugin-example, secrets, changelog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # to ask whether the macOS job ever started
     steps:
       - name: Show results
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: echo "$NEEDS"
       # A skipped job counts as passed: not every job runs on every event (see `on:`).
+      # One exception to "cancelled fails": GitHub sometimes has no macOS runner and cancels
+      # `unit-macos` before it starts (no runner, no step). A job that hits its time limit is
+      # `cancelled` too, but it has a runner, so it still fails here.
       - name: Fail if a needed job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
+            | "\(.key)=\(.value.result)"' <<<"$NEEDS")
+          if [ "$bad" = "unit-macos=cancelled" ]; then
+            started=$(gh api "$RUN/jobs?filter=latest&per_page=100" --jq '[.jobs[]
+              | select(.name == "unit-macos")
+              | select((.runner_id // 0) != 0 or (.steps | length) > 0)] | length')
+            if [ "$started" = 0 ]; then
+              echo "::warning::GitHub had no macOS runner: the macOS unit tests did not run."
+              exit 0
+            fi
+          fi
+          if [ -n "$bad" ]; then
+            echo "::error::Not passed: ${bad//$'\n'/, }"
+            exit 1
+          fi
