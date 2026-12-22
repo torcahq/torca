@@ -201,6 +201,28 @@ was queued (cancelled and requeued, requeued with `--reset`, held) is wanted: it
 left alone. Only the torca tickets tracker and publishers with an open-pull snapshot (`github`,
 or `repos` with a `github` `promote_via`) are watched.
 
+A person may also merge an *earlier* pull request of the ticket while torca rebuilds it: the
+newest result then holds the same change in another form and conflicts. Before such a conflict is
+recorded (so before a `merge` run or another rebuild), and while the rebuild waits `ready`, the
+pass asks about the pull requests of the ticket's earlier runs, superseded ones included
+(LANDED-OLDER-PR). One that the forge says is merged into the project's base branch is the proof:
+the ticket is done as above (`landing.landed`, whose `older` names the run, branch and pull
+request), and the newest pull request is closed as superseded where the token allows; a
+`ready` rebuild does not start. A pull request closed without a merge proves nothing, nor does a
+merge into another branch. A rebuild that is running is not stopped: its result is judged by the
+same rule.
+
+Only the runs since the last run that torca did not queue by itself count: a rebuild or `merge`
+run whose claim follows torca's own requeue with no change by a person in between, or a run its
+own report requeued. A ticket a person requeued (or cancelled and requeued) after the merge runs as
+they asked, and its result is treated as any other. The check costs no call for a ticket without
+a conflict, and none for a pull request still in the pass's open-pull snapshot; one found closed
+and not merged into the base is settled for a day (as superseded pull requests are), so a waiting
+rebuild does not ask about it every pass. When the forge cannot be read (unreachable, rate limit,
+a failed snapshot) nothing is recorded for the ticket and the next pass asks again. Publishers
+that can tell a merge (`merged_pull`: `github`, or `repos` with a `github` `promote_via`) take
+part; others keep the behaviour before this change.
+
 Rebuilds that a version before LANDED-RECHECK settled (their event has no `v`) and did not prove
 are checked once more with these rules after the upgrade, at most 5 per pass.
 
