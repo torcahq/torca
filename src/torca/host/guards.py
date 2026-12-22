@@ -76,6 +76,9 @@ class GuardResult(BaseModel):
     hard: bool = True
     code: str | None = None
     """A machine-readable cause of a failure, for ``JobResult.decline_reason``."""
+    scope: str | None = None
+    """With ``code`` :data:`DECLINE_PAUSED`: the kind of the pause's scope (``host``, ``all``,
+    ...), for ``JobResult.decline_scope``."""
 
 
 @runtime_checkable
@@ -368,6 +371,7 @@ class PauseGuard:
         now = self._now()
         job = ctx.job
         runners = {job.runner.name} if job is not None else set(self._runners)
+        hits: list[Pause] = []
         for pause in ctx.pauses:
             if not pause.active_at(now):
                 continue
@@ -381,16 +385,23 @@ class PauseGuard:
                     or (scope.kind == "runner" and scope.value in runners)
                 )
             if hit:
-                return GuardResult(
-                    name=self.name,
-                    ok=False,
-                    detail=f"paused ({scope}): {pause.reason}",
-                    # Intake skips paused projects, runners and `all`, so such a run is not
-                    # offered again and its decline must not count. Intake does not check host
-                    # pauses: a host-pause decline keeps today's counting and backoff, or the
-                    # run would loop unbounded.
-                    code=DECLINE_PAUSED if scope.kind != "host" else None,
-                )
+                hits.append(pause)
+        if hits:
+            # A pause intake knows of (`all`, project, runner, account) wins over a host pause:
+            # the run then waits in `ready` while that pause holds.
+            pause = next((p for p in hits if p.scope.kind != "host"), hits[0])
+            # Every pause refusal counts nowhere (DECLINE_PAUSED). Intake skips paused projects,
+            # runners, accounts and `all`, so such a run is not offered again. It does not skip
+            # host pauses: a run declined for one is submitted again only after
+            # `decline_delay_s` (policy), and the paused host's worker child takes no new run
+            # meanwhile (the Watchkeeper's hold file), so it cannot loop fast.
+            return GuardResult(
+                name=self.name,
+                ok=False,
+                detail=f"paused ({pause.scope}): {pause.reason}",
+                code=DECLINE_PAUSED,
+                scope=pause.scope.kind,
+            )
         return _result(self.name, True, "no active pause applies")
 
 

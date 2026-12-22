@@ -8,7 +8,7 @@ import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -28,6 +28,7 @@ from torca.core.job import (
 )
 from torca.host.guards import (
     DiskFreeGuard,
+    Guard,
     GuardContext,
     GuardResult,
     PauseGuard,
@@ -358,7 +359,42 @@ def test_decline_reason_of_a_pause(
 
     assert result.outcome is Outcome.DECLINED
     assert result.decline_reason == reason
+    assert result.decline_scope is None
     assert [r.decline_reason for r in ports.reports] == [reason]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "scope"),
+    [(("host",), "host"), (("host", "project"), None), (("project",), None)],
+    ids=["host", "host_and_project", "project"],
+)
+def test_decline_scope_of_a_host_pause(
+    kinds: tuple[Literal["host", "project"], ...],
+    scope: str | None,
+    remote: str,
+    state: Path,
+    scratch: Path,
+    env: dict,
+) -> None:
+    spec = make_spec(remote)
+    values = {"host": host().name, "project": spec.project}
+    pauses = [
+        Pause(
+            scope=PauseScope(kind=kind, value=values[kind]),
+            reason=PauseReason.MANUAL,
+            since=datetime(2026, 1, 1, tzinfo=UTC),
+            set_by="cli:tester",
+        )
+        for kind in kinds
+    ]
+    ctx = GuardContext(host=host(), scratch_path=scratch, running_jobs=0, job=spec, pauses=pauses)
+    guards: list[Guard] = [PauseGuard(), DiskFreeGuard(lambda _path: 0)]
+    ports = Ports(guards=run_guards(ctx, guards))
+
+    result = run(spec, ports, state=state, scratch=scratch, env=env, host_cfg=host())
+
+    assert (result.decline_reason, result.decline_scope) == (DECLINE_PAUSED, scope)
+    assert [r.decline_scope for r in ports.reports] == [scope]
 
 
 def test_soft_guard_failure_does_not_decline(

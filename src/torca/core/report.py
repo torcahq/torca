@@ -36,7 +36,7 @@ from pydantic import ValidationError
 
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.core import verify_pause
@@ -273,6 +273,7 @@ class _Plan:
             "detail": result.detail,
             "decided": self.outcome.value,
             "decline_reason": result.decline_reason,
+            "decline_scope": result.decline_scope,
             "target": None if self.target is None else self.target.value,
             "release_to": self.release_to,
             "counted": self.counted.value,
@@ -736,6 +737,16 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = (
                 f"Run {run}: the publisher rejected its token. Project `{plan.project}` is paused "
                 f"until {pause_until}; the ticket is back in the queue."
+            )
+        case None if (
+            plan.outcome is Outcome.DECLINED
+            and result.decline_reason == DECLINE_PAUSED
+            and result.decline_scope == DECLINE_SCOPE_HOST
+        ):
+            head = (
+                f"Run {run} was declined because {result.host or 'its host'} is paused; it does "
+                f"not count. Run {nxt} follows{later}, on another host of the route or after the "
+                "pause."
             )
         case None if plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
             head = (

@@ -143,23 +143,34 @@ def test_pause_guard_scopes(tmp_path: Path, scope: str, j: JobSpec | None, hit: 
 
 
 @pytest.mark.parametrize(
-    ("scope", "j", "code"),
+    ("scope", "j", "kind"),
     [
-        ("all", None, DECLINE_PAUSED),
-        ("project:web", job(project="web"), DECLINE_PAUSED),
-        ("runner:claude", job(runner="claude"), DECLINE_PAUSED),
-        # Intake does not skip host pauses: such a decline must count, or the run loops unbounded.
-        ("host:h1", None, None),
+        ("all", None, "all"),
+        ("project:web", job(project="web"), "project"),
+        ("runner:claude", job(runner="claude"), "runner"),
+        # A host pause counts nowhere either (HOST-PAUSE-SAFE): the policy submits the next run
+        # after decline_delay_s, so it cannot loop fast.
+        ("host:h1", None, "host"),
+        ("host:h1", job(project="web"), "host"),
     ],
 )
-def test_pause_guard_decline_code_only_for_scopes_intake_honours(
-    tmp_path: Path, scope: str, j: JobSpec | None, code: str | None
+def test_pause_guard_every_pause_declines_as_paused_with_its_scope(
+    tmp_path: Path, scope: str, j: JobSpec | None, kind: str
 ) -> None:
     result = PauseGuard(["claude"], now=lambda: NOW).check(
         ctx(host(), tmp_path, job=j, pauses=[pause(scope)])
     )
     assert not result.ok
-    assert result.code == code
+    assert (result.code, result.scope) == (DECLINE_PAUSED, kind)
+
+
+def test_pause_guard_prefers_a_pause_intake_knows_over_a_host_pause(tmp_path: Path) -> None:
+    pauses = [pause("host:h1"), pause("project:web")]
+    result = PauseGuard(now=lambda: NOW).check(
+        ctx(host(), tmp_path, job=job(project="web"), pauses=pauses)
+    )
+    assert (result.code, result.scope) == (DECLINE_PAUSED, "project")
+    assert "project:web" in result.detail
 
 
 def test_pause_guard_account_scope(tmp_path: Path) -> None:

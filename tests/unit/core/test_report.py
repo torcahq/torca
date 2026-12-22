@@ -13,7 +13,7 @@ import pytest
 from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
-from torca.contracts.jobresult import DECLINE_PAUSED, JobResult, VerifyResult
+from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult, VerifyResult
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
     FINISHED_EVENT,
@@ -509,6 +509,47 @@ def test_paused_decline_neither_adds_to_nor_ends_a_row_of_declines(tmp_path: Pat
     _start_run(env, 3)
     env.report(_result(Outcome.DECLINED, run=3, detail="guard disk_free"))
 
+    assert env.item().infra_failures == 1
+
+
+def _host_paused(run: int) -> JobResult:
+    return _result(
+        Outcome.DECLINED,
+        run=run,
+        detail="guard failed: pause: paused (host:worker-1): manual",
+        decline_reason=DECLINE_PAUSED,
+        decline_scope=DECLINE_SCOPE_HOST,
+    )
+
+
+def test_host_pause_declines_never_add_up_and_wait_decline_delay(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    delay = env.deps.config.retry.decline_delay_s
+    for run in range(1, 9):
+        out = env.report(_host_paused(run))
+        item = env.item()
+        assert out.next_job_key == _key(run + 1)  # submitted here: intake knows no host pause
+        assert (item.state, item.attempts, item.infra_failures) == (ItemState.CLAIMED, 0, 0)
+        nxt = env.io.run_by_key(_key(run + 1))
+        assert nxt is not None
+        # Not offered again before decline_delay_s: no fast loop, whatever the host does.
+        assert nxt.expected_start_time >= NOW + timedelta(seconds=delay * 0.7 - 1)
+    assert env.intake_runs() == 0
+    assert env.notifier.sent() == []
+
+    # The row of ordinary declines is neither added to nor ended by them.
+    env.report(_result(Outcome.DECLINED, run=9, detail="guard disk_free"))
+    env.report(_host_paused(10))
+    assert env.item().infra_failures == 0
+    env.report(_result(Outcome.DECLINED, run=11, detail="guard disk_free"))
+    assert env.item().infra_failures == 1
+
+
+def test_an_older_workers_host_pause_decline_counts_as_before(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    older = "guard failed: pause: paused (host:worker-1): manual"
+    env.report(_result(Outcome.DECLINED, detail=older))
+    env.report(_result(Outcome.DECLINED, run=2, detail=older))
     assert env.item().infra_failures == 1
 
 

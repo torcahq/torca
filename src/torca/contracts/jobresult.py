@@ -28,6 +28,11 @@ MAX_RESULT_EVENTS = 50
 DECLINE_PAUSED = "paused"
 """``decline_reason`` of a run declined because an active pause covers it: it counts nowhere."""
 
+DECLINE_SCOPE_HOST = "host"
+"""``decline_scope`` of a :data:`DECLINE_PAUSED` run that only a pause of its host covered. Intake
+does not skip host pauses, so such a run is submitted again after ``decline_delay_s`` (another host
+of the route may take it) instead of waiting in ``ready`` for the next intake poll."""
+
 
 def _tail(text: str) -> str:
     return truncate_utf8_tail(text, VERIFY_TAIL_MAX_BYTES)
@@ -50,8 +55,8 @@ class JobResult(Contract):
 
     An unknown ``outcome`` reads as ``infra_failure`` and keeps the raw value in ``detail``.
     ``detail`` (2 kB) and ``summary_md`` (8 kB) are truncated with a marker. ``windows``,
-    ``base_commit``, ``decline_reason`` and ``changed_files`` were added within major 1: an older
-    Bridge ignores them, and a result without them reads as empty.
+    ``base_commit``, ``decline_reason``, ``decline_scope`` and ``changed_files`` were added within
+    major 1: an older Bridge ignores them, and a result without them reads as empty.
     """
 
     contract_name: ClassVar[str] = "jobresult"
@@ -63,6 +68,9 @@ class JobResult(Contract):
     detail: Detail = ""
     decline_reason: str | None = None
     """Why a run was declined, where that changes the counting: :data:`DECLINE_PAUSED`."""
+    decline_scope: str | None = None
+    """With :data:`DECLINE_PAUSED`: :data:`DECLINE_SCOPE_HOST` when only a pause of the host
+    covered the run, else ``None``."""
     summary_md: SummaryMd = ""
     host: str = ""
     worker_version: str = ""

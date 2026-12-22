@@ -7,7 +7,13 @@ writes ``meta.json`` and leaves it Pending until ``pending_timeout_s``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
 from tests.unit.host.test_watchkeeper import (
+    HOST,
     Checks,
     FakeClock,
     Spawner,
@@ -16,11 +22,17 @@ from tests.unit.host.test_watchkeeper import (
     fake,
     keeper,
     killed,
+    make,
     spawner,
+    write_meta,
 )
 from tests.unit.host.test_watchkeeper_drain import queued_run
 from torca import paths, prefect_io
+from torca.host.checks import host_checks
+from torca.host.guards import PauseGuard
 from torca.host.watchkeeper import Watchkeeper
+from torca.model import Pause, PauseReason, PauseScope
+from torca.plugins import CheckResult
 from torca.prefect_io import StateType
 from torca.testing.fake_prefect_io import FakePrefectIO
 
@@ -87,3 +99,103 @@ def test_hard_check_keeps_the_child_while_prefect_cannot_say(
     fail_and_check(keeper, checks, clock)
     assert not spawner.last.stopped
     assert (keeper.state_dir / paths.HOLD_FILE).exists()
+
+
+# ------------------------------------------------------------------------- pause (HOST-PAUSE-SAFE)
+
+
+class PauseChecks:
+    """The real host checks with only the pause guard, on the pauses the Watchkeeper reads."""
+
+    def __init__(self, fake: FakePrefectIO, tmp_path: Path) -> None:
+        self.fake = fake
+        self.tmp_path = tmp_path
+        self.keeper: Watchkeeper | None = None
+
+    def __call__(self, running: int) -> list[CheckResult]:
+        assert self.keeper is not None
+        return host_checks(
+            self.keeper.host,
+            prefect_ping=lambda: True,
+            probe={},
+            state_dir=self.tmp_path / "state",
+            pauses=self.fake.read_pauses().pauses,
+            running_jobs=running,
+            guards=[PauseGuard()],
+        )
+
+
+def host_pause() -> Pause:
+    return Pause(
+        scope=PauseScope(kind="host", value=HOST),
+        reason=PauseReason.MANUAL,
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        set_by="cli:tester",
+    )
+
+
+def set_pauses(fake: FakePrefectIO, pauses: list[Pause]) -> None:
+    fake.update_pauses(lambda env: env.model_copy(update={"pauses": pauses}))
+
+
+@pytest.fixture
+def paused_keeper(
+    tmp_path: Path, fake: FakePrefectIO, clock: FakeClock, spawner: Spawner, killed: list[int]
+) -> Watchkeeper:
+    pc = PauseChecks(fake, tmp_path)
+    keeper = make(tmp_path, fake, clock, spawner, pc, killed)  # type: ignore[arg-type]
+    pc.keeper = keeper
+    return keeper
+
+
+def test_a_host_pause_holds_the_child_while_a_job_runs_and_the_resume_lifts_it(
+    paused_keeper: Watchkeeper, fake: FakePrefectIO, spawner: Spawner, clock: FakeClock
+) -> None:
+    keeper = paused_keeper
+    keeper.start()
+    keeper.tick()
+    child = spawner.last
+    hold = keeper.state_dir / paths.HOLD_FILE
+    assert not hold.exists()
+    write_meta(keeper.scratch.expanduser(), "torca_a1b2_tickets_1_r1")  # one job runs
+
+    set_pauses(fake, [host_pause()])
+    clock.advance(30)
+    keeper.tick()
+    assert hold.exists()  # the child takes no new run
+    assert not child.stopped  # the running job finishes
+    assert keeper.last_report is not None
+    assert keeper.last_report.accepting is False
+
+    set_pauses(fake, [])
+    clock.advance(30)
+    keeper.tick()  # one check later
+    assert not hold.exists()
+    assert keeper.child is child  # the same child takes work again, no restart
+    assert not child.stopped
+
+
+def test_a_stale_hold_file_is_cleared_at_the_start_of_a_healthy_host(
+    paused_keeper: Watchkeeper, spawner: Spawner
+) -> None:
+    keeper = paused_keeper
+    hold = keeper.state_dir / paths.HOLD_FILE
+    keeper.state_dir.mkdir(parents=True, exist_ok=True)
+    hold.write_text("a hard host check fails\n")
+    keeper.start()
+    assert not hold.exists()  # before any child can read it
+    keeper.tick()
+    assert not hold.exists()
+    assert keeper.child is spawner.last
+
+
+def test_a_hold_file_is_written_at_the_start_of_a_paused_host(
+    paused_keeper: Watchkeeper, fake: FakePrefectIO, spawner: Spawner
+) -> None:
+    keeper = paused_keeper
+    set_pauses(fake, [host_pause()])
+    keeper.start()
+    assert (keeper.state_dir / paths.HOLD_FILE).exists()
+    keeper.tick()
+    assert keeper.child is None
+    assert spawner.children == []
