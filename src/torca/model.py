@@ -512,8 +512,10 @@ class Pause(BaseModel):
     note: str = ""
     changed_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
     """When the last pause of the same scope was merged into this one (:func:`torca.pauses.merge`);
-    None: never merged. Left out of the envelope while None, so an envelope that was never merged
-    is written as before; a reader that does not know it ignores it (SPEC §4 rule 2)."""
+    None: never merged. Also set on a new pause whose ``since`` is not later than the mark of the
+    one before it (the clock did not move on). Left out of the envelope while
+    None, so an envelope that was never merged is written as before; a reader
+    that does not know it ignores it (SPEC §4 rule 2)."""
 
     @property
     def mark(self) -> datetime:

@@ -239,7 +239,10 @@ def test_a_new_pause_has_a_new_mark_also_when_the_clock_does_not_move_on(
     )
     env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [first]}))
     control.pause(None, scope, duration_s=60, set_by="cli:me@here", clock=lambda: now + step)
-    assert env.held()["host:host-a"].mark > first.mark
+    held = env.held()["host:host-a"]
+    assert held.mark > first.mark
+    if hours is not None:  # it replaced the first: it holds at once, on the clock it was set by
+        assert held.active_at(now + step)
 
 
 def test_resume_host_with_a_mark_and_no_pause_is_refused(env: Env) -> None:

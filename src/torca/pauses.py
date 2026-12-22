@@ -34,8 +34,8 @@ def merge(old: Pause, new: Pause) -> Pause:
     ``changed_at`` moves on with every newer pause, also when ``new`` changes nothing else (a later
     pause that ends sooner), so that a resume which names the mark it saw (:attr:`Pause.mark`) never
     lifts a pause added after: it is ``new``'s mark, or just after ``old``'s when that is not later.
-    A ``new`` that changes nothing and began no later than ``old``'s mark was merged in before (a
-    worker's result read twice): ``old`` stays as it is, the mark included.
+    A ``new`` that changes nothing and whose mark is not later than ``old``'s was merged in before
+    (a worker's result read twice): ``old`` stays as it is, the mark included.
     """
     if old.scope != new.scope:
         raise ValueError(f"cannot merge pauses of scopes {old.scope} and {new.scope}")
@@ -49,7 +49,7 @@ def merge(old: Pause, new: Pause) -> Pause:
             "changed_at": old.changed_at,
         }
     )
-    if merged == old and new.since <= old.mark:
+    if merged == old and new.mark <= old.mark:
         return old
     return merged.model_copy(update={"changed_at": max(new.mark, old.mark + TICK)})
 

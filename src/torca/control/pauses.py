@@ -222,10 +222,11 @@ def pause(
         if kept:
             return envelope
         held = [p for p in envelope.pauses if p.scope != scope or p.until is None or p.until > now]
-        # Later than every mark of this scope, also within one clock tick or after the clock went
-        # back: else it would pass for a pause merged in before, and its mark would not be new.
-        since = max([now, *(p.mark + pause_ops.TICK for p in envelope.pauses if p.scope == scope)])
-        added = new.model_copy(update={"since": since})
+        # A mark later than every mark of this scope, also within one clock tick or after the clock
+        # went back: else it would pass for a pause merged in before, and its mark would not be
+        # new. ``since`` stays the real time: a pause that begins later does not hold yet.
+        mark = max([now, *(p.mark + pause_ops.TICK for p in envelope.pauses if p.scope == scope)])
+        added = new if mark == now else new.model_copy(update={"changed_at": mark})
         return envelope.model_copy(update={"pauses": pause_ops.add_pause(held, added)})
 
     # Read before writing: a failure here must not follow a pause that is already in force.

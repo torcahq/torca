@@ -141,7 +141,7 @@ change made at the Bridge: the local user and host name are never sent. `weight`
 `set_by`, `auto_resume`, `note`, `active`, and `changed_at`, the pause's **mark**. A second pause of a scope
 that is paused already is merged into the first (the one that lasts longer decides `until`, `set_by` and
 `note`), so a later pause that ends sooner shows nowhere else; `changed_at` is `since` until a pause is merged
-in, then the time of the last merge, and it moves on with every merge. A pause set again after a resume has a
+in, then the time of the last merge; it moves on with every newer pause, not when the same one comes again. A pause set again after a resume has a
 new `since`, so a mark never names another pause. A Bridge before 1.5.9 sends no `changed_at`. The pauses
 store (`torca_pauses`) keeps the mark as `changed_at` of each pause once one was merged in; a pause stored
 without it (by the version before) was never merged, and a worker that does not know the field ignores it,
