@@ -37,7 +37,7 @@ import fcntl
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -169,6 +169,8 @@ class MergerError(Exception):
 STUCK_AFTER = timedelta(minutes=10)
 """How long passes of a project fail without a good one before ``merger_stuck`` tells a person
 (``docs/merger.md``, MERGER-STUCK)."""
+PERIOD_GAP = 2 * STUCK_AFTER
+"""With no pass for this long (the merger was off, or the Bridge) a failure period is over."""
 _PASS_FAILURES = (
     MergerError,
     MergerStoreError,
@@ -525,8 +527,9 @@ class _Lane:
         base_sha = head or lane.head_sha
         # Red until a passed run closes its causes: the head after a fix is not green yet.
         red = lane.state in RED_STATES or bool(causes)
+        judged: set[int] = set()
         for pull in here:
-            self._alone(
+            done = self._alone(
                 pull.number,
                 partial(
                     self._judge,
@@ -535,15 +538,18 @@ class _Lane:
                     red,
                 ),
             )
-        self._merge_round(forge, lane)
+            if done:
+                judged.add(pull.number)
+        self._merge_round(forge, lane, judged)
         self._delete_branches(forge)
         if not self.dry:
             self._tests(forge)
 
-    def _alone(self, number: int, call: Callable[[], None]) -> None:
+    def _alone(self, number: int, call: Callable[[], None]) -> bool:
         """Handle one pull request: a forge call about it that fails is logged and the others
-        go on. A failure of the credential itself, or a rate limit with a known end, is not
-        about this pull request: it ends the pass."""
+        go on. False when it failed: this pass knows nothing new about it. A failure of the
+        credential itself, or a rate limit with a known end, is not about this pull request: it
+        ends the pass."""
         try:
             call()
         except PublisherAuthError:
@@ -556,6 +562,9 @@ class _Lane:
             _log.warning(
                 "merger %s: #%d skipped in this pass: %s", self.name, number, redact(str(exc))
             )
+        else:
+            return True
+        return False
 
     # --------------------------------------------------------------------------- left / new
 
@@ -760,10 +769,13 @@ class _Lane:
 
     # -------------------------------------------------------------------------------- merge
 
-    def _merge_round(self, forge: _Forge, lane: Lane) -> None:
+    def _merge_round(self, forge: _Forge, lane: Lane, judged: Collection[int]) -> None:
+        """Merge the next ``ready`` pull requests of those ``judged`` in this pass. The row of
+        another one may say ``ready`` from a pass before (it could not be read now): not merged."""
         if lane.paused:
             return
-        ready = merge_order(merger_store.entries(self.store, self.name, [_E.READY]))
+        rows = merger_store.entries(self.store, self.name, [_E.READY])
+        ready = merge_order([e for e in rows if e.pr_number in judged])
         if self.dry:
             ready = [e for e in ready if not self._reported(e.pr_number, e.head_sha)]
         for entry in ready[: self.settings.batch_size]:
@@ -1270,11 +1282,15 @@ def next_health(
     the notice that is due now: ``"stuck"``, ``"going"`` or None. Pure.
 
     ``stuck``: once per failure period, :data:`STUCK_AFTER` after its first failed pass, and
-    not before the end a rate limit named. ``going``: the first good pass after a ``stuck``."""
+    not before the end a rate limit named. ``going``: the first good pass after a ``stuck``.
+    A failed pass after :data:`PERIOD_GAP` without any pass begins a new period: what failed
+    before the merger was switched off says nothing about now."""
     old = old or PassHealth(project=project)
     if error is None:
         due = "going" if old.stuck_noticed_at is not None else None
         return PassHealth(project=project, last_good_at=now), due
+    if old.updated_at is not None and now - old.updated_at > PERIOD_GAP:
+        old = PassHealth(project=project, last_good_at=old.last_good_at)
     since = old.failing_since or now
     wait = _retry_after(error)
     quiet = now + timedelta(seconds=wait) if wait is not None else None

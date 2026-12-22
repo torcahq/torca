@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from tests.unit.core.test_step_merger import REPO, T0, Env, Forge
+from tests.unit.core.test_step_merger import REPO, T0, Env, Forge, make_config, would
 from torca import merger_store
 from torca.cli import merger as cli
 from torca.control import merger as control
@@ -201,6 +201,57 @@ def test_one_unreadable_pull_request_does_not_stop_the_others(
     assert health.failing_since is None
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_ready_one_that_could_not_be_checked_is_not_merged(tmp_path: Path, dry_run: bool) -> None:
+    """Its row still says ``ready`` from the pass before, but the pull request may be closed."""
+    env = StuckEnv(tmp_path)
+    env.config = make_config({"dry_run": True, "batch_size": 1})
+    first, second = env.pr(1), env.pr(2)
+    env.run()  # one per pass: #1 was reported, #2 is ready for the next one
+    assert env.entry(second).state.value == "ready"
+    pr = env.forge._by_url(env.entry(second).pr_url)
+    env.forge.close(pr.url)
+    env.forge.unreadable.add(pr.head)
+    env.config = make_config({"dry_run": dry_run, "batch_size": 1})
+    env.run()
+    env.run()
+    assert env.errors == []
+    assert env.entry(second).state.value == "ready"
+    assert would(env) == [first]
+    assert env.forge.merged() == ([] if dry_run else [first])
+    assert env.forge.names().count("merge_at") == (0 if dry_run else 1)
+
+    env.forge.unreadable.clear()
+    env.run()
+    assert env.entry(second).state.value == "closed"
+
+
+def test_switched_off_while_failing_then_on_again_is_a_new_period(tmp_path: Path) -> None:
+    env = StuckEnv(tmp_path)
+    env.run()
+    env.forge.down = PublisherError("GitHub answered 503")
+    for _ in range(11):
+        env.run()
+    assert len(env.stuck()) == 1
+
+    env.config = make_config({"enabled": False})
+    env.run()
+    data = env.lane_view().model_dump(mode="json")
+    assert (data["failing_since"], data["failed_passes"], data["failure_reason"]) == (None, 0, "")
+    assert data["stuck"] == ""
+
+    env.clock[0] += timedelta(days=20)
+    env.config = make_config()
+    env.run()
+    health = merger_store.pass_health(env.store, "app")
+    assert health is not None
+    assert (health.failures, health.last_good_at) == (1, T0)
+    assert len(env.stuck()) == 1
+    for _ in range(10):
+        env.run()
+    assert [n.severity for n in env.stuck()] == ["error", "error"]
+
+
 def test_a_failure_of_the_credential_ends_the_pass(tmp_path: Path) -> None:
     env = StuckEnv(tmp_path)
     env.pr(1)
@@ -216,8 +267,6 @@ def test_a_failure_of_the_credential_ends_the_pass(tmp_path: Path) -> None:
 
 
 def test_without_the_merger_nothing_is_recorded(tmp_path: Path) -> None:
-    from tests.unit.core.test_step_merger import make_config
-
     env = StuckEnv(tmp_path)
     env.config = make_config({"enabled": False})
     env.run()

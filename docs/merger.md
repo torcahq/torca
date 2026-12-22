@@ -383,7 +383,8 @@ hold_paths = ["src/db/schema/**", "migrations/", "!**/*.test.ts"]
 
 A pass of a project that fails (no token, the forge refuses, a store error) decides nothing for
 that project; the other projects still run. One pull request that cannot be read, or whose merge
-call fails, does not stop the others: it is logged and asked again in the next pass. A credential
+call fails, does not stop the others: it is logged and asked again in the next pass, and it is
+never merged in a pass that could not check it. A credential
 that is refused, or a rate limit with a known end, ends the pass.
 
 The store keeps, per project (`merger_passes`), when a pass last ended well and, while passes fail,
@@ -396,7 +397,9 @@ JSON has `last_good_pass_at`, `failing_since`, `failed_passes` and `failure_reas
 One notice `merger_stuck` (an error) is sent per project and failure period, 10 minutes after its
 first failed pass; a forge that named when it serves again (a rate limit's reset) is not reported
 before then. The first good pass after it sends one more `merger_stuck` (info) that says the
-merger goes on again. Both are recorded in the store before they are sent, so a Bridge that
+merger goes on again. After more than 20 minutes without any pass (the merger was switched off, or
+the Bridge) a failed pass begins a new failure period, with its own notice; while the merger is off,
+the status shows no failure. Both are recorded in the store before they are sent, so a Bridge that
 restarts does not send them again.
 
 ### Dry run

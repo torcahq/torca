@@ -420,7 +420,8 @@ class LaneView(ViewModel):
     last_good_pass_at: datetime | None = None
     """When a merger pass of this project last ended well (None: none since the upgrade)."""
     failing_since: datetime | None = None
-    """The first failed pass of the passes failing now; None while they end well."""
+    """The first failed pass of the passes failing now; None while they end well, or
+    while the merger is off."""
     failed_passes: int = 0
     """Passes failed since ``failing_since``."""
     failure_reason: str = ""
@@ -597,6 +598,8 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
     counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
     running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
     health = merger_store.pass_health(store, project)
+    # Switched off, no pass runs: the failures of before are not a state of now.
+    failing = health if settings.enabled else None
     periods = merger_stats.red_periods(merger_stats.lane_changes(store, project, since), now, since)
     numbers = [
         merger_stats.wait_to_merge(entries, now).text,
@@ -625,10 +628,10 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
         api_resets_at=None if lane is None else lane.api_resets_at,
         numbers=numbers,
         last_good_pass_at=None if health is None else health.last_good_at,
-        failing_since=None if health is None else health.failing_since,
-        failed_passes=0 if health is None else health.failures,
-        failure_reason="" if health is None else health.reason,
-        stuck=stuck_text(health, now) if settings.enabled else "",
+        failing_since=None if failing is None else failing.failing_since,
+        failed_passes=0 if failing is None else failing.failures,
+        failure_reason="" if failing is None else failing.reason,
+        stuck=stuck_text(failing, now),
         line="",
     )
     return redact_model(view.model_copy(update={"line": _status_line(view)}))
