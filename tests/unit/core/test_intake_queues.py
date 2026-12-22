@@ -3,8 +3,11 @@ counted per queue after a restart (``docs/ticket-queues.md``)."""
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from torca import queue_store
 from torca.config.schema import TorcaConfig
@@ -120,6 +123,22 @@ def test_dry_run_names_the_queue_of_each_ticket(tmp_path: Path) -> None:
     seen = intake_pass(env.deps(), dry_run=True)
     names = {ref.id: name for ref, name in seen.queue_of.items()}
     assert names == {str(api[0]): "default", str(web[0]): "nightly"}
+    assert env.prefect.find_runs(["torca"]) == []
+
+
+def test_a_pass_that_cannot_read_the_queues_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the queues, tickets of a paused or full queue would start."""
+    env = Env(tmp_path)
+    env.add("api", 1)
+
+    def broken(*_: object) -> queue_store.QueueMap:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(queue_store, "queue_map", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        intake_pass(env.deps())
     assert env.prefect.find_runs(["torca"]) == []
 
 

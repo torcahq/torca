@@ -38,6 +38,7 @@ __all__ = [
     "find_queue",
     "list_queues",
     "queue_events",
+    "queue_id_of_item",
     "queue_map",
     "queue_of_ticket",
     "queue_shares_in_effect",
@@ -328,6 +329,16 @@ class QueueMap:
         )
         return self.queues[chosen]
 
+    def of_item(self, ticket: Ticket | None, project: str, route: str) -> Queue:
+        """The queue of a work item: of its ``ticket``, or (an item of another tracker, which has
+        none) by its project, then its route."""
+        if ticket is not None:
+            return self.of(ticket)
+        chosen = rules.pick_queue(
+            None, self.projects.get(project), self.by_route.get(route), self.default.id
+        )
+        return self.queues[chosen]
+
 
 def _queue_map(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
     live = {
@@ -366,6 +377,19 @@ def queue_of_ticket(store: Store, ticket: Ticket, config: TorcaConfig) -> Queue:
     """The queue of one ticket: the queue a person moved it to, else its project's stored queue,
     else the queue made from its route, else the default queue."""
     return queue_map(store, config).of(ticket)
+
+
+def queue_id_of_item(
+    store: Store, config: TorcaConfig, ticket_id: int | None, project: str, route: str
+) -> str | None:
+    """The queue id for the tag of a run that is submitted outside an intake pass (a requeue, or
+    the repair of a claim without a run); ``None`` while the store has no queues."""
+    try:
+        lookup = queue_map(store, config)
+    except QueueNotFound:
+        return None
+    ticket = store.get_ticket(ticket_id) if ticket_id is not None else None
+    return lookup.of_item(ticket, project, route).id
 
 
 #: The settings whose change by a person turns on the queue rule of the planner.

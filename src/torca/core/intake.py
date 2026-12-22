@@ -139,10 +139,9 @@ _QUEUE_TAG = "torca-queue:"
 class PrefectPort(Protocol):
     """What intake uses of :mod:`torca.prefect_io` (the module itself, or its double)."""
 
-    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo:
-        """Also takes ``queue=<id>`` (the ``torca-queue:<id>`` tag) when the pass knows the
-        ticket queues; a double without queues is never given it."""
-        ...
+    def submit_job(
+        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+    ) -> RunInfo: ...
 
     def find_runs(
         self,
@@ -276,10 +275,7 @@ def _queue_of(
     tracker goes by its project, then its route."""
     ticket_id = _ticket_id(deps, ref)
     ticket = deps.store.get_ticket(ticket_id) if ticket_id is not None else None
-    if ticket is not None:
-        return lookup.of(ticket).id
-    project_queue = lookup.projects.get(project)
-    return project_queue or lookup.by_route.get(route) or lookup.default.id
+    return lookup.of_item(ticket, project, route).id
 
 
 def _with_queues(
@@ -287,11 +283,12 @@ def _with_queues(
 ) -> tuple[list[Candidate], _Queues | None]:
     """Give each candidate its queue and count the unfinished runs per queue: by the run's
     ``torca-queue:<id>`` tag, else (a run submitted before queues, or by the reconciler) by its
-    ticket's present queue. ``None`` when the store has no queues yet."""
+    ticket's present queue. ``None`` when the store has no queues yet. A store that cannot be read
+    ends the pass: planning without the queues would start tickets of a paused or full one."""
     try:
         lookup = queue_store.queue_map(deps.store, deps.config)
         shares = queue_store.queue_shares_in_effect(deps.store)
-    except (queue_store.QueueNotFound, sqlite3.Error, StoreError) as error:
+    except queue_store.QueueNotFound as error:
         _log.debug("no ticket queues, planning without them: %s", error)
         return candidates, None
     queues = {
@@ -450,10 +447,7 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     faults.hit(AFTER_CLAIM)
 
     try:
-        if c.queue:
-            run = deps.prefect.submit_job(spec, queue=c.queue)  # type: ignore[call-arg]
-        else:
-            run = deps.prefect.submit_job(spec)
+        run = deps.prefect.submit_job(spec, queue=c.queue or None)
     except PrefectUnavailable as exc:
         # Keep the claim: the reconciler resubmits it with the same key after claim_grace_s.
         _log.warning("Prefect unavailable, %s stays claimed, pass stopped: %s", ref, exc)

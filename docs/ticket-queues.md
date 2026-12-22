@@ -108,7 +108,7 @@ is needed.
 ## Running jobs and restarts
 
 Every job run gets the tag `torca-queue:<id>`. After the Bridge restarts, the running and submitted jobs count for
-their queue by this tag; a run without it (submitted before this version, or by the reconciler) counts for its
+their queue by this tag; a run without it (submitted before this version) counts for its
 ticket's present queue.
 
 ## Which queue a ticket is in
