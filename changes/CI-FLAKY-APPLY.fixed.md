@@ -1,0 +1,1 @@
+Two integration tests no longer fail at random: `test_apply_keeps_bare_queue_with_runs` sets up its Release 1 queue and run again safely when a busy test server answers 503, and the light-burst test waits until a host has had all its slots going at once instead of counting on runs starting within 20 s. (CI-FLAKY-APPLY)
