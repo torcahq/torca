@@ -288,6 +288,7 @@ class _Plan:
             "cost_usd": result.usage.cost_usd,
             "pr_url": result.pr_url,
             "branch": result.branch,
+            "commit": result.commit,
             "verify_ran": result.verify.ran,
             "verify_passed": result.verify.passed,
             "base_commit": result.base_commit,

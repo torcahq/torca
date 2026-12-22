@@ -1,0 +1,69 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX9B0TZ6H7V8W9X0Y1Z2A3B",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "project": "api",
+        "changed": true,
+        "queue": "q_d3f4ul",
+        "weight": 3,
+        "max_running": null,
+        "set_at": "2026-12-16T10:00:08.120000+00:00",
+        "digest": "14c2529eb4498c5d1ffd6915d05bf58a91bdda796af59f41d480d11c099d0479",
+        "old": {
+          "weight": 2
+        },
+        "old_unset": [
+          "max_running"
+        ]
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9B1TA7J8W9X0Y1Z2A3B4C",
+      "state": "done",
+      "refusal": null,
+      "result": {
+        "project": "web",
+        "changed": true,
+        "queue": "q_7fk2mz",
+        "weight": 1,
+        "max_running": 4,
+        "set_at": null,
+        "digest": "4b5e57f6eb2f42b9039b3d1e13929295f231749c510cbe341cd68036d9af97e2",
+        "old": {
+          "max_running": null
+        },
+        "old_unset": [
+          "queue"
+        ]
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    },
+    {
+      "id": "01JFX9B2TB8K9X0Y1Z2A3B4C5D",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "project 'api' changed after it was shown; nothing was changed",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {},
+      "finished_at": "2026-12-16T10:00:09Z"
+    }
+  ]
+}

@@ -34,10 +34,13 @@ __all__ = [
     "QueueListView",
     "QueueShowView",
     "QueueView",
+    "actor_here",
     "add_queue",
     "assign",
     "delete_queue",
     "list_queues",
+    "open_queues",
+    "read_queues",
     "rename_queue",
     "restore_queue",
     "set_queue",
@@ -65,7 +68,8 @@ class QueueView(ViewModel):
     name: str
     priority: str
     weight: int
-    #: The queue's weight as a percentage of the weights of all queues.
+    #: The queue's weight as a percentage of the weights of the live queues of its priority, as
+    #: the planner shares (:func:`torca.queue_store.share_pct`); 0 for a deleted queue.
     share_pct: float
     max_running: int | None
     route: str | None
@@ -137,6 +141,30 @@ def _errors() -> Iterator[None]:
         raise QueueError(str(error)) from error
 
 
+def _check_projects(config: TorcaConfig, projects: Sequence[str]) -> None:
+    unknown = [p for p in projects if p not in config.projects]
+    if unknown:
+        raise NotFound(f"no project {', '.join(repr(p) for p in unknown)} in the config")
+
+
+def read_queues(
+    config: TorcaConfig, store: Store
+) -> tuple[list[QueueView], dict[str, dict[str, datetime]]]:
+    """Every queue, deleted ones too, as :func:`list_queues` shows them, and the old names of each
+    that still work with the time each one ends, by queue id. Only reads (the cloud connector);
+    :class:`~torca.control.NotFound` while the store has no queue yet."""
+    with _errors():
+        views = _views(store, config, queue_store.list_queues(store, deleted=True))
+        now = store.clock()
+        names: dict[str, dict[str, datetime]] = {}
+        with store.read() as db:
+            for r in db.execute("SELECT queue_id, name, until FROM queue_aliases ORDER BY name"):
+                until = datetime.fromisoformat(r["until"])
+                if until > now:
+                    names.setdefault(r["queue_id"], {})[r["name"]] = until
+    return views, names
+
+
 def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
     config = load_config(config_path)
     with _errors():
@@ -158,14 +186,14 @@ def _views(
     projects: dict[str, set[str]] = {}
     for project in {*config.projects, *lookup.projects}:
         projects.setdefault(lookup.project_queue(project).id, set()).add(project)
-    total = sum(q.weight for q in lookup.queues.values()) or 1
+    live = list(lookup.queues.values())
     return [
         QueueView(
             id=q.id,
             name=q.name,
             priority=q.priority,
             weight=q.weight,
-            share_pct=round(100 * q.weight / total, 1) if q.deleted_at is None else 0.0,
+            share_pct=queue_store.share_pct(q, live),
             max_running=q.max_running,
             route=q.route,
             default=q.is_default,
@@ -242,8 +270,12 @@ def add_queue(
     weight: int = 1,
     max_running: int | None = None,
     default: bool = False,
+    projects: Sequence[str] = (),
+    actor: str | None = None,
 ) -> QueueChangeView:
+    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing)."""
     config, store = _open(config_path)
+    _check_projects(config, projects)
     with _errors():
         change = queue_store.add_queue(
             store,
@@ -252,7 +284,9 @@ def add_queue(
             weight=weight,
             max_running=max_running,
             default=default,
-            actor=_actor(),
+            actor=actor or _actor(),
+            projects=projects,
+            config=config,
         )
         return _change(store, config, "add", change)
 
@@ -265,6 +299,8 @@ def set_queue(
     weight: int | None = None,
     max_running: int | queue_store.Keep | None = "keep",
     default: bool = False,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
@@ -275,29 +311,51 @@ def set_queue(
             weight=weight,
             max_running=max_running,
             default=default,
-            actor=_actor(),
+            actor=actor or _actor(),
+            guard=guard,
         )
         return _change(store, config, "set", change)
 
 
-def rename_queue(config_path: str | None, ref: str, new_name: str) -> QueueChangeView:
+def rename_queue(
+    config_path: str | None,
+    ref: str,
+    new_name: str,
+    *,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
-        change = queue_store.rename_queue(store, ref, new_name, actor=_actor())
+        change = queue_store.rename_queue(
+            store, ref, new_name, actor=actor or _actor(), guard=guard
+        )
         return _change(store, config, "rename", change)
 
 
-def delete_queue(config_path: str | None, ref: str) -> QueueChangeView:
+def delete_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
-        change = queue_store.delete_queue(store, ref, actor=_actor())
+        change = queue_store.delete_queue(store, ref, actor=actor or _actor(), guard=guard)
         return _change(store, config, "rm", change)
 
 
-def restore_queue(config_path: str | None, ref: str) -> QueueChangeView:
+def restore_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
-        change = queue_store.restore_queue(store, ref, actor=_actor())
+        change = queue_store.restore_queue(store, ref, actor=actor or _actor(), guard=guard)
         return _change(store, config, "restore", change)
 
 
@@ -307,16 +365,28 @@ def assign(
     *,
     projects: Sequence[str] = (),
     tickets: Sequence[int] = (),
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
-    """Store projects in the queue and move tickets (held or ready) to it."""
+    """Store projects in the queue and move tickets (held or ready) to it. ``detail`` holds the
+    queue each one was in before (``old_projects``, ``old_tickets``)."""
     if not projects and not tickets:
         raise QueueError("name at least one --project or --ticket")
     config, store = _open(config_path)
-    unknown = [p for p in projects if p not in config.projects]
-    if unknown:
-        raise NotFound(f"no project {', '.join(repr(p) for p in unknown)} in the config")
+    _check_projects(config, projects)
     with _errors():
         change = queue_store.assign_queue(
-            store, ref, projects=projects, tickets=tickets, actor=_actor()
+            store,
+            ref,
+            projects=projects,
+            tickets=tickets,
+            actor=actor or _actor(),
+            guard=guard,
+            config=config,
         )
         return _change(store, config, "assign", change)
+
+
+#: Shared with :mod:`torca.control.projects`.
+actor_here = _actor
+open_queues = _open

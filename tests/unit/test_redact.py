@@ -373,3 +373,93 @@ def test_stream_matches_a_one_shot_redaction_for_a_value_cut_at_its_first_letter
         out += stream.feed(line) + stream.release_lines()
     out += stream.flush()
     assert out == r.redact(text)
+
+
+# Tokens of the real length (ticket 3626): a body of 36 characters, or 22 + `_` + 59.
+_REAL = {
+    "ghp": "ghp_" + "FAKE" + "a1B2" * 8,
+    "gho": "gho_" + "FAKE" + "c3D4" * 8,
+    "ghu": "ghu_" + "FAKE" + "e5F6" * 8,
+    "ghs": "ghs_" + "FAKE" + "g7H8" * 8,
+    "ghr": "ghr_" + "FAKE" + "i9J0" * 8,
+    "github_pat": "github_pat_" + "FAKE" + "1A" * 9 + "_" + "FAKE" + "bC3" * 18 + "x",
+}
+_GLUE = {"letter": "id=abc", "digit": "count=42", "underscore": "name_"}
+
+
+def test_real_length_fakes_have_the_real_length() -> None:
+    for name, tok in _REAL.items():
+        prefix = "github_pat_" if name == "github_pat" else name + "_"
+        assert len(tok) - len(prefix) == (82 if name == "github_pat" else 36)
+
+
+@pytest.mark.parametrize("glue", _GLUE.values(), ids=_GLUE.keys())
+@pytest.mark.parametrize("token", _REAL.values(), ids=_REAL.keys())
+def test_glued_github_token_is_redacted(token: str, glue: str) -> None:
+    r = Redactor()
+    text = f"{glue}{token} next\n"
+    assert r.redact(text) == f"{glue}{REDACTED} next\n"
+
+
+@pytest.mark.parametrize("glue", _GLUE.values(), ids=_GLUE.keys())
+@pytest.mark.parametrize("token", _REAL.values(), ids=_REAL.keys())
+def test_glued_github_token_cut_at_every_position_in_a_stream(token: str, glue: str) -> None:
+    r = Redactor()
+    text = f"line one\n{glue}{token}\n{glue}{token}, done\n"
+    whole = r.redact(text)
+    assert "FAKE" not in whole
+    for cut in range(1, len(text)):
+        for hold in (128, 4096):  # at least the longest token, as in use
+            stream = StreamRedactor(r, hold=hold)
+            out = stream.feed(text[:cut]) + stream.feed(text[cut:]) + stream.flush()
+            assert out == whole, (cut, hold)
+            stream = StreamRedactor(r, hold=hold)
+            out = stream.feed(text[:cut]) + stream.release_lines()
+            out += stream.feed(text[cut:]) + stream.release_lines() + stream.flush()
+            assert out == whole, (cut, hold)
+
+
+_BODY = "a1B2" * 9  # 36 characters, as a token body
+_LOOK_ALIKES = {
+    # Glued, but the body is shorter or longer than a real token's.
+    "short": "id=abcghp_" + _BODY[:35],
+    "long": "id=abcghp_" + _BODY + "x",
+    "pat-short": "x1github_pat_" + "A" * 22 + "_" + "b" * 58,
+    "pat-long": "x1github_pat_" + "A" * 22 + "_" + "b" * 60,
+    "pat-no-underscore": "x1github_pat_" + "A" * 82,
+    # Glued, and followed by more of a base64url run.
+    "base64url": "Zm9vYmFyghp_" + _BODY + "-Zm9v_YmFy",
+    # Ordinary words and identifiers.
+    "words": "the ghost_ghp_ and highp_ were fine",
+    "identifier": "set_ghs_timeout(ghr_retries=3)",
+    "commit": "commit 3f2a9c1e5b7d4a6f8e0c2b4d6f8a0c2e4b6d8f0a ok",
+    "base64": "dGhpcyBpcyBqdXN0IHNvbWUgYmFzZTY0IGRhdGEgZ2hwXyBoZXJlIGFuZCB0aGVyZQ==",
+}
+
+
+@pytest.mark.parametrize("text", _LOOK_ALIKES.values(), ids=_LOOK_ALIKES.keys())
+def test_glued_look_alikes_stay_readable(text: str) -> None:
+    r = Redactor()
+    assert r.redact(text) == text
+    stream = StreamRedactor(r, hold=8)
+    assert "".join(stream.feed(c) for c in text) + stream.flush() == text
+
+
+@given(
+    parts=st.lists(
+        st.sampled_from(["abc", "42", "_", "-", " ", "\n", *_REAL.values(), _BODY, "ghp_"]),
+        max_size=20,
+    ),
+    cuts=st.lists(st.integers(min_value=1, max_value=60), max_size=20),
+)
+def test_stream_equals_whole_text_for_glued_tokens(parts: list[str], cuts: list[int]) -> None:
+    r = Redactor()
+    text = "".join(parts)
+    stream = StreamRedactor(r, hold=128)
+    out, pos = [], 0
+    for n in cuts:
+        out.append(stream.feed(text[pos : pos + n]))
+        pos += n
+    out.append(stream.feed(text[pos:]))
+    out.append(stream.flush())
+    assert "".join(out) == r.redact(text)

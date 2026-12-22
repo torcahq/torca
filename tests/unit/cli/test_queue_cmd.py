@@ -104,8 +104,14 @@ def test_rm_restore_and_assign(bridge: Path) -> None:
     with store.transaction() as db:
         db.execute("UPDATE tickets SET state = ? WHERE id = ?", (ItemState.RUNNING, running))
     ok("add", "fast")
+    default_id = next(q["id"] for q in as_json("list")["queues"] if q["default"])
     assigned = as_json("assign", "fast", "--project", "api", "--ticket", str(ready))
-    assert assigned["detail"] == {"projects": ["api"], "tickets": [ready]}
+    assert assigned["detail"] == {
+        "projects": ["api"],
+        "tickets": [ready],
+        "old_projects": {"api": default_id},
+        "old_tickets": {str(ready): default_id},
+    }
     assert assigned["queue"]["ready"] == 1
     assert run("assign", "fast", "--ticket", str(running)).exit_code == 1
     assert as_json("rm", "fast")["queue"]["deleted_at"] is not None

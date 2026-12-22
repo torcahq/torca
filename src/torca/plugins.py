@@ -63,6 +63,9 @@ __all__ = [
     "MergeChecker",
     "Notification",
     "Notifier",
+    "OpenPull",
+    "OpenPulls",
+    "OpenPullsReader",
     "Outcome",
     "PluginKind",
     "PluginLoadError",
@@ -530,6 +533,72 @@ class LandedChecker(Protocol):
 
     def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
         """Close ``pr_url`` with a comment that ``ref`` carries its work. Open ones only."""
+        ...
+
+
+class OpenPull(BaseModel):
+    """One open pull request in an :class:`OpenPulls` snapshot."""
+
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    url: str
+    head: str
+    """The head branch (same repository only; pull requests from forks are left out)."""
+    head_sha: str = ""
+    base: str
+    draft: bool = False
+    mergeable: Literal["clean", "conflict", "unknown"] = "unknown"
+    """``unknown``: the forge has not computed it yet, or the snapshot cannot tell."""
+    updated_at: datetime | None = None
+    title: str = ""
+    """Text from outside: redacted and cut by the reader, shown as text only."""
+    author: str = ""
+    """The login of whoever opened it (``""`` when the forge does not say)."""
+    labels: list[str] = Field(default_factory=list)
+    review_decision: Literal[
+        "approved", "changes_requested", "review_required", "none", "unknown"
+    ] = "unknown"
+    """``none``: no review is required. ``unknown``: the snapshot cannot tell."""
+    checks: Literal["green", "pending", "red", "none", "unknown"] = "unknown"
+    """The combined checks of the head commit; ``none``: it has none; ``unknown``: the snapshot
+    cannot tell (then ask :meth:`~torca.forges.Forge.check_status`)."""
+
+
+class OpenPulls(BaseModel):
+    """Every open pull request of one repository, all base branches, read at one moment.
+
+    A snapshot is complete: a reader that could not read every page raises instead of returning one.
+    ``base_heads`` maps a base branch to its commit where the read gave it (only bases with an open
+    pull request; none from a REST fallback); ``mergeable_known`` is False when the read cannot tell
+    ``mergeable`` at all (then every pull request says ``unknown`` and a caller asks as before).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    pulls: list[OpenPull] = Field(default_factory=list)
+    base_heads: dict[str, str] = Field(default_factory=dict)
+    mergeable_known: bool = True
+
+    def with_head(self, head: str, base: str | None = None) -> OpenPull | None:
+        """The open pull request of branch ``head`` (into ``base`` when given), else None."""
+        return next(
+            (p for p in self.pulls if p.head == head and (base is None or p.base == base)), None
+        )
+
+    def with_url(self, url: str) -> OpenPull | None:
+        """The open pull request at ``url``, else None."""
+        return next((p for p in self.pulls if p.url == url), None)
+
+
+@runtime_checkable
+class OpenPullsReader(Protocol):
+    """The optional forge method that reads all open pull requests of a repository at once
+    (BRIDGE-GITHUB-READS). The Bridge reads it once per repository and pass instead of asking
+    about every waiting ticket; a publisher without it is asked per ticket as before."""
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        """The complete snapshot, or raise :class:`PublisherError` (never a partial list)."""
         ...
 
 

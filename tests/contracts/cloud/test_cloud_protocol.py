@@ -54,6 +54,7 @@ NOW = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 R30_KINDS = {
     "host",
     "queue",
+    "tqueue",
     "ticket",
     "ticket_text",
     "run",
@@ -78,6 +79,10 @@ GOLDEN = [
     "sync_host_results",
     "sync_answer_tickets",
     "sync_ticket_results",
+    "sync_answer_queues",
+    "sync_queue_results",
+    "sync_answer_projects",
+    "sync_project_results",
     "logs",
     "logs_answer",
     "rotate",
@@ -226,6 +231,35 @@ def test_ticket_request_examples_verify_and_fit_their_arguments() -> None:
     assert [r.state for r in results] == ["done", "refused", "done", "refused"]
 
 
+def test_queue_request_examples_verify_and_fit_their_arguments() -> None:
+    names = []
+    for raw in _load("sync_answer_queues")["requests"]:
+        _verify(raw["signature"], signed_bytes(raw))
+        model = all_requests()[raw["name"]]
+        assert model.SCOPE == raw["scope"] == "tickets"
+        model.model_validate(raw["args"])
+        assert raw["args"]["queue" if raw["name"] != "queue.add" else "projects"]
+        names.append(raw["name"])
+    assert sorted(names) == sorted(n for n in all_requests() if n.startswith("queue."))
+    results = Sync.model_validate(_load("sync_queue_results")).results
+    assert [r.state for r in results].count("refused") == 2
+
+
+def test_a_service_that_does_not_know_tqueue_ignores_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from torca.contracts.cloud import kinds
+
+    older = {k: v for k, v in all_kinds().items() if k != "tqueue"}
+    monkeypatch.setattr(kinds, "all_kinds", lambda: older)
+    message = parse_message(_load("sync"))
+    assert isinstance(message, Sync)
+    tqueue = next(r for r in message.records if r.kind == "tqueue")
+    assert kinds.parse_record(tqueue) is None
+    # The route record ``queue`` that an older web app reads is still there, unchanged.
+    route = next(r for r in message.records if r.kind == "queue")
+    assert kinds.parse_record(route) is not None
+    assert set(route.data) == {"route", "unstarted", "running", "hosts", "no_host"}
+
+
 def test_a_hello_of_an_older_bridge_still_parses() -> None:
     hello = parse_message(_load("hello_1_5"))
     assert isinstance(hello, Hello)
@@ -352,10 +386,14 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
         "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
+        "tqueue",
     }  # fmt: skip
     assert set(registry.handlers()) == set(all_requests()) == {
         "pause_host", "resume_host",
         "ticket.approve", "ticket.hold", "ticket.set_priority", "ticket.move",
+        "project.set",
+        "queue.add", "queue.set", "queue.rename", "queue.delete", "queue.restore",
+        "queue.assign", "queue.pause", "queue.resume",
     }  # fmt: skip
     assert set(registry.topic_sources()) == {"log"}
     # A package that does not exist (yet) is an empty seam, not an error.
@@ -414,3 +452,20 @@ def test_duplicate_member_names_are_refused() -> None:
         loads_strict('{"args":{"ticket_id":1,"ticket_id":2},"signature":"x"}')
     with pytest.raises(DuplicateMemberError):
         loads_strict('{"signature":"x","signature":"y"}')
+
+
+def test_project_request_examples_verify_and_fit_their_arguments() -> None:
+    for raw in _load("sync_answer_projects")["requests"]:
+        _verify(raw["signature"], signed_bytes(raw))
+        model = all_requests()[raw["name"]]
+        assert raw["name"] == "project.set"
+        assert model.SCOPE == raw["scope"] == "tickets"
+        model.model_validate(raw["args"])
+    results = Sync.model_validate(_load("sync_project_results")).results
+    assert [r.state for r in results] == ["done", "done", "refused"]
+    # Undo is built from the result alone: ``old`` set again, ``old_unset`` reset.
+    undo = results[0].result
+    assert undo["old"] == {"weight": 2}
+    assert undo["old_unset"] == ["max_running"]
+    model = all_requests()["project.set"]
+    model.model_validate({"project": "api", **undo["old"], "reset": undo["old_unset"]})

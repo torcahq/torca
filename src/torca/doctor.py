@@ -28,7 +28,7 @@ from torca.core.intake import HOST_REPORT_INTERVAL_S
 from torca.plan import FRESH_INTERVALS
 from torca.plugins import CheckResult, PublisherError
 from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
-from torca.publishers.github_app import AppNotInstalled, GithubApp, web_url
+from torca.publishers.github_app import AppNotInstalled, GithubApp, app_kwargs, web_url
 from torca.redact import redact
 
 __all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
@@ -227,6 +227,43 @@ def check_publisher(
     return CheckResult(ok=all(r.ok for r in results), detail="; ".join(r.detail for r in results))
 
 
+def check_merge_right(
+    publisher: PublisherConfig, repo: RepoRef, forge: GithubPublisher | None = None
+) -> CheckResult:
+    """The Bridge's write credential of ``publisher`` (its ``token``, or its GitHub App) may
+    merge pull requests in ``repo``: it can push there (a token), or may write contents and
+    pull requests (an app). Reads only, merges nothing. Admin rights are named: they can bypass
+    the rules of a protected branch."""
+    if forge is None:
+        kwargs: dict[str, Any] = dict(app_kwargs(publisher))
+        if publisher.api_url is not None:
+            kwargs["api_url"] = publisher.api_url
+        forge = GithubPublisher(**kwargs, client=httpx.Client(timeout=TIMEOUT_S))
+    try:
+        result = forge.healthcheck(repo)
+    except PublisherError as exc:  # healthcheck reports most failures itself
+        result = CheckResult(ok=False, detail=str(exc))
+    return CheckResult(ok=result.ok, detail=redact(result.detail))
+
+
+def _merger_rows(config: TorcaConfig) -> list[DoctorRow]:
+    """One row per project with the merger on; none (and no call) when no project has it."""
+    rows = []
+    for name in config.merger_projects():
+        project = config.projects[name]
+        via = config.merger_publisher(project)
+        publisher = config.publishers.get(via)
+        if publisher is None or publisher.type != "github":
+            detail = (
+                f'publisher "{via}" is not a github publisher: its right to merge is not checked'
+            )
+            rows.append(_row(f"merger:{name}", CheckResult(ok=True, detail=detail), hard=False))
+            continue
+        repo = RepoRef(url=project.repo, base_branch=project.base_branch)
+        rows.append(_row(f"merger:{name}", check_merge_right(publisher, repo)))
+    return rows
+
+
 def check_hosts(route: str, reports: list[HostReport], now: datetime) -> CheckResult:
     """At least one host accepts work of ``route`` and reported recently."""
     max_age = timedelta(seconds=FRESH_INTERVALS * HOST_REPORT_INTERVAL_S)
@@ -384,6 +421,7 @@ def diagnose(
     rows.append(_row("pool", check_pool(config, prefect)) if prefect else _skipped("pool"))
     public: dict[str, bool] = {}
     rows += _publisher_rows(config, public)
+    rows += _merger_rows(config)
     if (lending := check_lending(config)) is not None:
         rows.append(_row("lending", lending, hard=False))
     if prefect:

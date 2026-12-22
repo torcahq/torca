@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from types import ModuleType
 
-from torca import prefect_io
+from torca import prefect_io, queue_store
 from torca.cloud.registry import Collector, Context, collectors
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
@@ -33,6 +33,7 @@ __all__ = [
     "open_store",
     "prefect_errors",
     "prefect_for",
+    "queue_lookup",
 ]
 
 
@@ -60,6 +61,17 @@ def prefect_errors() -> Iterator[None]:
         yield
     except (prefect_io.PrefectError, ControlError, OSError) as error:
         raise SourceUnavailable(f"prefect: {error}") from error
+
+
+def queue_lookup(store: Store, config: TorcaConfig) -> queue_store.QueueMap | None:
+    """What decides the queue of every ticket and project, read once for all of them; ``None``
+    while the store has no queues yet (the Bridge has not started since queues came)."""
+    try:
+        return queue_store.queue_map(store, config)
+    except queue_store.QueueNotFound:
+        return None
+    except (StoreError, sqlite3.Error) as error:
+        raise SourceUnavailable(f"store: {error}") from error
 
 
 def config_of(ctx: Context) -> TorcaConfig:

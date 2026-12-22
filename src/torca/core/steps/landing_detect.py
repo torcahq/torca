@@ -6,9 +6,12 @@ the result still merges (``docs/landing.md``):
 
 - ``repos`` projects: the base branch of the torca repos entry is fetched (once per pass) and
   :meth:`~torca.codestore.CodeStore.merge_check` runs ``git merge-tree`` in the bare entry;
-- other projects: the publisher's optional :class:`~torca.plugins.MergeChecker` methods
-  (``github``: one ``GET /pulls/<n>`` per ticket, with the read token). A publisher without them
-  is skipped.
+- other projects: the publisher's optional :class:`~torca.plugins.MergeChecker` methods. A
+  publisher that also reads :class:`~torca.plugins.OpenPulls` (``github``) answers from the pass's
+  one snapshot of the repository (:mod:`torca.core.pull_snapshots`): the base head and
+  ``mergeable`` come from it, a pull request not in it is not checked, and a failed snapshot
+  skips the project this pass. Without a snapshot (or when it cannot tell ``mergeable``, as the
+  REST fallback) ``merge_check`` is asked per ticket. A publisher without them is skipped.
 
 ``clean`` and ``conflict`` record the event ``landing.checked`` (dedup key
 ``landing.checked:<ticket>:<branch>:<base sha>``), so the same base is checked once per result.
@@ -16,6 +19,11 @@ A ``conflict`` also records ``landing.conflict`` (``base``, ``paths``), comments
 ``CONFLICT: <paths or "see PR">`` once per base and sends the notice ``merge_conflict`` once per
 ticket and base. ``unknown`` records nothing: the next pass asks again. Acting on a conflict is
 R2-LAND-ACT's job.
+
+A ticket that a conflict sent back to ``ready`` for a rebuild (``landing.rebuild`` with the old
+``pr_url``) is watched until its rebuild run is claimed (LANDED-WHILE-READY): once the old pull
+request has left the pass's open-pull snapshot and its work is proven in the base, the ticket is
+done without the run (:meth:`_Detect.waiting_rebuilds`).
 """
 
 from __future__ import annotations
@@ -30,7 +38,7 @@ from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.contracts.jobspec import RepoRef
 from torca.core.code_refresh import BaseRefresher
 from torca.core.reconcile_steps import StepContext
-from torca.core.report import FINISHED_EVENT
+from torca.core.report import FINISHED_EVENT, requeue_claim_id
 from torca.model import ItemState, WorkItem, job_key
 from torca.plugins import (
     ItemRef,
@@ -39,9 +47,13 @@ from torca.plugins import (
     MergeCheck,
     MergeChecker,
     Notification,
+    OpenPull,
+    OpenPulls,
+    OpenPullsReader,
     PluginLoadError,
     Publisher,
     PublisherError,
+    PublisherUnavailable,
     TrackerError,
     TrackerUnavailable,
     UnknownPluginError,
@@ -60,8 +72,26 @@ LANDED = "landing.landed"
 ``landing.landed:<ticket>:<branch>``)."""
 LANDED_CHECKED = "landing.landed_checked"
 """A rebuild was settled: its old result was checked once after a ``no_changes`` run, or it
-needs no check (dedup key ``landing.landed_checked:<ticket>:<run>``)."""
+needs no check (dedup key ``landing.landed_checked:<ticket>:<run>``; a recheck or repair appends
+``:after:<event id>``). With ``recheck`` it is checked again once a pull request in ``watch``
+is no longer open."""
+VERSION = 2
+"""The ``v`` of ``landing.landed_checked`` events written by this version (an older version's
+events have none and are checked again once, see :meth:`_Detect.blocked_rebuilds`)."""
+REPAIRS_PER_PASS = 5
+"""At most this many rebuilds settled by an older version are checked again per pass."""
+EVENT_CLAIMED = "item.claimed"  # intake.EVENT_CLAIMED (not imported: intake is heavy)
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
+MERGE_QUEUED = "landing.merge_queued"  # landing_act.MERGE_QUEUED
+LANDING_BLOCKED = "landing.blocked"  # landing_act.BLOCKED
+READY_CHECKED = "landing.ready_checked"
+"""A rebuild queued with an old pull request was settled before its run started: the old pull
+request was closed (proven in the base or not), or the ticket moved on (dedup key
+``landing.ready_checked:<ticket>:<run>``). A settled rebuild is not read again."""
+_RUN_EVENTS = (REBUILD, MERGE_QUEUED, LANDING_BLOCKED, EVENT_CLAIMED, FINISHED_EVENT)
+"""The events that change which run a ticket waits for."""
+_PERSON_KINDS = ("state", "reset", "claim", "release")
+"""Ticket history kinds that, after the rebuild's own requeue, mean the ticket moved on."""
 COMMENT_PATHS = 20
 """At most this many paths are named in the ticket comment."""
 EVENT_PATHS = 500
@@ -72,7 +102,9 @@ EVENT_PATHS = 500
 class LandedFinisher(Protocol):
     """The optional tracker method that finishes a ticket only if it is still as it was seen."""
 
-    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool: ...
+    def finish_landed(
+        self, seen: WorkItem, note: str, body_md: str, dedup_key: str, *, exact: bool = False
+    ) -> bool: ...
 
 
 @dataclass
@@ -84,12 +116,27 @@ class _Project:
     store: CodeStore | None = None
     checker: MergeChecker | None = None
     repo: RepoRef | None = None
+    snapshot: OpenPulls | None = None
 
 
 def _seen(store: Store, dedup_key: str) -> bool:
     with store.read() as db:
         row = db.execute("SELECT 1 FROM events WHERE dedup_key = ?", (dedup_key,)).fetchone()
     return row is not None
+
+
+def _open_pull(snapshot: OpenPulls, branch: str, base: str, pr_url: object) -> OpenPull | None:
+    """The result's open pull request in the snapshot: by its URL, else by branch and base."""
+    found = snapshot.with_url(str(pr_url)) if pr_url else None
+    return found or snapshot.with_head(branch, base)
+
+
+def _from_snapshot(pull: OpenPull) -> MergeCheck:
+    if pull.mergeable == "clean":
+        return MergeCheck.clean()
+    if pull.mergeable == "conflict":
+        return MergeCheck.conflict()  # GitHub names no paths
+    return MergeCheck.unknown("GitHub has not computed mergeability yet")
 
 
 def _ticket_id(item: WorkItem) -> int | None:
@@ -108,6 +155,7 @@ class _Detect:
         self.warned: set[str] = set()
         self.broken: set[str] = set()
         """Projects whose base could not be read this pass."""
+        self.pulls = ctx.pulls
 
     # ---------------------------------------------------------------------------- per project
 
@@ -116,6 +164,8 @@ class _Detect:
         return cfg is not None and cfg.type == "repos"
 
     def _publisher(self, name: str) -> Publisher | None:
+        if self.pulls is not None:
+            return self.pulls.publisher(name)
         if name not in self.publishers:
             from torca.core.reconcile import bridge_publisher  # the pass imports this step
 
@@ -161,8 +211,18 @@ class _Detect:
         publisher = self._publisher(proj.publisher)
         if not isinstance(publisher, MergeChecker):
             return None  # this publisher cannot tell: skipped
-        head = publisher.base_head(repo, proj.base_branch)
-        return _Project(base=proj.base_branch, head=head, checker=publisher, repo=repo)
+        snapshot = None
+        if self.pulls is not None and isinstance(publisher, OpenPullsReader):
+            snapshot = self.pulls.snapshot(proj.publisher, repo)
+            if snapshot is None:  # failed or put off (logged by the pass): next pass
+                self.broken.add(name)
+                return None
+        head = snapshot.base_heads.get(proj.base_branch) if snapshot is not None else None
+        if head is None:
+            head = publisher.base_head(repo, proj.base_branch)
+        return _Project(
+            base=proj.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
+        )
 
     # ----------------------------------------------------------------------------- per ticket
 
@@ -202,7 +262,17 @@ class _Detect:
         pr_url = item.extra.get("pr_url")
         if state.store is not None:
             result: MergeCheck | None = state.store.merge_check(project, str(branch), state.base)
+        elif state.snapshot is not None and state.snapshot.mergeable_known:
+            pull = _open_pull(state.snapshot, str(branch), state.base, pr_url)
+            if pull is None:
+                return  # not open: the pass's pull request check handles it
+            result = _from_snapshot(pull)
         elif state.checker is not None:
+            if (
+                state.snapshot is not None
+                and _open_pull(state.snapshot, str(branch), state.base, pr_url) is None
+            ):
+                return
             result = state.checker.merge_check(
                 repo, str(branch), state.base, pr_url=str(pr_url) if pr_url else None
             )
@@ -289,7 +359,10 @@ class _Detect:
     def _prove(
         self, item: WorkItem, project: str, state: _Project, branch: str, pr_url: object
     ) -> Landed | None:
-        """Proof that the work of ``branch`` is in the base, else ``None`` (never a guess)."""
+        """Proof that the work of ``branch`` is in the base, else ``None`` (never a guess).
+
+        Raises :class:`PublisherUnavailable` when the forge cannot answer now: nothing is recorded
+        for the ticket and the next pass asks again."""
         proj = self.deps.config.projects[project]
         try:
             if state.store is not None:
@@ -303,6 +376,8 @@ class _Detect:
                 found = checker.landed(
                     state.repo, branch, proj.base_branch, pr_url=str(pr_url) if pr_url else None
                 )
+        except PublisherUnavailable:
+            raise
         except (CodeStoreError, PublisherError) as exc:
             _log.warning("landing: ticket %s: landed check failed: %s", item.ref, redact(str(exc)))
             return None
@@ -353,11 +428,23 @@ class _Detect:
         self._finish(item, project, branch, data, pr_url)
 
     def _finish(
-        self, item: WorkItem, project: str, branch: str, data: Mapping[str, object], pr_url: object
-    ) -> None:
-        """Close the old pull request where the publisher can, then make the ticket done."""
+        self,
+        item: WorkItem,
+        project: str,
+        branch: str,
+        data: Mapping[str, object],
+        pr_url: object,
+        *,
+        exact: bool = False,
+    ) -> bool:
+        """Close the old pull request where the publisher can, then make the ticket done.
+
+        ``exact``: only if the ticket is unchanged since ``item`` was read (a ``ready`` ticket),
+        which needs a :class:`LandedFinisher`. ``False`` when the ticket was left as it is."""
         tid = item.ref.id
         ref = str(data.get("ref"))
+        if exact and not isinstance(self.deps.tracker, LandedFinisher):
+            return False
         if pr_url:
             self._close(project, str(pr_url), ref, tid)
         note = f"landed elsewhere: {ref}"
@@ -367,12 +454,18 @@ class _Detect:
         )
         tracker, key = self.deps.tracker, f"{LANDED}:{branch}"
         if isinstance(tracker, LandedFinisher):
-            if not tracker.finish_landed(item, note, body, key):
+            done = (
+                tracker.finish_landed(item, note, body, key, exact=True)
+                if exact
+                else tracker.finish_landed(item, note, body, key)
+            )
+            if not done:
                 _log.info("landing: ticket %s moved on while its proof was read", item.ref)
-            return
+            return done
         itemref = ItemRef(tracker=item.ref.tracker, id=tid)
         tracker.set_state(itemref, ItemState.DONE, note)
         tracker.comment(itemref, body, key)
+        return True
 
     def _close(self, project: str, pr_url: str, ref: str, tid: str) -> None:
         """Best effort: a pull request that cannot be closed does not keep the ticket open."""
@@ -395,87 +488,392 @@ class _Detect:
 
     def blocked_rebuilds(self) -> None:
         """A rebuild that found nothing to do (``no_changes``) left its ticket blocked: check the
-        old result again, once per rebuild. Proof: done. Otherwise the block stays, with a note.
+        old results again. Proof: done. Otherwise the block stays, with a note.
 
-        Only rebuilds not yet settled are read: a ``landing.landed_checked`` event after the
-        ticket's last ``landing.rebuild`` settles it (written once the ticket is done, kept
-        blocked with a note, or needs no check). A rebuild whose run has not finished costs no
-        tracker call.
+        Three kinds of tickets are read, each at most once per pass:
+
+        - a rebuild not settled yet (no ``landing.landed_checked`` after the ticket's last
+          ``landing.rebuild``). A rebuild whose run has not finished costs no tracker call, and
+          one whose run torca requeued by itself waits for the run that continues it;
+        - a rebuild settled without proof while an old pull request was open (``recheck``): it
+          is checked again once such a pull request has left the pass's open-pull snapshot. No
+          call is made while they are all open;
+        - a rebuild that an older version settled (no ``v``), at most :data:`REPAIRS_PER_PASS`
+          per pass: it is checked again once with today's rules.
         """
         with self.deps.store.read() as db:
-            rows = db.execute(
+            pending = db.execute(
                 "SELECT r.ticket_id FROM events r WHERE r.type = ? AND r.ticket_id IS NOT NULL"
                 " GROUP BY r.ticket_id HAVING MAX(r.id) > COALESCE((SELECT MAX(d.id) FROM events d"
                 " WHERE d.ticket_id = r.ticket_id AND d.type = ?), 0)",
                 (REBUILD, LANDED_CHECKED),
             ).fetchall()
-        for (tid,) in rows:
+            latest = (
+                "SELECT d.ticket_id, d.id FROM events d WHERE d.type = ? AND d.ticket_id IS NOT"
+                " NULL AND d.id = (SELECT MAX(x.id) FROM events x WHERE x.ticket_id = d.ticket_id"
+                " AND x.type = ?) AND d.id > COALESCE((SELECT MAX(r.id) FROM events r"
+                " WHERE r.ticket_id = d.ticket_id AND r.type = ?), 0) AND "
+            )
+            args = (LANDED_CHECKED, LANDED_CHECKED, REBUILD)
+            watched = db.execute(
+                latest + "json_extract(d.data_json, '$.recheck') = 1 ORDER BY d.ticket_id", args
+            ).fetchall()
+            old = db.execute(
+                latest + "json_extract(d.data_json, '$.v') IS NULL"
+                " AND json_extract(d.data_json, '$.landed') IS NULL ORDER BY d.ticket_id LIMIT ?",
+                (*args, REPAIRS_PER_PASS),
+            ).fetchall()
+        work: list[tuple[str, int | None, str]] = [(str(t), None, "new") for (t,) in pending]
+        work += [(str(t), int(e), "recheck") for t, e in watched]
+        work += [(str(t), int(e), "repair") for t, e in old]
+        for tid, prev, mode in work:
             try:
-                self._blocked(str(tid))
+                if mode == "recheck":
+                    self._recheck(tid, prev or 0)
+                else:
+                    self._blocked(tid, mode=mode, prev=prev)
             except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
                 self.failed.append(f"ticket {tid}: {redact(str(exc))}")
 
-    def _settle(self, tid: str, run: int, data: Mapping[str, object]) -> None:
-        """Record that the rebuild ``run`` of ticket ``tid`` needs no more checks."""
+    def _settle(
+        self, tid: str, run: int, data: Mapping[str, object], prev: int | None = None
+    ) -> None:
+        """Record that the rebuild ``run`` of ticket ``tid`` is checked. ``prev``: the
+        ``landing.landed_checked`` event this one follows (a recheck or a repair)."""
+        key = f"{LANDED_CHECKED}:{tid}:{run}" + ("" if prev is None else f":after:{prev}")
         self.deps.store.append_event(
             LANDED_CHECKED,
-            dedup_key=f"{LANDED_CHECKED}:{tid}:{run}",
+            dedup_key=key,
             ticket_id=int(tid),
-            data={"run": run, **data},
+            data={"run": run, "v": VERSION, **data},
         )
 
-    def _blocked(self, tid: str) -> None:
+    def _last_run(
+        self, tid: str, events: list[Event], start: int
+    ) -> tuple[int, Event | None, bool]:
+        """The last run that continues the rebuild run ``start``, its ``job.finished`` (None:
+        not finished yet) and whether to wait for it.
+
+        A run continues the rebuild only when torca requeued it by itself: the report of run
+        ``n`` decided ``requeue`` and claimed run ``n + 1`` with the claim id
+        :func:`~torca.core.report.requeue_claim_id` of run ``n``. A claim made by intake (after
+        a person's ``torca ticket requeue``) has another id and ends the chain.
+
+        The ticket's own ``claim`` marker is read first: it is written with the claim. The
+        ``item.claimed`` event follows only after the job was submitted, and never when that
+        failed and the orphan repair submitted the job.
+        """
+        inst, tracker = self.deps.installation_id(), self.deps.tracker.name
+        finished = {e.job_key: e for e in events if e.type == FINISHED_EVENT}
+        claimed = {e.job_key: e for e in events if e.type == EVENT_CLAIMED}
+        markers = {
+            e.data.get("claim_id")
+            for e in self.deps.store.ticket_events(int(tid))
+            if e.kind == "claim"
+        }
+        run = start
+        while True:
+            key = job_key(inst, tracker, tid, run)
+            done = finished.get(key)
+            if done is None:
+                return run, None, True
+            if not done.data.get("requeue"):
+                return run, done, False
+            if requeue_claim_id(key) in markers:
+                run += 1
+                continue
+            nxt = claimed.get(job_key(inst, tracker, tid, run + 1))
+            if nxt is None:
+                return run, done, True  # torca's next run is not claimed yet
+            if nxt.data.get("claim_id") != requeue_claim_id(key):
+                return run, done, False  # claimed for another reason: not this rebuild's
+            run += 1
+
+    def _branches(
+        self, tid: str, events: list[Event], rebuild: Event, start: int
+    ) -> list[tuple[str, str | None]]:
+        """The result branches of the runs before the rebuild, newest first, each with its pull
+        request: the rebuilt one first, then those of the earlier runs' reports."""
+        found: dict[str, str | None] = {}
+
+        def add(branch: object, pr_url: object) -> None:
+            if not branch:
+                return
+            name = str(branch)
+            if found.get(name) is None:
+                found[name] = str(pr_url) if pr_url else None
+
+        prev = rebuild.data.get("previous_attempt") or {}
+        if isinstance(prev, Mapping):
+            add(prev.get("branch"), rebuild.data.get("pr_url"))
+        inst, tracker = self.deps.installation_id(), self.deps.tracker.name
+        finished = {e.job_key: e for e in events if e.type == FINISHED_EVENT}
+        for run in range(start - 1, 0, -1):
+            done = finished.get(job_key(inst, tracker, tid, run))
+            if done is not None:
+                add(done.data.get("branch"), done.data.get("pr_url"))
+        for event in reversed(events):  # older rebuilds name their old branches too
+            if event.type == REBUILD and int(event.data.get("run", 0) or 0) <= start:
+                older = event.data.get("previous_attempt") or {}
+                if isinstance(older, Mapping):
+                    add(older.get("branch"), event.data.get("pr_url"))
+        return list(found.items())
+
+    def _watch(self, project: str, repo: RepoRef | None) -> tuple[bool, OpenPulls | None]:
+        """The pass's open-pull snapshot of the project's forge: ``(False, None)`` when the
+        project has none (no pull request can be watched), ``(True, None)`` when it failed."""
+        proj = self.deps.config.projects[project]
+        name = proj.promote_via if self._is_repos(proj.publisher) else proj.publisher
+        if name is None or self.pulls is None or not self.pulls.reads_snapshots(name):
+            return False, None
+        if repo is None or self._is_repos(proj.publisher):
+            repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+        return True, self.pulls.snapshot(name, repo)
+
+    def _recheck(self, tid: str, prev: int) -> None:
+        """A rebuild settled without proof: check again once a watched pull request closed."""
+        event = next((e for e in self.deps.store.list_events(int(tid)) if e.id == prev), None)
+        if event is None:
+            return
+        project = str(event.data.get("project") or "")
+        listed = event.data.get("watch")
+        watch = [str(u) for u in listed] if isinstance(listed, list) else []
+        if project not in self.deps.config.projects or not watch:
+            self._settle(tid, int(event.data.get("run", -1)), {"skipped": "nothing to watch"}, prev)
+            return
+        url = event.data.get("repo")
+        proj = self.deps.config.projects[project]
+        repo = RepoRef(url=str(url), base_branch=proj.base_branch) if url else None
+        has, snapshot = self._watch(project, repo)
+        if not has:
+            self._settle(tid, int(event.data.get("run", -1)), {"skipped": "nothing to watch"}, prev)
+            return
+        if snapshot is None or all(snapshot.with_url(u) is not None for u in watch):
+            return  # all still open (or not read this pass): no call, no event
+        self._blocked(tid, mode="recheck", prev=prev, watch=watch)
+
+    def _blocked(
+        self,
+        tid: str,
+        *,
+        mode: str = "new",
+        prev: int | None = None,
+        watch: list[str] | None = None,
+    ) -> None:
         events = self.deps.store.list_events(int(tid))
         rebuild = next((e for e in reversed(events) if e.type == REBUILD), None)
         if rebuild is None:
             return
-        run = int(rebuild.data.get("run", -1))
+        start = int(rebuild.data.get("run", -1))
+        run, finished, wait = self._last_run(tid, events, start)
         tracker = self.deps.tracker.name
-        key = job_key(self.deps.installation_id(), tracker, tid, run)
-        finished = next((e for e in events if e.type == FINISHED_EVENT and e.job_key == key), None)
+        ref = ItemRef(tracker=tracker, id=tid)
+        last = {"last_run": run} if run != start else {}
         if finished is None:
             return  # the rebuild has not finished yet
-        if finished.data.get("outcome") != "no_changes":
-            self._settle(tid, run, {"skipped": "the rebuild did not end with no_changes"})
+        if wait:  # torca requeued the run; its next run is not claimed yet
+            item = self.deps.tracker.get(ref)
+            if item is not None and item.state is ItemState.RETRY and item.runs == run:
+                return
+            key = job_key(self.deps.installation_id(), tracker, tid, run)
+            if item is not None and item.extra.get("claim_id") == requeue_claim_id(key):
+                return  # claimed since the events were read: the next pass follows it
+            self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
             return
-        item = self.deps.tracker.get(ItemRef(tracker=tracker, id=tid))
+        if finished.data.get("outcome") != "no_changes":
+            reason = {"skipped": "the rebuild did not end with no_changes", **last}
+            self._settle(tid, start, reason, prev)
+            return
+        item = self.deps.tracker.get(ref)
         if item is not None and item.state is ItemState.RUNNING and item.runs == run:
             return  # the outcome is recorded, the state change not yet
         if item is None or item.state is not ItemState.BLOCKED or item.runs != run:
-            self._settle(tid, run, {"skipped": "the ticket moved on"})
+            self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
             return
-        prev = rebuild.data.get("previous_attempt") or {}
-        branch = str(prev.get("branch") or "") if isinstance(prev, Mapping) else ""
+        branches = self._branches(tid, events, rebuild, start)
         project = project_for(item, self.deps.config)
-        if not branch or project is None:
-            self._settle(tid, run, {"skipped": "no old result to check"})
+        if not branches or project is None:
+            self._settle(tid, start, {"skipped": "no old result to check", **last}, prev)
             return
+        newest = branches[0][0]
         pr_url = rebuild.data.get("pr_url")
-        done = self._landed_event(tid, branch)
-        if done is not None:  # recorded, but the ticket is still blocked
-            self._finish(item, project, branch, done.data, pr_url)
-            self._settle(tid, run, {"branch": branch, "landed": done.data.get("ref")})
-            return
-        state = None
+        for branch, _ in branches:
+            done = self._landed_event(tid, branch)
+            if done is not None:  # recorded, but the ticket is still blocked
+                self._finish(item, project, branch, done.data, pr_url)
+                self._settle(
+                    tid, start, {"branch": branch, "landed": done.data.get("ref"), **last}, prev
+                )
+                return
+        state, repo = None, None
         if self.checkable(project):
             repo = self.repo(item, project)
             state = self.project(project, repo) if repo is not None else None
             if project in self.broken:
                 return  # the base could not be read this pass: asked again next pass
+        has, snapshot = self._watch(project, repo)
+        if has and snapshot is None:
+            return  # the open pull requests could not be read: asked again next pass
         if state is not None and state.head is not None:
-            proof = self._prove(item, project, state, branch, pr_url)
-            if proof is not None:
-                self._record_landed(item, project, branch, state, proof, pr_url)
-                self._settle(tid, run, {"branch": branch, "landed": proof.ref})
-                return
-        self.deps.tracker.comment(
-            ItemRef(tracker=item.ref.tracker, id=tid),
-            f"Run r{item.runs} found nothing to change, so the work of `{branch}` may already be "
-            "in the base branch; torca could not prove it. Check the base, then close the ticket "
-            f"or `torca ticket requeue {tid}`.",
-            f"{LANDED_CHECKED}:{branch}",
+            for branch, branch_pr in branches:
+                proof = self._prove(item, project, state, branch, branch_pr)
+                if proof is not None:
+                    self._record_landed(item, project, branch, state, proof, pr_url)
+                    self._settle(tid, start, {"branch": branch, "landed": proof.ref, **last}, prev)
+                    return
+        if mode != "recheck":
+            self.deps.tracker.comment(
+                ItemRef(tracker=item.ref.tracker, id=tid),
+                f"Run r{item.runs} found nothing to change, so the work of `{newest}` may already "
+                "be in the base branch; torca could not prove it. Check the base, then close the "
+                f"ticket or `torca ticket requeue {tid}`.",
+                f"{LANDED_CHECKED}:{newest}",
+            )
+        urls = [u for _, u in branches if u]
+        if isinstance(pr_url, str) and pr_url and pr_url not in urls:
+            urls.insert(0, pr_url)
+        if watch is not None:
+            urls = [u for u in urls if u in watch]
+        still_open = [u for u in urls if snapshot is not None and snapshot.with_url(u)]
+        data: dict[str, object] = {
+            "branch": newest,
+            "base": state.head if state else None,
+            "checked": [b for b, _ in branches],
+            **last,
+        }
+        if still_open:  # a merge later can still prove it: watched in the open-pull snapshot
+            data.update(
+                recheck=True,
+                watch=still_open,
+                project=project,
+                repo=repo.url if repo is not None else None,
+            )
+        self._settle(tid, start, data, prev)
+
+    # ------------------------------------------------------- a rebuild that has not started yet
+
+    def waiting_rebuilds(self) -> None:
+        """A conflict sent the ticket back to ``ready`` for a rebuild; a person may then merge
+        the old pull request. Each ticket whose last run-changing event is a ``landing.rebuild``
+        with a ``pr_url``, not settled by ``landing.ready_checked``, is read once per pass:
+
+        - the rebuild run was claimed, or a person changed the ticket since the rebuild's own
+          requeue (requeued, cancelled, held): settled, left alone;
+        - the old pull request is still in the pass's open-pull snapshot, or the snapshot failed:
+          no forge call, asked again next pass;
+        - it left the snapshot: proven in the base, the ticket is done as a blocked one
+          (``landing.landed``, comment, ``ready → done``) unless intake claimed it meanwhile;
+          not proven (closed without a merge): settled, the rebuild goes on.
+        """
+        with self.deps.store.read() as db:
+            rows = db.execute(
+                "SELECT r.ticket_id, r.id FROM events r WHERE r.type = ? AND r.ticket_id IS NOT"
+                " NULL AND json_extract(r.data_json, '$.pr_url') IS NOT NULL"
+                " AND r.id = (SELECT MAX(x.id) FROM events x WHERE x.ticket_id = r.ticket_id"
+                " AND x.type IN (?, ?, ?, ?, ?)) AND NOT EXISTS (SELECT 1 FROM events d"
+                " WHERE d.ticket_id = r.ticket_id AND d.type = ?"
+                " AND json_extract(d.data_json, '$.run') = json_extract(r.data_json, '$.run'))"
+                " ORDER BY r.ticket_id",
+                (REBUILD, *_RUN_EVENTS, READY_CHECKED),
+            ).fetchall()
+        for tid, event_id in rows:
+            try:
+                self._waiting(str(tid), int(event_id))
+            except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
+                self.failed.append(f"ticket {tid}: {redact(str(exc))}")
+
+    def _ready_settle(self, tid: str, run: int, data: Mapping[str, object]) -> None:
+        self.deps.store.append_event(
+            READY_CHECKED,
+            dedup_key=f"{READY_CHECKED}:{tid}:{run}",
+            ticket_id=int(tid),
+            data={"run": run, **data},
         )
-        self._settle(tid, run, {"branch": branch, "base": state.head if state else None})
+
+    def _requeued_since(self, tid: str, run: int) -> bool | None:
+        """Whether the ticket's history changed after the rebuild's own requeue to ``ready``
+        (``None``: that requeue is not in it)."""
+        note = f"landing: rebuild as run r{run}"
+        history = self.deps.store.ticket_events(int(tid))
+        at = next(
+            (
+                i
+                for i in range(len(history) - 1, -1, -1)
+                if history[i].kind == "state"
+                and history[i].body == note
+                and history[i].data.get("to") == ItemState.READY.value
+            ),
+            None,
+        )
+        if at is None:
+            return None
+        return any(e.kind in _PERSON_KINDS for e in history[at + 1 :])
+
+    def _waiting(self, tid: str, event_id: int) -> None:
+        if not isinstance(self.deps.tracker, LandedFinisher):
+            return  # the change to done could not be refused for a claimed ticket
+        rebuild = next((e for e in self.deps.store.list_events(int(tid)) if e.id == event_id), None)
+        if rebuild is None:
+            return
+        run, pr_url = int(rebuild.data.get("run", -1)), str(rebuild.data.get("pr_url"))
+        prev = rebuild.data.get("previous_attempt") or {}
+        branch = str(prev.get("branch") or "") if isinstance(prev, Mapping) else ""
+        item = self.deps.tracker.get(ItemRef(tracker=self.deps.tracker.name, id=tid))
+        if item is None:
+            return
+        if item.runs >= run:
+            self._ready_settle(tid, run, {"skipped": "the rebuild run was claimed"})
+            return
+        if item.state is not ItemState.READY or item.extra.get("claim_id") is not None:
+            return  # not requeued yet (landing_act repairs it), or cancelled or held for now
+        changed = self._requeued_since(tid, run)
+        if changed is None or changed:
+            self._ready_settle(tid, run, {"skipped": "the ticket moved on"})
+            return
+        project = project_for(item, self.deps.config)
+        if not branch or project is None:
+            self._ready_settle(tid, run, {"skipped": "no old result to check"})
+            return
+        landed = self._landed_event(tid, branch)
+        if landed is not None:  # recorded, but the ticket did not become done
+            if self._finish(item, project, branch, landed.data, pr_url, exact=True):
+                self._ready_settle(tid, run, {"branch": branch, "landed": landed.data.get("ref")})
+            return
+        if not self.checkable(project):
+            self._ready_settle(tid, run, {"skipped": "the result cannot be checked"})
+            return
+        repo = self.repo(item, project)
+        if repo is None:
+            return
+        has, snapshot = self._watch(project, repo)
+        if not has:
+            self._ready_settle(tid, run, {"skipped": "no open-pull snapshot to watch"})
+            return
+        if snapshot is None or snapshot.with_url(pr_url) is not None:
+            return  # still open, or not read this pass: no call
+        state = self.project(project, repo)
+        if project in self.broken:
+            return  # the base could not be read this pass: asked again next pass
+        if state is None or state.head is None:
+            self._ready_settle(tid, run, {"skipped": "the base cannot be read"})
+            return
+        proof = self._prove(item, project, state, branch, pr_url)
+        if proof is None:  # closed without a merge (or not provable): the rebuild goes on
+            self._ready_settle(tid, run, {"branch": branch, "base": state.head, "landed": None})
+            return
+        data = {
+            "branch": branch,
+            "base": state.head,
+            "ref": proof.ref,
+            "how": proof.detail,
+            "pr_url": pr_url,
+        }
+        # The event comes first: a crash before the state change is repaired by the next pass.
+        self.deps.store.append_event(
+            LANDED, dedup_key=f"{LANDED}:{tid}:{branch}", ticket_id=int(tid), data=data
+        )
+        if self._finish(item, project, branch, data, pr_url, exact=True):
+            self._ready_settle(tid, run, {"branch": branch, "landed": proof.ref})
 
 
 def step(ctx: StepContext) -> None:
@@ -491,5 +889,6 @@ def step(ctx: StepContext) -> None:
         except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
             detect.failed.append(f"ticket {item.ref}: {redact(str(exc))}")
     detect.blocked_rebuilds()
+    detect.waiting_rebuilds()
     if detect.failed:
         raise RuntimeError("; ".join(detect.failed))

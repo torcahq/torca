@@ -12,6 +12,7 @@ from torca.cloud import allowlist
 from torca.cloud.collect._common import SourceUnavailable, collect_all
 from torca.cloud.collect.events import event_row, event_rows
 from torca.cloud.registry import Collector, collectors
+from torca.config.load import load_config
 from torca.contracts.cloud.base import EventRow, KindData
 from torca.contracts.cloud.kinds import all_kinds, parse_record
 from torca.contracts.hostreport import GuardStatus, HostReport, RunnerStatus, RunningJob, SlotInfo
@@ -19,6 +20,7 @@ from torca.control import pauses
 from torca.core.report import FINISHED_EVENT
 from torca.model import ItemState, JobPhase
 from torca.prefect_io import JOB_DEPLOYMENT, StateType
+from torca.queue_store import ensure_route_queues
 from torca.store import Event, Store, TicketEvent
 from torca.testing.fake_prefect_io import FakePrefectIO
 
@@ -129,6 +131,7 @@ def test_every_record_validates_against_the_protocol(
     store.upsert_quota_windows("claude", [("five_hour", 0.5, NOW + timedelta(hours=1))], NOW)
     prefect.publish_host_report(report())
     pauses.pause("{}".format(home / "config" / "torca.toml"), _scope("project:api"))
+    ensure_route_queues(store, load_config(str(home / "config" / "torca.toml")))
 
     result = collect_all(ctx(home, "tickets", "config"))
 
@@ -136,6 +139,7 @@ def test_every_record_validates_against_the_protocol(
     assert kinds_of(result.records) == {
         "host",
         "project",
+        "tqueue",
         "ticket",
         "ticket_text",
         "run",
@@ -191,10 +195,35 @@ def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None
     (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
     assert bare.model_dump() == {
-        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": None,
-        "limits": None,
+        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": 1,
+        "limits": None, "queue": None, "max_running": None, "running": 0, "ready": 0,
+        "held": 0, "set_by": None, "set_at": None, "digest": bare.model_dump()["digest"],
     }  # fmt: skip
+    assert len(bare.model_dump()["digest"]) == 64
     assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
+
+
+def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) -> None:
+    from torca.control import projects
+
+    projects.set_project(None, "api", weight=4, max_running=None, actor="cloud:mem_1")
+    Store.in_data_dir().add_ticket(project="api", title="t", created_by="cli:me")
+    (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
+    data = record.model_dump()
+    assert (data["weight"], data["max_running"], data["ready"]) == (4, None, 1)
+    assert data["set_by"] == "cloud:mem_1"
+    assert data["set_at"] is not None
+    assert data["queue"] is not None
+
+
+def test_project_never_sends_the_local_user_or_host(home: Path, prefect: FakePrefectIO) -> None:
+    from torca.control import projects
+
+    projects.set_project(None, "api", weight=4, actor="cli:octo@workstation")
+    (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
+    assert record.model_dump()["set_by"] == "cli"
+    assert "octo" not in record.model_dump_json()
+    assert "workstation" not in record.model_dump_json()
 
 
 # ---------------------------------------------------------------------------------------- events
@@ -561,10 +590,12 @@ def test_waiting_reason_is_sent_again_only_when_it_changes(
     from torca.config.schema import TorcaConfig
     from torca.core.intake import IntakeDeps, intake_pass
     from torca.model import Pause, PauseReason
+    from torca.queue_store import ensure_route_queues
     from torca.trackers.tickets import TicketsTracker
 
     store.add_ticket(project="api", title="t", created_by="cli:x")
     config = TorcaConfig.model_validate(tomllib.loads(CONFIG))
+    ensure_route_queues(store, config)  # as a Bridge that has started once
 
     def a_pass(minutes: int) -> KindData:
         deps = IntakeDeps(

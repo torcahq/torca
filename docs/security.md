@@ -137,6 +137,9 @@ Configuration files hold references, never secrets:
   An approval must name the digest of the text the person was shown, and the Bridge compares it with the text
   it holds in the transaction that makes the ticket ready, so a ticket changed after it was shown is never
   approved. Anyone who can sign with the service key can still approve any held ticket whose text they know.
+- **With `[cloud] queue_actions = true` a web account can change what starts first.** It can then make, change,
+  delete and pause ticket queues ([cloud](cloud.md#queue-actions)). Only administrators should; the Bridge cannot
+  see a member's role and trusts the service to sign queue requests for administrators only.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
 - **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the

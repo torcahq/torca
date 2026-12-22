@@ -17,7 +17,7 @@ A **route** says what a machine must have; a **queue** says in which order and h
 |---|---|---|
 | name | lower-case letters, digits and single hyphens, starting with a letter; at most 32 characters | made up |
 | priority | `high`, `normal`, `low` | `normal` |
-| weight | 1 or more; the queue's share is its weight against the weights of all queues | `1` |
+| weight | 1 or more; the queue's share is its weight against the weights of the queues of the same priority | `1` |
 | max running | a number, or `none` for no limit | `none` |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
@@ -145,6 +145,37 @@ Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca -
 Every change is one queue event (who, when, what, the old and the new value), shown by `show`. A change to the value
 a queue already has writes nothing.
 
+## A project's queue, share and limit
+
+```
+torca project list
+torca project show api
+torca project set api --queue overnight
+torca project set api --weight 3 --max-running 2
+torca project set api --max-running none
+torca project set api --reset weight --reset max-running --reset queue
+```
+
+Each takes `--json` and works through the [remote CLI](remote-cli.md).
+
+- `torca.toml` holds the default `weight` and `max_running` of a project. A value set with `project set` is kept in
+  the store and wins, without a restart, from the next intake pass, until `--reset` takes it away. `--max-running
+  none` stores "no limit": it wins over a limit in the file, which is not the same as nothing set.
+- `weight` is a whole number of 1 or more; `max_running` a whole number of 1 or more, or `none`. To stop a project,
+  pause it (`torca pause project:<p>`); 0 is refused.
+- `--queue` is the same change as `torca queue assign <q> --project <p>`; `--reset queue` takes the stored queue
+  away, so that the project's tickets go by their route again.
+- Lowering a limit stops no running job; it only keeps new ones from starting.
+- `list` marks a stored value with `*`. `show` prints the value in effect, the file's value, who set the stored one
+  and when, and the history.
+- Every change is one project event with who, when, the old and the new value (a queue change is a queue event, as
+  for `queue assign`). A change to the value already there writes nothing.
+- A stored value of a project that is no longer in `torca.toml` is kept but not used; it works again when the project
+  comes back.
+
+The intake pass, the forecast, `torca project` and the cloud records all work the values out with the same function,
+and `torca intake --dry-run` names the limit in effect, such as `fair share: project api at max_running 2`.
+
 ## Renaming
 
 The id stays. The old name keeps working for 30 days: every command accepts it and prints `now called <new>`, and no
@@ -164,6 +195,17 @@ are not touched.
 `torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
 the default queue, and the moved tickets that have not started. The name stays reserved in that time.
 
+## From the web app
+
+A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
+counts, pause, old names, and a deleted queue while it can be restored), and each ticket's and project's
+queue, and each project's share and limit in effect. With `[cloud] queue_actions = true` the web app can also
+add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue, share and limit
+(`project.set`); each request runs the same code as the command and the history names
+`cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
+it: see [cloud](cloud.md#queue-actions).
+
 ## Backups
 
-`torca backup` and `torca restore` keep the queues: they are part of the store.
+`torca backup` and `torca restore` keep the queues and the values set with `torca project set`: they are part of
+the store.

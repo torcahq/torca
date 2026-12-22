@@ -312,3 +312,53 @@ def test_private_repo_without_identity_is_fine(fake: Prefect, http: respx.MockRo
     row = _rows(_run("--json", "doctor"))["identity"]
 
     assert row["ok"] is True
+
+
+MERGER_CONFIG = """
+[publishers.github]
+type = "github"
+token = "env:DOCTOR_TEST_TOKEN"
+
+[projects.app]
+repo = "https://github.com/example-org/app.git"
+publisher = "github"
+base_branch = "stage"
+merger = { enabled = true }
+"""
+
+
+@pytest.mark.parametrize(
+    ("permissions", "ok", "words"),
+    [
+        ({"push": True}, True, "can push"),
+        ({"push": True, "admin": True}, True, "admin"),
+        ({"pull": True}, False, "cannot push"),
+    ],
+)
+def test_merger_credential_may_merge_without_merging(
+    fake: Prefect,
+    http: respx.MockRouter,
+    config_file: Path,
+    permissions: dict[str, bool],
+    ok: bool,
+    words: str,
+) -> None:
+    config_file.write_text(MERGER_CONFIG, encoding="utf-8")
+    http.get("https://api.github.com/user").mock(
+        return_value=httpx.Response(200, json={"login": "torca-bot"})
+    )
+    http.get(REPO).mock(return_value=httpx.Response(200, json={"permissions": permissions}))
+
+    rows = {row.name: row for row in doctor.diagnose().checks}
+
+    row = rows["merger:app"]
+    assert row.ok is ok
+    assert words in row.detail
+    assert TOKEN not in row.detail
+    assert all(call.request.method == "GET" for call in http.calls)
+
+
+def test_no_merger_no_row_and_no_call(fake: Prefect, http: respx.MockRouter) -> None:
+    rows = {row.name for row in doctor.diagnose().checks}
+    assert not any(name.startswith("merger:") for name in rows)
+    assert not any(call.request.url.path == "/user" for call in http.calls)

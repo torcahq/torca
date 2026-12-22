@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from torca.cloud.commands._host import host_errors
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.host_actions import ResumeHostArgs
 from torca.control import NotFound, pauses
 
@@ -17,9 +17,7 @@ class ResumeHost(RequestHandler[ResumeHostArgs]):
     SETTING = "host_actions"
     Args = ResumeHostArgs
 
-    def run(
-        self, ctx: RequestContext, args: ResumeHostArgs, expect: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: ResumeHostArgs, expect: Expect) -> dict[str, Any]:
         request = ctx.request
         with host_errors():
             try:
