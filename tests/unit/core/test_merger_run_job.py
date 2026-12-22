@@ -115,3 +115,27 @@ def test_a_worker_that_does_not_know_the_type_pushes_nothing(tmp_path: Path) -> 
     before = _refs(bare)
     assert _run(tmp_path, spec) is Outcome.INFRA_FAILURE
     assert _refs(bare) == before
+
+
+def test_a_run_clones_with_the_projects_token_when_the_merger_has_its_own_app() -> None:
+    """The workers can read the project's repo already: no token of the merger's app, so no
+    gateway, is needed for a test run."""
+    data = _config().model_dump(mode="json", exclude_unset=True)
+    data["publishers"]["app"] = {
+        "type": "github",
+        "auth": "app",
+        "app_id": 7,
+        "private_key": "file:/k",
+    }
+    data["projects"]["app"]["merger"]["publisher"] = "app"
+    config = TorcaConfig.model_validate(data)
+    run = Run(
+        project="app",
+        kind=RunKind.HEAD,
+        sha="a" * 40,
+        state=RunState.QUEUED,
+        queued_at=datetime.now(UTC),
+        job_key="torca:merger:app:head:1",
+    )
+    publish = merger_run_job(config, run, INSTALLATION).publish
+    assert (publish.publisher, publish.clone_type, publish.credentials) == ("gh", "github", None)

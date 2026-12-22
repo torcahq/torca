@@ -29,6 +29,11 @@ one of its routes waits for another host of that route, or for `--undrain`. Only
 taken when the drain began still starts, within a few seconds; the drain waits for it too. If no other host takes the
 route, its runs wait in the queue.
 
+Drain or pause? Drain for maintenance on the host itself: it is set on the host, survives a restart and stops the
+worker once it is empty. Pause (`torca pause host:<name>`, [operations.md](operations.md)) to keep a host from new work
+for a while from the Bridge or the web app: no new run starts either, and the host takes work again within one check
+(30 s) after `torca resume`, without a restart while jobs still run.
+
 ## Why the worker is not stopped at once
 
 Measured with Prefect's process worker on Linux, with the deployment settings torca uses (`stream_output` on):

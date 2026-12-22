@@ -621,8 +621,17 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
 
-**Paused while a run was waiting.** A worker declines that run because of the pause. This counts as no attempt,
-decline or infrastructure failure: the ticket goes back to `ready`, and starts when the pause is lifted.
+**Paused while a run was waiting.** A pause of `all`, a project, a runner or an account: intake starts no new run
+for it, and a worker declines a run that was already waiting. This counts as no attempt, decline or infrastructure
+failure: the ticket goes back to `ready`, and starts when the pause is lifted.
+
+A pause of one host (`torca pause host:<name>`) is not a [drain](drain.md), but new work stops alike: its running
+jobs finish, and within one host check (30 s) its Prefect worker takes no new run, so a waiting run starts on another
+host of the route, or stays in its queue until `torca resume host:<name>`. The same holds while any other hard host
+check fails with jobs still running (disk, for example). A run that the host took in the seconds before it knew is
+declined as paused: it counts nowhere either, and the next run is submitted after `[retry] decline_delay_s`
+(default 90 s, ± 30 %), so it never loops fast and never becomes an `infra_failure`. Runs declined by a worker of an
+earlier version still count as ordinary declines.
 
 **Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.

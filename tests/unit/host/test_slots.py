@@ -270,10 +270,15 @@ def test_settings_come_from_the_environment(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------- reading the inputs
 
 
-def _job(scratch: Path, name: str, project: str, phase: str = "agent_running") -> Path:
+def _job(
+    scratch: Path, name: str, project: str, phase: str = "agent_running", repo: str | None = None
+) -> Path:
     root = scratch / "jobs" / name
     root.mkdir(parents=True)
-    meta = {"phase": phase, "spec": {"project": project}}
+    spec: dict[str, object] = {"project": project}
+    if repo is not None:
+        spec["repo"] = {"url": repo, "base_branch": "main"}
+    meta = {"phase": phase, "spec": spec}
     (root / "meta.json").write_text(json.dumps(meta))
     return root
 
@@ -376,3 +381,163 @@ def test_meter_reports_each_sample_and_survives_a_failing_callback() -> None:
     meter = UsageMeter(1, sampler=lambda _root: (1, {}), on_sample=boom)
     meter.sample_once()
     assert meter.peak_bytes == 1
+
+
+# ---------------------------------------------------------- SLOTS-REPO-HISTORY: history per repo
+
+NOW = 1_800_000_000.0
+REPO = "https://example.test/acme/shop.git"
+
+
+def _add(
+    state: Path, project: str, n: int, peak_gb: float, avg_gb: float, repo: str | None
+) -> None:
+    store = UsageStore(state)
+    for i in range(n):
+        rec = UsageRecord(int(peak_gb * GB), 1.0, 1.0, NOW - 60 * (n - i), int(avg_gb * GB), repo)
+        store.add(project, rec)
+
+
+def _without_repo(state: Path) -> None:
+    """The file as torca before SLOTS-REPO-HISTORY wrote it (no ``repo`` key)."""
+    path = state / "usage.json"
+    data = json.loads(path.read_text())
+    for recs in data.values():
+        for rec in recs:
+            rec.pop("repo", None)
+    path.write_text(json.dumps(data))
+
+
+def _slots(state: Path, scratch: Path, free_gb: float) -> tuple[Inputs, int]:
+    settings = Settings(16, 8, str(scratch), str(state))
+    reading = LoadReading(mem_free_gb=free_gb, mem_total_gb=40.0)
+    got = slots_io.read_inputs(settings, reading, cpus=24, now=NOW)
+    return got, fit(got, limit=16, min_free_bytes=8 * GB)
+
+
+def test_thin_project_counts_with_its_siblings_history(tmp_path: Path) -> None:
+    """One record of its own: the new project counts with the numbers of the other project of its
+    repository (3.3 GB peak, 1.6 GB typical), not with the 4 GB default, and more jobs fit."""
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _add(state, "shop-api", KEEP, 3.3, 1.6, REPO)
+    _add(state, "shop-web", 1, 2.0, 1.0, REPO.removesuffix(".git") + "/")  # same repository
+    got, after = _slots(state, scratch, 30.0)
+    assert got.peaks == {"shop-api": int(3.3 * GB), "shop-web": int(3.3 * GB)}
+    assert got.typicals == {"shop-api": int(1.6 * GB), "shop-web": int(1.6 * GB)}
+    assert new_job(got.peaks, got.typicals) == (int(1.6 * GB) + NEW, int(3.3 * GB) + NEW)
+    # Before (the same file without repositories): the default sizes every new job.
+    _without_repo(state)
+    old, before = _slots(state, scratch, 30.0)
+    assert old.peaks == {"shop-api": int(3.3 * GB), "shop-web": None}
+    # 30 - 8 = 22: 4.3 GB each, no burst -> 5; 1.9 GB each and two 1.7 GB bursts -> 9.
+    assert (before, after) == (5, 9)
+
+
+def test_no_history_anywhere_is_as_before(tmp_path: Path) -> None:
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _job(scratch, "j1", "shop-api", repo=REPO)
+    got, n = _slots(state, scratch, 30.0)
+    assert got.peaks == {}
+    assert got.typicals == {}
+    assert new_job(got.peaks, got.typicals, ["shop-api"]) == (
+        DEFAULT_JOB_BYTES + NEW,
+        DEFAULT_JOB_BYTES + NEW,
+    )
+    # Too few records in the whole repository: still the default.
+    _add(state, "shop-api", 1, 2.0, 1.0, REPO)
+    _add(state, "shop-web", 1, 2.0, 1.0, REPO)
+    got, m = _slots(state, scratch, 30.0)
+    assert got.peaks == {"shop-api": None, "shop-web": None}
+    assert got.typicals == {"shop-api": None, "shop-web": None}
+    assert n == m == 5  # the running job (its whole 4 GB) and (30 - 8 - 4) / 4.3 new ones
+
+
+def test_new_project_on_a_heavy_repository_counts_with_its_heavy_peak(tmp_path: Path) -> None:
+    """Safer than the default too: a small first job does not make a 12 GB repository look 4."""
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _add(state, "big-a", KEEP, 12.0, 3.0, REPO)
+    _add(state, "big-b", 1, 0.5, 0.2, REPO)
+    got, _ = _slots(state, scratch, 30.0)
+    assert got.peaks["big-b"] == 12 * GB > DEFAULT_JOB_BYTES
+    # A running job of a project with no record at all borrows it as well.
+    _job(scratch, "j1", "big-c", repo=REPO)
+    got, _ = _slots(state, scratch, 30.0)
+    assert got.peaks["big-c"] == 12 * GB
+    assert got.typicals["big-c"] == 3 * GB
+
+
+def test_records_without_repo_take_it_from_running_specs_or_own_records(tmp_path: Path) -> None:
+    """Right after the upgrade no record has a repository. It comes from the specs of the running
+    jobs, or from any record of the project that has one; never from the project's name."""
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _add(state, "shop-api", KEEP, 3.3, 1.6, None)
+    _add(state, "shop-web", 1, 2.0, 1.0, None)
+    _add(state, "shop-api-2", 1, 2.0, 1.0, None)  # a similar name is no evidence
+    got, _ = _slots(state, scratch, 30.0)
+    assert got.peaks == {"shop-api": int(3.3 * GB), "shop-web": None, "shop-api-2": None}
+    # A running job of shop-api names its repository; one of shop-web the same one.
+    _job(scratch, "j1", "shop-api", repo=REPO)
+    _job(scratch, "j2", "shop-web", repo=REPO)
+    got, _ = _slots(state, scratch, 30.0)
+    assert got.peaks == {"shop-api": int(3.3 * GB), "shop-web": int(3.3 * GB), "shop-api-2": None}
+    # Mixed: no job runs, but one newer record of each has the repository; the old ones count too.
+    for root in (scratch / "jobs").iterdir():
+        (root / "meta.json").write_text(json.dumps({"phase": "reported"}))
+    _add(state, "shop-api", 1, 3.3, 1.6, REPO)
+    _add(state, "shop-web", 1, 2.0, 1.0, REPO)
+    got, _ = _slots(state, scratch, 30.0)
+    assert got.peaks["shop-web"] == int(3.3 * GB)
+    assert got.peaks["shop-api-2"] is None
+
+
+# The worker of SLOTS-REPO-HISTORY: 17 recent projects on 5 repositories, 7 with 1 or 2 records.
+# The peaks are 3.3 GB in all projects of "one" and 4 to 8 GB in all of "other"; the largest
+# measured typical is 2.6 GB. (project, repository, records, peaks, average)
+_FLEET: list[tuple[str, str, int, list[float], float]] = [
+    *[(f"one-{i}", "one", KEEP, [3.3], 1.5) for i in range(3)],
+    *[(f"one-thin-{i}", "one", 1 + i % 2, [3.3], 1.5) for i in range(3)],
+    *[(f"other-{i}", "other", KEEP, [4.0, 5.0, 6.0, 7.0, 8.0], 2.6) for i in range(3)],
+    ("other-thin", "other", 2, [4.0, 5.0], 2.6),
+    ("three-0", "three", KEEP, [2.5], 1.2),
+    *[(f"{r}-1", r, KEEP, [2.5], 1.2) for r in ("three", "four", "five")],
+    *[(f"{r}-thin", r, 1, [2.5], 1.2) for r in ("three", "four", "five")],
+]
+
+
+def _fleet(state: Path) -> None:
+    store = UsageStore(state)
+    for project, repo, n, peaks_gb, avg_gb in _FLEET:
+        for i in range(n):
+            peak = int(peaks_gb[i % len(peaks_gb)] * GB)
+            url = f"https://example.test/acme/{repo}.git"
+            store.add(project, UsageRecord(peak, 1.0, 1.0, NOW - 60 * i, int(avg_gb * GB), url))
+
+
+@pytest.mark.parametrize(
+    ("total_gb", "free_gb", "before", "after"),
+    [
+        (39.0, 24.0, 2, 2),
+        (39.0, 30.0, 3, 4),
+        (39.0, 36.0, 5, 6),
+        (125.0, 100.0, 20, 28),
+        (125.0, 120.0, 24, 32),
+    ],
+)
+def test_the_fleet_of_the_ticket(
+    tmp_path: Path, total_gb: float, free_gb: float, before: int, after: int
+) -> None:
+    """The numbers of the table in the pull request (``limit`` 32, 32 CPUs, 8 GB kept free)."""
+    scratch, state = tmp_path / "scratch", tmp_path / "state"
+    _fleet(state)
+    assert sum(1 for p in _FLEET if p[2] < 3) == 7
+    assert len(_FLEET) == 17
+
+    def number() -> int:
+        settings = Settings(32, 8, str(scratch), str(state))
+        reading = LoadReading(mem_free_gb=free_gb, mem_total_gb=total_gb)
+        got = slots_io.read_inputs(settings, reading, cpus=32, now=NOW)
+        return fit(got, limit=32, min_free_bytes=8 * GB)
+
+    new = number()
+    _without_repo(state)
+    assert (number(), new) == (before, after)

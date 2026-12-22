@@ -464,3 +464,47 @@ def test_the_watchkeepers_hold_file_also_stops_taking_work(
     assert not worker_child._draining()
     (tmp_path / paths.HOLD_FILE).write_text("a hard host check fails\n")
     assert worker_child._draining()
+
+
+# ------------------------------------------------------------------------- pause (HOST-PAUSE-SAFE)
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["paused (host:host-a): manual", "disk_free: 1.0 GB free, need 20"],
+    ids=["pause", "disk"],
+)
+def test_a_held_host_takes_no_new_run_while_a_job_runs_and_takes_them_after(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, why: str
+) -> None:
+    real = worker_child._draining
+    h = Harness(monkeypatch)
+    monkeypatch.setattr(worker_child, "_draining", real)  # the files, not the harness flag
+    monkeypatch.setattr(paths, "state_dir", lambda: tmp_path)
+    h.snapshot = ([], [])
+    runs = responses(3)
+    h.waiting = runs[:1]
+    assert h.poll() == ["run-0"]  # one job runs
+
+    # The Watchkeeper holds the host (a host pause or a failed disk check): two runs wait.
+    (tmp_path / paths.HOLD_FILE).write_text(why + "\n")
+    h.waiting = runs[1:]
+    for _ in range(3):
+        h.clock += 10
+        assert h.poll() == []  # neither, however long they wait
+    assert len(h.held) == 1
+
+    # Resumed: the next check removes the file and the next poll takes both, no restart.
+    (tmp_path / paths.HOLD_FILE).unlink()
+    h.clock += 10
+    assert h.poll() == ["run-1", "run-2"]
+
+
+def test_an_unreadable_hold_file_takes_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def broken() -> Path:
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(paths, "state_dir", broken)
+    assert not worker_child._draining()

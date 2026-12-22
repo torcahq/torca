@@ -220,7 +220,8 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 See [merger.md](merger.md). **Partly active in this version**: ready pull requests are merged; testing the
 head of the base branch comes later. Start with `dry_run = true`. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
 on, `base_branch` may not be one of `never_merge_into`, `[projects.<name>.gate]` must be off, and
-the forge publisher (`promote_via`, else `publisher`) must have the merger methods.
+the forge publisher (`publisher` of this table, else `promote_via`, else the project's `publisher`)
+must have the merger methods.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -237,11 +238,12 @@ the forge publisher (`promote_via`, else `publisher`) must have the merger metho
 | `while_red` | `hold` or `merge` | from `[merger]` | whether ordinary pull requests merge while the head is red |
 | `on_red` | `fix` | from `[merger]` | after the breaking pull request is found: open a fix ticket |
 | `retest_red` | integer 0-2 | from `[merger]` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets per cause before it needs a person |
+| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets while the head stays red before it needs a person |
 | `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
 | `dry_run` | boolean | from `[merger]` | write what would be merged as rows and events; call nothing that writes to the forge |
+| `publisher` | string | `promote_via`, else the project's `publisher` | this table only, not `[merger]`: the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging; it must be able to merge in the project's `repo`. Publishing, promote, landing, test runs and the tokens lent to jobs keep the project's publishers |
 
 ### torca.toml: `[projects.<name>.landing]`
 
@@ -436,7 +438,7 @@ See [merger.md](merger.md). **Partly active in this version** (see above). The d
 | `while_red` | `hold` or `merge` | `hold` | whether ordinary pull requests merge while the head is red |
 | `on_red` | `fix` | `fix` | after the breaking pull request is found: open a fix ticket |
 | `retest_red` | integer 0-2 | `1` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | `2` | fix tickets per cause before it needs a person |
+| `max_fix_attempts` | integer 0-5 | `2` | fix tickets while the head stays red before it needs a person |
 | `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |

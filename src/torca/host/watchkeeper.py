@@ -27,7 +27,10 @@ What it does, in order:
   the child once no job is running and no run it may be starting is left (the same test as a
   drain: stopping it while it starts a run would leave that run Pending until
   ``pending_timeout_s``). The file is removed and the child started again once the checks pass.
-  Then the host report ``torca_host_<name>`` is published.
+  The checks also run once at start-up, before any child, so a file left behind never holds a
+  healthy host. A pause of this host is such a failure (HOST-PAUSE-SAFE): its waiting runs go to
+  other hosts of the route instead of being declined here. Then the host report
+  ``torca_host_<name>`` is published.
 - **A refused token** (the gateway answers 401, ``torca hosts token revoke``): the child exits on
   its first refused poll (Prefect's worker gives up on a 4xx), and the ``prefect`` check fails with
   :data:`REFUSED_DETAIL`, so the child is not started again; the Watchkeeper logs it and keeps
@@ -792,13 +795,17 @@ class Watchkeeper:
 
     def start(self) -> None:
         """Start-up: take the instance lock, kill survivors, orphan sweep, clean-up stage 2,
-        compute routes."""
+        compute routes, and set or clear the hold file."""
         self.acquire_instance_lock()
         self.kill_survivors()
         self.sweep_orphans()
         self.cleanup_stage2()
         self._next_cleanup = self.clock.monotonic() + self.cleanup_interval_s
         self.compute_routes()
+        # A hold file left by an earlier Watchkeeper must not stop a healthy host, nor may a
+        # missing one let a paused host take work: the checks decide it now, before any child
+        # starts (HOST-PAUSE-SAFE). The first tick checks again and reports.
+        self.check()
 
     def compute_routes(self) -> list[str]:
         """Compute :attr:`routes` and :attr:`queues` (once, at start)."""
