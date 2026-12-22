@@ -384,8 +384,6 @@ class Connector:
     def _recover_actions(self) -> None:
         """A request started before a stop is reported as ``unknown`` and never run again."""
         for rid, entry in self.state.actions.items():
-            if entry.expires_at is None:  # an entry that did not load: keep it a while
-                entry.expires_at = self.clock()
             if not _finished(entry.state):
                 entry.state = "unknown"
                 entry.reported = False
@@ -714,12 +712,16 @@ class Connector:
         self._save()
 
     def _prune_actions(self, now: datetime) -> None:
+        """Drop reported requests that expired a while ago.
+
+        An entry whose expiry is not known (it did not load, or its time has no zone) gets the
+        latest one its request can have, so that it outlives the signed request: the service, or
+        anyone who kept a copy, could otherwise have it run a second time.
+        """
         for rid, entry in list(self.state.actions.items()):
-            try:
-                over = entry.expires_at is None or now - entry.expires_at > ACTION_KEEP
-            except TypeError:  # a time without a zone
-                over = True
-            if entry.reported and over:
+            if entry.expires_at is None or entry.expires_at.tzinfo is None:
+                entry.expires_at = now + actions.MAX_SKEW + actions.MAX_LIFETIME
+            if entry.reported and now - entry.expires_at > ACTION_KEEP:
                 del self.state.actions[rid]
 
     def _run_request(self, rid: str, raw: Mapping[str, Any], now: datetime) -> None:

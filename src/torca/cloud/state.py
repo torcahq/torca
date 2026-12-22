@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import tempfile
 from datetime import UTC, datetime
@@ -25,7 +26,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from torca.contracts.cloud.messages import RequestResult
+from torca.contracts.cloud.messages import ULID_PATTERN, RequestResult
 
 __all__ = [
     "MAX_ACTIONS",
@@ -96,10 +97,22 @@ class ActionEntry(_Model):
     state: ActionState
     expires_at: datetime | None
     """The request's ``expires_at``; ``None`` only for an entry that did not load (see
-    :attr:`ConnectorState.actions`) until the connector starts."""
+    :attr:`ConnectorState.actions`), until the connector next takes requests: it then gets the
+    latest time its request can have."""
     result: RequestResult | None = None
     reported: bool = False
     """True once a ``sync`` carrying the result was answered."""
+
+    @field_validator("expires_at", mode="before")
+    @classmethod
+    def _iso_time(cls, value: object) -> object:
+        """Only ISO text: a number would load as a time in 1970, and the entry would be dropped
+        while its request can still be sent again."""
+        if value is None or isinstance(value, datetime):
+            return value
+        if not isinstance(value, str):
+            raise ValueError("must be a time written as text")
+        return datetime.fromisoformat(value)
 
 
 class Stop(_Model):
@@ -136,7 +149,8 @@ class ConnectorState(_Model):
 
     An entry that does not load (written by hand, or by a later torca) does not lose the rest:
     it is kept as ``started`` with no time, so the request is reported ``unknown`` and never run
-    again."""
+    again. An entry whose key is not a request id is dropped: a request with such an id is never
+    taken, and its result could not be reported."""
 
     @field_validator("actions", mode="before")
     @classmethod
@@ -145,6 +159,9 @@ class ConnectorState(_Model):
             return value
         kept: dict[object, ActionEntry] = {}
         for rid, raw in value.items():
+            if not isinstance(rid, str) or re.fullmatch(ULID_PATTERN, rid) is None:
+                log.warning("%s: an entry whose key is not a request id is dropped", STATE_FILE)
+                continue
             try:
                 kept[rid] = ActionEntry.model_validate(raw)
             except ValidationError as error:

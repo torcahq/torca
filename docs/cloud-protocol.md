@@ -232,8 +232,8 @@ Example (signed with the public test key; the file is `tests/contracts/cloud/syn
 1. The object matches the request schema: `bad_request`. Then the signature, over the object as
    received, against a key pinned at connect (unknown `key_id`, bad signature, expired key):
    `bad_signature`. A pinned key whose `not_after` is not a time with a zone (or `null`), or whose
-   `alg` is not `ed25519`, verifies nothing. A refusal at these two steps is sent once and not kept; the Bridge does not
-   remember a request it cannot tell from a forgery.
+   `alg` is not `ed25519`, verifies nothing. A refusal at these two steps is sent once and not
+   kept; the Bridge does not remember a request it cannot tell from a forgery.
 2. `bridge_id` and `epoch` are the Bridge's: `wrong_bridge`.
 3. Time: `created_at` far ahead (`bad_request`); life over 1 hour, `expires_at` passed, or
    `not_before` not reached: `expired`.

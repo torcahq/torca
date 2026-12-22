@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -554,6 +554,50 @@ def test_a_ledger_entry_that_does_not_load_is_unknown_and_not_run(env: Env) -> N
     state = load_state(path)
     assert state is not None
     assert state.epoch == data["epoch"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"state": "weird", "expires_at": 3},
+        {"state": "started", "expires_at": "2026-12-22T10:04:00+00:00"},
+    ],
+)
+def test_an_entry_under_a_bad_id_does_not_stop_the_connector(
+    env: Env, entry: dict[str, Any]
+) -> None:
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"]["bad-id"] = entry
+    path.write_text(json.dumps(data), encoding="utf-8")
+    connector = env.run(rounds=2)
+
+    assert connector.state.actions == {}
+    assert connector.state.epoch == data["epoch"]
+
+
+@pytest.mark.parametrize("expires_at", [5, "5", "2026-12-22T10:04:00"])  # the last: no zone
+def test_an_entry_with_no_usable_expiry_outlives_its_request(env: Env, expires_at: object) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id), ttl=timedelta(minutes=50))
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"][request["id"]] = {"state": "started", "expires_at": expires_at}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    connector = env.run(rounds=4)
+    entry = connector.state.actions[request["id"]]
+    assert (entry.state, entry.reported) == ("unknown", True)
+
+    # The signed request may be sent again for as long as any request can be valid.
+    now = datetime.now(UTC)
+    connector._prune_actions(now + actions.MAX_SKEW + actions.MAX_LIFETIME)
+    assert request["id"] in connector.state.actions
+    connector._prune_actions(
+        now + actions.MAX_SKEW + actions.MAX_LIFETIME + loop.ACTION_KEEP + timedelta(minutes=1)
+    )
+    assert request["id"] not in connector.state.actions  # not kept for good
 
 
 def test_a_ticket_claimed_at_the_same_moment_is_refused(env: Env) -> None:
