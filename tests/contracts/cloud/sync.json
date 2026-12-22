@@ -256,16 +256,22 @@
     {
       "kind": "project",
       "key": "web",
-      "rev": "068e3b264c257b529cf2a68e3e3709553d55e2d40821cabc4970705cbf430b4b",
+      "rev": "2c3703e2f3a07c27addd4a17f1ab3cb509277484374408797608d7b721d8d405",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "name": "web",
         "repo": null,
         "publisher": null,
         "base_branch": null,
-        "weight": null,
+        "weight": 2,
+        "max_running": 3,
         "limits": null,
-        "queue": "q_7fk2mz"
+        "queue": "q_7fk2mz",
+        "running": 1,
+        "ready": 4,
+        "held": 0,
+        "set_by": "cloud:mem_3Fq9",
+        "set_at": "2026-12-16T09:30:00Z"
       }
     },
     {

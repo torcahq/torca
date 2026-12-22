@@ -55,6 +55,7 @@
   },
   "x-torca-requests": {
     "pause_host": "#/$defs/PauseHostArgs",
+    "project.set": "#/$defs/SetProjectArgs",
     "queue.add": "#/$defs/AddQueueArgs",
     "queue.assign": "#/$defs/AssignQueueArgs",
     "queue.delete": "#/$defs/DeleteQueueArgs",
@@ -1626,7 +1627,7 @@
         },
         "queue_actions": {
           "default": false,
-          "description": "The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, `queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, `queue.resume`). Only administrators may change queues: the service checks the member's role before it signs.",
+          "description": "The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, `queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, `queue.resume`) and `project.set`. Only administrators may change queues and projects: the service checks the member's role before it signs.",
           "title": "Queue Actions",
           "type": "boolean"
         },
@@ -1643,7 +1644,7 @@
       "type": "object"
     },
     "ProjectData": {
-      "description": "A project. Key: the project name.\n\nWithout the shared section ``config`` only ``name`` is sent; the other fields are ``null``.",
+      "description": "A project. Key: the project name.\n\nWithout the shared section ``config`` the repo, publisher and branch are ``null``; without\n``state`` the queue, the values in effect and the counts are.",
       "properties": {
         "name": {
           "minLength": 1,
@@ -1689,15 +1690,30 @@
         "weight": {
           "anyOf": [
             {
-              "minimum": 0,
-              "type": "number"
+              "minimum": 1,
+              "type": "integer"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
+          "description": "The share in effect: from `project.set`, else the file.",
           "title": "Weight"
+        },
+        "max_running": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The limit in effect; `null`: no limit (or the section `state` is not shared).",
+          "title": "Max Running"
         },
         "limits": {
           "anyOf": [
@@ -1726,6 +1742,72 @@
           "default": null,
           "description": "The id of the queue (`tqueue`) of the project's tickets.",
           "title": "Queue"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tickets claimed or running.",
+          "title": "Running"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ready"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held"
+        },
+        "set_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who set the stored value set last; `null`: only the file's.",
+          "title": "Set By"
+        },
+        "set_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set At"
         }
       },
       "required": [
@@ -2622,6 +2704,78 @@
         "priority"
       ],
       "title": "SetPriorityArgs",
+      "type": "object"
+    },
+    "SetProjectArgs": {
+      "additionalProperties": false,
+      "description": "``project.set``: the same as ``torca project set``. One or more of ``queue``, ``weight``,\n``max_running`` and ``reset``. Left out keeps a value; ``max_running`` null stores \"no limit\"\n(it wins over a limit in ``torca.toml``); ``reset`` takes stored values away so that the file\n(for ``queue``, the route) decides again. ``queue`` is ``queue.assign`` of this project.",
+      "properties": {
+        "project": {
+          "description": "A project name.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+          "title": "Project",
+          "type": "string"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "description": "A queue id (record `tqueue`).",
+              "pattern": "^q_[a-z0-9]{1,32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A whole number of 1 or more.",
+          "title": "Weight"
+        },
+        "max_running": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A whole number of 1 or more; `null`: no limit.",
+          "title": "Max Running"
+        },
+        "reset": {
+          "items": {
+            "enum": [
+              "weight",
+              "max_running",
+              "queue"
+            ],
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Reset",
+          "type": "array"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "title": "SetProjectArgs",
       "type": "object"
     },
     "SetQueueArgs": {

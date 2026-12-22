@@ -298,12 +298,13 @@ queue_actions = true    # default false
 
 It can then make, change, rename, delete, restore and assign queues and pause and resume them, the
 same as `torca queue add | set | rename | rm | restore | assign` and `torca pause | resume
-queue:<q>`. Nothing else: a project's own weight and limit stay in `torca.toml`.
+queue:<q>`, and set a project's queue, share and limit (`project.set`, the same as `torca project
+set`). Nothing else.
 
 **Only administrators may change queues, and the Bridge cannot check that.** It cannot see a
-member's role: it runs any `queue.*` request that the service signed. Whoever turns this setting on
-trusts the service to sign queue requests only for the account's administrators. A queue change
-decides what starts first on every worker, for every project.
+member's role: it runs any `queue.*` or `project.set` request that the service signed. Whoever
+turns this setting on trusts the service to sign them only for the account's administrators. A
+queue or project change decides what starts first on every worker, for every project.
 
 The checks are those of [host actions](#host-actions); the three settings are independent. Then:
 
@@ -314,6 +315,9 @@ The checks are those of [host actions](#host-actions); the three settings are in
 - The queue's history names who asked (`cloud:<member>`), and each request writes one Bridge event
   (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request
   id and who asked. The result carries what the web app needs to undo the change.
+- `project.set` names the project by its name in `torca.toml`; an unknown project is refused. Its
+  `expect.changed_at` is the project's `set_at`. It writes one Bridge event `cloud.project_set`, and
+  the project's history names `cloud:<member>`.
 
 The protocol, results and what the service must do are in
 [cloud-protocol.md](cloud-protocol.md#queue-requests).

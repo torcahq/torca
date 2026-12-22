@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 
 from torca.contracts.cloud.base import KindData
 
@@ -12,7 +12,8 @@ from torca.contracts.cloud.base import KindData
 class ProjectData(KindData):
     """A project. Key: the project name.
 
-    Without the shared section ``config`` only ``name`` is sent; the other fields are ``null``.
+    Without the shared section ``config`` the repo, publisher and branch are ``null``; without
+    ``state`` the queue, the values in effect and the counts are.
     """
 
     KIND: ClassVar[str] = "project"
@@ -21,11 +22,25 @@ class ProjectData(KindData):
     repo: str | None = None
     publisher: str | None = None
     base_branch: str | None = None
-    weight: float | None = Field(default=None, ge=0)
+    weight: int | None = Field(
+        default=None, ge=1, description="The share in effect: from `project.set`, else the file."
+    )
+    max_running: int | None = Field(
+        default=None,
+        ge=1,
+        description="The limit in effect; `null`: no limit (or the section `state` is not shared).",
+    )
     limits: dict[str, int] | None = None
     queue: str | None = Field(
         default=None, description="The id of the queue (`tqueue`) of the project's tickets."
     )
+    running: int | None = Field(default=None, ge=0, description="Tickets claimed or running.")
+    ready: int | None = Field(default=None, ge=0)
+    held: int | None = Field(default=None, ge=0)
+    set_by: str | None = Field(
+        default=None, description="Who set the stored value set last; `null`: only the file's."
+    )
+    set_at: AwareDatetime | None = None
 
     def record_key(self) -> str:
         return self.name

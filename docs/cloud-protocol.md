@@ -106,7 +106,7 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `pause` | scope | state |
 | `budget` | `<scope>/<period>` | state |
 | `quota` | `<runner>/<window>` | state |
-| `project` | name | state (all but `name` and `queue` only with `config`) |
+| `project` | name | state (`repo`, `publisher`, `base_branch` and `limits` only with `config`) |
 | `notice` | notice id | state |
 | `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
 | `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
@@ -127,7 +127,10 @@ place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `dele
 be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
 service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
-`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`; `project` carries `queue`.
+`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`. `project` carries `queue`, and in section
+`state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
+`running`, `ready` and `held`, and `set_by` and `set_at` of the value a person set last (both `null` while only
+`torca.toml` decides). `weight` was listed under `config` before and never filled.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
@@ -379,9 +382,30 @@ Each request that ran writes one Bridge event with `queue_id`, `changed`, the re
 Examples (signed with the public test key): `tests/contracts/cloud/sync_answer_queues.json` and the
 results in `tests/contracts/cloud/sync_queue_results.json`.
 
-**Service obligations. Only administrators may change queues.** The Bridge cannot see a member's
+### `project.set`
+
+The same `[cloud] queue_actions` setting also turns on `project.set`, the same code as `torca project set`:
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `project.set` | `{"project": "api", ...}` with one or more of `queue` (a queue id), `weight`, `max_running` (null: no limit), `reset` (a list of `weight`, `max_running`, `queue`) | `torca project set` |
+
+A member left out keeps its value; `"max_running": null` stores "no limit", which wins over a limit in
+`torca.toml`; `reset` takes a stored value away so that the file (for `queue`, the route) decides
+again. `weight` and `max_running` are whole numbers of 1 or more: `0`, `true`, a fraction or a value
+both set and reset are `unknown_request` (to stop a project, pause it). An unknown project or queue is
+`refused`, code `changed`. `expect.changed_at`, when given, is compared with the project's `set_at`.
+
+**Result**: `project`, `changed`, the values in effect (`queue`, `weight`, `max_running`, `set_at`),
+`old` (the stored value before of each name that changed) and `old_unset` (the names that changed and
+had no stored value). **Undo**: `project.set` with `old` and `"reset": old_unset`. The project's
+history names `cloud:<member>`; the request writes one Bridge event `cloud.project_set` with
+`project`, `changed`, the request id and `requested_by`. Examples:
+`tests/contracts/cloud/sync_answer_projects.json` and `tests/contracts/cloud/sync_project_results.json`.
+
+**Service obligations. Only administrators may change queues and projects.** The Bridge cannot see a member's
 role: the service must check that the member is an administrator of the account before it signs
-any `queue.*` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
+any `queue.*` or `project.set` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
 shown with every change of an existing queue, and name queues by id.
 
 ## Canonical JSON
