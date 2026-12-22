@@ -388,7 +388,8 @@ def test_every_combination_runs_only_what_hello_lists(
 
 def _done() -> SimpleNamespace:
     """Stands in for the view ``pauses.pause`` returns."""
-    return SimpleNamespace(pause=SimpleNamespace(since=datetime(2026, 12, 16, tzinfo=UTC)))
+    at = datetime(2026, 12, 16, tzinfo=UTC)
+    return SimpleNamespace(pause=SimpleNamespace(since=at, changed_at=at))
 
 
 def test_off_by_default(env: Env) -> None:

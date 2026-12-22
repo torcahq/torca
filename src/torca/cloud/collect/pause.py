@@ -13,7 +13,7 @@ from torca.control.pauses import PauseView, pause_view
 
 
 def pause_data(view: PauseView) -> PauseData:
-    return PauseData(**view.model_dump())
+    return PauseData(**view.model_dump(), changed_at=view.changed_at)
 
 
 class PauseCollector(Collector):

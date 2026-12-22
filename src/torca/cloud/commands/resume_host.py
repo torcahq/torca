@@ -21,7 +21,9 @@ class ResumeHost(RequestHandler[ResumeHostArgs]):
         request = ctx.request
         with host_errors():
             try:
-                lifted = pauses.resume_host(ctx.config_path, args.host).removed
+                lifted = pauses.resume_host(
+                    ctx.config_path, args.host, expect_mark=expect.pause_changed_at
+                ).removed
             except NotFound:
                 lifted = []
         ctx.record_event(

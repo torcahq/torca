@@ -151,6 +151,11 @@ def test_every_record_validates_against_the_protocol(
         parsed = parse_record(record)
         assert parsed == data
         assert record.key == data.record_key()
+    [pause] = [d for d in result.records if d.KIND == "pause"]
+    [held] = prefect.read_pauses().pauses
+    assert pause.model_dump(mode="json")["changed_at"] == held.mark.isoformat().replace(
+        "+00:00", "Z"
+    )
 
 
 def _scope(text: str):

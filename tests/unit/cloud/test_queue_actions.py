@@ -390,6 +390,26 @@ def test_pause_and_resume(env: Env, prefect: FakePrefectIO) -> None:
     ]
 
 
+def test_resume_with_the_mark_it_saw(env: Env, prefect: FakePrefectIO) -> None:
+    queue_id = env.make()
+    result = done(env.do("queue.pause", {"queue": queue_id}))
+    first = result["changed_at"]
+    # Someone pauses the queue again for two hours, by hand: the pauses merge.
+    pauses.pause(None, PauseScope("queue", queue_id), duration_s=7200, set_by="cli:me@here")
+    [merged] = prefect.read_pauses().pauses
+    assert merged.until is None
+    assert merged.mark.isoformat() != first
+
+    refused = env.do("queue.resume", {"queue": queue_id}, expect={"pause_changed_at": first})
+    assert (refused["state"], refused["refusal"]["code"]) == ("refused", "changed")
+    assert prefect.read_pauses().pauses == [merged]
+
+    mark = merged.mark.isoformat()
+    lifted = done(env.do("queue.resume", {"queue": queue_id}, expect={"pause_changed_at": mark}))
+    assert lifted["changed"] is True
+    assert prefect.read_pauses().pauses == []
+
+
 def test_a_pause_that_would_have_ended_is_refused(env: Env, prefect: FakePrefectIO) -> None:
     queue_id = env.make()
     past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
