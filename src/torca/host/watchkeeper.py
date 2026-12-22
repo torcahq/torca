@@ -44,7 +44,8 @@ What it does, in order:
   again while the check fails; running jobs carry on. The host check ``version`` reports the
   refusal. An unreadable variable (Prefect down) changes nothing.
 - **Drain** (``torca worker drain``): while ``<state_dir>/drain`` exists the host reports
-  ``draining`` with no free slot, and no child is started. A running child is stopped only once no
+  ``draining`` with no free slot, and no child is started. A running child takes no new run
+  (:mod:`torca.host.worker_child` looks at the same file) and is stopped only once no
   job, no flow run of this host and no run of its queues that it may be starting is left (checked
   every :data:`CHECK_INTERVAL_S`), because stopping it kills them (``docs/drain.md``).
 - A warning is logged when the wall clock moves backwards or jumps by more than
@@ -108,6 +109,7 @@ from torca.host.slots import ENV_VAR as SLOTS_ENV
 from torca.host.slots import Settings as SlotsSettings
 from torca.host.slots_io import make_slots
 from torca.model import JobPhase, Pause
+from torca.paths import DRAIN_FILE
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
 from torca.prefect_io import RouteInfo, RunInfo, StateInfo, StateType, TerminalState
@@ -184,9 +186,6 @@ AUTH_FLAG_DIR = "auth_failed"
 
 CHILD_STATE_FILE = "worker-child.json"
 """Records the running child's process group, so a restarted Watchkeeper can kill a survivor."""
-
-DRAIN_FILE = "drain"
-"""``<state_dir>/drain``: while it exists the host takes no new jobs (who and when inside)."""
 
 TERMINAL_PHASES = frozenset({JobPhase.REPORTED.value, JobPhase.LOST.value})
 

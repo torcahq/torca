@@ -20,6 +20,7 @@ from prefect.client.schemas.responses import WorkerFlowRunResponse
 from prefect.utilities.dispatch import lookup_type
 from prefect.workers.base import BaseWorker
 
+from torca import paths
 from torca.host import slots as slots_mod
 from torca.host import spread, watchkeeper, worker_child
 from torca.host.load import LoadReading
@@ -60,6 +61,7 @@ class Harness:
         self.submitted: list[list[str]] = []
         self.snapshot: tuple[list[spread.Peer], list[RunInfo]] | Exception = ([PEER], [])
         self.clock = 1000.0
+        self.draining = False
 
         async def scheduled(_self: BaseWorker) -> list[WorkerFlowRunResponse]:
             return list(self.waiting)
@@ -73,6 +75,7 @@ class Harness:
         monkeypatch.setattr(BaseWorker, "_get_scheduled_flow_runs", scheduled)
         monkeypatch.setattr(worker_child, "_shared_snapshot", snapshot)
         monkeypatch.setattr(worker_child, "_monotonic", lambda: self.clock)
+        monkeypatch.setattr(worker_child, "_draining", lambda: self.draining)
         monkeypatch.setattr(worker_child, "PREFECT_WORKER_QUERY_SECONDS", _Setting(10))
         self.limiter: anyio.CapacityLimiter | None = None
         self.held: set[uuid.UUID] = set()
@@ -401,3 +404,54 @@ def test_slot_settings_come_from_the_environment(
     assert s.limit == 6
     monkeypatch.setenv(slots_mod.ENV_VAR, "garbage")
     assert worker_child._make_slots(None) is None
+
+
+# ---------------------------------------------------------------------------------------- drain
+
+
+def test_a_draining_worker_takes_nothing_until_undrain(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    h.draining = True
+    h.waiting = responses(3)
+    assert h.poll() == []
+    h.clock += 3600  # overdue runs, which any worker takes otherwise, stay as well
+    assert h.poll() == []
+    h.draining = False
+    assert h.poll() == ["run-0", "run-1", "run-2"]
+
+
+def test_a_draining_worker_passes_on_what_it_took_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    h.snapshot = ([], [])
+    h.waiting = responses(1)
+    assert h.poll() == ["run-0"]
+    h.draining = True
+    h.waiting += responses(2)
+    assert h.poll() == ["run-0"]
+
+
+@pytest.mark.parametrize("case", ["no peers", "no limit", "snapshot fails", "slots fail", "idle"])
+def test_drain_holds_on_every_path(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    if case == "idle":  # a busy worker with no job still takes one; a draining one does not
+        h, sampler = gated(monkeypatch)
+        sampler.reading = LoadReading(cpu_pct=99.0, mem_pct=20.0)
+    else:
+        h = Harness(monkeypatch, limit=None if case == "no limit" else 8)
+    if case == "no peers":
+        h.snapshot = ([], [])
+    if case == "snapshot fails":
+        h.snapshot = PrefectUnavailable("down")
+    if case == "slots fail":
+        h.worker._torca_slots = _Slots(RuntimeError("boom"))  # type: ignore[assignment]
+    h.waiting = responses(4)
+    h.draining = True
+    assert h.poll() == []
+
+
+def test_draining_is_the_file_that_torca_worker_drain_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(paths, "state_dir", lambda: tmp_path)
+    assert not worker_child._draining()
+    (tmp_path / watchkeeper.DRAIN_FILE).write_text("by a at b")
+    assert worker_child._draining()

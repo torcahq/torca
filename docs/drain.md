@@ -24,9 +24,10 @@ While the host drains:
 `--wait` watches the job folders only, so the worker may stop a moment after it returns. When the timeout is over it
 exits with code 7 and the host keeps draining.
 
-**Limit.** Until the last job has finished, the Prefect worker keeps polling. A run that is already queued on one of
-its routes (a retry, or a job submitted for another host of that route) can still start on the draining host; the
-drain then waits for it too.
+Until the last job has finished, the Prefect worker keeps polling, but it takes no new run: a run that is queued on
+one of its routes waits for another host of that route, or for `--undrain`. Only a run that the worker had already
+taken when the drain began still starts, within a few seconds; the drain waits for it too. If no other host takes the
+route, its runs wait in the queue.
 
 ## Why the worker is not stopped at once
 
