@@ -7,7 +7,7 @@ import fcntl
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from typer.testing import CliRunner
@@ -17,10 +17,12 @@ from torca.cli import merger as cli
 from torca.cli.main import ExitCode, app
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
-from torca.control import pauses
+from torca.control import ControlError, pauses
+from torca.control import merger as control
 from torca.core.reconcile import ReconcileDeps
 from torca.core.report import FINISHED_EVENT
 from torca.core.steps import merger as merger_step
+from torca.forges import PullFilesReader
 from torca.merger_model import EntryKind, EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.model import ItemState
@@ -335,7 +337,10 @@ def test_a_refusal_is_exit_1(store: Store) -> None:
 
 
 class Forge(FakeForge):
-    pass
+    """A publisher that can merge, as the real ones: only then does a dry run wrap it."""
+
+    def publish(self, req: PublishRequest) -> NoReturn:
+        raise AssertionError("the merger never publishes")
 
 
 def setup_pass(store: Store, monkeypatch: pytest.MonkeyPatch) -> Forge:
@@ -372,7 +377,7 @@ def setup_pass(store: Store, monkeypatch: pytest.MonkeyPatch) -> Forge:
             tracker=TicketsTracker(tracker_name(config), store=opened),
             store=opened,
             prefect=prefect,
-            publisher=lambda _name: forge,  # type: ignore[arg-type,return-value]
+            publisher=lambda _name: forge,
             installation="inst01",
         )
 
@@ -400,6 +405,43 @@ def test_dry_run_writes_nothing(store: Store, data: Path, monkeypatch: pytest.Mo
     assert len(store.list_events()) == events
     assert merger_store.lanes(store) == []
     assert (data / DB_NAME).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("file", "said"),
+    [
+        ("src/app.py", "app #1: ready (would merge)"),
+        ("db/schema/users.sql", "app #1: waiting: changes held paths"),
+    ],
+)
+def test_dry_run_reads_the_changed_files(
+    store: Store, config_folder: Path, monkeypatch: pytest.MonkeyPatch, file: str, said: str
+) -> None:
+    path = config_folder / "torca.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("enabled = true", 'enabled = true\nhold_paths = ["db/**"]'), encoding="utf-8"
+    )
+    forge = setup_pass(store, monkeypatch)
+    forge.files[1] = [file]
+    view = as_json("pass", "--dry-run")
+    assert said in view["actions"], view
+    assert "changed files not known" not in str(view)
+    assert _writes(forge) == []
+
+
+def test_the_dry_run_wrapper_has_the_optional_read_only_when_the_forge_has_it() -> None:
+    class Older(Forge):
+        pull_files = None  # type: ignore[assignment]
+
+    wrap = control._read_only
+    new, old = wrap(lambda _name: Forge())("x"), wrap(lambda _name: Older())("x")
+    assert isinstance(new, control._ReadOnly)
+    assert isinstance(old, control._ReadOnly)
+    with pytest.raises(ControlError, match="does not merge"):
+        new.merge_at()
+    assert isinstance(new, PullFilesReader)
+    assert not isinstance(old, PullFilesReader)
 
 
 def test_pass_merges_and_pause_stops_the_next_pass(
