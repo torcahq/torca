@@ -2,7 +2,9 @@
 
 It holds the tickets of torca tickets, their history (``ticket_events``), the lifecycle events
 (``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
-each runner account's quota windows (``quota_windows``). Only the Bridge writes it.
+each runner account's quota windows (``quota_windows``) and why each ready ticket waits
+(``wait_reasons``, ``wait_pass``) with the forecast of what starts next (``forecast_slots``,
+``forecast_pass``). Only the Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -14,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import logging
 import pkgutil
 import re
 import sqlite3
@@ -28,15 +31,27 @@ from typing import Any, Literal
 from pydantic import TypeAdapter
 
 from torca import store_migrations
-from torca.model import ItemState, TicketOverrides, TicketSource, Touches, check_item_transition
+from torca.model import (
+    LANDED_TRANSITION,
+    InvalidTransition,
+    ItemState,
+    TicketOverrides,
+    TicketSource,
+    Touches,
+    check_item_transition,
+)
 from torca.paths import data_dir
 from torca.redact import redact
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "DB_NAME",
     "MIGRATIONS",
     "DependencyCycle",
     "Event",
+    "ForecastPass",
+    "ForecastRow",
     "HostToken",
     "QuotaWindowRow",
     "Store",
@@ -45,9 +60,12 @@ __all__ = [
     "TicketEvent",
     "TicketEventKind",
     "UnknownPrerequisite",
+    "WaitReasonRow",
 ]
 
 DB_NAME = "torca.db"
+#: The order of the line of tickets, the same as :func:`torca.model.queue_key`.
+TICKET_ORDER = "t.priority DESC, t.place, t.created_at, t.id"
 BUSY_TIMEOUT_MS = 5000
 RUN_CLAIM_KEEP = timedelta(days=7)
 """How long a ``run_claims`` row is kept: jobs run for hours, never for days."""
@@ -154,6 +172,11 @@ class Ticket:
     #: The named set the ticket belongs to, such as a story; a set exists while a ticket names it.
     group: str | None = None
     release: str | None = None
+    #: Who last set the priority with ``ticket set`` or ``ticket move``, and when; ``None`` before.
+    priority_set_by: str | None = None
+    priority_set_at: datetime | None = None
+    #: The place among tickets of the same priority, lowest first; 0 unless ``ticket move`` set it.
+    place: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +214,55 @@ class QuotaWindowRow:
     utilization: float
     resets_at: datetime | None
     seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class WaitReasonRow:
+    """Why a ready ticket waited at the last intake pass (``docs/queues.md``).
+
+    ``since`` is when this code with these arguments began; it stays while they do not change.
+    """
+
+    ticket_id: int
+    code: str
+    args: dict[str, Any]
+    text: str
+    since: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastRow:
+    """Where a ready ticket stands in the forecast of the last intake pass (``docs/queues.md``)."""
+
+    ticket_id: int
+    position: int
+    likely_host: str | None
+    wave: int
+    eta_s: float | None
+    """Seconds from the pass to the expected start; ``None`` without enough run history."""
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastPass:
+    """The facts of the pass that made the stored forecast. ``old`` is set when a later pass
+    could not make one, so the rows are those of an earlier pass."""
+
+    at: datetime
+    horizon_s: float
+    lookahead: int
+    placed: int
+    cut: bool
+    old: bool = False
+
+
+def _minute(at: datetime, eta_s: float) -> str:
+    """The expected start ``eta_s`` after ``at``, rounded to the minute."""
+    start = at.astimezone(UTC) + timedelta(seconds=eta_s)
+    return _stamp((start + timedelta(seconds=30)).replace(second=0, microsecond=0))
+
+
+def _args_json(args: Mapping[str, Any]) -> str:
+    return json.dumps(_redacted(args), sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +322,8 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["state"] = ItemState(values["state"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
+    if values["priority_set_at"] is not None:
+        values["priority_set_at"] = datetime.fromisoformat(values["priority_set_at"])
     return Ticket(**values)
 
 
@@ -579,7 +653,8 @@ class Store:
         unblocked: bool = False,
         per_project: bool = False,
     ) -> list[Ticket]:
-        """Tickets in ``states`` (default: all), highest priority first, then oldest first.
+        """Tickets in ``states`` (default: all) in line order: highest priority first, then by
+        ``place`` (which ``ticket move`` sets), then oldest first, then by id.
 
         ``unblocked`` leaves out tickets with a prerequisite that is not ``done``.
 
@@ -600,16 +675,16 @@ class Store:
                 " LEFT JOIN tickets p ON p.id = a.value WHERE p.state IS NOT ?)"
             )
             params.append(ItemState.DONE.value)
-        order = "t.priority DESC, t.created_at, t.id"
+        order = TICKET_ORDER
         tail = f"ORDER BY {order}"
         if limit is not None and per_project:
             # Rank tickets within their project, take whole rounds of ranks, keep today's order.
             # Only constants of this module go into the text; values go through `params`.
             where = (
-                "t.id IN (SELECT r.id FROM (SELECT t.id, t.priority, t.created_at,"  # noqa: S608
-                f" ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY {order}) AS rnk"
+                "t.id IN (SELECT r.id FROM (SELECT t.id, t.priority, t.place,"  # noqa: S608
+                f" t.created_at, ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY {order}) AS rnk"
                 f" FROM tickets t WHERE {where}) r"
-                " ORDER BY r.rnk, r.priority DESC, r.created_at, r.id LIMIT ?)"
+                f" ORDER BY r.rnk, {order.replace('t.', 'r.')} LIMIT ?)"
             )
             params.append(max(limit, 0))
         elif limit is not None:
@@ -630,9 +705,7 @@ class Store:
                 SELECT MAX(s.id) FROM ticket_events s
                 WHERE s.ticket_id = t.id AND json_extract(s.data_json, '$.to') IS NOT NULL
             ), 0))"""
-        return self._select(
-            where, [ItemState.BLOCKED.value], "ORDER BY t.priority DESC, t.created_at, t.id"
-        )
+        return self._select(where, [ItemState.BLOCKED.value], f"ORDER BY {TICKET_ORDER}")
 
     def move(
         self,
@@ -644,16 +717,21 @@ class Store:
         body: str = "",
         data: Mapping[str, Any] | None = None,
         clear_claim: bool = False,
+        landed: bool = False,
     ) -> None:
         """Change a ticket's state inside a transaction and record it in ``ticket_events``.
 
         ``to`` may equal the current state, which only records the event (and clears the claim if
         asked). Any other change must be allowed by :data:`torca.model.ITEM_TRANSITIONS`, else
-        :class:`torca.model.InvalidTransition` is raised.
+        :class:`torca.model.InvalidTransition` is raised. ``blocked → done`` (T17) also needs
+        ``landed``: only the landing step has the proof, so no other caller can finish a ticket
+        that was blocked after it looked.
         """
         extra = dict(data or {})
         if to != ticket.state:
-            check_item_transition(ticket.state, to)
+            rows = check_item_transition(ticket.state, to)
+            if not landed and all(row.id == LANDED_TRANSITION for row in rows):
+                raise InvalidTransition("item", ticket.state, to)
             extra |= {"from": ticket.state.value, "to": to.value}
         claim_id = None if clear_claim else ticket.claim_id
         db.execute(
@@ -661,6 +739,44 @@ class Store:
             (to.value, claim_id, ticket.id),
         )
         self.record(db, ticket.id, kind, body=body, data=extra)
+
+    @staticmethod
+    def set_priority(
+        db: sqlite3.Connection,
+        ticket_id: int,
+        priority: int,
+        *,
+        place: int,
+        by: str,
+        at: datetime,
+    ) -> None:
+        """Store a ticket's priority, place and who set them, inside a transaction.
+
+        Records no event: the caller does, with the old and the new value.
+        """
+        if not 0 <= priority <= 100:
+            raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        db.execute(
+            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?"
+            " WHERE id = ?",
+            (priority, place, by, _stamp(at), ticket_id),
+        )
+
+    @staticmethod
+    def set_place(db: sqlite3.Connection, ticket_id: int, place: int) -> None:
+        """Only renumber a ticket's place; callers keep its order among the others."""
+        db.execute("UPDATE tickets SET place = ? WHERE id = ?", (place, ticket_id))
+
+    @staticmethod
+    def line(db: sqlite3.Connection, project: str) -> list[Ticket]:
+        """The ``held`` and ``ready`` tickets of ``project`` in line order."""
+        # Only the module's constant goes into the text; values go through the parameters.
+        query = (
+            "SELECT * FROM tickets t WHERE t.project = ? AND t.state IN (?, ?)"  # noqa: S608
+            f" ORDER BY {TICKET_ORDER}"
+        )
+        params = (project, ItemState.HELD.value, ItemState.READY.value)
+        return [_ticket(row) for row in db.execute(query, params)]
 
     def record(
         self,
@@ -825,6 +941,274 @@ class Store:
             )
             for r in rows
         ]
+
+    # ------------------------------------------------------------------------------ wait reasons
+
+    def replace_wait_reasons(
+        self,
+        reasons: Mapping[int, tuple[str, Mapping[str, Any], str]],
+        at: datetime,
+        *,
+        forecast: tuple[ForecastPass, Sequence[ForecastRow]] | None = None,
+        forecast_old: bool = False,
+    ) -> bool:
+        """Store ``{ticket id: (code, args, text)}`` of the intake pass at ``at`` in place of
+        every stored reason, in one transaction; text and arguments are redacted.
+
+        A ticket keeps its ``since`` while its code and arguments stay the same, else ``since``
+        is ``at``. When no row would change, only the pass time is written. Returns whether a
+        row changed.
+
+        ``forecast`` replaces the stored forecast in the same transaction; ``forecast_old`` marks
+        the stored one as old instead (the pass could not make one). Either way the cloud record
+        of the forecast is made again, and kept as it was when no position, reason, host or
+        minute of an expected start changed (:meth:`forecast_record`). A forecast that cannot be
+        saved is logged and marks the stored one old; the reasons are stored all the same.
+        """
+        wanted = {
+            ticket_id: (code, _args_json(args), redact(text))
+            for ticket_id, (code, args, text) in reasons.items()
+        }
+        stamp = _stamp(at)
+        with self.transaction() as db:
+            old = {
+                r["ticket_id"]: (r["code"], r["args_json"], r["text"], r["since"])
+                for r in db.execute("SELECT * FROM wait_reasons")
+            }
+            changed = old.keys() != wanted.keys() or any(
+                old[i][:3] != row for i, row in wanted.items()
+            )
+            if changed:
+                rows = [
+                    (
+                        ticket_id,
+                        code,
+                        args,
+                        text,
+                        old[ticket_id][3]
+                        if ticket_id in old and old[ticket_id][:2] == (code, args)
+                        else stamp,
+                    )
+                    for ticket_id, (code, args, text) in wanted.items()
+                ]
+                db.execute("DELETE FROM wait_reasons")
+                db.executemany(
+                    "INSERT INTO wait_reasons (ticket_id, code, args_json, text, since)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+            db.execute(
+                "INSERT INTO wait_pass (id, at) VALUES (1, ?)"
+                " ON CONFLICT (id) DO UPDATE SET at = excluded.at",
+                (stamp,),
+            )
+            if forecast is not None or forecast_old:
+                # A forecast that cannot be saved must not take the pass's reasons with it.
+                db.execute("SAVEPOINT forecast")
+                try:
+                    self._write_forecast(db, wanted, forecast)
+                except Exception:
+                    _log.exception("could not save the forecast; the stored one is old")
+                    db.execute("ROLLBACK TO forecast")
+                    db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
+                db.execute("RELEASE forecast")
+        return changed
+
+    @staticmethod
+    def _write_forecast(
+        db: sqlite3.Connection,
+        reasons: Mapping[int, tuple[str, str, str]],
+        forecast: tuple[ForecastPass, Sequence[ForecastRow]] | None,
+    ) -> None:
+        if forecast is not None:
+            facts, rows = forecast
+            db.execute("DELETE FROM forecast_slots")
+            db.executemany(
+                "INSERT INTO forecast_slots (ticket_id, position, likely_host, wave, eta_s)"
+                " VALUES (?, ?, ?, ?, ?)",
+                [(r.ticket_id, r.position, r.likely_host, r.wave, r.eta_s) for r in rows],
+            )
+            db.execute(
+                "INSERT INTO forecast_pass (id, at, horizon_s, lookahead, placed, cut, old)"
+                " VALUES (1, ?, ?, ?, ?, ?, 0) ON CONFLICT (id) DO UPDATE SET at = excluded.at,"
+                " horizon_s = excluded.horizon_s, lookahead = excluded.lookahead,"
+                " placed = excluded.placed, cut = excluded.cut, old = 0",
+                (_stamp(facts.at), facts.horizon_s, facts.lookahead, facts.placed, int(facts.cut)),
+            )
+        else:
+            db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
+        found = db.execute("SELECT * FROM forecast_pass WHERE id = 1").fetchone()
+        if found is None:
+            return
+        at = datetime.fromisoformat(found["at"])
+        slots = {
+            r["ticket_id"]: r for r in db.execute("SELECT * FROM forecast_slots ORDER BY position")
+        }
+        ids = sorted(slots.keys() | reasons.keys())
+        projects = {
+            r["id"]: r["project"]
+            for r in db.execute(
+                "SELECT id, project FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            )
+        }
+        tickets: list[dict[str, Any]] = []
+        for ticket_id in sorted(
+            ids, key=lambda i: (i not in slots, slots[i]["position"] if i in slots else 0, i)
+        ):
+            slot = slots.get(ticket_id)
+            code, args, text = reasons.get(ticket_id, ("", "{}", ""))
+            eta = None if slot is None else slot["eta_s"]
+            tickets.append(
+                {
+                    "ticket_id": ticket_id,
+                    "project": projects.get(ticket_id, ""),
+                    "position": None if slot is None else slot["position"],
+                    "likely_host": None if slot is None else slot["likely_host"],
+                    "wave": None if slot is None else slot["wave"],
+                    "eta_s": None if eta is None else round(eta / 60) * 60,
+                    "starts_at": None if eta is None else _minute(at, eta),
+                    "code": code or None,
+                    "args": json.loads(args),
+                    "reason": text or None,
+                }
+            )
+        record = {
+            "at": found["at"],
+            "horizon_s": found["horizon_s"],
+            "lookahead": found["lookahead"],
+            "placed": found["placed"],
+            "cut": bool(found["cut"]),
+            "old": bool(found["old"]),
+            "tickets": tickets,
+        }
+
+        def picture(data: Mapping[str, Any]) -> object:
+            # What a change is: a position, reason, host or minute of an expected start (and
+            # whether the forecast is old or cut), not the pass time or the seconds.
+            keep = ("ticket_id", "position", "likely_host", "starts_at", "code", "reason")
+            return (
+                data.get("old"),
+                data.get("cut"),
+                [{k: t.get(k) for k in keep} for t in data.get("tickets", ())],
+            )
+
+        before = found["cloud_json"]
+        if before is not None and picture(json.loads(before)) == picture(record):
+            return
+        db.execute(
+            "UPDATE forecast_pass SET cloud_json = ? WHERE id = 1",
+            (json.dumps(record, sort_keys=True, separators=(",", ":")),),
+        )
+
+    def forecast(self) -> tuple[ForecastPass | None, list[ForecastRow]]:
+        """The stored forecast: the facts of its pass (``None`` before the first) and the placed
+        tickets in order."""
+        with self.read() as db:
+            found = db.execute("SELECT * FROM forecast_pass WHERE id = 1").fetchone()
+            rows = db.execute("SELECT * FROM forecast_slots ORDER BY position").fetchall()
+        facts = (
+            None
+            if found is None
+            else ForecastPass(
+                at=datetime.fromisoformat(found["at"]),
+                horizon_s=found["horizon_s"],
+                lookahead=found["lookahead"],
+                placed=found["placed"],
+                cut=bool(found["cut"]),
+                old=bool(found["old"]),
+            )
+        )
+        return facts, [
+            ForecastRow(
+                ticket_id=r["ticket_id"],
+                position=r["position"],
+                likely_host=r["likely_host"],
+                wave=r["wave"],
+                eta_s=r["eta_s"],
+            )
+            for r in rows
+        ]
+
+    def forecast_record(self) -> dict[str, Any] | None:
+        """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""
+        with self.read() as db:
+            found = db.execute("SELECT cloud_json, old FROM forecast_pass WHERE id = 1").fetchone()
+        if found is None or found["cloud_json"] is None:
+            return None
+        data: dict[str, Any] = json.loads(found["cloud_json"])
+        # The column also covers a pass whose forecast could not be saved, record included.
+        return {**data, "old": bool(found["old"])}
+
+    def finished_run_times(self, per_project: int) -> tuple[dict[str, list[float]], list[float]]:
+        """The run times in seconds of each project's last ``per_project`` finished runs and of
+        the pool's, oldest first, from the ``job.finished`` events that carry ``started_at``."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT id, ts, data_json FROM ("
+                " SELECT id, ts, data_json, ROW_NUMBER() OVER ("
+                "  PARTITION BY json_extract(data_json, '$.project') ORDER BY id DESC) AS n,"
+                "  ROW_NUMBER() OVER (ORDER BY id DESC) AS m"
+                " FROM events WHERE type = 'job.finished'"
+                " AND json_extract(data_json, '$.started_at') IS NOT NULL)"
+                " WHERE n <= ?1 OR m <= ?1 ORDER BY id",
+                (per_project,),
+            ).fetchall()
+        by_project: dict[str, list[float]] = {}
+        pool: list[float] = []
+        for r in rows:
+            data = json.loads(r["data_json"])
+            try:
+                started = datetime.fromisoformat(str(data["started_at"]))
+                ended = datetime.fromisoformat(str(data.get("decided_at") or r["ts"]))
+                seconds = (ended - started).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if seconds < 0 or started.tzinfo is None:
+                continue
+            by_project.setdefault(str(data.get("project") or ""), []).append(seconds)
+            pool.append(seconds)
+        return (
+            {p: times[-per_project:] for p, times in by_project.items()},
+            pool[-per_project:],
+        )
+
+    def wait_reasons(self, ticket_id: int | None = None) -> dict[int, WaitReasonRow]:
+        """The stored reasons by ticket id: of every ticket, or of ``ticket_id`` only."""
+        where, params = ("WHERE ticket_id = ?", (ticket_id,)) if ticket_id is not None else ("", ())
+        with self.read() as db:
+            rows = db.execute(f"SELECT * FROM wait_reasons {where}", params).fetchall()  # noqa: S608
+        return {
+            r["ticket_id"]: WaitReasonRow(
+                ticket_id=r["ticket_id"],
+                code=r["code"],
+                args=json.loads(r["args_json"]),
+                text=r["text"],
+                since=datetime.fromisoformat(r["since"]),
+            )
+            for r in rows
+        }
+
+    def wait_pass_at(self) -> datetime | None:
+        """When the stored reasons were worked out; ``None`` before the first pass."""
+        with self.read() as db:
+            row = db.execute("SELECT at FROM wait_pass WHERE id = 1").fetchone()
+        return None if row is None else datetime.fromisoformat(row["at"])
+
+    def unfinished_prerequisites(self) -> dict[int, list[int]]:
+        """``ready`` tickets with a prerequisite that is not ``done``, each with those
+        prerequisites in the order of ``after`` (a prerequisite with no row counts)."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT t.id AS id, a.value AS prereq FROM tickets t, json_each(t.after_json) a"
+                " LEFT JOIN tickets p ON p.id = a.value"
+                " WHERE t.state = ? AND p.state IS NOT ? ORDER BY t.id, a.key",
+                (ItemState.READY.value, ItemState.DONE.value),
+            ).fetchall()
+        found: dict[int, list[int]] = {}
+        for r in rows:
+            found.setdefault(r["id"], []).append(int(r["prereq"]))
+        return found
 
     # ----------------------------------------------------------------------------- notifications
 

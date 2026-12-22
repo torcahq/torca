@@ -94,6 +94,134 @@ Prefect's own `prefect worker start` with torca's subclass of the process worker
 host reports and, if another worker counts, the Pending and Running job runs: two more Prefect calls per such poll.
 Nothing is configured for the sharing itself; how many runs a worker may start depends on its machine (below).
 
+## Priority and place in line
+
+Intake reads the `ready` tickets in one order, the line: highest `priority` first, then the place a person gave
+with `ticket move`, then the oldest, then the lowest id. `ticket list`, the window intake reads each pass and the
+plan that picks tickets all use it. Between projects the [fair share](configuration.md#torcatoml-intake) decides whose turn it
+is; inside a project the line does. A ticket at or above `[intake] urgent_priority` goes before the fair share.
+
+`priority` is a number from 0 to 100 (50 unless the ticket says otherwise). It falls into a band:
+
+| Band | Priority | `--priority` word stores |
+|---|---|---|
+| Urgent | `[intake] urgent_priority` and more | 100 |
+| High | 70 and more | 80 |
+| Normal | 40 and more | 50 |
+| Low | below 40 | 20 |
+
+```sh
+torca ticket set 12 --priority high      # or urgent, normal, low, or a number such as 65
+torca ticket move 12 --top               # first in its project's line
+torca ticket move 12 --before 9          # right before ticket 9 of the same project
+torca ticket move 12 --bottom            # after every other ticket of its priority
+torca ticket hold 12                     # take it out of the line until 'ticket approve'
+```
+
+- **`set`** stores the number. `urgent` is refused while `urgent_priority` is not set in the configuration. A word
+  other than `urgent` never makes a ticket urgent: if `urgent_priority` reaches into its band, the word stores the
+  highest number below `urgent_priority`, and if it covers the whole band the word is refused (give a number).
+- **`move`** places a ticket inside its own project's line; `--before` a ticket of another project is refused. The
+  ticket takes the priority of the ticket it goes before, so going above a higher band raises its band, and the
+  answer says so. A move never makes a ticket urgent: before an urgent ticket (or with `--top` when the line starts
+  with urgent ones) it goes to the top of the tickets that are not.
+  `--bottom` never changes the priority: the ticket goes after every other ticket of its own priority, so it is
+  last of the line unless tickets of a lower priority wait below it.
+- Both work only on a `held` or `ready` ticket; for a started ticket they are refused, since they would have no effect
+  on its run. A value the ticket already has changes and records nothing.
+
+Each change reads the ticket again inside one store transaction, so a ticket that intake claims at the same moment
+is refused rather than changed. It is recorded in the ticket's history (`torca events export --ticket <id>`) with
+who made it and the old and the new value; `ticket show` prints the band and who set the priority last and when.
+All of them take `--json` and run on the Bridge through the [remote CLI](remote-cli.md) like any other.
+
+## Why a ready ticket waits
+
+After every pass (not `torca intake --dry-run`, which only prints them), intake stores why each `ready` ticket did
+not start, so `torca ticket show <id>` and the web app can tell later:
+
+```text
+waiting: look-ahead full (since 2026-06-01T12:00:00+00:00)
+```
+
+`ticket show --json` has the same text in `waiting`, and `waiting_code`, `waiting_args`, `waiting_since` and
+`waiting_checked_at` (the time of the pass). The cloud ticket record carries the text in `waiting_reason`; it is
+sent again only when the text changes, not at every pass. Texts are redacted like the other text fields. Unless the
+`tickets` section is shared, an overlap is sent without the path and an `other` reason only as `not started`.
+
+Each reason has a code with arguments, set where the reason is found, next to the text (which is the one
+`intake --dry-run` prints):
+
+| Code | When | Arguments |
+|---|---|---|
+| `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_project` with `project` (fair share), `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
+| `no_machine` | no host online for the route, or the runner logged out on every host | `route`, `runner` (`null` when no host is online) |
+| `paused` | a pause covers the ticket | `scope`, `value`, `until` (`null` until resumed); `queue` for a queue pause |
+| `budget` | a budget pause covers it | as `paused`, and `budget`, the budget's text |
+| `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
+| `cap` | a running cap is reached | `scope` (`project`, `queue`, `pool` or `account`), `name`, `limit` |
+| `overlap` | its `touches` overlap a ticket in flight | `ticket`, `path` |
+| `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `project` when the fair share put it back |
+| `no_project` | no project matches | — |
+| `other` | the resolve, base refresh, claim or submit failed | — |
+| `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
+
+A ticket whose several runner steps all wait has the code and arguments of its first step, and `steps`: the
+`runner`, `code` and `args` of each step in order.
+
+`waiting_since` is when this code with these arguments began; it stays over the passes while they do not change. The
+pass replaces all reasons at once, in one transaction: a ticket that started, was held or was cancelled has none.
+When nothing changed, only the time of the pass is written. A pass skipped because the tracker is down keeps the
+old reasons and their pass time, so an old `waiting_checked_at` shows they are old. A failure while storing them
+is logged and never stops the pass or a ticket from starting.
+
+The reasons live in two store tables, `wait_reasons` and `wait_pass` (store schema 13). The Bridge adds them when
+it opens the store after an upgrade, as with every store migration; until its first pass no ticket shows a stored
+reason, and `ticket show` falls back to the pause that holds the ticket.
+
+## What starts next, and where
+
+After the same pass, once its submits are done, the Bridge works out a forecast: it runs the planner itself
+forward on a copy of its state, so the picture follows the very rule that starts tickets.
+
+```text
+copy the state; every running job is expected to end at its start + the usual time of its project
+  (the median of the project's last 20 finished runs; with fewer than 3, the pool's median;
+   a job already past its usual time: 1 minute from now)
+repeat until no ready ticket is left, 200 tickets are placed or 4 hours are covered:
+  move the copy's clock to the next expected end (or the end of a pause or quota window); free that slot
+  workers pull: each submitted run goes to the least busy host of its route with a free slot
+  run the planner on the copy (again while it starts something, as the next passes would)
+```
+
+Each ready ticket the copy starts gets a **position** (1, 2, 3 … in order of start, over all projects), a
+**likely host** (a guess: workers pull their runs), a **wave** (1 when its slot is free now or is freed by a job
+running now, 2 when a job of wave 1 frees it, …) and an **eta**: the time from the pass to its expected start.
+Runs submitted earlier that have not started go first. When the pool has fewer than 3 finished runs there are no
+times: position and wave only. A ready ticket the forecast did not place keeps only its wait reason.
+
+```console
+$ torca plan
+forecast of the intake pass at 2026-12-22T10:00:00+00:00
+POS  TICKET  PROJECT  LIKELY HOST  ABOUT WHEN
+1    42      web      worker-1     ~5 min
+2    43      api      worker-2     ~1 h 7 min
+times from the pass are guesses (~); hosts too, as workers pull their runs; looking 4 h ahead
+
+not in line:
+  44  web  paused: project:web until resumed
+```
+
+`torca plan --json` gives the same with `eta_s` and `starts_at`. The forecast is stored with the reasons of the
+same pass, in one transaction (tables `forecast_slots` and `forecast_pass`, store schema 14): per ticket
+`position`, `likely_host`, `wave` and `eta_s`; per pass its time, the horizon, the look-ahead, how many tickets were
+placed and whether the list was cut at 200. A forecast that fails never fails or delays the pass's submits: the
+error is logged and the stored forecast is marked old (`torca plan` says so).
+
+The cloud connector sends one `plan` record (key `current`) with these facts and the list, and sends it again
+only when a position, a reason, a host or the minute of an expected start changed, so an idle Bridge sends
+nothing ([cloud protocol](cloud-protocol.md)). On a normal machine, 200 tickets and 16 slots take about 0.2 s.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a

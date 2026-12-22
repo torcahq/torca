@@ -466,6 +466,7 @@ See [cloud.md](cloud.md) and [torca Cloud](#torca-cloud).
 | `accept` | list of strings | `[]` | scopes this Bridge accepts: `tickets`, `author`, `config` (`[]` = read-only) |
 | `share` | list of strings | `[]` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect` |
 | `host_actions` | bool | `false` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`) |
+| `ticket_actions` | bool | `false` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers |
 
 ### torca.toml: `[events]`
 
@@ -777,6 +778,7 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `accept` | scopes this Bridge accepts: `tickets`, `author`, `config`; default `[]` (read-only) |
 | `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
 | `[cloud]` | `host_actions` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`); default `false` |
+| `[cloud]` | `ticket_actions` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers; default `false` |
 
 ## torca repos and promote
 
@@ -883,7 +885,8 @@ urgent_priority = 90
 
 Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
 age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
-lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes by priority and age.
+lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes to the
+project with the larger `weight`, then by priority and age.
 Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
 
 Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the

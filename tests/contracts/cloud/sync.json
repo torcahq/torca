@@ -264,6 +264,55 @@
         "finished": 12,
         "cost_usd": 14.5
       }
+    },
+    {
+      "kind": "plan",
+      "key": "current",
+      "rev": "4f7874fdd23dba0af0961dbeb4cd5bf9bb06866662861bc0ce3d6391ccf82469",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "at": "2026-12-16T09:59:30Z",
+        "horizon_s": 14400.0,
+        "lookahead": 2,
+        "placed": 2,
+        "cut": false,
+        "old": false,
+        "tickets": [
+          {
+            "ticket_id": 42,
+            "project": "web",
+            "position": 1,
+            "likely_host": "worker-1",
+            "wave": 1,
+            "eta_s": 300,
+            "starts_at": "2026-12-16T10:05:00Z",
+            "code": "full",
+            "reason": "look-ahead full"
+          },
+          {
+            "ticket_id": 43,
+            "project": "api",
+            "position": 2,
+            "likely_host": "worker-1",
+            "wave": 2,
+            "eta_s": 2100,
+            "starts_at": "2026-12-16T10:35:00Z",
+            "code": "full",
+            "reason": "look-ahead full"
+          },
+          {
+            "ticket_id": 44,
+            "project": "web",
+            "position": null,
+            "likely_host": null,
+            "wave": null,
+            "eta_s": null,
+            "starts_at": null,
+            "code": "paused",
+            "reason": "paused: project:web until resumed"
+          }
+        ]
+      }
     }
   ],
   "removed": [

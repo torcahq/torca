@@ -19,6 +19,7 @@ from torca.plugins import (
     load,
 )
 from torca.store import DB_NAME, Store
+from torca.trackers import tickets as tickets_module
 from torca.trackers.tickets import TicketsTracker
 
 
@@ -306,3 +307,24 @@ def test_locked_store_is_unavailable(
     finally:
         other.close()
     assert tracker.claim(item, "c1", 1).ok
+
+
+@pytest.mark.parametrize(
+    ("code", "busy"),
+    [
+        (sqlite3.SQLITE_BUSY, True),
+        (sqlite3.SQLITE_LOCKED, True),
+        (sqlite3.SQLITE_BUSY | (2 << 8), True),  # SQLITE_BUSY_SNAPSHOT, an extended code
+        (sqlite3.SQLITE_IOERR, False),
+        (None, False),
+    ],
+)
+def test_busy_is_read_from_the_error_code(code: int | None, busy: bool) -> None:
+    """The code decides, not the text: "locked" alone is no busy store."""
+    error = sqlite3.OperationalError("database table is locked" if code is None else "whatever")
+    if code is not None:
+        error.sqlite_errorcode = code
+    expected = TrackerUnavailable if busy else TrackerError
+    with pytest.raises((TrackerError, TrackerUnavailable)) as caught, tickets_module._errors():
+        raise error
+    assert type(caught.value) is expected

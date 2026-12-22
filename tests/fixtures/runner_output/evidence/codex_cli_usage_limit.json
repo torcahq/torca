@@ -1,0 +1,1 @@
+{"thread_id": "t-2", "completed": false, "failed": "You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.", "errors": ["stream error"], "usage": null, "turns": 0, "summary": "", "declined": 0, "codex_version": "0.46.0", "rate_limits": {"primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1766400000}}}

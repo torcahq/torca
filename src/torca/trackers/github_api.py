@@ -5,8 +5,10 @@ secret reference, is resolved at each request and is only sent to the origin of 
 ``Authorization`` header.
 
 Errors use the tracker classes of :mod:`torca.plugins`: transport errors, 5xx and rate limiting
-raise :class:`~torca.plugins.TrackerUnavailable`, everything else
-:class:`~torca.plugins.TrackerError`.
+raise :class:`~torca.plugins.TrackerUnavailable`, 404 and 410
+:class:`~torca.plugins.TrackerNotFound`, everything else :class:`~torca.plugins.TrackerError`.
+Answers are read into small models with only the fields torca uses; one that does not fit is a
+:class:`~torca.plugins.TrackerError` that names the request and the field.
 """
 
 from __future__ import annotations
@@ -21,7 +23,15 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from torca.config.secrets import SecretError, SecretResolver
-from torca.plugins import PublisherAuthError, PublisherError, TrackerError, TrackerUnavailable
+from torca.plugins import (
+    PublisherAuthError,
+    PublisherError,
+    TrackerError,
+    TrackerNotFound,
+    TrackerUnavailable,
+)
+from torca.publishers.answers import Answer as _Answer
+from torca.publishers.answers import parse
 
 if TYPE_CHECKING:
     from torca.publishers.github_app import GithubApp
@@ -33,6 +43,7 @@ API_VERSION = "2022-11-28"
 _PER_PAGE = "100"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PERMISSIONS = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
+_GONE = (404, 410)
 
 
 class Issue(BaseModel):
@@ -75,6 +86,72 @@ class Comment(BaseModel):
     created_at: datetime
 
 
+# ----------------------------------------------------------------------------- GitHub's answers
+
+
+class _User(_Answer):
+    login: str
+
+
+class _Label(_Answer):
+    name: str
+
+
+class _IssueAnswer(_Answer):
+    number: int
+    title: str
+    body: str | None = None
+    labels: list[_Label]
+    html_url: str
+    user: _User | None = None
+    state: str
+    updated_at: datetime
+
+
+class _LabelEventAnswer(_Answer):
+    event: Literal["labeled", "unlabeled"]
+    label: _Label
+    actor: _User | None = None
+    created_at: datetime
+
+
+class _CommentAnswer(_Answer):
+    id: int
+    body: str | None = None
+    user: _User | None = None
+    created_at: datetime
+
+
+class _PermissionAnswer(_Answer):
+    role_name: str | None = None
+    permission: str | None = None
+
+
+class _RepoAnswer(_Answer):
+    private: bool
+
+
+class _StateAnswer(_Answer):
+    state: str
+
+
+class _CreatedAnswer(_Answer):
+    id: int
+
+
+def _parse[A: _Answer](model: type[A], data: object, what: str) -> A:
+    """``data`` read into ``model``; :class:`TrackerError` naming ``what`` and the field if not."""
+    return parse(model, data, f"GitHub {what}", TrackerError)
+
+
+def _is_pull_request(item: object) -> bool:
+    return isinstance(item, dict) and "pull_request" in item
+
+
+def _event_of(item: object) -> object:
+    return item.get("event") if isinstance(item, dict) else None
+
+
 class GithubIssuesApi:
     """The GitHub REST calls for issues. Repositories are given as ``owner/name``.
 
@@ -107,35 +184,46 @@ class GithubIssuesApi:
         # GitHub reads a comma as a list of labels, and an empty value as no filter at all.
         if not label or "," in label:
             raise TrackerError(f"cannot filter issues by the label {label!r}")
-        items = self._paginate(f"{_repo_path(repo)}/issues", {"labels": label, "state": state})
+        path = f"{_repo_path(repo)}/issues"
+        items = self._paginate(path, {"labels": label, "state": state})
+        found = [
+            _parse(_IssueAnswer, item, f"GET {path}")
+            for item in items
+            if not _is_pull_request(item)
+        ]
         return [
             Issue(
-                number=item["number"],
-                title=item["title"],
-                body=item.get("body") or "",
-                labels=[x["name"] for x in item["labels"]],
-                html_url=item["html_url"],
-                user=_login(item.get("user")),
-                state=item["state"],
-                updated_at=item["updated_at"],
+                number=x.number,
+                title=x.title,
+                body=x.body or "",
+                labels=[label.name for label in x.labels],
+                html_url=x.html_url,
+                user=_login(x.user),
+                state=x.state,
+                updated_at=x.updated_at,
             )
-            for item in items
-            if "pull_request" not in item
+            for x in found
         ]
 
     def label_events(self, repo: str, number: int) -> list[LabelEvent]:
         """The ``labeled`` and ``unlabeled`` events of an issue, oldest first."""
-        items = self._paginate(f"{_repo_path(repo)}/issues/{number}/events")
+        path = f"{_repo_path(repo)}/issues/{number}/events"
+        found = [
+            _parse(_LabelEventAnswer, item, f"GET {path}")
+            for item in self._paginate(path)
+            if _event_of(item) in ("labeled", "unlabeled")
+        ]
         return [
             LabelEvent(
-                event=item["event"],
-                label=item["label"]["name"],
-                actor=_login(item.get("actor")),
-                created_at=item["created_at"],
+                event=x.event, label=x.label.name, actor=_login(x.actor), created_at=x.created_at
             )
-            for item in items
-            if item.get("event") in ("labeled", "unlabeled")
+            for x in found
         ]
+
+    def issue_state(self, repo: str, number: int) -> str:
+        """``open`` or ``closed``; a pull request's number is answered too."""
+        path = f"{_repo_path(repo)}/issues/{number}"
+        return _parse(_StateAnswer, self._json(self._request("GET", path)), f"GET {path}").state
 
     def close_issue(self, repo: str, number: int) -> None:
         """Close the issue; closing a closed one changes nothing."""
@@ -149,37 +237,34 @@ class GithubIssuesApi:
         A custom repository role is reported as the built-in permission GitHub maps it to.
         """
         path = f"{_repo_path(repo)}/collaborators/{_segment(login)}/permission"
-        data = self._json(self._request("GET", path))
+        data = _parse(_PermissionAnswer, self._json(self._request("GET", path)), f"GET {path}")
         # ``permission`` folds maintain into write and triage into read; ``role_name`` does not.
-        for key in ("role_name", "permission"):
-            value = data.get(key)
+        for value in (data.role_name, data.permission):
             if value in _PERMISSIONS:
                 return str(value)
         raise TrackerError(f"GitHub named no known permission for {login!r} on {repo}")
 
     def repo_private(self, repo: str) -> bool:
         """Is the repository private."""
-        return bool(self._json(self._request("GET", _repo_path(repo)))["private"])
+        path = _repo_path(repo)
+        return _parse(_RepoAnswer, self._json(self._request("GET", path)), f"GET {path}").private
 
     # ----------------------------------------------------------------------------------- comments
 
     def list_comments(self, repo: str, number: int) -> list[Comment]:
         """All comments of an issue, oldest first."""
-        items = self._paginate(f"{_repo_path(repo)}/issues/{number}/comments")
+        path = f"{_repo_path(repo)}/issues/{number}/comments"
+        found = [_parse(_CommentAnswer, item, f"GET {path}") for item in self._paginate(path)]
         return [
-            Comment(
-                id=item["id"],
-                body=item.get("body") or "",
-                user=_login(item.get("user")),
-                created_at=item["created_at"],
-            )
-            for item in items
+            Comment(id=x.id, body=x.body or "", user=_login(x.user), created_at=x.created_at)
+            for x in found
         ]
 
     def create_comment(self, repo: str, number: int, body: str) -> int:
         """Post a comment and return its id. Not idempotent: every call posts one."""
         path = f"{_repo_path(repo)}/issues/{number}/comments"
-        return int(self._json(self._request("POST", path, json={"body": body}))["id"])
+        resp = self._request("POST", path, json={"body": body})
+        return _parse(_CreatedAnswer, self._json(resp), f"POST {path}").id
 
     def delete_comment(self, repo: str, comment_id: int) -> None:
         """Delete a comment; one that does not exist is a :class:`~torca.plugins.TrackerError`."""
@@ -201,14 +286,21 @@ class GithubIssuesApi:
 
     # --------------------------------------------------------------------------------------- HTTP
 
-    def _paginate(self, path: str, params: dict[str, str] | None = None) -> list[Any]:
+    def _paginate(self, path: str, params: dict[str, str] | None = None) -> list[object]:
         """Every item of a list endpoint, following the ``next`` links."""
         resp = self._request("GET", path, params={**(params or {}), "per_page": _PER_PAGE})
-        items: list[Any] = list(self._json(resp))
+        items = self._json_list(resp, path)
         while next_url := resp.links.get("next", {}).get("url"):
             resp = self._request("GET", path, url=self._same_origin(next_url))
-            items += self._json(resp)
+            items += self._json_list(resp, path)
         return items
+
+    @classmethod
+    def _json_list(cls, resp: httpx.Response, path: str) -> list[object]:
+        data = cls._json(resp)
+        if not isinstance(data, list):
+            raise TrackerError(f"GitHub sent an answer to GET {path} that is not a list")
+        return list(data)
 
     def _same_origin(self, url: str) -> str:
         """``url`` if it points where ``api_url`` does, so the token goes nowhere else."""
@@ -257,6 +349,8 @@ class GithubIssuesApi:
         detail = _message(resp).replace(token, "**********")[:200]
         if status >= 500 or status == 429 or (status == 403 and _rate_limited(resp)):
             raise TrackerUnavailable(f"{what}: {detail}")
+        if status in _GONE:
+            raise TrackerNotFound(f"{what}: {detail}")
         raise TrackerError(f"{what}: {detail}")
 
     def _token(self, path: str) -> str:
@@ -297,8 +391,8 @@ def _segment(value: str) -> str:
     return quote(value, safe="")
 
 
-def _login(user: dict[str, Any] | None) -> str:
-    return str(user["login"]) if user else ""
+def _login(user: _User | None) -> str:
+    return user.login if user else ""
 
 
 def _rate_limited(resp: httpx.Response) -> bool:

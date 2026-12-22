@@ -7,6 +7,7 @@ import pytest
 from torca.model import (
     ITEM_TRANSITIONS,
     JOB_TRANSITIONS,
+    LANDED_TRANSITION,
     InvalidTransition,
     ItemState,
     JobPhase,
@@ -17,8 +18,8 @@ from torca.model import (
 S = ItemState
 P = JobPhase
 
-# Written out from SPEC §4.6 (no T0 and T12), plus `held` (§5.1b) and the internal `retry` hold
-# between the two halves of T7.
+# Written out from SPEC §4.6 (no T0 and T12), plus `held` (§5.1b), the internal `retry` hold
+# between the two halves of T7, and T17 (`blocked → done` with proof that the work landed).
 ITEM_EDGES = {
     (S.READY, S.CLAIMED): {"T1"},
     (S.RETRY, S.CLAIMED): {"T1"},
@@ -38,8 +39,10 @@ ITEM_EDGES = {
     (S.RUNNING, S.CANCELLED): {"T13"},
     (S.RETRY, S.CANCELLED): {"T13"},
     (S.CANCELLED, S.READY): {"T14"},
+    (S.BLOCKED, S.DONE): {"T17"},
     (S.HELD, S.CANCELLED): {"T13"},
     (S.HELD, S.READY): {"T15"},
+    (S.READY, S.HELD): {"T16"},
 }
 
 JOB_EDGES = {
@@ -78,7 +81,7 @@ def test_item_transitions(src: ItemState, dst: ItemState) -> None:
 def test_item_table_matches_spec() -> None:
     assert {(r.src, r.dst) for r in ITEM_TRANSITIONS} == set(ITEM_EDGES)
     ids = {r.id for r in ITEM_TRANSITIONS}
-    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15)}
+    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15, 16, 17)}
     assert set(ItemState) == {
         S.HELD, S.READY, S.CLAIMED, S.RUNNING, S.IN_REVIEW, S.DONE, S.BLOCKED, S.CANCELLED, S.RETRY,
     }  # fmt: skip
@@ -89,7 +92,19 @@ def test_held_transitions() -> None:
         ("T15", S.READY),
         ("T13", S.CANCELLED),
     }
-    assert not [r for r in ITEM_TRANSITIONS if r.dst is S.HELD]
+    # Only `torca ticket hold` makes a ticket held again, and only a ready one (not yet started).
+    assert [(r.id, r.src) for r in ITEM_TRANSITIONS if r.dst is S.HELD] == [("T16", S.READY)]
+
+
+def test_blocked_to_done_is_the_landing_edge_only() -> None:
+    assert [(r.id, r.src) for r in ITEM_TRANSITIONS if r.dst is S.DONE] == [
+        ("T5", S.RUNNING),
+        ("T9", S.IN_REVIEW),
+        (LANDED_TRANSITION, S.BLOCKED),
+    ]
+    assert LANDED_TRANSITION == "T17"
+    (row,) = check_item_transition(S.BLOCKED, S.DONE)
+    assert "already in the base branch" in row.trigger
 
 
 def test_item_terminal_states() -> None:

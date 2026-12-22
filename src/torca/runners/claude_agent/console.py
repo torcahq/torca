@@ -8,6 +8,9 @@ deleted. :class:`ConsoleLog` writes one line per piece of the session, each star
   the result of a call is matched by its id, so parallel calls and results out of order stay
   together;
 * ``[out N]`` / ``[err N]`` the result of call ``N`` (``err`` when the tool reported an error);
+* ``[stopped]`` torca stopped a background command that still ran after the final result
+  (:data:`~torca.runners.claude_agent.child.RESULT_QUIET_S`); one line, at most :data:`NOTE_MAX`
+  bytes;
 * ``[cut] <n> bytes of <what> not kept`` text was removed here, by one of the caps below. The
   line has no ``[out N]`` tag, so it cannot be mistaken for output.
 
@@ -44,7 +47,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
 
 from torca.redact import Redactor, get_redactor
 
@@ -55,6 +58,7 @@ __all__ = [
     "CUT",
     "FILE_HARD_MAX",
     "LINE_MAX",
+    "NOTE_MAX",
     "OUTPUT_HEAD",
     "OUTPUT_TAIL",
     "RUN_MAX",
@@ -68,6 +72,7 @@ TEXT_MAX = 8 * 1024
 OUTPUT_HEAD = 4 * 1024
 OUTPUT_TAIL = 4 * 1024
 LINE_MAX = 2 * 1024
+NOTE_MAX = 300
 RUN_MAX = 2 * 1024 * 1024
 FILE_HARD_MAX = RUN_MAX + 512 * 1024
 """Tag lines are never cut by :data:`RUN_MAX`, so something must bound them too."""
@@ -172,6 +177,18 @@ class ConsoleLog:
             n = self._number(tool_id)
             tag = f"[{'err' if is_error else 'out'} {n}]"
             self._entry(tag, _result_text(content), mode="output", what=f"output {n}")
+        except Exception as exc:  # logging must never fail the session
+            self._fail(exc)
+
+    def stopped(self, text: str) -> None:
+        """One ``[stopped]`` line: redacted, then made one line and cut to :data:`NOTE_MAX`."""
+        if self._f is None:
+            return
+        try:
+            line = " ".join(_CONTROL.sub(" ", self._redactor.redact(strip_ansi(text))).split())
+            if _size(line) > NOTE_MAX:
+                line = _head(line, NOTE_MAX - 3) + "…"
+            self._write(f"[stopped] {line}\n", body=False)
         except Exception as exc:  # logging must never fail the session
             self._fail(exc)
 
@@ -298,8 +315,3 @@ def _result_text(content: object) -> str:
                 parts.append(block)
         return "\n".join(parts)
     return ""
-
-
-def result_blocks(msg: Any) -> list[Any]:  # noqa: ANN401 - an SDK UserMessage
-    blocks = msg.content if isinstance(msg.content, list) else []
-    return [b for b in blocks if type(b).__name__ == "ToolResultBlock"]

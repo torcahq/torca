@@ -35,6 +35,8 @@ A step that fails is fixed on `main`, then tagged as a new candidate (`v0.1.0-rc
       source builds (`0.0.1.devN`) can join. Raising it to `0.1.0` makes the Bridge refuse new joins from those
       builds and from `v0.1.0-rc` (a pre-release sorts before `0.1.0`). If you raise it, merge that change before
       tagging.
+- [ ] If this release breaks [version compatibility](upgrade.md#version-compatibility) (for example it raises
+      `min_worker_version` above the previous minor release), say so in its release notes, with what to do instead.
 - [ ] Update `README.md` if it still says that no tag exists.
 - [ ] CI is green on `main` for the commit to be tagged.
 - [ ] Tag and push:

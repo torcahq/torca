@@ -136,13 +136,19 @@ _CLAIMED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW)
 _SETTLED = (ItemState.IN_REVIEW, ItemState.DONE, ItemState.BLOCKED, ItemState.CANCELLED)
 
 
+_BUSY_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+"""SQLite's codes for "another connection holds the lock; try again"."""
+
+
 @contextlib.contextmanager
 def _errors() -> Iterator[None]:
     """Turn store and state machine errors into the tracker errors of SPEC §5.1."""
     try:
         yield
     except sqlite3.OperationalError as exc:
-        if "locked" in str(exc) or "busy" in str(exc):
+        # The primary code is the low byte; SQLITE_BUSY_TIMEOUT and the like extend it.
+        # Only SQLite sets the code; an error raised by Python code has none.
+        if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _BUSY_CODES:
             raise TrackerUnavailable(f"ticket store is busy: {exc}") from exc
         raise TrackerError(f"ticket store: {exc}") from exc
     except (sqlite3.Error, StoreError, OSError, ValueError) as exc:
@@ -309,6 +315,23 @@ class TicketsTracker:
             ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
             self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
 
+    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool:
+        """Make the ticket ``done`` because its work is proven in the base branch, with the comment
+        ``body_md``, in one transaction.
+
+        ``False``, with nothing changed, if the ticket is no longer in the state and run of
+        ``seen``: a person requeued or cancelled it while the proof was read. This is the only way
+        to take ``blocked → done`` (T17).
+        """
+        with _errors(), self.store.transaction() as db:
+            ticket = self._require(db, seen.ref)
+            if ticket.state != seen.state or ticket.runs != seen.runs:
+                return False
+            self.store.move(db, ticket, ItemState.DONE, body=note, landed=True)
+            key = f"comment:{ticket.id}:{dedup_key}"
+            self.store.record(db, ticket.id, "comment", body=body_md, dedup_key=key)
+        return True
+
     def comment(self, ref: ItemRef, body_md: str, dedup_key: str) -> None:
         """Add a comment once per ``dedup_key`` and ticket."""
         with _errors(), self.store.transaction() as db:
@@ -454,6 +477,7 @@ class TicketsTracker:
             overrides=t.overrides,
             touches=list(t.touches),
             source=t.source,
+            place=t.place,
             extra={
                 "claim_id": t.claim_id,
                 "branch": t.branch,

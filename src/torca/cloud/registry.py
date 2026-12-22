@@ -30,7 +30,7 @@ from typing import Any, ClassVar, Protocol
 from torca.contracts.cloud.base import SCOPES, SHARE_SECTIONS, KindData, Topic
 from torca.contracts.cloud.discover import classes_in, index_by
 from torca.contracts.cloud.kinds import all_kinds
-from torca.contracts.cloud.messages import Message, Refusal, RequestResult
+from torca.contracts.cloud.messages import Message, Refusal, RefusalCode, Request, RequestResult
 from torca.contracts.cloud.requests import RequestArgs
 
 COLLECT_PACKAGE = "torca.cloud.collect"
@@ -71,6 +71,20 @@ class Context(Protocol):
         ...
 
 
+class RequestContext(Context, Protocol):
+    """What a request handler gets besides :class:`Context`: the request, and a way to write
+    the one Bridge event that says it ran."""
+
+    @property
+    def request(self) -> Request:
+        """The request as checked; ``created_by`` is ``cloud:<member>``."""
+        ...
+
+    def record_event(self, type_: str, data: dict[str, Any]) -> None:
+        """Write a Bridge event of ``type_``, keyed by the request id; never raises."""
+        ...
+
+
 class SeamError(ValueError):
     """A discovered entry is malformed (missing name, unknown kind or scope, duplicate)."""
 
@@ -92,11 +106,21 @@ class Collector(ABC):
 
 
 class HandlerError(Exception):
-    """Raised by a handler to refuse or fail; becomes ``RequestResult.refusal``."""
+    """Raised by a handler to refuse or fail; becomes ``RequestResult.refusal``.
 
-    def __init__(self, code: str, reason: str) -> None:
+    The result's state is ``failed`` for code ``failed`` and ``refused`` for any other code (a
+    check that failed while the request ran, such as a stale ``expect``). ``result`` is sent too,
+    so a refusal can say what it found.
+    """
+
+    def __init__(self, code: str, reason: str, *, result: dict[str, Any] | None = None) -> None:
         self.refusal = Refusal(code=code, reason=reason)
+        self.result = result or {}
         super().__init__(f"{code}: {reason}")
+
+    @property
+    def state(self) -> str:
+        return "failed" if self.refusal.code == RefusalCode.FAILED else "refused"
 
 
 class RequestHandler[A: RequestArgs](ABC):
@@ -116,8 +140,12 @@ class RequestHandler[A: RequestArgs](ABC):
     Args: ClassVar[type[RequestArgs]]
     """The strict model of ``args``."""
 
+    SETTING: ClassVar[str | None] = None
+    """The boolean of ``[cloud]`` that turns this request on (``host_actions``,
+    ``ticket_actions``); ``None``: no setting does, it never runs."""
+
     @abstractmethod
-    def run(self, ctx: Context, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:
         """Do it. ``expect`` is the request's ``expect`` object as received."""
 
 

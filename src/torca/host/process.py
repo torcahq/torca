@@ -38,6 +38,9 @@ __all__ = [
     "TERM_GRACE_S",
     "ProcessHost",
     "ProcessResult",
+    "command_line",
+    "descendants",
+    "kill_descendants",
     "kill_group",
     "scrub_env",
 ]
@@ -287,6 +290,68 @@ def kill_group(pgid: int, *, grace_s: float = TERM_GRACE_S) -> bool:
         if not targets:
             break
         time.sleep(_POLL_S)
+    return True
+
+
+def descendants(root: int) -> dict[int, str | None]:
+    """Live descendants of ``root`` (not ``root`` itself), in any group or session: pid → start."""
+    table = _proc_table()
+    children: dict[int, list[int]] = {}
+    for p in table.values():
+        children.setdefault(p.ppid, []).append(p.pid)
+    found: dict[int, str | None] = {}
+    stack = list(children.get(root, ()))
+    while stack:
+        pid = stack.pop()
+        if pid in found or pid <= 1 or pid == os.getpid():
+            continue
+        proc = table[pid]
+        stack.extend(children.get(pid, ()))
+        if not proc.zombie:
+            found[pid] = proc.start
+    return found
+
+
+def command_line(pid: int) -> str | None:
+    """The command line of ``pid`` (arguments joined by spaces), or None where it cannot be read."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    text = raw.rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
+    return text or None
+
+
+def kill_descendants(root: int, *, grace_s: float = TERM_GRACE_S) -> bool:
+    """Stop every descendant of ``root`` (``root`` itself is left alone; it may be the caller).
+
+    Like :func:`kill_group`: the tree is walked before any signal, all get SIGTERM, whatever is left
+    after ``grace_s`` seconds gets SIGKILL. A process that was found once is followed by its start
+    time, so it is still signalled after its parent died and it was reparented; a new descendant of
+    ``root`` that appears during the grace period is added. Returns True if any was signalled.
+    """
+    targets = descendants(root)
+    if not targets:
+        return False
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in targets:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        deadline = time.monotonic() + (grace_s if sig == signal.SIGTERM else _KILL_WAIT_S)
+        while True:
+            table = _proc_table()
+            known = {**targets, **descendants(root)} if sig == signal.SIGTERM else targets
+            targets = {
+                pid: start
+                for pid, start in known.items()
+                if (p := table.get(pid)) is not None and not p.zombie and p.start == start
+            }
+            if not targets or time.monotonic() >= deadline:
+                break
+            time.sleep(_POLL_S)
+        if not targets:
+            break
     return True
 
 

@@ -1,4 +1,4 @@
-"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets."""
+"""``torca ticket``: add, list, show, approve, hold, set, move, cancel and requeue torca tickets."""
 
 import contextlib
 import json
@@ -406,6 +406,13 @@ def _resolved_lines(resolved: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _waiting_text(view: control.TicketDetailView) -> str | None:
+    """Why the ticket waits, with the moment the stored reason began."""
+    if view.waiting is None or view.waiting_since is None:
+        return view.waiting
+    return f"{view.waiting} (since {view.waiting_since.isoformat()})"
+
+
 @app.command()
 def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
@@ -419,9 +426,12 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
     overrides = view.overrides.model_dump(exclude_none=True)
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
-        ("waiting", view.waiting),
+        ("waiting", _waiting_text(view)),
+        ("queue", view.queue),
         ("project", view.project),
-        ("priority", view.priority),
+        ("priority", f"{view.priority} ({view.band})"),
+        ("priority set by", view.priority_set_by),
+        ("priority set", view.priority_set_at.isoformat() if view.priority_set_at else None),
         ("labels", ", ".join(view.labels) or None),
         ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
@@ -502,7 +512,8 @@ def approve(
         if plan.held and not yes:
             _confirm(plan.held)
         done = control.approve(_config(chosen), [t.id for t in plan.held])
-    view = control.ApproveView(approved=done.approved, skipped=plan.skipped + done.skipped)
+    ready = [control.SkippedView(id=i, reason="not held: it is ready") for i in done.unchanged]
+    view = control.ApproveView(approved=done.approved, skipped=plan.skipped + done.skipped + ready)
     if json_output or chosen.json_output:
         emit_json(view)
     else:
@@ -513,6 +524,103 @@ def approve(
     if view.skipped:
         total = len(view.approved) + len(view.skipped)
         raise PartialSuccess(f"{len(view.skipped)} of {total} ticket(s) skipped")
+
+
+# ------------------------------------------------------------------- hold, priority and place
+
+
+@app.command()
+def hold(
+    ctx: typer.Context,
+    ticket_ids: Annotated[list[int], typer.Argument(metavar="ID...", help="Ticket numbers.")],
+    json_output: JsonFlag = False,
+) -> None:
+    """Hold ready tickets again, so that they do not run until 'ticket approve'."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.hold(_config(chosen), ticket_ids)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    else:
+        for ticket_id in view.held:
+            typer.echo(f"held ticket {ticket_id}")
+        for ticket_id in view.unchanged:
+            typer.echo(f"ticket {ticket_id} is already held")
+        for skip in view.skipped:
+            typer.echo(f"skipped ticket {skip.id}: {skip.reason}", err=True)
+    if view.skipped:
+        total = len(view.held) + len(view.unchanged) + len(view.skipped)
+        raise PartialSuccess(f"{len(view.skipped)} of {total} ticket(s) skipped")
+
+
+def _line_change(view: control.LineChangeView, json_output: bool, done: str) -> None:
+    if json_output:
+        emit_json(view)
+        return
+    old = f"{view.old_priority} ({view.old_band})"
+    new = f"{view.priority} ({view.band})"
+    if view.changed:
+        typer.echo(f"ticket {view.id} {done}: priority {old} -> {new}, place {view.position}")
+    else:
+        typer.echo(f"ticket {view.id} is already there: priority {new}, place {view.position}")
+    for note in view.notes:
+        typer.echo(f"note: {note}")
+
+
+@app.command("set")
+def set_command(
+    ctx: typer.Context,
+    ticket_id: TicketId,
+    priority: Annotated[
+        str,
+        typer.Option(
+            "--priority",
+            metavar="urgent|high|normal|low|N",
+            help="A band, or a number from 0 to 100.",
+        ),
+    ],
+    json_output: JsonFlag = False,
+) -> None:
+    """Change the priority of a held or ready ticket."""
+    chosen = options(ctx)
+    with _failures():
+        view = control.set_priority(_config(chosen), ticket_id, priority)
+    _line_change(view, json_output or chosen.json_output, "changed")
+
+
+@app.command("move")
+def move_command(
+    ctx: typer.Context,
+    ticket_id: TicketId,
+    top: Annotated[bool, typer.Option("--top", help="To the top of its project's line.")] = False,
+    bottom: Annotated[
+        bool,
+        typer.Option(
+            "--bottom",
+            help="After every other ticket of its priority, which does not change.",
+        ),
+    ] = False,
+    before: Annotated[
+        int | None,
+        typer.Option(
+            "--before", metavar="ID", help="Right before this ticket of the same project."
+        ),
+    ] = None,
+    json_output: JsonFlag = False,
+) -> None:
+    """Move a held or ready ticket inside its project's line."""
+    chosen = options(ctx)
+    if top + bottom + (before is not None) != 1:
+        raise typer.BadParameter("give one of --top, --bottom or --before ID")
+    with _failures():
+        view = control.move(_config(chosen), ticket_id, before=before, bottom=bottom)
+    if bottom:
+        where = "moved to the bottom"
+    elif before is None:
+        where = "moved to the top"
+    else:
+        where = f"moved before ticket {view.before}"
+    _line_change(view, json_output or chosen.json_output, where)
 
 
 # -------------------------------------------------------------------------- cancel and requeue

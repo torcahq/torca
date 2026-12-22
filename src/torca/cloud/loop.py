@@ -11,12 +11,15 @@ the interval the service gives, and ``bye`` when stopped. Each ``sync`` carries:
 What was sent is kept in :mod:`torca.cloud.state` only once the service has answered, so a call
 whose answer is lost is sent again as it was; the service ignores what it already has.
 
-It runs only the two host actions of :mod:`torca.cloud.actions` (``pause_host``, ``resume_host``),
-and only when ``[cloud] host_actions`` is on and ``tickets`` is accepted: each request is checked
-(signature, Bridge, epoch, expiry, scope), written to the ledger in ``cloud-state.json`` before it
-runs, and its result goes into the next ``sync``. With the setting off, requests and ``rotate`` in
-an answer are logged once and dropped. Topics are answered after each sync pass by the discovered
-topic sources (:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
+It runs the signed requests whose handler (:mod:`torca.cloud.commands`) is turned on: the host
+actions (``pause_host``, ``resume_host``) with ``[cloud] host_actions``, the ticket requests
+(``ticket.approve``, ``ticket.hold``, ``ticket.set_priority``, ``ticket.move``) with
+``[cloud] ticket_actions``, each only with ``tickets`` accepted (:func:`.actions.enabled`). Each
+request is checked (signature, Bridge, epoch, expiry, scope), written to the ledger in
+``cloud-state.json`` before it runs, and its result goes into the next ``sync``. With both
+settings off, requests and ``rotate`` in an answer are logged once and dropped. Topics are answered
+after each sync pass by the discovered topic sources
+(:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
 (:mod:`torca.cloud.topics.log`), only with ``logs`` shared and only for this installation's runs,
 with a bounded number of ``logs`` calls per topic and pass. With ``logs`` shared the connector also
 sends, once, the last lines of each run that ends badly; the runs sent are kept in the state file.
@@ -180,6 +183,8 @@ class Settings:
     config_path: str | None = None
     host_actions: bool = False
     """``[cloud] host_actions``: run ``pause_host`` and ``resume_host`` requests."""
+    ticket_actions: bool = False
+    """``[cloud] ticket_actions``: run the ``ticket.*`` requests."""
     keys_file: Path | None = None
     """The service signing keys pinned at ``torca cloud connect``."""
 
@@ -427,7 +432,13 @@ class Connector:
                     policy=Policy(
                         accept=sorted(self.settings.accept),
                         share=sorted(self.settings.share),
-                        host_actions=self._acting(),
+                        host_actions=any(
+                            h.SETTING == "host_actions" for h in self._handlers().values()
+                        ),
+                        ticket_actions=any(
+                            h.SETTING == "ticket_actions" for h in self._handlers().values()
+                        ),
+                        requests=sorted(self._handlers()),
                     ),
                     clock=self.clock(),
                 )
@@ -626,11 +637,21 @@ class Connector:
         if answer.rotate and self._first_time("rotate"):
             log.info("the service asks for a new token; rotate it in the UI, then connect again")
 
-    # Host actions ------------------------------------------------------------------------------
+    # Requests ----------------------------------------------------------------------------------
+
+    def _handlers(self) -> actions.Handlers:
+        """The request handlers turned on by ``[cloud]`` whose scope is accepted."""
+        return actions.enabled(
+            {
+                "host_actions": self.settings.host_actions,
+                "ticket_actions": self.settings.ticket_actions,
+            },
+            self.settings.accept,
+        )
 
     def _acting(self) -> bool:
-        """Host actions run only when the owner turned them on and accepts the ``tickets`` scope."""
-        return self.settings.host_actions and actions.SCOPE in self.settings.accept
+        """Some request runs: the owner turned a kind on, and accepts its scope."""
+        return bool(self._handlers())
 
     def _pinned_keys(self) -> list[dict[str, Any]]:
         path = self.settings.keys_file
@@ -696,6 +717,7 @@ class Connector:
                 epoch=self.state.epoch,
                 token_scopes=self._token_scopes,
                 accept=self.settings.accept,
+                handlers=self._handlers(),
             )
         except actions.Refused as refused:
             log.warning("refused request %s: %s", rid, refused)
@@ -718,12 +740,16 @@ class Connector:
                 rid,
                 "done",
                 result=actions.perform(
-                    self.settings.config_path, request, args, record_event=writer
+                    self._context(),
+                    request,
+                    args,
+                    handlers=self._handlers(),
+                    record_event=writer,
                 ),
             )
         except actions.Refused as refused:
-            log.warning("request %s failed: %s", rid, refused)
-            done = self._result(rid, "failed", refused)
+            log.warning("request %s %s: %s", rid, refused.state, refused)
+            done = self._result(rid, refused.state, refused, refused.result)
         entry.state = done.state
         entry.result = done.model_dump(mode="json")
         log.info("request %s (%s %s): %s", rid, request.name, request.created_by, done.state)
@@ -961,6 +987,7 @@ def prepare(config_path: str | os.PathLike[str] | None = None) -> Prepared:
         share=frozenset(cloud.share),
         config_path=os.fspath(config_path) if config_path is not None else None,
         host_actions=cloud.host_actions,
+        ticket_actions=cloud.ticket_actions,
         keys_file=state_dir / KEYS_FILE,
     )
     return Prepared(settings, token, state_dir, config.bridge.data_dir)

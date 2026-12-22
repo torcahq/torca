@@ -24,6 +24,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
     ITEM_TRANSITIONS,
+    LANDED_TRANSITION,
     OUTCOME_COUNTED,
     Counted,
     ItemState,
@@ -120,8 +121,14 @@ class Decision:
 
 
 def _edge(src: ItemState, dst: ItemState, spec_id: str, trigger: str) -> Transition[ItemState]:
-    """The table row for ``src → dst`` (preferring ``spec_id``), else an unlisted row."""
-    rows = [t for t in ITEM_TRANSITIONS if t.src == src and t.dst == dst]
+    """The table row for ``src → dst`` (preferring ``spec_id``), else an unlisted row.
+
+    The landing edge (T17, ``blocked → done``) is never a job result's edge: a late or repeated
+    report for a blocked ticket gets an unlisted row (:attr:`Decision.allowed` is False).
+    """
+    rows = [
+        t for t in ITEM_TRANSITIONS if t.src == src and t.dst == dst and t.id != LANDED_TRANSITION
+    ]
     for row in rows:
         if row.id == spec_id:
             return row

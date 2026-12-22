@@ -819,6 +819,10 @@ class CloudConfig(_Table):
     #: Run ``pause_host`` and ``resume_host`` requests from the service (needs ``tickets`` in
     #: ``accept``); off unless the owner turns it on.
     host_actions: bool = False
+    #: Run ``ticket.approve``, ``ticket.hold``, ``ticket.set_priority`` and ``ticket.move``
+    #: requests from the service (needs ``tickets`` in ``accept``): web accounts can then start
+    #: work on the workers. Off unless the owner turns it on.
+    ticket_actions: bool = False
 
 
 #: Entries that exist even when the file does not mention them.
