@@ -632,6 +632,7 @@ class GithubPublisher:
         method: MergeMethod,
         title: str,
         message: str = "",
+        never: Sequence[str] = (),
     ) -> GuardedMerge:
         """Merge ``pr_url`` into ``base`` only while its head is ``expected_head`` (write
         credential: the token, or the app's installation token).
@@ -647,7 +648,7 @@ class GithubPublisher:
         status: ``workflow_refused``.
         """
         # The lane's base itself first: a protected branch is refused before any call.
-        refusal = merge_refusal(base, base) if expected_head else "no checked head commit"
+        refusal = merge_refusal(base, base, never) if expected_head else "no checked head commit"
         if refusal is not None:
             return GuardedMerge(outcome="refused", detail=refusal)
         owner, path = self._pull_path(repo, pr_url)
@@ -660,7 +661,7 @@ class GithubPublisher:
             return GuardedMerge(outcome="already_merged", sha=str(sha) if sha else None)
         if data.get("state") != "open":
             return GuardedMerge(outcome="closed")
-        refusal = merge_refusal(seen_base, base)
+        refusal = merge_refusal(seen_base, base, never)
         if refusal is not None:
             return GuardedMerge(outcome="refused", detail=refusal)
         if seen_head != expected_head:

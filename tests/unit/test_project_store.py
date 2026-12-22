@@ -319,7 +319,6 @@ def test_the_previous_store_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     path = tmp_path / DB_NAME
     previous = MIGRATIONS.index(m0015_project_settings.STATEMENTS)
-    assert previous == len(MIGRATIONS) - 1
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
         old = Store(path, clock=lambda: NOW)

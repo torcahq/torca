@@ -22,14 +22,15 @@ in-memory one.
 
 from __future__ import annotations
 
-import fnmatch
 import re
+from collections.abc import Sequence
 from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
+from torca.merger_model import NEVER_MERGE_INTO, protected_branch
 from torca.plugins import (
     CheckResult,
     OpenPulls,
@@ -165,10 +166,6 @@ def is_forge(obj: object) -> bool:
 
 # ---------------------------------------------------------------------------------- merger
 
-NEVER_MERGE_INTO: tuple[str, ...] = ("main", "master", "production", "release/*")
-"""Base branches torca never merges into by itself (``fnmatch`` patterns, case-insensitive).
-Not configurable: gating such a branch is the ``[gate]``'s separate, deliberate choice."""
-
 TITLE_MAX = 200
 """Longest title (of a pull request or a merge commit) kept from outside text."""
 MESSAGE_MAX = 4000
@@ -180,8 +177,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 def never_merge_into(branch: str) -> bool:
     """True when ``branch`` matches :data:`NEVER_MERGE_INTO`."""
-    folded = branch.strip().casefold()
-    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_MERGE_INTO)
+    return protected_branch(branch) is not None
 
 
 def in_prefix(branch: str, prefix: str) -> bool:
@@ -201,11 +197,12 @@ def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) ->
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
-def merge_refusal(base: str, lane_base: str) -> str | None:
+def merge_refusal(base: str, lane_base: str, never: Sequence[str] = ()) -> str | None:
     """Why a merge into ``base`` must not be made by the merger whose lane is ``lane_base``,
-    else None. Checked by every :meth:`MergerForge.merge_at`, whatever the configuration said."""
+    else None. ``never``: branches refused besides :data:`NEVER_MERGE_INTO`. Checked by every
+    :meth:`MergerForge.merge_at`, whatever the configuration said."""
     for branch in (lane_base, base):
-        if never_merge_into(branch):
+        if protected_branch(branch, never):
             return f"torca never merges into {outside_text(branch, 100)!r}"
     if base != lane_base:
         return (
@@ -309,11 +306,12 @@ class MergerForge(Protocol):
         method: MergeMethod,
         title: str,
         message: str = "",
+        never: Sequence[str] = (),
     ) -> GuardedMerge:
         """Merge ``pr_url`` into ``base`` only if its head is still ``expected_head``, with a
         merge commit of ``title`` and ``message``. Refuses (``refused``, no call) a base for
         which :func:`merge_refusal` gives a reason, and a pull request whose base is not
-        ``base``."""
+        ``base``. ``never``: the lane's ``never_merge_into``, checked here again."""
         ...
 
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:

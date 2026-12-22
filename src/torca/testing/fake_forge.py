@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -299,9 +300,10 @@ class FakeForge:
         method: MergeMethod,
         title: str,
         message: str = "",
+        never: Sequence[str] = (),
     ) -> GuardedMerge:
         self.calls.append(("merge_at", (repo, pr_url, base, expected_head, method, title)))
-        refusal = merge_refusal(base, base) if expected_head else "no checked head commit"
+        refusal = merge_refusal(base, base, never) if expected_head else "no checked head commit"
         if refusal is not None:
             return GuardedMerge(outcome="refused", detail=refusal)
         self._check_auth()
@@ -310,7 +312,7 @@ class FakeForge:
             return GuardedMerge(outcome="already_merged", sha=pr.merge_sha)
         if pr.state == "closed":
             return GuardedMerge(outcome="closed")
-        refusal = merge_refusal(pr.base, base)
+        refusal = merge_refusal(pr.base, base, never)
         if refusal is not None:
             return GuardedMerge(outcome="refused", detail=refusal)
         seen = self.head_of(repo, pr.head)
