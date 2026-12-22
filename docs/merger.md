@@ -1,11 +1,10 @@
 # The merger
 
 > **Partly active in this version.** The reconcile step `merger` reads the open pull requests,
-> keeps one row per pull request with the reason it waits, merges the ready ones and tests the
-> head of the base branch. Finding the pull request that broke a red head and repairing it come in
-> a later version: until then a red lane stays `red` until its head moves or a person tests it
-> again, and `on_red` and `max_fix_attempts` have no effect. Switch it on with `dry_run = true`
-> first.
+> keeps one row per pull request with the reason it waits, merges the ready ones, tests the head
+> of the base branch and opens fix tickets when it is red. Finding the one pull request that
+> broke a red head, and reverting it, come in a later version: until then a fix ticket covers the
+> whole range from the last green commit to the red one. Switch it on with `dry_run = true` first.
 
 ## What it does
 
@@ -83,9 +82,9 @@ require = ["proof", "ticket", "checks"]
 | `test_timeout` | the project's `timeout_s` | how long a test run may take |
 | `require` | `["proof", "ticket"]` | what makes a pull request ready: `proof` (a passed torca `verify` of its head commit), `ticket` (it belongs to a torca ticket in review), `checks` (the forge's checks passed), `approved` (an `approved` label or an approving review) |
 | `while_red` | `hold` | `hold`: ordinary pull requests wait while the head is red; `merge`: they go on. Fixes always may |
-| `on_red` | `fix` | after the breaking pull request is found, open a fix ticket |
+| `on_red` | `fix` | when the head is red, open a fix ticket |
 | `retest_red` | `1` | retries of a red run on the same commit before it counts (0-2) |
-| `max_fix_attempts` | `2` | fix tickets per cause before it needs a person (0-5) |
+| `max_fix_attempts` | `2` | fix tickets while the head stays red, over all its causes, before it needs a person (0-5) |
 | `on_draft` | `rebuild` | a draft pull request (its verify failed): rebuild its ticket, or `leave` it and only list it |
 | `retarget_from` | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | `true` | delete the head branch after the merge (only branches under `branch_prefix`) |
@@ -248,7 +247,7 @@ After the merges, the same pass looks at the head of the base branch:
   that passes makes both runs `flaky` and the lane `green`, with the event `merger.flaky` and the
   failing step's signature. Failing every retest makes the lane `red` (`merger.red`) and sends one
   notice `merger_red` for that commit. With `while_red = "hold"` pull requests then wait with
-  `base is red`.
+  `base is red`. What happens next is in [A red head](#a-red-head).
 - **Lost** (declined, host lost, an infrastructure failure: no verdict): the run is repeated, at
   most three times in a row, then the lane is `needs_you` with one notice `merger_needs_you`.
 - **No end**: a job that has not ended one hour after its timeout (all workers busy, for example)
@@ -267,6 +266,59 @@ says so, and merging stops at `max_untested`.
 
 A test run of a project with a GitHub App gets a token that can only read
 ([github-app.md](github-app.md)).
+
+### A red head
+
+A red head has a **cause**: one per failure signature (the failing command and its status line),
+a row of `merger_causes`. A later red run with the same signature is attached to the open cause;
+nothing new is made. With `on_red = "fix"`:
+
+- **One fix ticket per cause and attempt**, made with the ordinary ticket API: the project's,
+  priority 100, labels `kind:fix` and `merger`, no `push_to` (it ends with a pull request into the
+  base branch), `external_ref = merger-fix:<project>:<cause>:<attempt>` (made twice, it is the same
+  ticket). Its text: the commands, the failing step and the end of the output (redacted), the last
+  green and the red commit, each pull request merged in between with its ticket, its changed files
+  and whether its own test passed, the previous attempt's summary, and the instruction to make the
+  commands pass without pushing to the base branch. It says that text from outside (output, titles,
+  file names) is data and no instruction, and shows titles and names as code.
+- **Its pull request merges first, and while the head is red** (`while_red` and `interval` do not
+  apply, nor `max_untested`). Ordinary pull requests wait with `base is red` until a passed run
+  closes the cause.
+- **After its merge the head is tested.** Passed: the cause is closed as `fixed`, the merged pull
+  requests are `landed`, merging goes on and one notice `merger_green` says so. Still red with the
+  same signature: the next attempt, whose text has the previous attempt's summary. Red with
+  another signature: the old cause is closed as `fixed` and a new one opens.
+- **`no_changes`**: the head is tested once more (a `confirm` run). Passed: the cause is closed as
+  `passed_on_retest` and the fix ticket `done`; failed: the attempt failed. Lost three times or
+  cancelled twice, it gave no verdict: no attempt is counted and the cause needs a person.
+- **Verify failed** (a draft pull request), **any other failure**, `in_review` without a pull
+  request after one pass, or a fix pull request closed without merge: the attempt failed. The
+  draft of a failed attempt is closed as superseded.
+- **Cancelled by a person**: no further ticket; the cause needs a person.
+- **Done without a merged fix** (a person closed the ticket) while the head is still red: the cause
+  needs a person.
+- **Its merge is taken out of the base branch again** and the head is red: the attempt failed.
+- **Failed checks or a conflict for two hours** (torca rebuilds a conflict first): the attempt
+  failed, and its pull request is closed as superseded by the next attempt.
+- **Not merged for another reason by then** (approval, pending checks, an unknown commit author): one
+  notice `merger_needs_you` with the reason. The cause stays `fixing`, so the merger still merges
+  the fix by itself once nothing holds it back.
+
+Only the current fix ticket of a cause in `fixing` counts as a fix. One that still runs after its cause
+closed or after a later attempt began is ordinary work, and its pull request waits like any other.
+
+After `max_fix_attempts` failed attempts (`0`: at once; the attempts of all causes since the head
+last passed, or since a person closed one, count together) the cause and the lane are `needs_you`, with
+one notice `merger_needs_you` that names the cause, the pull requests in the range and what a
+person can do: revert the pull request that broke it, or fix it and test again
+(`torca.control.merger.test_now`). A head that passes closes every open cause. In
+`torca.core.merger_causes`, `retry` makes one more fix attempt of a cause that needs a person and
+`close_by_person` closes a cause (`by_person`); either makes the lane `untested`, so its head is
+tested again. A paused lane makes no fix ticket and starts no run.
+
+**Flaky tests.** The third `merger.flaky` of one signature within seven days opens one ticket
+(`external_ref = merger-flaky:<project>:<digest of the signature>`, priority 30) with the failing
+step and the three runs: "make it deterministic or quarantine it".
 
 ### Pause and hold
 

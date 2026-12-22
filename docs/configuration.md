@@ -237,7 +237,7 @@ the forge publisher (`promote_via`, else `publisher`) must have the merger metho
 | `while_red` | `hold` or `merge` | from `[merger]` | whether ordinary pull requests merge while the head is red |
 | `on_red` | `fix` | from `[merger]` | after the breaking pull request is found: open a fix ticket |
 | `retest_red` | integer 0-2 | from `[merger]` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets per cause before it needs a person |
+| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets while the head stays red before it needs a person |
 | `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
@@ -436,7 +436,7 @@ See [merger.md](merger.md). **Partly active in this version** (see above). The d
 | `while_red` | `hold` or `merge` | `hold` | whether ordinary pull requests merge while the head is red |
 | `on_red` | `fix` | `fix` | after the breaking pull request is found: open a fix ticket |
 | `retest_red` | integer 0-2 | `1` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | `2` | fix tickets per cause before it needs a person |
+| `max_fix_attempts` | integer 0-5 | `2` | fix tickets while the head stays red before it needs a person |
 | `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |
