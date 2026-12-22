@@ -183,6 +183,12 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
         _I.DONE,
         "landing: proof that the work is already in the base branch (docs/landing.md)",
     ),
+    _IT(
+        "T17",
+        _I.READY,
+        _I.DONE,
+        "landing: the old pull request of a rebuild not started yet was merged (docs/landing.md)",
+    ),
 )
 """Allowed work item transitions (SPEC §4.6: T1-T11, T13-T17), one row per edge.
 
@@ -190,12 +196,15 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
 ``torca ticket hold`` holds a ``ready`` ticket again (T16), before anything claimed it.
 A ``blocked`` ticket becomes ``done`` (T17) only by the landing step, with proof that its work is
-already in the base branch (a rebuild that ended ``no_changes``). No job report or command uses
-T17: they only finish a ticket from ``claimed``, ``running`` or ``in_review``.
+already in the base branch (a rebuild that ended ``no_changes``). A ``ready`` ticket waiting for a
+rebuild run takes T17 too, when its old pull request was merged before the run was claimed. No job
+report or command uses T17: they only finish a ticket from ``claimed``, ``running`` or
+``in_review``.
 """
 
 LANDED_TRANSITION = "T17"
-"""The id of ``blocked → done``: the landing proof only (see :data:`ITEM_TRANSITIONS`)."""
+"""The id of ``blocked → done`` and ``ready → done``: the landing proof only (see
+:data:`ITEM_TRANSITIONS`)."""
 
 _J = JobPhase
 _JT = Transition[JobPhase]

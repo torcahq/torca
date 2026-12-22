@@ -315,17 +315,26 @@ class TicketsTracker:
             ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
             self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
 
-    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool:
+    def finish_landed(
+        self, seen: WorkItem, note: str, body_md: str, dedup_key: str, *, exact: bool = False
+    ) -> bool:
         """Make the ticket ``done`` because its work is proven in the base branch, with the comment
         ``body_md``, in one transaction.
 
         ``False``, with nothing changed, if the ticket is no longer in the state and run of
-        ``seen``: a person requeued or cancelled it while the proof was read. This is the only way
-        to take ``blocked → done`` (T17).
+        ``seen``: a person requeued or cancelled it while the proof was read, or intake claimed
+        it. With ``exact`` the ticket must also be unchanged since ``seen`` was read (no claim, no
+        new ticket event): a ``ready`` ticket that was cancelled and requeued in between is left
+        alone. This is the only way to take ``blocked → done`` and ``ready → done`` (T17).
         """
         with _errors(), self.store.transaction() as db:
             ticket = self._require(db, seen.ref)
             if ticket.state != seen.state or ticket.runs != seen.runs:
+                return False
+            if exact and (
+                ticket.claim_id != seen.extra.get("claim_id")
+                or ticket.updated_at != seen.updated_at
+            ):
                 return False
             self.store.move(db, ticket, ItemState.DONE, body=note, landed=True)
             key = f"comment:{ticket.id}:{dedup_key}"

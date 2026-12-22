@@ -19,6 +19,11 @@ A ``conflict`` also records ``landing.conflict`` (``base``, ``paths``), comments
 ``CONFLICT: <paths or "see PR">`` once per base and sends the notice ``merge_conflict`` once per
 ticket and base. ``unknown`` records nothing: the next pass asks again. Acting on a conflict is
 R2-LAND-ACT's job.
+
+A ticket that a conflict sent back to ``ready`` for a rebuild (``landing.rebuild`` with the old
+``pr_url``) is watched until its rebuild run is claimed (LANDED-WHILE-READY): once the old pull
+request has left the pass's open-pull snapshot and its work is proven in the base, the ticket is
+done without the run (:meth:`_Detect.waiting_rebuilds`).
 """
 
 from __future__ import annotations
@@ -77,6 +82,16 @@ REPAIRS_PER_PASS = 5
 """At most this many rebuilds settled by an older version are checked again per pass."""
 EVENT_CLAIMED = "item.claimed"  # intake.EVENT_CLAIMED (not imported: intake is heavy)
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
+MERGE_QUEUED = "landing.merge_queued"  # landing_act.MERGE_QUEUED
+LANDING_BLOCKED = "landing.blocked"  # landing_act.BLOCKED
+READY_CHECKED = "landing.ready_checked"
+"""A rebuild queued with an old pull request was settled before its run started: the old pull
+request was closed (proven in the base or not), or the ticket moved on (dedup key
+``landing.ready_checked:<ticket>:<run>``). A settled rebuild is not read again."""
+_RUN_EVENTS = (REBUILD, MERGE_QUEUED, LANDING_BLOCKED, EVENT_CLAIMED, FINISHED_EVENT)
+"""The events that change which run a ticket waits for."""
+_PERSON_KINDS = ("state", "reset", "claim", "release")
+"""Ticket history kinds that, after the rebuild's own requeue, mean the ticket moved on."""
 COMMENT_PATHS = 20
 """At most this many paths are named in the ticket comment."""
 EVENT_PATHS = 500
@@ -87,7 +102,9 @@ EVENT_PATHS = 500
 class LandedFinisher(Protocol):
     """The optional tracker method that finishes a ticket only if it is still as it was seen."""
 
-    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool: ...
+    def finish_landed(
+        self, seen: WorkItem, note: str, body_md: str, dedup_key: str, *, exact: bool = False
+    ) -> bool: ...
 
 
 @dataclass
@@ -411,11 +428,23 @@ class _Detect:
         self._finish(item, project, branch, data, pr_url)
 
     def _finish(
-        self, item: WorkItem, project: str, branch: str, data: Mapping[str, object], pr_url: object
-    ) -> None:
-        """Close the old pull request where the publisher can, then make the ticket done."""
+        self,
+        item: WorkItem,
+        project: str,
+        branch: str,
+        data: Mapping[str, object],
+        pr_url: object,
+        *,
+        exact: bool = False,
+    ) -> bool:
+        """Close the old pull request where the publisher can, then make the ticket done.
+
+        ``exact``: only if the ticket is unchanged since ``item`` was read (a ``ready`` ticket),
+        which needs a :class:`LandedFinisher`. ``False`` when the ticket was left as it is."""
         tid = item.ref.id
         ref = str(data.get("ref"))
+        if exact and not isinstance(self.deps.tracker, LandedFinisher):
+            return False
         if pr_url:
             self._close(project, str(pr_url), ref, tid)
         note = f"landed elsewhere: {ref}"
@@ -425,12 +454,18 @@ class _Detect:
         )
         tracker, key = self.deps.tracker, f"{LANDED}:{branch}"
         if isinstance(tracker, LandedFinisher):
-            if not tracker.finish_landed(item, note, body, key):
+            done = (
+                tracker.finish_landed(item, note, body, key, exact=True)
+                if exact
+                else tracker.finish_landed(item, note, body, key)
+            )
+            if not done:
                 _log.info("landing: ticket %s moved on while its proof was read", item.ref)
-            return
+            return done
         itemref = ItemRef(tracker=item.ref.tracker, id=tid)
         tracker.set_state(itemref, ItemState.DONE, note)
         tracker.comment(itemref, body, key)
+        return True
 
     def _close(self, project: str, pr_url: str, ref: str, tid: str) -> None:
         """Best effort: a pull request that cannot be closed does not keep the ticket open."""
@@ -715,6 +750,131 @@ class _Detect:
             )
         self._settle(tid, start, data, prev)
 
+    # ------------------------------------------------------- a rebuild that has not started yet
+
+    def waiting_rebuilds(self) -> None:
+        """A conflict sent the ticket back to ``ready`` for a rebuild; a person may then merge
+        the old pull request. Each ticket whose last run-changing event is a ``landing.rebuild``
+        with a ``pr_url``, not settled by ``landing.ready_checked``, is read once per pass:
+
+        - the rebuild run was claimed, or a person changed the ticket since the rebuild's own
+          requeue (requeued, cancelled, held): settled, left alone;
+        - the old pull request is still in the pass's open-pull snapshot, or the snapshot failed:
+          no forge call, asked again next pass;
+        - it left the snapshot: proven in the base, the ticket is done as a blocked one
+          (``landing.landed``, comment, ``ready → done``) unless intake claimed it meanwhile;
+          not proven (closed without a merge): settled, the rebuild goes on.
+        """
+        with self.deps.store.read() as db:
+            rows = db.execute(
+                "SELECT r.ticket_id, r.id FROM events r WHERE r.type = ? AND r.ticket_id IS NOT"
+                " NULL AND json_extract(r.data_json, '$.pr_url') IS NOT NULL"
+                " AND r.id = (SELECT MAX(x.id) FROM events x WHERE x.ticket_id = r.ticket_id"
+                " AND x.type IN (?, ?, ?, ?, ?)) AND NOT EXISTS (SELECT 1 FROM events d"
+                " WHERE d.ticket_id = r.ticket_id AND d.type = ?"
+                " AND json_extract(d.data_json, '$.run') = json_extract(r.data_json, '$.run'))"
+                " ORDER BY r.ticket_id",
+                (REBUILD, *_RUN_EVENTS, READY_CHECKED),
+            ).fetchall()
+        for tid, event_id in rows:
+            try:
+                self._waiting(str(tid), int(event_id))
+            except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
+                self.failed.append(f"ticket {tid}: {redact(str(exc))}")
+
+    def _ready_settle(self, tid: str, run: int, data: Mapping[str, object]) -> None:
+        self.deps.store.append_event(
+            READY_CHECKED,
+            dedup_key=f"{READY_CHECKED}:{tid}:{run}",
+            ticket_id=int(tid),
+            data={"run": run, **data},
+        )
+
+    def _requeued_since(self, tid: str, run: int) -> bool | None:
+        """Whether the ticket's history changed after the rebuild's own requeue to ``ready``
+        (``None``: that requeue is not in it)."""
+        note = f"landing: rebuild as run r{run}"
+        history = self.deps.store.ticket_events(int(tid))
+        at = next(
+            (
+                i
+                for i in range(len(history) - 1, -1, -1)
+                if history[i].kind == "state"
+                and history[i].body == note
+                and history[i].data.get("to") == ItemState.READY.value
+            ),
+            None,
+        )
+        if at is None:
+            return None
+        return any(e.kind in _PERSON_KINDS for e in history[at + 1 :])
+
+    def _waiting(self, tid: str, event_id: int) -> None:
+        if not isinstance(self.deps.tracker, LandedFinisher):
+            return  # the change to done could not be refused for a claimed ticket
+        rebuild = next((e for e in self.deps.store.list_events(int(tid)) if e.id == event_id), None)
+        if rebuild is None:
+            return
+        run, pr_url = int(rebuild.data.get("run", -1)), str(rebuild.data.get("pr_url"))
+        prev = rebuild.data.get("previous_attempt") or {}
+        branch = str(prev.get("branch") or "") if isinstance(prev, Mapping) else ""
+        item = self.deps.tracker.get(ItemRef(tracker=self.deps.tracker.name, id=tid))
+        if item is None:
+            return
+        if item.runs >= run:
+            self._ready_settle(tid, run, {"skipped": "the rebuild run was claimed"})
+            return
+        if item.state is not ItemState.READY or item.extra.get("claim_id") is not None:
+            return  # not requeued yet (landing_act repairs it), or cancelled or held for now
+        changed = self._requeued_since(tid, run)
+        if changed is None or changed:
+            self._ready_settle(tid, run, {"skipped": "the ticket moved on"})
+            return
+        project = project_for(item, self.deps.config)
+        if not branch or project is None:
+            self._ready_settle(tid, run, {"skipped": "no old result to check"})
+            return
+        landed = self._landed_event(tid, branch)
+        if landed is not None:  # recorded, but the ticket did not become done
+            if self._finish(item, project, branch, landed.data, pr_url, exact=True):
+                self._ready_settle(tid, run, {"branch": branch, "landed": landed.data.get("ref")})
+            return
+        if not self.checkable(project):
+            self._ready_settle(tid, run, {"skipped": "the result cannot be checked"})
+            return
+        repo = self.repo(item, project)
+        if repo is None:
+            return
+        has, snapshot = self._watch(project, repo)
+        if not has:
+            self._ready_settle(tid, run, {"skipped": "no open-pull snapshot to watch"})
+            return
+        if snapshot is None or snapshot.with_url(pr_url) is not None:
+            return  # still open, or not read this pass: no call
+        state = self.project(project, repo)
+        if project in self.broken:
+            return  # the base could not be read this pass: asked again next pass
+        if state is None or state.head is None:
+            self._ready_settle(tid, run, {"skipped": "the base cannot be read"})
+            return
+        proof = self._prove(item, project, state, branch, pr_url)
+        if proof is None:  # closed without a merge (or not provable): the rebuild goes on
+            self._ready_settle(tid, run, {"branch": branch, "base": state.head, "landed": None})
+            return
+        data = {
+            "branch": branch,
+            "base": state.head,
+            "ref": proof.ref,
+            "how": proof.detail,
+            "pr_url": pr_url,
+        }
+        # The event comes first: a crash before the state change is repaired by the next pass.
+        self.deps.store.append_event(
+            LANDED, dedup_key=f"{LANDED}:{tid}:{branch}", ticket_id=int(tid), data=data
+        )
+        if self._finish(item, project, branch, data, pr_url, exact=True):
+            self._ready_settle(tid, run, {"branch": branch, "landed": proof.ref})
+
 
 def step(ctx: StepContext) -> None:
     """Check each waiting result whose base moved since its last check."""
@@ -729,5 +889,6 @@ def step(ctx: StepContext) -> None:
         except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
             detect.failed.append(f"ticket {item.ref}: {redact(str(exc))}")
     detect.blocked_rebuilds()
+    detect.waiting_rebuilds()
     if detect.failed:
         raise RuntimeError("; ".join(detect.failed))
