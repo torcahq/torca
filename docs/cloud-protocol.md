@@ -165,8 +165,9 @@ entry that is `landed`, `reverted` or `closed`, a finished run and a closed caus
 became final, then as removed. `paused_by` and `held_by` are `cloud:<member>`, or `cli` for a change made at the
 Bridge. A service that does not know these kinds ignores them. The `merger.*` events, and the `gate.*` and
 `landing.*` events, keep their ids, counts, states and commit ids in `state` and their titles, branch names,
-links and reasons in `tickets`; test output is never in an event, and a `merger.*` event's `by` is shown the
-same way as `paused_by`.
+links and reasons in `tickets`; test output is never in an event, except a `merger.*` event's
+`signature` (the failing command and a line of its output), which is sent only with `logs`. A `merger.*`
+event's `by` is shown the same way as `paused_by`.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.

@@ -1,6 +1,6 @@
 """Collector for ``merge_run``: the merger's test runs (``docs/merger.md``).
 
-``failing`` and ``output_tail`` are sent only when the Bridge shares ``logs``.
+``signature``, ``failing`` and ``output_tail`` are sent only when the Bridge shares ``logs``.
 """
 
 from __future__ import annotations

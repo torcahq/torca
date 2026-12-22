@@ -70,7 +70,7 @@ type there) is always shared. On top of it:
 | Section | Contains |
 |---|---|
 | `tickets` | titles, bodies, labels, agent summaries, branch names, PR links, changed file names, and which item of another tracker a ticket came from (id, key, parent, link, version), its group and release |
-| `logs` | a run's log while someone looks at it, the last 200 lines of a failed run, and the end of a [merger](merger.md) test run's output with its failing test names |
+| `logs` | a run's log while someone looks at it, the last 200 lines of a failed run, and the end of a [merger](merger.md) test run's output with its failing test names and failure signatures (runs, causes, `merger.*` events) |
 | `config` | the configuration without secret values |
 | `prefect` | Prefect objects |
 
@@ -82,7 +82,8 @@ For a project that has the [merger](merger.md) on, the web app shows its lane, i
 runs and what broke the base branch (records `merge_lane`, `merge_entry`, `merge_run` and `merge_cause`,
 [cloud-protocol.md](cloud-protocol.md#records-events-topics)). Without `tickets` it sees states, counts,
 pull request numbers, ticket ids and commit ids, but no titles, branch names, links, logins or reasons; the
-end of a test run's output and its failing test names need `logs`. The host that ran a pull request's
+end of a test run's output, its failing test names and the failure signatures (runs, causes, `merger.*`
+events) need `logs`. The host that ran a pull request's
 proof is never sent. Finished runs, closed causes and pull requests that landed, were reverted or were
 closed are shown for 7 days. With the merger off for every project, nothing of it is sent.
 

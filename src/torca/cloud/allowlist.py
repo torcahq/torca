@@ -300,7 +300,8 @@ _JOB_FINISHED: Mapping[str, str] = {
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
 # The merger's events: ids, counts, states and commit ids are state; titles, branch names, pull
-# request links and reasons are tickets. A run's output is never sent.
+# request links and reasons are tickets. A run's output is never sent; its failure signature only
+# with ``logs``.
 _MERGER: Mapping[str, str] = {
     **dict.fromkeys(
         (
