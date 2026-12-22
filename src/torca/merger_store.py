@@ -63,6 +63,9 @@ from torca.store import Store
 
 __all__ = [
     "BY_PERSON",
+    "FINAL_CAUSE_STATES",
+    "FINAL_ENTRY_STATES",
+    "FINAL_RUN_STATES",
     "MAX_FAILING",
     "MAX_OUTPUT_TAIL",
     "MAX_TITLE",
@@ -73,6 +76,7 @@ __all__ = [
     "MergerEvent",
     "MergerStoreError",
     "Proof",
+    "Recent",
     "Run",
     "Saved",
     "StaleRowError",
@@ -89,6 +93,7 @@ __all__ = [
     "get_run",
     "lanes",
     "open_cause",
+    "recent",
     "run_by_job_key",
     "runs",
     "save_cause",
@@ -571,6 +576,58 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
             (project,),
         ).fetchall()
     return [_cause(r) for r in rows]
+
+
+FINAL_ENTRY_STATES = frozenset({EntryState.LANDED, EntryState.REVERTED, EntryState.CLOSED})
+FINAL_RUN_STATES = frozenset(set(RunState) - {RunState.QUEUED, RunState.RUNNING})
+FINAL_CAUSE_STATES = frozenset({CauseState.CLOSED})
+
+
+def _recent(
+    db: sqlite3.Connection,
+    table: str,
+    order: str,
+    project: str,
+    final: frozenset[StrEnum],
+    since: datetime,
+) -> list[sqlite3.Row]:
+    marks = ", ".join("?" for _ in final)
+    return db.execute(
+        f"SELECT * FROM {table} WHERE project = ?"  # noqa: S608 - fixed names, placeholders only
+        f" AND (state NOT IN ({marks}) OR updated_at >= ?) ORDER BY {order}",
+        (project, *sorted(s.value for s in final), _stamp(since)),
+    ).fetchall()
+
+
+@dataclass(frozen=True, slots=True)
+class Recent:
+    """The rows of one lane that are not final, and those that became final at or after a time."""
+
+    entries: list[Entry]
+    runs: list[Run]
+    causes: list[Cause]
+
+
+def recent(store: Store, project: str, since: datetime) -> Recent:
+    """The entries, runs and causes of ``project`` that are not final, or were last written at or
+    after ``since``: a row's ``updated_at`` is when it became final, or later (a failed run that
+    turns out flaky). One read transaction, so the three agree."""
+    with store.read() as db:
+        return Recent(
+            entries=[
+                _entry(r)
+                for r in _recent(
+                    db, "merger_entries", "pr_number", project, FINAL_ENTRY_STATES, since
+                )
+            ],
+            runs=[
+                _run(r) for r in _recent(db, "merger_runs", "id", project, FINAL_RUN_STATES, since)
+            ],
+            causes=[
+                _cause(r)
+                for r in _recent(db, "merger_causes", "id", project, FINAL_CAUSE_STATES, since)
+            ],
+        )
 
 
 # ------------------------------------------------------------------------------------ writes

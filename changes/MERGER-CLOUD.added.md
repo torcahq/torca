@@ -1,0 +1,1 @@
+The Bridge sends the merger's lanes, pull requests, test runs and causes to torca Cloud (records `merge_lane`, `merge_entry`, `merge_run`, `merge_cause`) for projects that have the merger on; titles and branch names only with `tickets`, test output only with `logs`. (MERGER-CLOUD)
