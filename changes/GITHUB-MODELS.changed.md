@@ -1,0 +1,1 @@
+The GitHub publisher reads GitHub's answers (pull requests, check runs, commit statuses, merge answers, installation tokens) through small Pydantic models. An answer that does not fit now raises a `PublisherError` that names the request and the field, never the body. Requests and messages are unchanged. (GITHUB-MODELS)

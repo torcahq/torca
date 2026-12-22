@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -70,6 +70,26 @@ from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
 from torca.publishers.github_limits import SECONDARY_WAIT_S, unavailable
 from torca.publishers.github_limits import message as _message
+from torca.publishers.github_models import (
+    BranchProtection,
+    ChangedFile,
+    CheckRun,
+    CheckRunsPage,
+    CommitRef,
+    CommitStatus,
+    CompareAnswer,
+    ContentsAnswer,
+    MergeAnswer,
+    Page,
+    PullDetail,
+    PullNumber,
+    PullSummary,
+    RefAnswer,
+    RepoAnswer,
+    StatusPage,
+    read,
+    read_list,
+)
 from torca.publishers.github_snapshot import (
     WRITE_GAP_S,
     Limits,
@@ -109,6 +129,8 @@ _BRANCH_RULE = re.compile(
     re.IGNORECASE,
 )
 # Check run conclusions that do not fail a required check on GitHub; all others do.
+_P = TypeVar("_P", bound=Page)
+_Item = TypeVar("_Item")
 _PASSING = frozenset({"success", "neutral", "skipped"})
 _SEVERITY: dict[CheckState, int] = {"green": 0, "pending": 1, "red": 2}
 
@@ -262,7 +284,7 @@ class GithubPublisher:
         secret: SecretValue,
         *,
         params: dict[str, str] | None = None,
-        json: Any = None,  # noqa: ANN401 - JSON body
+        json: object = None,
         ok_statuses: Sequence[int] = (),
     ) -> httpx.Response:
         headers = {
@@ -386,12 +408,12 @@ class GithubPublisher:
                 if existing is None:
                     raise PublisherError(f"GitHub refused the pull request: {_message(resp)}")
                 return existing.url
-            data = resp.json()
-            url = str(data["html_url"])
+            data = read(resp, PullSummary)
+            url = data.html_url
             if req.labels:
                 self._request(
                     "POST",
-                    f"/repos/{owner}/{name}/issues/{data['number']}/labels",
+                    f"/repos/{owner}/{name}/issues/{data.number}/labels",
                     secret,
                     json={"labels": list(req.labels)},
                 )
@@ -409,22 +431,22 @@ class GithubPublisher:
             params={"head": f"{owner}:{head}", "state": state, "per_page": "30"},
         )
         found = []
-        for item in resp.json():
-            if item.get("head", {}).get("ref") != head:
+        for item in read_list(resp, PullSummary):
+            if (item.head.ref if item.head else None) != head:
                 continue
-            if item.get("merged_at"):
+            if item.merged_at:
                 st: PullRequestState = "merged"
-            elif item.get("state") == "open":
+            elif item.state == "open":
                 st = "open"
             else:
                 st = "closed"
             found.append(
                 PullRequest(
-                    url=str(item["html_url"]),
-                    number=item.get("number"),
+                    url=item.html_url,
+                    number=item.number,
                     head=head,
                     state=st,
-                    updated_at=item.get("updated_at"),
+                    updated_at=item.updated_at,
                 )
             )
         return found
@@ -472,12 +494,20 @@ class GithubPublisher:
         root = f"/repos/{owner}/{name}"
         # The combined status names the commit, so both reads are of the same one.
         sha, statuses = self._paged(
-            f"{root}/commits/{quote(head, safe='/')}/status", "statuses", secret
+            f"{root}/commits/{quote(head, safe='/')}/status",
+            secret,
+            StatusPage,
+            lambda page: page.statuses,
         )
-        _, runs = self._paged(f"{root}/commits/{sha or head}/check-runs", "check_runs", secret)
+        _, runs = self._paged(
+            f"{root}/commits/{sha or head}/check-runs",
+            secret,
+            CheckRunsPage,
+            lambda p: p.check_runs,
+        )
         seen: dict[str, CheckState] = {}
-        reported = [(str(s["context"]), _status_state(s)) for s in statuses]
-        reported += [(str(r["name"]), _run_state(r)) for r in runs]
+        reported = [(s.context, _status_state(s)) for s in statuses]
+        reported += [(r.name, _run_state(r)) for r in runs]
         for check, state in reported:
             # One name may be reported more than once: the worst one counts.
             if _SEVERITY[state] >= _SEVERITY[seen.get(check, "green")]:
@@ -506,28 +536,32 @@ class GithubPublisher:
                 f"cannot read the branch protection of {base} (HTTP {resp.status_code}): "
                 "all checks count"
             )
-        data = resp.json()
-        names = [str(c) for c in data.get("contexts") or []]
-        names += [str(c["context"]) for c in data.get("checks") or []]
+        data = read(resp, BranchProtection)
+        names = list(data.contexts or [])
+        names += [c.context for c in data.checks or []]
         if not names:
             return [], f"the branch protection of {base} requires no checks: all checks count"
         return list(dict.fromkeys(names)), f"required checks from the branch protection of {base}"
 
     def _paged(
-        self, path: str, key: str, secret: SecretValue
-    ) -> tuple[str | None, list[dict[str, Any]]]:
-        """Every item of the list ``key``, over all pages, and the ``sha`` of the first page."""
-        items: list[dict[str, Any]] = []
+        self,
+        path: str,
+        secret: SecretValue,
+        model: type[_P],
+        items: Callable[[_P], Sequence[_Item] | None],
+    ) -> tuple[str | None, list[_Item]]:
+        """Every item of a list, over all pages, and the ``sha`` of the first page."""
+        found: list[_Item] = []
         sha: str | None = None
         page = 1
         while True:
             params = {"per_page": "100", "page": str(page)}
-            data = self._request("GET", path, secret, params=params).json()
-            sha = sha or data.get("sha")
-            chunk = data.get(key) or []
-            items += chunk
-            if not chunk or len(items) >= int(data.get("total_count") or 0):
-                return sha, items
+            data = read(self._request("GET", path, secret, params=params), model)
+            sha = sha or data.sha
+            chunk = items(data) or []
+            found += chunk
+            if not chunk or len(found) >= (data.total_count or 0):
+                return sha, found
             page += 1
 
     def _web_url(self) -> str:
@@ -560,7 +594,7 @@ class GithubPublisher:
         )
         status = resp.status_code
         if status < 300:
-            return MergeResult(merged=True, sha=str(resp.json()["sha"]), reason="ok")
+            return MergeResult(merged=True, sha=read(resp, MergeAnswer).sha, reason="ok")
         reason: MergeReason
         if status == 403:  # a rate limit raised PublisherUnavailable already: never "denied"
             reason = "denied"
@@ -568,9 +602,9 @@ class GithubPublisher:
             reason = "conflict"
         else:
             # GitHub answers 405 for a conflicting pull request too: ask which it is.
-            data = self._request("GET", path, secret).json()
-            if data.get("state") == "open" and (
-                data.get("mergeable") is False or data.get("mergeable_state") == "dirty"
+            data = read(self._request("GET", path, secret), PullDetail)
+            if data.state == "open" and (
+                data.mergeable is False or data.mergeable_state == "dirty"
             ):
                 reason = "conflict"
             elif "status check" in _message(resp).lower():
@@ -595,7 +629,7 @@ class GithubPublisher:
         path: str,
         secret: SecretValue,
         *,
-        json: Any = None,  # noqa: ANN401 - JSON body
+        json: object = None,
         ok_statuses: Sequence[int] = (),
     ) -> httpx.Response:
         """One write: one at a time per credential, :data:`WRITE_GAP_S` apart. After an answer
@@ -653,20 +687,19 @@ class GithubPublisher:
             return GuardedMerge(outcome="refused", detail=refusal)
         owner, path = self._pull_path(repo, pr_url)
         secret = self._write_secret(repo)
-        data = self._request("GET", path, secret).json()
-        seen_base = str((data.get("base") or {}).get("ref") or "")
-        seen_head = str((data.get("head") or {}).get("sha") or "")
-        if data.get("merged") or data.get("merged_at"):
-            sha = data.get("merge_commit_sha")
-            return GuardedMerge(outcome="already_merged", sha=str(sha) if sha else None)
-        if data.get("state") != "open":
+        data = read(self._request("GET", path, secret), PullDetail)
+        seen_base = (data.base.ref if data.base else None) or ""
+        seen_head = (data.head.sha if data.head else None) or ""
+        if data.merged or data.merged_at:
+            return GuardedMerge(outcome="already_merged", sha=data.merge_commit_sha or None)
+        if data.state != "open":
             return GuardedMerge(outcome="closed")
         refusal = merge_refusal(seen_base, base, never)
         if refusal is not None:
             return GuardedMerge(outcome="refused", detail=refusal)
         if seen_head != expected_head:
             return GuardedMerge(outcome="head_moved", head=seen_head or None)
-        if data.get("draft"):
+        if data.draft:
             return GuardedMerge(outcome="not_mergeable", detail="it is a draft")
         body = {
             "merge_method": method,
@@ -679,7 +712,7 @@ class GithubPublisher:
         )
         status = resp.status_code
         if status < 300:
-            return GuardedMerge(outcome="merged", sha=str(resp.json()["sha"]))
+            return GuardedMerge(outcome="merged", sha=read(resp, MergeAnswer).sha)
         said = outside_text(_message(resp), 300)
         outcome: GuardedMergeOutcome
         if _WORKFLOW_REFUSED.search(_message(resp)):
@@ -693,9 +726,7 @@ class GithubPublisher:
         elif status == 403:  # a rate limit raised PublisherUnavailable already: never "denied"
             outcome = "denied"
         elif status == 405 and (
-            "conflict" in said.lower()
-            or data.get("mergeable") is False
-            or data.get("mergeable_state") == "dirty"
+            "conflict" in said.lower() or data.mergeable is False or data.mergeable_state == "dirty"
         ):
             outcome = "conflict"
         elif status == 405 and _BRANCH_RULE.search(said):
@@ -711,10 +742,10 @@ class GithubPublisher:
         GitHub: the base "should be an existing branch on the current repository"."""
         owner, path = self._pull_path(repo, pr_url)
         secret = self._write_secret(repo)
-        data = self._request("GET", path, secret).json()
-        if data.get("state") != "open":
+        data = read(self._request("GET", path, secret), PullDetail)
+        if data.state != "open":
             return Retarget(outcome="not_open")
-        if (data.get("base") or {}).get("ref") == base:
+        if (data.base.ref if data.base else None) == base:
             return Retarget(outcome="unchanged")
         resp = self._write(
             owner, "PATCH", path, secret, json={"base": base}, ok_statuses=(403, 422)
@@ -756,21 +787,22 @@ class GithubPublisher:
         )
         if found.status_code == 404:
             return BranchDelete(outcome="gone")
-        data = found.json()
-        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
+        data = read(found, RefAnswer)
+        sha = data.object.sha if data.object else None
         if sha != expected_head:
             return BranchDelete(outcome="moved", detail=f"the branch is at {str(sha)[:12]}")
-        onto = self._request(
-            "GET",
-            f"/repos/{owner}/{repo_name}/pulls",
-            secret,
-            params={"state": "open", "base": name, "per_page": "1"},
-        ).json()
-        if not isinstance(onto, list):
-            raise PublisherError("GitHub gave no list of pull requests")
+        onto = read_list(
+            self._request(
+                "GET",
+                f"/repos/{owner}/{repo_name}/pulls",
+                secret,
+                params={"state": "open", "base": name, "per_page": "1"},
+            ),
+            PullNumber,
+        )
         if onto:
             return BranchDelete(
-                outcome="kept", detail=f"it is the base of pull request #{onto[0].get('number')}"
+                outcome="kept", detail=f"it is the base of pull request #{onto[0].number}"
             )
         resp = self._write(
             owner,
@@ -794,11 +826,14 @@ class GithubPublisher:
         """The commit ``base`` points at on GitHub (``GET /git/ref/heads/<base>``, read token)."""
         secret = self._secret(self._read_ref, "read_token")
         owner, name = self._owner_repo(repo)
-        data = self._request(
-            "GET", f"/repos/{owner}/{name}/git/ref/heads/{quote(base, safe='/')}", secret
-        ).json()
-        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
-        if not isinstance(sha, str) or not sha:
+        data = read(
+            self._request(
+                "GET", f"/repos/{owner}/{name}/git/ref/heads/{quote(base, safe='/')}", secret
+            ),
+            RefAnswer,
+        )
+        sha = data.object.sha if data.object else None
+        if not sha:
             raise PublisherError(f"GitHub gave no commit for {owner}/{name} {base}")
         return sha
 
@@ -821,12 +856,14 @@ class GithubPublisher:
             if pr is None or pr.number is None:
                 return MergeCheck.unknown(f"no open pull request for {head}")
             number = pr.number
-        data = self._request("GET", f"/repos/{owner}/{name}/pulls/{number}", secret).json()
-        if data.get("state") != "open":
+        data = read(
+            self._request("GET", f"/repos/{owner}/{name}/pulls/{number}", secret), PullDetail
+        )
+        if data.state != "open":
             return MergeCheck.unknown(f"pull request {number} is not open")
-        if data.get("mergeable") is False or data.get("mergeable_state") == "dirty":
+        if data.mergeable is False or data.mergeable_state == "dirty":
             return MergeCheck.conflict()
-        if data.get("mergeable") is None:
+        if data.mergeable is None:
             return MergeCheck.unknown("GitHub has not computed mergeability yet")
         return MergeCheck.clean()
 
@@ -851,20 +888,18 @@ class GithubPublisher:
         try:
             cmp_path = f"{root}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
             compared = self._request("GET", cmp_path, secret, ok_statuses=(404,))
-            if compared.status_code < 300 and compared.json().get("status") in (
-                "behind",
-                "identical",
-            ):
-                sha = (compared.json().get("merge_base_commit") or {}).get("sha")
-                return Landed.yes(str(sha or head), "the head of the result is in the base")
+            cmp = read(compared, CompareAnswer) if compared.status_code < 300 else None
+            if cmp is not None and cmp.status in ("behind", "identical"):
+                sha = cmp.merge_base_commit.sha if cmp.merge_base_commit else None
+                return Landed.yes(sha or head, "the head of the result is in the base")
             found = _PULL_NUMBER.search(pr_url or "")
             if found is None:
                 return Landed.unknown("no pull request to compare files with")
             number = found.group(1)
-            pr = self._request("GET", f"{root}/pulls/{number}", secret).json()
-            head_sha = (pr.get("head") or {}).get("sha")
+            pr = read(self._request("GET", f"{root}/pulls/{number}", secret), PullDetail)
+            head_sha = pr.head.sha if pr.head else None
             if head_sha:
-                merged = self._merged_pull(root, str(head_sha), base, secret)
+                merged = self._merged_pull(root, head_sha, base, secret)
                 if merged.status == "landed":
                     return merged
             return self._files_landed(root, number, pr, base, secret)
@@ -904,57 +939,62 @@ class GithubPublisher:
         )
         if resp.status_code >= 300:
             return Landed.unknown(f"GitHub does not know commit {sha[:12]}")
-        pulls = resp.json()
-        if not isinstance(pulls, list):
-            return Landed.unknown("odd answer for the pull requests of a commit")
-        for pull in pulls:
-            if pull.get("merged_at") and (pull.get("base") or {}).get("ref") == base:
-                where = pull.get("html_url") or pull.get("merge_commit_sha")
+        for pull in read_list(resp, PullDetail):
+            if pull.merged_at and (pull.base.ref if pull.base else None) == base:
+                where = pull.html_url or pull.merge_commit_sha
                 if where:
-                    number = pull.get("number")
                     return Landed.yes(
-                        str(where), f"merged into {base} in pull request #{number} ({sha[:12]})"
+                        where, f"merged into {base} in pull request #{pull.number} ({sha[:12]})"
                     )
         return Landed.no(f"no merged pull request into {base} contains {sha[:12]}")
 
     def _files_landed(
-        self, root: str, number: str, pr: dict[str, Any], base: str, secret: SecretValue
+        self, root: str, number: str, pr: PullDetail, base: str, secret: SecretValue
     ) -> Landed:
-        if int(pr.get("changed_files") or 0) in range(1, LANDED_MAX_FILES + 1):
-            listed = self._request(
-                "GET", f"{root}/pulls/{number}/files", secret, params={"per_page": "100"}
-            ).json()
-        else:
+        changed = pr.changed_files or 0
+        if changed not in range(1, LANDED_MAX_FILES + 1):
             return Landed.unknown(f"pull request {number} has no files or too many to compare")
-        if not isinstance(listed, list) or len(listed) != int(pr["changed_files"]):
+        listed = read_list(
+            self._request(
+                "GET", f"{root}/pulls/{number}/files", secret, params={"per_page": "100"}
+            ),
+            ChangedFile,
+        )
+        if len(listed) != changed:
             return Landed.unknown("the file list of the pull request is incomplete")
         for entry in listed:
-            path, status = str(entry["filename"]), entry.get("status")
-            if status == "renamed" and self._blob(
-                root, str(entry["previous_filename"]), base, secret
-            ):
-                return Landed.no(f"{entry['previous_filename']} still exists in the base")
+            path, status = entry.filename, entry.status
+            if status == "renamed":
+                if entry.previous_filename is None:
+                    raise PublisherError(
+                        f"GitHub's answer to GET {root}/pulls/{number}/files does not fit: "
+                        "previous_filename (missing)"
+                    )
+                if self._blob(root, entry.previous_filename, base, secret):
+                    return Landed.no(f"{entry.previous_filename} still exists in the base")
             blob = self._blob(root, path, base, secret)
             if status in ("removed",):
                 if blob is not None:
                     return Landed.no(f"{path} still exists in the base")
-            elif blob is None or blob != entry.get("sha"):
+            elif blob is None or blob != entry.sha:
                 return Landed.no(f"{path} differs in the base")
-        first = str(listed[0]["filename"])
-        last = self._request(
-            "GET",
-            f"{root}/commits",
-            secret,
-            params={"sha": base, "path": first, "per_page": "1"},
-        ).json()
-        sha = last[0].get("sha") if isinstance(last, list) and last else None
-        ref = str(
-            sha
-            or self._request("GET", f"{root}/commits/{quote(base, safe='')}", secret)
-            .json()
-            .get("sha")
+        last = read_list(
+            self._request(
+                "GET",
+                f"{root}/commits",
+                secret,
+                params={"sha": base, "path": listed[0].filename, "per_page": "1"},
+            ),
+            CommitRef,
         )
-        return Landed.yes(ref, f"all {len(listed)} file(s) of the pull request are identical")
+        sha = last[0].sha if last else None
+        ref = (
+            sha
+            or read(
+                self._request("GET", f"{root}/commits/{quote(base, safe='')}", secret), CommitRef
+            ).sha
+        )
+        return Landed.yes(str(ref), f"all {len(listed)} file(s) of the pull request are identical")
 
     def _blob(self, root: str, path: str, ref: str, secret: SecretValue) -> str | None:
         """The blob sha of ``path`` at ``ref``, or ``None`` when it is not there."""
@@ -967,9 +1007,10 @@ class GithubPublisher:
         )
         if resp.status_code == 404:
             return None
-        data = resp.json()
-        sha = data.get("sha") if isinstance(data, dict) else None
-        return str(sha) if sha else "?"  # a folder or odd answer never equals a blob
+        if isinstance(resp.json(), list):  # a folder
+            return "?"
+        sha = read(resp, ContentsAnswer).sha
+        return sha or "?"  # a folder or odd answer never equals a blob
 
     def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
         """Close the open pull request ``pr_url`` with "Superseded: its work is already in the
@@ -992,7 +1033,7 @@ class GithubPublisher:
         secret = self._write_secret(repo)
         owner, name = self._owner_repo(repo)
         path = f"/repos/{owner}/{name}/pulls/{number}"
-        if self._request("GET", path, secret).json().get("state") != "open":
+        if read(self._request("GET", path, secret), PullDetail).state != "open":
             return
         self._request(
             "POST",
@@ -1014,15 +1055,17 @@ class GithubPublisher:
             if repo is None:
                 return CheckResult(ok=True, detail="token is valid")
             owner, name = self._owner_repo(repo)
-            data = self._request("GET", f"/repos/{quote(owner)}/{quote(name)}", secret).json()
+            data = read(
+                self._request("GET", f"/repos/{quote(owner)}/{quote(name)}", secret), RepoAnswer
+            )
         except PublisherAuthError as e:
             return CheckResult(ok=False, detail=str(e))
         except PublisherError as e:
             return CheckResult(ok=False, detail=str(e))
-        perms = data.get("permissions") or {}
-        if not (perms.get("push") or perms.get("admin") or perms.get("maintain")):
+        repo_perms = data.permissions or {}
+        if not (repo_perms.get("push") or repo_perms.get("admin") or repo_perms.get("maintain")):
             return CheckResult(ok=False, detail=f"the token cannot push to {owner}/{name}")
-        if perms.get("admin"):
+        if repo_perms.get("admin"):
             return CheckResult(
                 ok=True,
                 detail=f"warning: the token has admin rights on {owner}/{name}; "
@@ -1059,17 +1102,17 @@ class GithubPublisher:
         return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
 
 
-def _status_state(status: dict[str, Any]) -> CheckState:
-    state = status.get("state")
+def _status_state(status: CommitStatus) -> CheckState:
+    state = status.state
     if state == "success":
         return "green"
     return "pending" if state == "pending" else "red"
 
 
-def _run_state(run: dict[str, Any]) -> CheckState:
-    if run.get("status") != "completed":
+def _run_state(run: CheckRun) -> CheckState:
+    if run.status != "completed":
         return "pending"
-    return "green" if run.get("conclusion") in _PASSING else "red"
+    return "green" if run.conclusion in _PASSING else "red"
 
 
 def _workflow_changes(workspace: Workspace) -> list[str]:
