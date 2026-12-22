@@ -1,10 +1,11 @@
 # The merger
 
 > **Partly active in this version.** The reconcile step `merger` reads the open pull requests,
-> keeps one row per pull request with the reason it waits, and merges the ready ones. Testing the
-> head of the base branch and repairing a red head come in a later version: until then the lane
-> stays `untested` after a merge, and `test_delay`, `max_untested`, `retest_red`, `while_red`,
-> `on_red` and `max_fix_attempts` have no effect. Switch it on with `dry_run = true` first.
+> keeps one row per pull request with the reason it waits, merges the ready ones and tests the
+> head of the base branch. Finding the pull request that broke a red head and repairing it come in
+> a later version: until then a red lane stays `red` until its head moves or a person tests it
+> again, and `on_red` and `max_fix_attempts` have no effect. Switch it on with `dry_run = true`
+> first.
 
 ## What it does
 
@@ -175,7 +176,10 @@ For each project with the merger on, the reconcile step `merger`:
 1. takes the repository's open pull requests from the pass's one snapshot, the same one the
    reconcile pass and `landing_detect` read. When the read failed, nothing is decided for the
    project in that pass;
-2. records the head of the base branch: a `green` lane becomes `untested` when it moves;
+2. records the head of the base branch: a `green` lane becomes `untested` when it moves. GitHub's
+   list names it only while a pull request into the base is open; after the last one it is read on
+   its own until every merge is tested. A push made by hand while nothing is open or untested is
+   seen with the next pull request;
 3. gives every pull request into the base branch an entry and sets its state. A pull request
    that waits says why, with the first requirement it does not meet, in this order: `paused`,
    `draft` (`draft: verify failed`), `verify failed for this head`, `no ticket`,
@@ -220,6 +224,49 @@ time of the merge.
 
 **A merge GitHub refuses** for a cause that may pass (a branch rule, a review it wants) waits with
 `merge refused: ...` and is asked again after 15 minutes, or at once for a new head.
+
+### Testing the head
+
+After the merges, the same pass looks at the head of the base branch:
+
+- **One run at a time, once per burst.** When the head has not moved for `test_delay`, one test
+  run of it is queued; merges in the meantime only move the moment. A run that is still running
+  when the head moves counts for its own commit, and one more run follows for the new head.
+- **A run** is a job without an agent on a worker, like the batch train's test job: the `merge`
+  runner (a `[runners.<name>]` with `type = "merge"` is needed; without one the head is not
+  tested and the pass logs why) checks out the commit, and the `test` commands (else the
+  project's `verify` commands) run with `on_fail = "fail"` and `test_timeout`. **It pushes
+  nothing** and opens no pull request: its `publish.type` is `"none"`. A worker of an older
+  version does not know that type and ends the job as an infrastructure failure before it clones
+  (a lost run, below).
+- **Passed**: the lane is `green`, and the pull requests the run covers are `landed`. A run is
+  stored with the merged pull requests that its commit contains; nothing else is landed by it.
+  When the base branch goes back (a push that takes commits away), a merged pull request that is
+  not in it any more keeps the state `merged` with that reason, no run lands it (also not one
+  that already covered it), and a notice names it.
+- **Failed**: with `retest_red` left, the same commit is tested again (a `retest` run). A retest
+  that passes makes both runs `flaky` and the lane `green`, with the event `merger.flaky` and the
+  failing step's signature. Failing every retest makes the lane `red` (`merger.red`) and sends one
+  notice `merger_red` for that commit. With `while_red = "hold"` pull requests then wait with
+  `base is red`.
+- **Lost** (declined, host lost, an infrastructure failure: no verdict): the run is repeated, at
+  most three times in a row, then the lane is `needs_you` with one notice `merger_needs_you`.
+- **No end**: a job that has not ended one hour after its timeout (all workers busy, for example)
+  is not lost, but a notice names it. When it is cancelled, the commit is tested again.
+- **`max_untested`**: while more merged pull requests than this have no passed run, the others
+  wait with `max_untested reached`.
+
+The run's row is written before its job is submitted, with a job key made from the project, the
+commit and the try (`torca:<installation>:merger:<project>.<kind>.<sha12>:r<try>`), so a crash in
+between submits the same job again, which is the one job. A paused lane starts no run (one that
+runs is not cancelled); `torca.control.merger.test_now` queues a run of the head at once, paused
+or not. A dry run starts no run, and `test_now` is refused.
+
+Without a runner of `type = "merge"`, or without test commands, nothing is tested: one notice a day
+says so, and merging stops at `max_untested`.
+
+A test run of a project with a GitHub App gets a token that can only read
+([github-app.md](github-app.md)).
 
 ### Pause and hold
 
