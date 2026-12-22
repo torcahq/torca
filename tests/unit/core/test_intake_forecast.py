@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from torca.contracts.cloud.base import KindData
 from torca.core import intake
 from torca.core.intake import intake_pass
 from torca.plan import Plan
-from torca.store import ForecastRow
+from torca.store import ForecastRow, Store
 
 
 @pytest.fixture
@@ -103,7 +104,7 @@ def test_a_forecast_that_raises_does_not_stop_the_submits(
     env.add("t0")
     env.add("t1")
     env.add("t2")
-    assert len(intake_pass(env.deps()).selected) == 2
+    assert len(_pass(env).selected) == 2
     assert env.store.forecast()[0] is not None
 
     def broken(_: Any) -> None:
@@ -111,9 +112,11 @@ def test_a_forecast_that_raises_does_not_stop_the_submits(
 
     monkeypatch.setattr(intake, "forecast", broken)
     env.add("t3")
-    env.host(name="host-b", limit=2)
+    last = env.add("t4", priority=1)
+    env.host(name="host-b", limit=1)
+    later = NOW + timedelta(seconds=10)
     with caplog.at_level(logging.ERROR, logger="torca.core.intake"):
-        done = intake_pass(env.deps())
+        done = _pass(env, later)
     assert done.selected  # the pass still submitted
     assert "could not work out what starts next" in caplog.text
     facts, _ = env.store.forecast()
@@ -122,8 +125,49 @@ def test_a_forecast_that_raises_does_not_stop_the_submits(
     record = env.store.forecast_record()
     assert record is not None
     assert record["old"] is True
-    # The reasons of the pass are still stored.
-    assert env.store.wait_pass_at() == NOW
+    # The reasons of this pass, not the first one's, are still stored.
+    assert env.store.wait_pass_at() == later
+    assert int(last.id) in env.store.wait_reasons()
+
+
+@pytest.mark.parametrize("where", ["save", "rows"])
+def test_a_forecast_that_cannot_be_saved_keeps_the_reasons(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: str
+) -> None:
+    env.host(limit=1)
+    for i in range(3):
+        env.add(f"t{i}", priority=90 - i)
+    _pass(env)
+    before = env.store.forecast()[1]
+    assert before
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("boom")
+
+    if where == "save":
+        real = Store._write_forecast
+
+        def half(db: sqlite3.Connection, *args: Any) -> None:
+            real(db, *args)
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(Store, "_write_forecast", staticmethod(half))
+    else:
+        monkeypatch.setattr(intake, "ForecastPass", broken)
+    last = env.add("t3", priority=1)
+    later = NOW + timedelta(seconds=10)
+    with caplog.at_level(logging.ERROR):
+        _pass(env, later)
+    assert "the stored" in caplog.text
+    assert env.store.wait_pass_at() == later
+    assert int(last.id) in env.store.wait_reasons()
+    facts, rows = env.store.forecast()
+    assert facts is not None
+    assert (facts.at, facts.old) == (NOW, True)
+    assert rows == before  # nothing of the failed save is left
+    record = env.store.forecast_record()
+    assert record is not None
+    assert record["old"] is True
 
 
 def _collect(env: Env, monkeypatch: pytest.MonkeyPatch) -> list[KindData]:

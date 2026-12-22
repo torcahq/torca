@@ -828,6 +828,31 @@ def _forecast(
         return None
 
 
+def _forecast_rows(
+    deps: IntakeDeps, ahead: Forecast | None, at: datetime
+) -> tuple[ForecastPass, list[ForecastRow]] | None:
+    """``ahead`` as the store keeps it; ``None`` without one, or when this fails (logged)."""
+    if ahead is None:
+        return None
+    try:
+        rows = [
+            ForecastRow(number, p.position, p.host, p.wave, p.eta_s)
+            for p in ahead.placed
+            if (number := _ticket_id(deps, p.ref)) is not None
+        ]
+        facts = ForecastPass(
+            at=at,
+            horizon_s=ahead.horizon_s,
+            lookahead=ahead.lookahead,
+            placed=len(ahead.placed),
+            cut=ahead.cut,
+        )
+    except Exception:
+        _log.exception("could not store what starts next; the stored forecast is old")
+        return None
+    return facts, rows
+
+
 def _store_reasons(
     deps: IntakeDeps,
     reasons: Mapping[ItemRef, Reason],
@@ -850,22 +875,8 @@ def _store_reasons(
             number = _ticket_id(deps, ref)
             if number is not None and ref not in gone:
                 rows[number] = (why.code, why.args, why.text)
-        stored: tuple[ForecastPass, list[ForecastRow]] | None = None
-        if ahead is not None:
-            placed = [
-                ForecastRow(number, p.position, p.host, p.wave, p.eta_s)
-                for p in ahead.placed
-                if (number := _ticket_id(deps, p.ref)) is not None
-            ]
-            facts = ForecastPass(
-                at=at,
-                horizon_s=ahead.horizon_s,
-                lookahead=ahead.lookahead,
-                placed=len(ahead.placed),
-                cut=ahead.cut,
-            )
-            stored = (facts, placed)
-        deps.store.replace_wait_reasons(rows, at, forecast=stored, forecast_old=ahead is None)
+        stored = _forecast_rows(deps, ahead, at)
+        deps.store.replace_wait_reasons(rows, at, forecast=stored, forecast_old=stored is None)
     except Exception as exc:
         _log.warning("could not store why the ready tickets wait: %s", exc)
 

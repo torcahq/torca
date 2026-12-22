@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.contracts.parts import ItemRef
 from torca.landing import InflightItem
-from torca.plan import Candidate, PlanInputs, plan
+from torca.plan import FRESH_INTERVALS, Candidate, PlanInputs, plan
 
 __all__ = [
     "HISTORY",
@@ -177,7 +177,7 @@ class _Copy:
         self.durations = inputs.durations
         self.pool = inputs.pool_durations
         self.usual_cache: dict[str, timedelta] = {}
-        self.max_age = timedelta(seconds=3 * base.report_interval_s)
+        self.max_age = timedelta(seconds=FRESH_INTERVALS * base.report_interval_s)
         self.hosts: dict[str, _Host] = {}
         for r in base.host_reports:
             free = max(0, r.slots.limit - r.slots.used)

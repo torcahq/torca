@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import logging
 import pkgutil
 import re
 import sqlite3
@@ -41,6 +42,8 @@ from torca.model import (
 )
 from torca.paths import data_dir
 from torca.redact import redact
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "DB_NAME",
@@ -959,7 +962,8 @@ class Store:
         ``forecast`` replaces the stored forecast in the same transaction; ``forecast_old`` marks
         the stored one as old instead (the pass could not make one). Either way the cloud record
         of the forecast is made again, and kept as it was when no position, reason, host or
-        minute of an expected start changed (:meth:`forecast_record`).
+        minute of an expected start changed (:meth:`forecast_record`). A forecast that cannot be
+        saved is logged and marks the stored one old; the reasons are stored all the same.
         """
         wanted = {
             ticket_id: (code, _args_json(args), redact(text))
@@ -999,7 +1003,15 @@ class Store:
                 (stamp,),
             )
             if forecast is not None or forecast_old:
-                self._write_forecast(db, wanted, forecast)
+                # A forecast that cannot be saved must not take the pass's reasons with it.
+                db.execute("SAVEPOINT forecast")
+                try:
+                    self._write_forecast(db, wanted, forecast)
+                except Exception:
+                    _log.exception("could not save the forecast; the stored one is old")
+                    db.execute("ROLLBACK TO forecast")
+                    db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
+                db.execute("RELEASE forecast")
         return changed
 
     @staticmethod
@@ -1121,11 +1133,12 @@ class Store:
     def forecast_record(self) -> dict[str, Any] | None:
         """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""
         with self.read() as db:
-            found = db.execute("SELECT cloud_json FROM forecast_pass WHERE id = 1").fetchone()
+            found = db.execute("SELECT cloud_json, old FROM forecast_pass WHERE id = 1").fetchone()
         if found is None or found["cloud_json"] is None:
             return None
         data: dict[str, Any] = json.loads(found["cloud_json"])
-        return data
+        # The column also covers a pass whose forecast could not be saved, record included.
+        return {**data, "old": bool(found["old"])}
 
     def finished_run_times(self, per_project: int) -> tuple[dict[str, list[float]], list[float]]:
         """The run times in seconds of each project's last ``per_project`` finished runs and of
