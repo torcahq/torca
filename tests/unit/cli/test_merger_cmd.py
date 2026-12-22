@@ -402,6 +402,28 @@ def test_dry_run_writes_nothing(store: Store, data: Path, monkeypatch: pytest.Mo
     assert (data / DB_NAME).read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("file", "said"),
+    [
+        ("src/app.py", "app #1: ready (would merge)"),
+        ("db/schema/users.sql", "app #1: waiting: changes held paths"),
+    ],
+)
+def test_dry_run_reads_the_changed_files(
+    store: Store, config_folder: Path, monkeypatch: pytest.MonkeyPatch, file: str, said: str
+) -> None:
+    path = config_folder / "torca.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("enabled = true", 'enabled = true\nhold_paths = ["db/**"]'), encoding="utf-8"
+    )
+    forge = setup_pass(store, monkeypatch)
+    forge.files[1] = [file]
+    view = as_json("pass", "--dry-run")
+    assert said in view["actions"], view
+    assert "changed files not known" not in str(view)
+
+
 def test_pass_merges_and_pause_stops_the_next_pass(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
