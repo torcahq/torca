@@ -1115,6 +1115,42 @@ def test_retry_by_torca_is_followed_to_its_last_run(tmp_path: Path, repos: Repos
     assert [(e["run"], e["last_run"]) for e in run.events("landing.landed_checked")] == [(2, 3)]
 
 
+def test_real_tracker_retry_is_followed_without_its_claimed_event(
+    tmp_path: Path, repos: Repos
+) -> None:
+    """``item.claimed`` is written after the job was submitted (never, when Prefect is down): the
+    claim itself must be enough, while run 3 is claimed and after it ended."""
+    repos.result({"a.txt": "mine\n"})
+    commit = repos.move_base({"a.txt": "mine\n"})
+    run = RealPass(tmp_path, repos, MergedPulls({}))
+    tid = str(run.tid)
+    claim = run._claim(1)
+    run.real.set_state(run.ref, ItemState.IN_REVIEW, "run r1: success")
+    run.real.release(run.ref, claim, "ready", "run r1: success", "attempt")
+    run.real.set_state(run.ref, ItemState.BLOCKED, "rebuild")
+    run.real.requeue(run.ref)
+    run.store.append_event(
+        "landing.rebuild",
+        dedup_key=f"landing.rebuild:{tid}:2",
+        ticket_id=run.tid,
+        data={"run": 2, "pr_url": PR_URL, "previous_attempt": {"branch": BRANCH}},
+    )
+    claim = run._claim(2)
+    _finished(run, 2, "infra_failure", requeue=True, tid=tid)
+    run.real.release(run.ref, claim, "retry", "run r2: infra_failure", "infra")
+    claim = f"requeue:{_key(2, tid)}"
+    assert run.real.claim(run.item(), claim, 3).ok
+    run.run()
+    assert run.events("landing.landed_checked") == []
+
+    run.real.set_state(run.ref, ItemState.RUNNING, "run r3 accepted")
+    _finished(run, 3, "no_changes", tid=tid)
+    run.real.release(run.ref, claim, "blocked", "run r3: no_changes", "attempt")
+    run.run()
+    assert run.item().state is ItemState.DONE
+    assert [e["ref"] for e in run.events("landing.landed")] == [commit]
+
+
 def test_retry_after_a_persons_requeue_is_left_alone(tmp_path: Path, repos: Repos) -> None:
     """Run 3 was claimed by intake (a person's requeue with new instructions), not by torca's
     retry of run 2: its no_changes is not the rebuild's outcome."""
@@ -1254,6 +1290,27 @@ def test_merged_later_is_checked_again_once_the_pull_request_left(tmp_path: Path
     assert len(run.tracker.comments) == 2  # the note once, then "Already in the base branch"
     _set(run, ItemState.DONE, 2)
     _quiet(run, forge)
+
+
+def test_unread_open_pulls_do_not_count_as_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    forge.calls.clear()
+
+    def refused(repo: RepoRef) -> OpenPulls:
+        raise PublisherUnavailable("rate limited")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(forge, "open_pulls", refused)
+        run.run()
+    assert forge.calls == []
+    assert len(run.events("landing.landed_checked")) == 1
+
+    forge.open, forge.merged = [], {BRANCH: "c" * 40}
+    run.run()  # still watched
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {'c' * 40}")]
 
 
 def test_forge_down_at_the_recheck_is_asked_again(tmp_path: Path) -> None:

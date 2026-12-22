@@ -523,10 +523,19 @@ class _Detect:
         ``n`` decided ``requeue`` and claimed run ``n + 1`` with the claim id
         :func:`~torca.core.report.requeue_claim_id` of run ``n``. A claim made by intake (after
         a person's ``torca ticket requeue``) has another id and ends the chain.
+
+        The ticket's own ``claim`` marker is read first: it is written with the claim. The
+        ``item.claimed`` event follows only after the job was submitted, and never when that
+        failed and the orphan repair submitted the job.
         """
         inst, tracker = self.deps.installation_id(), self.deps.tracker.name
         finished = {e.job_key: e for e in events if e.type == FINISHED_EVENT}
         claimed = {e.job_key: e for e in events if e.type == EVENT_CLAIMED}
+        markers = {
+            e.data.get("claim_id")
+            for e in self.deps.store.ticket_events(int(tid))
+            if e.kind == "claim"
+        }
         run = start
         while True:
             key = job_key(inst, tracker, tid, run)
@@ -535,6 +544,9 @@ class _Detect:
                 return run, None, True
             if not done.data.get("requeue"):
                 return run, done, False
+            if requeue_claim_id(key) in markers:
+                run += 1
+                continue
             nxt = claimed.get(job_key(inst, tracker, tid, run + 1))
             if nxt is None:
                 return run, done, True  # torca's next run is not claimed yet
@@ -628,6 +640,9 @@ class _Detect:
             item = self.deps.tracker.get(ref)
             if item is not None and item.state is ItemState.RETRY and item.runs == run:
                 return
+            key = job_key(self.deps.installation_id(), tracker, tid, run)
+            if item is not None and item.extra.get("claim_id") == requeue_claim_id(key):
+                return  # claimed since the events were read: the next pass follows it
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
             return
         if finished.data.get("outcome") != "no_changes":
@@ -666,7 +681,7 @@ class _Detect:
             return  # the open pull requests could not be read: asked again next pass
         if state is not None and state.head is not None:
             for branch, branch_pr in branches:
-                proof = self._prove(item, project, state, branch, branch_pr or pr_url)
+                proof = self._prove(item, project, state, branch, branch_pr)
                 if proof is not None:
                     self._record_landed(item, project, branch, state, proof, pr_url)
                     self._settle(tid, start, {"branch": branch, "landed": proof.ref, **last}, prev)
