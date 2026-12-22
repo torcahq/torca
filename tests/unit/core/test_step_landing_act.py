@@ -406,9 +406,10 @@ def test_merger_draft_rebuild_skips_the_merge_run_even_without_auto_resolve(
     [
         (CONFLICT, {"base": BASE1, "paths": ["x.py"]}, "branch"),
         (CONFLICT, {"branch": "torca/1-fix-it/r1", "paths": ["x.py"]}, "base"),
-        (landing_act.REBUILD_WANTED, {"branch": "torca/1-fix-it/r1", "base": ""}, "base"),
+        (CONFLICT, {"branch": "torca/1-fix-it/r1", "base": "", "paths": ["x.py"]}, "base"),
+        (landing_act.REBUILD_WANTED, {"branch": "torca/1-fix-it/r1"}, "base"),
     ],
-    ids=["conflict-no-branch", "conflict-no-base", "rebuild-wanted-empty-base"],
+    ids=["conflict-no-branch", "conflict-no-base", "conflict-empty-base", "rebuild-no-base"],
 )
 def test_missing_branch_or_base_stops_with_a_clear_error(
     env: Env, kind: str, data: dict[str, Any], field: str
@@ -424,6 +425,20 @@ def test_missing_branch_or_base_stops_with_a_clear_error(
     assert env.events(landing_act.MERGE_QUEUED) == []
     assert env.events(landing_act.REBUILD) == []
     assert env.item().state is ItemState.IN_REVIEW
+
+
+def test_a_rebuild_wanted_without_a_known_base_is_still_rebuilt(env: Env) -> None:
+    # The merger writes an empty base while it does not know the base branch's head, and asks once.
+    env.store.append_event(
+        landing_act.REBUILD_WANTED,
+        dedup_key="rebuild-wanted:x",
+        ticket_id=env.tid,
+        data={"branch": "torca/1-fix-it/r1", "base": "", "pr_url": None},
+    )
+    env.step()
+    (rebuild,) = env.events(landing_act.REBUILD)
+    assert rebuild["previous_attempt"]["base"] == ""
+    assert rebuild["previous_attempt"]["why"] == "verify_failed"
 
 
 def test_rows_of_the_present_version_lead_to_the_same_actions(env: Env) -> None:

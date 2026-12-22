@@ -129,10 +129,14 @@ def _paths(data: JobFinished) -> list[str]:
 
 def _branch_base(event: Event, branch: str | None, base: str | None) -> tuple[str, str]:
     """The result branch and base commit of a landing event; :class:`EventDataError` (naming the
-    event and the field) when one is missing, so nothing is acted on with a made-up name."""
+    event and the field) when one is missing, so nothing is acted on with a made-up name.
+
+    The merger writes an empty base in ``landing.rebuild_wanted`` when it does not know the base
+    branch's head yet. That is not a broken row: a rebuild starts from the current base anyway, and
+    the merger asks only once per head, so stopping here would leave the ticket without one."""
     if not branch:
         raise EventDataError(f"event {event.id} ({event.type}): field branch is missing")
-    if not base:
+    if base is None or (not base and event.type != REBUILD_WANTED):
         raise EventDataError(f"event {event.id} ({event.type}): field base is missing")
     return branch, base
 
