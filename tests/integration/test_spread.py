@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -32,6 +33,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from prefect.client.orchestration import PrefectClient
+from prefect.exceptions import PrefectHTTPStatusError
 
 from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
@@ -134,17 +137,34 @@ async def _setup_queue_and_deployment(server: PrefectServer) -> uuid.UUID:
         )
 
 
+async def create_run(
+    client: PrefectClient, deployment: uuid.UUID, parameters: dict[str, object], *, key: str
+) -> str:
+    """Create one run. A busy test server answers 503 (its SQLite, seen in CI); the idempotency
+    key makes asking again safe, also when the run was created and only the answer was lost."""
+    for attempt in range(5):
+        try:
+            run = await client.create_flow_run_from_deployment(
+                deployment, parameters=parameters, tags=["torca"], idempotency_key=key
+            )
+            return str(run.id)
+        except PrefectHTTPStatusError as error:
+            if error.response.status_code != 503 or attempt == 4:
+                raise
+            await asyncio.sleep(2 * random.uniform(0.5, 1))  # not all at once again  # noqa: S311
+    raise AssertionError("unreachable")
+
+
 async def _submit(server: PrefectServer, deployment: uuid.UUID, n: int, gate: Path) -> list[str]:
+    batch = uuid.uuid4()
     async with server.client() as client:
-        runs = await asyncio.gather(
+        # All at once: the test is about how two workers share a batch.
+        return await asyncio.gather(
             *(
-                client.create_flow_run_from_deployment(
-                    deployment, parameters={"gate": str(gate)}, tags=["torca"]
-                )
-                for _ in range(n)
+                create_run(client, deployment, {"gate": str(gate)}, key=f"{batch}:{i}")
+                for i in range(n)
             )
         )
-    return [str(r.id) for r in runs]
 
 
 def _host_of(tags: list[str]) -> str | None:
