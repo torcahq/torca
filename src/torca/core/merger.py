@@ -86,6 +86,8 @@ class TicketView:
 
     id: int
     proof: ProofCheck
+    fix: bool = False
+    """A fix ticket of the merger: its pull request merges while the base is red, first."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,7 @@ def judge(
     authors_ok: Callable[[], bool | None] | None,
     untested_count: int,
     round_is_open: bool,
+    base_red: bool | None = None,
 ) -> Judged:
     """The state of the entry of ``pull`` (whose base is the lane's) now. Pure.
 
@@ -182,9 +185,14 @@ def judge(
     landing actions can take it over. ``authors_ok`` is called last of the checks of the pull
     request itself, only when every earlier one passed (it may read git): None means it could
     not tell. A failed verify of this head is never merged, whatever ``require`` says.
+
+    The pull request of a fix ticket skips the last three (base red, ``max_untested``, the
+    round): it is what makes the base pass. ``base_red``: whether the base is red now (None: the
+    lane's state says).
     """
     work = ticket is not None and in_prefix(pull.head, branch_prefix)
-    kind = EntryKind.WORK if work else EntryKind.FOREIGN
+    fix = work and ticket is not None and ticket.fix
+    kind = EntryKind.FIX if fix else EntryKind.WORK if work else EntryKind.FOREIGN
     tid = ticket.id if ticket is not None and work else None
     check = ticket.proof if ticket is not None and work else ProofCheck()
 
@@ -225,7 +233,10 @@ def judge(
             return waiting(Reason.AUTHORS_UNKNOWN)
         if not ok:
             return waiting(Reason.UNKNOWN_AUTHOR)
-    if settings.while_red == "hold" and lane is not None and lane.state in RED_STATES:
+    if fix:
+        return Judged(EntryState.READY, "", kind, tid, check.proof)
+    red = base_red if base_red is not None else lane is not None and lane.state in RED_STATES
+    if settings.while_red == "hold" and red:
         return waiting(Reason.BASE_RED)
     if HEAD_TESTS and untested_count >= settings.max_untested:
         return waiting(Reason.MAX_UNTESTED)
@@ -235,9 +246,9 @@ def judge(
 
 
 def merge_order(entries: Iterable[Entry]) -> list[Entry]:
-    """Ready entries, oldest first (first seen, then pull request number)."""
+    """Ready entries: fixes first, then oldest first (first seen, then pull request number)."""
     ready = [e for e in entries if e.state is EntryState.READY]
-    return sorted(ready, key=lambda e: (e.first_seen_at, e.pr_number))
+    return sorted(ready, key=lambda e: (e.kind is not EntryKind.FIX, e.first_seen_at, e.pr_number))
 
 
 def merge_message(entry: Entry) -> tuple[str, str]:

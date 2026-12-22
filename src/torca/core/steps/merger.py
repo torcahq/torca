@@ -26,7 +26,8 @@ and asks for nothing; a held entry is left alone.
 ``dry_run``: the rows and events say what would be merged (``merger.ready`` with ``dry_run``);
 nothing that writes to the forge is called, and nothing is handed to the landing actions.
 
-The merger never sets a ticket ``done``: reconcile does, from the pull request state.
+The merger sets no ticket ``done``, but for a fix ticket that changed nothing when the base passes
+again (:mod:`torca.core.merger_causes`); reconcile does, from the pull request state.
 """
 
 from __future__ import annotations
@@ -44,8 +45,9 @@ from torca.codestore_batch import commit_emails
 from torca.config.resolve import resolve_git
 from torca.config.schema import MergerConfig, ProjectConfig
 from torca.contracts.jobspec import RepoRef
-from torca.core import merger_runs
+from torca.core import merger_causes, merger_runs
 from torca.core.merger import (
+    RED_STATES,
     Judged,
     Reason,
     TicketView,
@@ -56,6 +58,7 @@ from torca.core.merger import (
     round_open,
     untested,
 )
+from torca.core.merger_causes import is_fix_ticket
 from torca.core.merger_runs import TESTS
 from torca.core.pull_snapshots import PassPulls
 from torca.core.reconcile_steps import StepContext
@@ -113,6 +116,8 @@ REFUSED = "merge refused: "
 """Start of the reason of a merge the forge refused for a cause that may pass (a branch rule)."""
 REFUSED_RETRY = timedelta(minutes=15)
 """How long such a pull request of the same head waits before the forge is asked again."""
+_OURS = frozenset({EntryKind.WORK, EntryKind.FIX})
+"""Entries of torca tickets: their head branches are torca's."""
 _SAME = ("state", "reason", "kind", "ticket_id", "proof", "head_sha")
 
 
@@ -274,7 +279,13 @@ class _Lane:
     def _moved(self, lane: Lane, head: str) -> tuple[Lane, MergerEvent]:
         """``lane`` with the base head ``head``: a tested lane becomes ``untested``."""
         state = lane.state
-        if state in (LaneState.GREEN, LaneState.TESTING, LaneState.RED, LaneState.NEEDS_YOU):
+        if state in (
+            LaneState.GREEN,
+            LaneState.TESTING,
+            LaneState.RED,
+            LaneState.FIXING,
+            LaneState.NEEDS_YOU,
+        ):
             state = LaneState.UNTESTED
         moved = replace(lane, state=state, head_sha=head, head_seen_at=self.now)
         # Keyed by the version it was made from: a head may come back (a push that takes
@@ -292,25 +303,26 @@ class _Lane:
 
     # ------------------------------------------------------------------------------ tickets
 
-    def _tickets(self) -> dict[str, int]:
-        """The ``in_review`` tickets of the project, by branch."""
+    def _tickets(self) -> dict[str, tuple[int, bool]]:
+        """The ``in_review`` tickets of the project by branch, and whether each is a fix."""
         return {
-            t.branch: t.id
+            t.branch: (t.id, is_fix_ticket(t))
             for t in self.store.list_tickets([ItemState.IN_REVIEW])
             if t.project == self.name and t.branch
         }
 
-    def _ticket(self, tickets: dict[str, int], pull: OpenPull) -> TicketView | None:
-        tid = tickets.get(pull.head)
-        if tid is None:
+    def _ticket(self, tickets: dict[str, tuple[int, bool]], pull: OpenPull) -> TicketView | None:
+        found = tickets.get(pull.head)
+        if found is None:
             return None
+        tid, fix = found
         finished = [
             (e.job_key, e.ts, e.data)
             for e in self.store.list_events(tid)
             if e.type == FINISHED_EVENT
         ]
         commands = list(self.proj.verify.commands)
-        return TicketView(tid, find_proof(finished, pull.head, pull.head_sha, commands))
+        return TicketView(tid, find_proof(finished, pull.head, pull.head_sha, commands), fix)
 
     def _authors_ok(self, pull: OpenPull, base_sha: str | None) -> bool | None:
         """The identity guard: every commit of the head that the base lacks is by an allowed
@@ -358,12 +370,17 @@ class _Lane:
         count = untested(rows.values())
         is_open = round_open(lane, self.settings.interval, self.now)
         base_sha = head or lane.head_sha
+        # Red until a passed run closes its causes: the head after a fix is not green yet.
+        red = lane.state in RED_STATES or bool(
+            merger_store.causes(self.store, self.name, open_only=True)
+        )
         for pull in here:
-            self._judge(forge, lane, rows.get(pull.number), pull, tickets, count, is_open, base_sha)
+            entry = rows.get(pull.number)
+            self._judge(forge, lane, entry, pull, tickets, count, is_open, base_sha, red)
         self._merge_round(forge, lane)
         self._delete_branches(forge)
         if not self.dry:
-            self._tests()
+            self._tests(forge)
 
     # --------------------------------------------------------------------------- left / new
 
@@ -443,10 +460,11 @@ class _Lane:
         lane: Lane,
         entry: Entry | None,
         pull: OpenPull,
-        tickets: dict[str, int],
+        tickets: dict[str, tuple[int, bool]],
         count: int,
         is_open: bool,
         base_sha: str | None,
+        red: bool,
     ) -> None:
         if entry is None:
             entry = self._new(pull)
@@ -484,6 +502,7 @@ class _Lane:
             untested_count=count,
             # A dry run merges nothing: what it reported stays ready between its rounds.
             round_is_open=is_open or (self.dry and self._reported(pull.number, pull.head_sha)),
+            base_red=red,
         )
         if self.dry and judged.state is _E.CONFLICT:
             # Not handed over in a dry run: it stays ``waiting``, so the first live pass does it.
@@ -694,7 +713,7 @@ class _Lane:
         if not self.settings.delete_branch or self.dry:
             return
         for entry in merger_store.entries(self.store, self.name, [_E.MERGED, _E.LANDED]):
-            if entry.kind is not EntryKind.WORK or entry.reason == Reason.NOT_IN_BASE:
+            if entry.kind not in _OURS or entry.reason == Reason.NOT_IN_BASE:
                 continue  # its work may be on its own branch only
             if not in_prefix(entry.head_branch, self.proj.branch_prefix):
                 continue
@@ -728,8 +747,9 @@ class _Lane:
 
     # -------------------------------------------------------------------------------- tests
 
-    def _tests(self) -> None:
-        """Record the verdicts of the head runs, start the next one, submit what is queued."""
+    def _tests(self, forge: object) -> None:
+        """Record the verdicts of the head runs, start the next one, repair a red head
+        (:mod:`torca.core.merger_causes`), submit what is queued."""
         try:
             merger_runs.check_testable(self.ctx.deps.config, self.name)
         except merger_runs.MergerRunError as exc:
@@ -743,6 +763,15 @@ class _Lane:
         runs = merger_store.runs(self.store, self.name)
         self._land(runs)
         self._decide(lane, runs)
+        merger_causes.Repair(
+            config=self.ctx.deps.config,
+            store=self.store,
+            project=self.name,
+            now=self.now,
+            installation=self.ctx.deps.installation_id(),
+            notice=self.ctx.notice,
+            forge=forge,
+        ).run()
         self._submit()
 
     def _not_testable(self, why: str) -> None:
