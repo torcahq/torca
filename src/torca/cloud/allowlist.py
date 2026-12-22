@@ -29,6 +29,7 @@ __all__ = [
 STATE = "state"
 TICKETS = "tickets"
 CONFIG = "config"
+LOGS = "logs"
 
 # Field -> shared section, per record kind. A field that is not listed is never sent.
 KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
@@ -165,6 +166,108 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
     "quota": dict.fromkeys(
         ("runner", "window", "used_pct", "status", "resets_at", "observed_at"), STATE
     ),
+    # The merger: ids, counts, states, times and commit ids are state; titles, branch names,
+    # pull request links, logins, reasons and failure signatures are tickets; test output and
+    # failing test names are logs. A proof's host is never sent (the collector leaves it out).
+    "merge_lane": {
+        **dict.fromkeys(
+            (
+                "project",
+                "state",
+                "paused",
+                "paused_by",
+                "paused_at",
+                "head_sha",
+                "head_seen_at",
+                "green_sha",
+                "green_at",
+                "api_remaining",
+                "api_limit",
+                "api_resets_at",
+                "last_round_at",
+                "updated_at",
+                "settings",
+                "entries",
+                "oldest_ready_at",
+                "numbers",
+            ),
+            STATE,
+        ),
+        "pause_reason": TICKETS,
+    },
+    "merge_entry": {
+        **dict.fromkeys(
+            (
+                "id",
+                "project",
+                "pr_number",
+                "ticket_id",
+                "kind",
+                "head_sha",
+                "state",
+                "proof",
+                "first_seen_at",
+                "ready_at",
+                "merged_at",
+                "merge_sha",
+                "landed_at",
+                "held_by",
+                "held_at",
+                "cause_id",
+                "updated_at",
+            ),
+            STATE,
+        ),
+        **dict.fromkeys(("pr_url", "title", "author", "head_branch", "base", "reason"), TICKETS),
+    },
+    "merge_run": {
+        **dict.fromkeys(
+            (
+                "id",
+                "project",
+                "kind",
+                "sha",
+                "green_sha",
+                "covers",
+                "state",
+                "job_key",
+                "host",
+                "tries",
+                "cause_id",
+                "queued_at",
+                "started_at",
+                "finished_at",
+                "updated_at",
+            ),
+            STATE,
+        ),
+        "signature": TICKETS,
+        "failing": LOGS,
+        "output_tail": LOGS,
+    },
+    "merge_cause": {
+        **dict.fromkeys(
+            (
+                "id",
+                "project",
+                "state",
+                "closed_as",
+                "first_run_id",
+                "red_sha",
+                "green_sha",
+                "culprit_entry_id",
+                "culprit_sha",
+                "fix_attempts",
+                "fix_ticket_id",
+                "opened_at",
+                "closed_at",
+                "updated_at",
+            ),
+            STATE,
+        ),
+        "signature": TICKETS,
+        "needs_you_reason": TICKETS,
+    },
     # Reason texts in ``tickets`` are cut down without the ``tickets`` section by the collector.
     "plan": dict.fromkeys(
         ("at", "horizon_s", "lookahead", "placed", "cut", "old", "tickets"), STATE
