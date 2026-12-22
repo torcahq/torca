@@ -91,6 +91,18 @@ def test_show_resolved_fills_inherited_values(good: Path) -> None:
     assert view["project"]["repo_settings"] == "ignore"
 
 
+def test_show_has_the_merger_only_when_the_file_does(good: Path) -> None:
+    for more in ([], ["--resolved"]):
+        assert "merger" not in run("config", "show", *more).stdout
+
+    good.write_text(GOOD + "[merger]\nbatch_size = 3\n[projects.api.merger]\nmethod = 'squash'\n")
+    shown = json.loads(run("--json", "config", "show").stdout)["config"]["projects"]["api"]
+    assert (shown["merger"]["batch_size"], shown["merger"]["method"]) == (None, "squash")
+    view = json.loads(run("--json", "config", "show", "--resolved", "--project", "api").stdout)
+    merger = view["project"]["merger"]
+    assert (merger["batch_size"], merger["method"], merger["enabled"]) == (3, "squash", False)
+
+
 def test_show_text_is_toml(good: Path) -> None:
     result = run("config", "show", "--resolved")
     assert result.exit_code == 0

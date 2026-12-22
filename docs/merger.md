@@ -41,6 +41,13 @@ The [merge gate](gate.md) and the merger both merge pull requests; a project use
 project with `[projects.<name>.merger] enabled = true` and `[projects.<name>.gate] enabled = true`
 is refused.
 
+### On for every project
+
+`[merger] enabled = true` turns the merger on for every project that does not say otherwise. A
+project without a `base_branch` has `main`, which the merger refuses, so the whole configuration is
+then refused with that project's name. Give the project an integration branch, or set
+`[projects.<name>.merger] enabled = false`.
+
 ## Settings
 
 `[merger]` holds the defaults; `[projects.<name>.merger]` sets them for one project (unset keys

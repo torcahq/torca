@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 import sqlite3
 from collections import deque
 from dataclasses import replace
@@ -17,6 +18,9 @@ import torca.store as store_module
 from torca import backup, merger_store
 from torca import restore as restore_module
 from torca.cloud.allowlist import EVENT_FIELDS, allowed_event_data
+from torca.core import gate, train
+from torca.core.steps import landing_act, landing_detect
+from torca.forges import merge_refusal
 from torca.merger_model import (
     CAUSE_STARTS,
     CAUSE_TRANSITIONS,
@@ -319,6 +323,16 @@ def test_a_merge_into_a_protected_branch_is_refused(store: Store) -> None:
         merger_store.save_entry(store, replace(entry, state=EntryState.MERGING), _event())
 
 
+def test_a_merge_into_an_added_branch_is_refused(store: Store) -> None:
+    entry = merger_store.save_entry(store, _entry(), _event()).row
+    entry = merger_store.save_entry(store, replace(entry, state=EntryState.READY), _event()).row
+    merging = replace(entry, state=EntryState.MERGING)
+    with pytest.raises(MergerStoreError, match="never merges into 'develop'"):
+        merger_store.save_entry(store, merging, _event(), never=["dev*"])
+    assert merge_refusal("develop", "develop", ["Develop"]) is not None
+    assert merge_refusal("develop", "develop") is None
+
+
 @pytest.mark.parametrize(
     ("branch", "hit"),
     [
@@ -460,6 +474,37 @@ def test_the_same_change_from_an_old_copy_is_a_repeat_not_an_error(store: Store)
     ready = replace(first, state=EntryState.READY)
     assert merger_store.save_entry(store, ready, event).written
     assert not merger_store.save_entry(store, ready, event).written
+    # also when the row has moved on since: a pass that repeats its work after a crash
+    now = merger_store.get_entry(store, first.id or 0)
+    assert now is not None
+    merging = merger_store.save_entry(store, replace(now, state=EntryState.MERGING), _event()).row
+    again = merger_store.save_entry(store, ready, event)
+    assert (again.written, again.row) == (False, merging)
+
+
+def test_a_new_cause_repeated_after_it_closed_is_a_repeat(store: Store) -> None:
+    event = MergerEvent(MergerEventType.CAUSE_OPENED, discriminator="run-1")
+    cause = merger_store.save_cause(store, _cause(), event).row
+    closed = merger_store.save_cause(store, _in_state(cause, CauseState.CLOSED), _event()).row
+    again = merger_store.save_cause(store, _cause(), event)
+    assert (again.written, again.row) == (False, closed)
+
+
+def test_every_gate_and_landing_event_type_is_in_the_allowlist() -> None:
+    types = {
+        value
+        for module in (gate, train, landing_act, landing_detect)
+        for name, value in vars(module).items()
+        if name.isupper() and isinstance(value, str) and re.fullmatch(r"(gate|landing)\.\w+", value)
+    }
+    assert len(types) >= 19
+    assert types <= {type_ for table, type_ in EVENT_FIELDS if table == "events"}
+    data = {"branch": "b", "pr_url": "u", "detail": "output", "previous_attempt": {}, "repo": "r"}
+    for type_ in types:
+        assert allowed_event_data("events", type_, data, ["state"]) == {}
+        sent = allowed_event_data("events", type_, data, ["state", "tickets"])
+        assert sent is not None
+        assert sent.keys() <= {"branch", "pr_url"}
 
 
 def test_outside_text_is_stored_without_control_characters(store: Store) -> None:

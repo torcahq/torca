@@ -140,8 +140,9 @@ def test_out_of_range_values(key: str, value: object) -> None:
     assert loc.startswith(f"projects.app.merger.{key}")
 
 
-def test_retarget_from_the_base_itself() -> None:
-    ((loc, msg),) = errors({**ON, "merger": {"enabled": True, "retarget_from": ["develop"]}})
+@pytest.mark.parametrize("name", ["develop", "Develop", " develop", "refs/heads/develop"])
+def test_retarget_from_the_base_itself(name: str) -> None:
+    ((loc, msg),) = errors({**ON, "merger": {"enabled": True, "retarget_from": [name]}})
     assert loc == "projects.app.merger.retarget_from"
     assert "take it out of retarget_from" in msg
 
@@ -168,3 +169,9 @@ def test_a_repos_project_merges_through_promote_via() -> None:
     assert cfg.merger_publisher(cfg.projects["app"]) == "github"
     cfg = make(ON)
     assert cfg.merger_publisher(cfg.projects["app"]) == "github"
+
+
+def test_a_merger_nobody_set_is_not_shown() -> None:
+    shown = make({}).model_dump(mode="json", exclude_none=True)
+    assert "merger" not in shown
+    assert "merger" not in shown["projects"]["app"]

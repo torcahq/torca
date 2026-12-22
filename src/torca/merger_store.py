@@ -6,16 +6,20 @@ Reading is plain: one query, typed rows (:class:`Lane`, :class:`Entry`, :class:`
 :func:`save_cause` only (or their ``write_*`` forms inside a transaction that is already open).
 Each of them, in one :meth:`torca.store.Store.transaction`:
 
-1. reads the row as it is and checks the change of state against :mod:`torca.merger_model`
-   (a new row against the ``*_STARTS``);
-2. writes the event ``merger.<what>`` with the dedup key
-   ``merger:<project>:<subject>:<what>:<discriminator>``. When that key was used before, the
-   change was already made: nothing is written and the stored row comes back with
-   ``written = False``;
-3. refuses a copy that is older than the stored row (:class:`StaleRowError`: its ``event_id`` is
-   not the row's), so a pass never undoes a pause or a hold a person set meanwhile;
+1. looks for the event's dedup key, ``merger:<project>:<subject>:<what>:<discriminator>``. When it
+   was used before, the change was already made: nothing is checked or written, and the stored row
+   comes back with ``written = False``, whatever state it has reached since. A pass that repeats
+   its decisions after a crash therefore never fails on its own earlier work;
+2. checks the change of state against :mod:`torca.merger_model` (a new row against the
+   ``*_STARTS``), and refuses a copy that is older than the stored row (:class:`StaleRowError`:
+   its ``event_id`` is not the row's), so a pass never undoes a pause or a hold a person set
+   meanwhile. The caller reads the row again and decides again;
+3. writes the event ``merger.<what>``;
 4. writes the row, with ``event_id`` naming that event (the column is ``NOT NULL`` and a foreign
    key, so a row without its event cannot be stored).
+
+The discriminator is the caller's: a pause needs one that differs from the pause before it (its
+time), a new run the run's own key.
 
 Text that comes from outside (titles, branch names, reasons, test output, failing test names) is
 redacted and cut before it is stored; it is only ever treated as text.
@@ -474,6 +478,15 @@ def _open_cause(db: sqlite3.Connection, project: str, signature: str) -> Cause |
     return None if row is None else _cause(row)
 
 
+def _last_cause(db: sqlite3.Connection, project: str, signature: str) -> Cause | None:
+    """The newest cause with ``signature``, closed or not."""
+    row = db.execute(
+        "SELECT * FROM merger_causes WHERE project = ? AND signature = ? ORDER BY id DESC LIMIT 1",
+        (project, signature),
+    ).fetchone()
+    return None if row is None else _cause(row)
+
+
 def get_lane(store: Store, project: str) -> Lane | None:
     with store.read() as db:
         return find_lane(db, project)
@@ -560,23 +573,29 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
 # ------------------------------------------------------------------------------------ writes
 
 
+def _used(db: sqlite3.Connection, key: str) -> bool:
+    """Whether the change with this dedup key was made before."""
+    return db.execute("SELECT 1 FROM events WHERE dedup_key = ?", (key,)).fetchone() is not None
+
+
 def _event(
     store: Store,
     db: sqlite3.Connection,
-    project: str,
-    subject: str,
+    key: str,
     event: MergerEvent,
     ticket_id: int | None,
     facts: Mapping[str, EventValue],
-) -> int | None:
-    key = dedup_key(project, event.subject or subject, event.what, event.discriminator)
-    return store.insert_event(
+) -> int:
+    event_id = store.insert_event(
         db,
         event.what.type,
         dedup_key=key,
         ticket_id=event.ticket_id if event.ticket_id is not None else ticket_id,
         data={**event.data, **facts},
     )
+    if event_id is None:
+        raise MergerStoreError(f"{key}: the event was written meanwhile")
+    return event_id
 
 
 def _upsert(db: sqlite3.Connection, table: str, key: str, columns: Mapping[str, object]) -> int:
@@ -602,10 +621,17 @@ def write_lane(store: Store, db: sqlite3.Connection, lane: Lane, event: MergerEv
     if lane.paused != (lane.paused_at is not None):
         raise MergerStoreError("a paused lane needs paused_at, and only a paused lane has one")
     old = find_lane(db, lane.project)
+    key = dedup_key(lane.project, event.subject or "lane", event.what, event.discriminator)
+    if _used(db, key):
+        stored_now = old
+        if stored_now is None:
+            raise MergerStoreError(f"{key}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
     if old is None:
         check_start("merger lane", lane.state, LANE_STARTS)
     elif old.state != lane.state:
         check_lane_transition(old.state, lane.state)
+    _check_fresh(f"lane {lane.project}", None if old is None else old.event_id, lane.event_id)
     facts: dict[str, EventValue] = {
         "project": lane.project,
         "from": None if old is None else old.state.value,
@@ -613,19 +639,18 @@ def write_lane(store: Store, db: sqlite3.Connection, lane: Lane, event: MergerEv
         "paused": lane.paused,
         "head_sha": lane.head_sha,
     }
-    event_id = _event(store, db, lane.project, "lane", event, None, facts)
-    if event_id is None:
-        if old is None:
-            raise MergerStoreError(f"lane {lane.project}: the event exists but the row does not")
-        return Saved(old, written=False)
-    _check_fresh(f"lane {lane.project}", None if old is None else old.event_id, lane.event_id)
+    event_id = _event(store, db, key, event, None, facts)
     stored = replace(lane, updated_at=_now(store), event_id=event_id)
     _upsert(db, "merger_lanes", "project", _columns(stored))
     return Saved(stored, written=True)
 
 
 def write_entry(
-    store: Store, db: sqlite3.Connection, entry: Entry, event: MergerEvent
+    store: Store,
+    db: sqlite3.Connection,
+    entry: Entry,
+    event: MergerEvent,
+    never: Sequence[str] = (),
 ) -> Saved[Entry]:
     """:func:`save_entry` inside an open transaction."""
     if entry.pr_number < 1:
@@ -639,7 +664,7 @@ def write_entry(
         reason=_cut(entry.reason),
         held_by=_cut_or_none(entry.held_by),
     )
-    if entry.state is EntryState.MERGING and (pattern := protected_branch(entry.base)):
+    if entry.state is EntryState.MERGING and (pattern := protected_branch(entry.base, never)):
         raise MergerStoreError(
             f"pull request {entry.pr_number}: the merger never merges into {entry.base!r}"
             f" (matches {pattern!r})"
@@ -647,6 +672,13 @@ def write_entry(
     old = None if entry.id is None else find_entry(db, entry.id)
     if entry.id is not None and old is None:
         raise MergerStoreError(f"there is no merger entry {entry.id}")
+    subject = f"pr:{entry.pr_number}"
+    key = dedup_key(entry.project, event.subject or subject, event.what, event.discriminator)
+    if _used(db, key):
+        stored_now = old or _entry_by_pr(db, entry.project, entry.pr_number)
+        if stored_now is None:
+            raise MergerStoreError(f"{key}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
     if old is None:
         check_start("merger entry", entry.state, ENTRY_STARTS)
     else:
@@ -654,6 +686,7 @@ def write_entry(
             raise MergerStoreError(f"merger entry {old.id} belongs to another pull request")
         if old.state != entry.state:
             check_entry_transition(old.state, entry.state)
+    _check_fresh(subject, None if old is None else old.event_id, entry.event_id)
     facts: dict[str, EventValue] = {
         "project": entry.project,
         "entry_id": entry.id,
@@ -665,14 +698,7 @@ def write_entry(
         "head_sha": entry.head_sha,
         "reason": entry.reason,
     }
-    subject = f"pr:{entry.pr_number}"
-    event_id = _event(store, db, entry.project, subject, event, entry.ticket_id, facts)
-    if event_id is None:
-        stored_now = old or _entry_by_pr(db, entry.project, entry.pr_number)
-        if stored_now is None:
-            raise MergerStoreError(f"{subject}: the event exists but the row does not")
-        return Saved(stored_now, written=False)
-    _check_fresh(subject, None if old is None else old.event_id, entry.event_id)
+    event_id = _event(store, db, key, event, entry.ticket_id, facts)
     stored = replace(entry, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_entries", "id", _columns(stored))
     return Saved(replace(stored, id=entry.id or row_id), written=True)
@@ -693,6 +719,13 @@ def write_run(store: Store, db: sqlite3.Connection, run: Run, event: MergerEvent
     old = None if run.id is None else find_run(db, run.id)
     if run.id is not None and old is None:
         raise MergerStoreError(f"there is no merger run {run.id}")
+    subject = f"run:{run.kind.value}:{run.sha[:12]}:{run.tries}"
+    key = dedup_key(run.project, event.subject or subject, event.what, event.discriminator)
+    if _used(db, key):
+        stored_now = old or _run_by_key(db, run)
+        if stored_now is None:
+            raise MergerStoreError(f"{key}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
     if old is None:
         check_start("merger run", run.state, RUN_STARTS)
     else:
@@ -706,6 +739,7 @@ def write_run(store: Store, db: sqlite3.Connection, run: Run, event: MergerEvent
             raise MergerStoreError(f"merger run {old.id} tests another commit")
         if old.state != run.state:
             check_run_transition(old.state, run.state)
+    _check_fresh(subject, None if old is None else old.event_id, run.event_id)
     facts: dict[str, EventValue] = {
         "project": run.project,
         "run_id": run.id,
@@ -719,14 +753,7 @@ def write_run(store: Store, db: sqlite3.Connection, run: Run, event: MergerEvent
         "job_key": run.job_key,
         "cause_id": run.cause_id,
     }
-    subject = f"run:{run.kind.value}:{run.sha[:12]}:{run.tries}"
-    event_id = _event(store, db, run.project, subject, event, None, facts)
-    if event_id is None:
-        stored_now = old or _run_by_key(db, run)
-        if stored_now is None:
-            raise MergerStoreError(f"{subject}: the event exists but the row does not")
-        return Saved(stored_now, written=False)
-    _check_fresh(subject, None if old is None else old.event_id, run.event_id)
+    event_id = _event(store, db, key, event, None, facts)
     stored = replace(run, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_runs", "id", _columns(stored))
     return Saved(replace(stored, id=run.id or row_id), written=True)
@@ -747,6 +774,15 @@ def write_cause(
     old = None if cause.id is None else find_cause(db, cause.id)
     if cause.id is not None and old is None:
         raise MergerStoreError(f"there is no merger cause {cause.id}")
+    if cause.id is None and not event.discriminator:
+        raise MergerStoreError("a new cause's event needs a discriminator (its first run)")
+    subject = f"cause:{cause.signature}" if cause.id is None else f"cause:{cause.id}"
+    key = dedup_key(cause.project, event.subject or subject, event.what, event.discriminator)
+    if _used(db, key):
+        stored_now = old or _last_cause(db, cause.project, cause.signature)
+        if stored_now is None:
+            raise MergerStoreError(f"{key}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
     if old is None:
         check_start("merger cause", cause.state, CAUSE_STARTS)
     else:
@@ -754,6 +790,7 @@ def write_cause(
             raise MergerStoreError(f"merger cause {old.id} is another cause")
         if old.state != cause.state:
             check_cause_transition(old.state, cause.state)
+    _check_fresh(subject, None if old is None else old.event_id, cause.event_id)
     facts: dict[str, EventValue] = {
         "project": cause.project,
         "cause_id": cause.id,
@@ -768,16 +805,7 @@ def write_cause(
         "fix_attempts": cause.fix_attempts,
         "fix_ticket_id": cause.fix_ticket_id,
     }
-    subject = f"cause:{cause.signature}" if cause.id is None else f"cause:{cause.id}"
-    if cause.id is None and not event.discriminator:
-        raise MergerStoreError("a new cause's event needs a discriminator (its first run)")
-    event_id = _event(store, db, cause.project, subject, event, cause.fix_ticket_id, facts)
-    if event_id is None:
-        stored_now = old or _open_cause(db, cause.project, cause.signature)
-        if stored_now is None:
-            raise MergerStoreError(f"{subject}: the event exists but the row does not")
-        return Saved(stored_now, written=False)
-    _check_fresh(subject, None if old is None else old.event_id, cause.event_id)
+    event_id = _event(store, db, key, event, cause.fix_ticket_id, facts)
     stored = replace(cause, updated_at=_now(store), event_id=event_id)
     row_id = _upsert(db, "merger_causes", "id", _columns(stored))
     return Saved(replace(stored, id=cause.id or row_id), written=True)
@@ -798,12 +826,15 @@ def save_lane(store: Store, lane: Lane, event: MergerEvent) -> Saved[Lane]:
     return _save(store, write_lane, lane, event)
 
 
-def save_entry(store: Store, entry: Entry, event: MergerEvent) -> Saved[Entry]:
+def save_entry(
+    store: Store, entry: Entry, event: MergerEvent, never: Sequence[str] = ()
+) -> Saved[Entry]:
     """Write ``entry`` (``id`` None: new) and ``event`` in one transaction (see the module).
 
     An entry in ``merging`` whose base is one of the branches the merger never merges into is
-    refused, whatever the config says."""
-    return _save(store, write_entry, entry, event)
+    refused, whatever the config says; ``never`` adds the branches of ``never_merge_into``."""
+    with store.transaction() as db:
+        return write_entry(store, db, entry, event, never)
 
 
 def save_run(store: Store, run: Run, event: MergerEvent) -> Saved[Run]:

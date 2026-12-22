@@ -49,6 +49,7 @@ __all__ = [
     "check_run_transition",
     "check_start",
     "dedup_key",
+    "normalize_branch",
     "protected_branch",
 ]
 
@@ -58,15 +59,21 @@ NEVER_MERGE_INTO: tuple[str, ...] = ("main", "master", "production", "release/*"
 EVENT_PREFIX = "merger."
 
 
+def normalize_branch(branch: str) -> str:
+    """``branch`` as the merger compares names: no spaces around it, no ``refs/heads/`` in
+    front, case folded. For comparing only: git tells ``Main`` and ``main`` apart."""
+    return branch.strip().casefold().removeprefix("refs/heads/")
+
+
 def protected_branch(branch: str, extra: Iterable[str] = ()) -> str | None:
     """The pattern of :data:`NEVER_MERGE_INTO` (or of ``extra``) that ``branch`` matches, or None.
 
     A pattern is a branch name or a glob such as ``release/*``. Case, spaces around the name and
     ``refs/heads/`` in front do not matter: a doubtful name is refused, not merged into.
     """
-    name = branch.strip().casefold().removeprefix("refs/heads/")
+    name = normalize_branch(branch)
     for pattern in (*NEVER_MERGE_INTO, *extra):
-        if fnmatch.fnmatchcase(name, pattern.strip().casefold()):
+        if fnmatch.fnmatchcase(name, normalize_branch(pattern)):
             return pattern
     return None
 

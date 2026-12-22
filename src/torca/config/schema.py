@@ -25,7 +25,7 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
-from torca.merger_model import NEVER_MERGE_INTO, protected_branch
+from torca.merger_model import NEVER_MERGE_INTO, normalize_branch, protected_branch
 from torca.model import Outcome
 from torca.paths import INSTALLATION_ID_PATTERN
 
@@ -526,7 +526,7 @@ class ProjectConfig(_Table):
     #: Bridge's repos entry.
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
-    merger: ProjectMergerConfig = Field(default_factory=ProjectMergerConfig)
+    merger: ProjectMergerConfig | None = None
     landing: LandingConfig = Field(default_factory=LandingConfig)
     #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
@@ -979,7 +979,7 @@ class TorcaConfig(_Table):
     repos: ReposConfig = Field(default_factory=ReposConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
-    merger: MergerConfig = Field(default_factory=MergerConfig)
+    merger: MergerConfig | None = None
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
@@ -1062,9 +1062,11 @@ class TorcaConfig(_Table):
     def merger_of(self, project: str) -> MergerConfig:
         """The merger settings in effect for ``project``: its ``[projects.<p>.merger]`` over
         ``[merger]``."""
+        defaults = self.merger or MergerConfig()
         own = self.projects[project].merger
-        changes = {name: value for name, value in own if value is not None}
-        return self.merger.model_copy(update=changes)
+        if own is None:
+            return defaults
+        return defaults.model_copy(update={name: value for name, value in own if value is not None})
 
     def merger_projects(self) -> list[str]:
         """The projects that have the merger on, by name."""
@@ -1117,7 +1119,7 @@ class TorcaConfig(_Table):
                 )
             )
         for branch in settings.retarget_from:
-            if branch == project.base_branch:
+            if normalize_branch(branch) == normalize_branch(project.base_branch):
                 problems.append(
                     (
                         ("merger", "retarget_from"),
