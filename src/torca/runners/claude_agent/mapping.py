@@ -6,22 +6,33 @@ are the ones recorded by the M0 spike (``docs/agent-sdk-notes.md``): auth errors
 ``subtype "success"`` with ``is_error`` and the assistant error ``authentication_failed``, so the
 assistant error is checked before ``subtype``; utilisation per window is only in
 ``rate_limit_info.raw.unifiedWindows``.
+
+:class:`ClaudeEvidence` is the model of ``result.json``: the child builds and writes it, the runner
+reads the file into it (:func:`~torca.runners.stream.read_evidence`). Evidence that does not fit the
+model is no evidence (the no-result row).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
 from torca.contracts.parts import QuotaKind, QuotaWindow
 from torca.plugins import Outcome, QuotaSignal, RunnerResult, Usage
+from torca.runners.stream import StreamEvidence
 
 __all__ = [
     "EVIDENCE_SCHEMA",
     "LOGIN_HINT_API_KEY",
     "LOGIN_HINT_HOST",
     "SUMMARY_MAX_CHARS",
+    "ClaudeEvidence",
+    "ClaudeRateLimit",
+    "ClaudeResult",
+    "ErrorInfo",
+    "StoppedAfterResult",
     "map_evidence",
 ]
 
@@ -41,8 +52,136 @@ LOGIN_HINT_API_KEY = (
 _USAGE_WINDOWS = frozenset({"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"})
 
 
+# ------------------------------------------------------------------------------------------ models
+
+# The SDK's objects keep every field they were given (``extra="allow"``): ``RunnerResult.raw`` is
+# the result as the child wrote it. The camelCase names are those of the CLI's JSON.
+
+
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True, protected_namespaces=())
+
+
+class TokenUsage(_Open):
+    """``ResultMessage.usage``: the main model's view of the last turn."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+
+
+class ModelUsage(_Open):
+    """One entry of ``ResultMessage.model_usage`` (the CLI's ``modelUsage``)."""
+
+    input_tokens: int | None = Field(None, alias="inputTokens")
+    output_tokens: int | None = Field(None, alias="outputTokens")
+    cache_read_input_tokens: int | None = Field(None, alias="cacheReadInputTokens")
+    cache_creation_input_tokens: int | None = Field(None, alias="cacheCreationInputTokens")
+    cost_basis: str | None = Field(None, alias="costBasis")
+
+
+class PermissionDenial(_Open):
+    """One entry of ``ResultMessage.permission_denials``."""
+
+    tool_name: str | None = "?"
+
+
+class ClaudeResult(_Open):
+    """The session's last ``ResultMessage``, as the child wrote it."""
+
+    subtype: str | None = None
+    is_error: bool = False
+    num_turns: int | None = None
+    session_id: str | None = None
+    stop_reason: str | None = None
+    total_cost_usd: float | None = None
+    usage: TokenUsage | None = None
+    result: str | None = None
+    model_usage: dict[str, ModelUsage] | None = None
+    model_usage_cli: dict[str, ModelUsage] | None = Field(None, alias="modelUsage")
+    """The same numbers under the CLI's name; read when ``model_usage`` is empty."""
+    permission_denials: list[PermissionDenial] | None = None
+    errors: list[str] | None = None
+    api_error_status: int | None = None
+
+    def raw(self) -> dict[str, JsonValue]:
+        """The result as written (only the keys the file had, under their written names)."""
+        return self.model_dump(mode="json", by_alias=True, exclude_unset=True)
+
+
+class UsageWindow(_Open):
+    """One window of ``rate_limit_info.raw.unifiedWindows``."""
+
+    utilization: float | None = None
+    status: str | None = None
+    resets_at: int | float | None = Field(None, alias="resetsAt")
+
+
+class RateLimitRaw(_Open):
+    """``rate_limit_info.raw``: the CLI's rate-limit headers."""
+
+    unified_windows: dict[str, UsageWindow] | None = Field(None, alias="unifiedWindows")
+
+
+class ClaudeRateLimit(BaseModel):
+    """The session's last rate-limit event."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str | None = None
+    rate_limit_type: str | None = None
+    resets_at: int | float | None = None
+    utilization: float | None = None
+    raw: RateLimitRaw | None = None
+
+
+class ErrorInfo(BaseModel):
+    """An exception of the child (``exception``) or the SDK's ``ResultError`` (``result_error``)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str = "error"
+    text: str = ""
+
+
+class StoppedAfterResult(BaseModel):
+    """Background commands still ran after the final result and were stopped (ticket 3230)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    quiet_s: float
+    processes: int
+    commands: list[str] = Field(default_factory=list)
+
+
+class ClaudeEvidence(StreamEvidence):
+    """``result.json`` of the ``claude_agent`` child (schema :data:`EVIDENCE_SCHEMA`)."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    schema_: str = Field(EVIDENCE_SCHEMA, alias="schema")
+    sdk_version: str | None = None
+    cli_version: str | None = None
+    init: dict[str, JsonValue] | None = None
+    result: ClaudeResult | None = None
+    assistant_error: str | None = None
+    assistant_error_text: str | None = None
+    rate_limit: ClaudeRateLimit | None = None
+    rate_limit_warning: bool = False
+    exception: ErrorInfo | None = None
+    result_error: ErrorInfo | None = None
+    turns: int = 0
+    console_bytes_seen: int = 0
+    console_bytes_kept: int = 0
+    console_error: str | None = None
+    stopped_after_result: StoppedAfterResult | None = None
+    windows: dict[str, UsageWindow] | None = None
+    """The latest numbers of every usage window seen; absent in evidence of older children."""
+
+
 def map_evidence(
-    evidence: Mapping[str, Any] | None,
+    evidence: ClaudeEvidence | None,
     *,
     timed_out: bool = False,
     timeout_s: float | None = None,
@@ -55,17 +194,15 @@ def map_evidence(
     """Map the child's evidence and the process result to a :class:`RunnerResult`.
 
     ``evidence`` is ``None`` when the child wrote no ``result.json`` (it crashed, was killed, or
-    could not start the SDK).
+    could not start the SDK), or one that does not fit :class:`ClaudeEvidence`.
     """
-    ev: Mapping[str, Any] = evidence or {}
-    result: Mapping[str, Any] | None = ev.get("result")
-    usage = _usage(result)
-    session_ref = _str(result.get("session_id")) if result else None
+    ev = evidence or ClaudeEvidence()
+    result = ev.result
     common: dict[str, Any] = {
-        "usage": usage,
-        "session_ref": session_ref,
+        "usage": _usage(result),
+        "session_ref": _str(result.session_id) if result else None,
         "runner_version": _version(ev),
-        "raw": dict(result) if result else None,
+        "raw": result.raw() if result else None,
         "windows": _windows(ev),
     }
 
@@ -75,15 +212,14 @@ def map_evidence(
     if cancelled:
         return RunnerResult(outcome=Outcome.CANCELLED, detail="job cancelled", **common)
 
-    a_error = _str(ev.get("assistant_error"))
-    a_text = _str(ev.get("assistant_error_text")) or ""
-    status = result.get("api_error_status") if result else None
-    status = status if isinstance(status, int) else None
-    rate_limit: Mapping[str, Any] | None = ev.get("rate_limit")
+    a_error = _str(ev.assistant_error)
+    a_text = _str(ev.assistant_error_text) or ""
+    status = result.api_error_status if result else None
+    rate_limit = ev.rate_limit
 
     if a_error == "authentication_failed" or status in (401, 403):
         hint = LOGIN_HINT_API_KEY if credentials == "api_key" else LOGIN_HINT_HOST
-        said = a_text or _str(result.get("result") if result else None) or "authentication failed"
+        said = a_text or _str(result.result if result else None) or "authentication failed"
         return RunnerResult(
             outcome=Outcome.AUTH_EXPIRED,
             detail=f"Claude login failed ({said}); {hint}",
@@ -98,7 +234,7 @@ def map_evidence(
             quota=QuotaSignal(kind=QuotaKind.BILLING, scope="billing"),
             **common,
         )
-    rejected = rate_limit is not None and rate_limit.get("status") == "rejected"
+    rejected = rate_limit is not None and rate_limit.status == "rejected"
     if a_error == "rate_limit" or rejected or status == 429:
         quota = _quota(rate_limit)
         when = f"; resets at {quota.resets_at.isoformat()}" if quota.resets_at else ""
@@ -122,14 +258,13 @@ def map_evidence(
     if result is None:
         return RunnerResult(
             outcome=Outcome.INFRA_FAILURE,
-            detail=_no_result_detail(ev, exit_code, signal, stderr_tail),
+            detail=_no_result_detail(evidence, exit_code, signal, stderr_tail),
             error_kind="no_result",
             **common,
         )
 
-    subtype = _str(result.get("subtype")) or ""
-    is_error = bool(result.get("is_error"))
-    errors = "; ".join(str(e) for e in result.get("errors") or [])
+    subtype = _str(result.subtype) or ""
+    errors = "; ".join(result.errors or [])
     if subtype == "error_max_budget_usd":
         return RunnerResult(
             outcome=Outcome.TASK_FAILED,
@@ -144,16 +279,16 @@ def map_evidence(
             error_kind=subtype,
             **common,
         )
-    if result.get("stop_reason") == "refusal":
+    if result.stop_reason == "refusal":
         return RunnerResult(
             outcome=Outcome.TASK_FAILED,
             detail="the model refused the task",
             error_kind="refusal",
             **common,
         )
-    denials = result.get("permission_denials") or []
+    denials = result.permission_denials or []
     if denials:
-        tools = sorted({str(d.get("tool_name", "?")) for d in denials if isinstance(d, Mapping)})
+        tools = sorted({str(d.tool_name) for d in denials})
         return RunnerResult(
             outcome=Outcome.TASK_FAILED,
             detail=f"{len(denials)} tool call(s) refused by the permission mode: "
@@ -162,7 +297,7 @@ def map_evidence(
             summary_md=_summary(result),
             **common,
         )
-    if subtype == "success" and not is_error:
+    if subtype == "success" and not result.is_error:
         return RunnerResult(
             outcome=Outcome.SUCCESS,
             detail="agent finished",
@@ -181,45 +316,43 @@ def map_evidence(
 # ----------------------------------------------------------------------------------------- helpers
 
 
-def _str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
+def _str(value: str | None) -> str | None:
+    return value or None
 
 
-def _int(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+def _int(value: int | None) -> int | None:
+    return value if value is not None and value >= 0 else None
 
 
-def _version(ev: Mapping[str, Any]) -> str | None:
-    sdk, cli = _str(ev.get("sdk_version")), _str(ev.get("cli_version"))
+def _version(ev: ClaudeEvidence) -> str | None:
+    sdk, cli = _str(ev.sdk_version), _str(ev.cli_version)
     parts = [f"claude-agent-sdk {sdk}" if sdk else "", f"Claude Code {cli}" if cli else ""]
     return ", ".join(p for p in parts if p) or None
 
 
-def _usage(result: Mapping[str, Any] | None) -> Usage:
+def _usage(result: ClaudeResult | None) -> Usage:
     if not result:
         return Usage()
-    cost = result.get("total_cost_usd")
-    cost = float(cost) if isinstance(cost, int | float) and cost >= 0 else None
+    cost = result.total_cost_usd
+    cost = cost if cost is not None and cost >= 0 else None
     # `modelUsage` covers every model the session used, and matches `total_cost_usd`; `usage` is
     # the main model's last-turn view and is empty on some error results.
-    totals = {"in": 0, "out": 0, "read": 0, "write": 0}
-    model_usage = result.get("model_usage") or result.get("modelUsage") or {}
-    if isinstance(model_usage, Mapping) and model_usage:
+    model_usage = result.model_usage or result.model_usage_cli or {}
+    if model_usage:
+        totals = {"in": 0, "out": 0, "read": 0, "write": 0}
         for entry in model_usage.values():
-            if not isinstance(entry, Mapping):
-                continue
-            totals["in"] += _int(entry.get("inputTokens")) or 0
-            totals["out"] += _int(entry.get("outputTokens")) or 0
-            totals["read"] += _int(entry.get("cacheReadInputTokens")) or 0
-            totals["write"] += _int(entry.get("cacheCreationInputTokens")) or 0
+            totals["in"] += _int(entry.input_tokens) or 0
+            totals["out"] += _int(entry.output_tokens) or 0
+            totals["read"] += _int(entry.cache_read_input_tokens) or 0
+            totals["write"] += _int(entry.cache_creation_input_tokens) or 0
         tokens: dict[str, int | None] = dict(totals)
     else:
-        u = result.get("usage") or {}
+        u = result.usage or TokenUsage()
         tokens = {
-            "in": _int(u.get("input_tokens")),
-            "out": _int(u.get("output_tokens")),
-            "read": _int(u.get("cache_read_input_tokens")),
-            "write": _int(u.get("cache_creation_input_tokens")),
+            "in": _int(u.input_tokens),
+            "out": _int(u.output_tokens),
+            "read": _int(u.cache_read_input_tokens),
+            "write": _int(u.cache_creation_input_tokens),
         }
     return Usage(
         cost_usd=cost,
@@ -230,96 +363,84 @@ def _usage(result: Mapping[str, Any] | None) -> Usage:
         tokens_out=tokens["out"],
         cache_read=tokens["read"],
         cache_write=tokens["write"],
-        turns=_int(result.get("num_turns")),
+        turns=_int(result.num_turns),
     )
 
 
-def _cost_is_estimate(model_usage: object) -> bool:
+def _cost_is_estimate(model_usage: dict[str, ModelUsage]) -> bool:
     """True unless every model entry names a cost basis other than the list-price estimate."""
-    if not isinstance(model_usage, Mapping) or not model_usage:
+    if not model_usage:
         return True
-    bases = [e.get("costBasis") if isinstance(e, Mapping) else None for e in model_usage.values()]
-    return any(b in (None, "list", "estimate") for b in bases)
+    return any(e.cost_basis in (None, "list", "estimate") for e in model_usage.values())
 
 
-def _quota(rate_limit: Mapping[str, Any] | None) -> QuotaSignal:
+def _quota(rate_limit: ClaudeRateLimit | None) -> QuotaSignal:
     if not rate_limit:
         return QuotaSignal(kind=QuotaKind.RATE_LIMIT)
-    scope = _str(rate_limit.get("rate_limit_type")) or ""
-    raw = rate_limit.get("raw") or {}
-    windows = raw.get("unifiedWindows") if isinstance(raw, Mapping) else None
-    resets = rate_limit.get("resets_at")
-    if isinstance(windows, Mapping):
+    scope = _str(rate_limit.rate_limit_type) or ""
+    windows = rate_limit.raw.unified_windows if rate_limit.raw else None
+    resets = rate_limit.resets_at
+    if windows is not None:
         # The window that is rejected, else the one named by `rateLimitType`.
-        rejected = [
-            k
-            for k, w in windows.items()
-            if isinstance(w, Mapping) and w.get("status") == "rejected"
-        ]
+        rejected = [k for k, w in windows.items() if w.status == "rejected"]
         name = rejected[0] if rejected else scope
         window = windows.get(name)
-        if isinstance(window, Mapping):
+        if window is not None:
             scope = name
-            resets = window.get("resetsAt", resets)
+            if "resets_at" in window.model_fields_set:
+                resets = window.resets_at
     kind = QuotaKind.USAGE_WINDOW if scope in _USAGE_WINDOWS else QuotaKind.RATE_LIMIT
     return QuotaSignal(kind=kind, scope=scope, resets_at=_epoch(resets))
 
 
-def _windows(ev: Mapping[str, Any]) -> list[QuotaWindow]:
+def _windows(ev: ClaudeEvidence) -> list[QuotaWindow]:
     """Latest numbers per usage window, from every rate-limit event of the session.
 
     The child keeps them in ``windows``; evidence from before that only has the last event's
     ``rate_limit.raw.unifiedWindows``, which is read instead.
     """
-    seen = ev.get("windows")
-    if not isinstance(seen, Mapping):
-        rate_limit = ev.get("rate_limit")
-        raw = rate_limit.get("raw") if isinstance(rate_limit, Mapping) else None
-        seen = raw.get("unifiedWindows") if isinstance(raw, Mapping) else None
-    if not isinstance(seen, Mapping):
+    seen = ev.windows
+    if seen is None:
+        raw = ev.rate_limit.raw if ev.rate_limit else None
+        seen = raw.unified_windows if raw else None
+    if seen is None:
         return []
     found: list[QuotaWindow] = []
     for name, window in sorted(seen.items()):
-        if not isinstance(name, str) or not name or not isinstance(window, Mapping):
+        used = window.utilization
+        if not name or used is None or used < 0:
             continue
-        used = window.get("utilization")
-        if not isinstance(used, int | float) or isinstance(used, bool) or used < 0:
-            continue
-        found.append(
-            QuotaWindow(
-                window=name, utilization=float(used), resets_at=_epoch(window.get("resetsAt"))
-            )
-        )
+        found.append(QuotaWindow(window=name, utilization=used, resets_at=_epoch(window.resets_at)))
     return found
 
 
-def _epoch(value: object) -> datetime | None:
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+def _epoch(value: float | None) -> datetime | None:
+    if value is not None and value > 0:
         # Seconds; some CLI fields are milliseconds.
         seconds = value / 1000 if value > 10**11 else value
         return datetime.fromtimestamp(seconds, tz=UTC)
     return None
 
 
-def _summary(result: Mapping[str, Any]) -> str:
-    text = _str(result.get("result")) or ""
+def _summary(result: ClaudeResult) -> str:
+    text = _str(result.result) or ""
     if len(text) > SUMMARY_MAX_CHARS:
         text = text[: SUMMARY_MAX_CHARS - 1] + "…"
     return text
 
 
 def _no_result_detail(
-    ev: Mapping[str, Any], exit_code: int | None, signal: int | None, stderr_tail: str
+    ev: ClaudeEvidence | None, exit_code: int | None, signal: int | None, stderr_tail: str
 ) -> str:
     parts = ["agent stream ended without a result"]
-    exc = ev.get("exception")
-    if isinstance(exc, Mapping):
-        parts.append(f"{exc.get('type', 'error')}: {str(exc.get('text', ''))[:500]}")
+    exc = ev.exception if ev else None
+    if exc is not None:
+        parts.append(f"{exc.type}: {exc.text[:500]}")
     if signal is not None:
         parts.append(f"child ended by signal {signal}")
     elif exit_code not in (None, 0):
         parts.append(f"child exit code {exit_code}")
-    if not ev:
+    if ev is None or not ev.model_fields_set:  # nothing written: stderr is all there is
         last = [ln for ln in stderr_tail.strip().splitlines() if ln.strip()][-3:]
         if last:
             parts.append("stderr: " + " | ".join(ln.strip()[:200] for ln in last))

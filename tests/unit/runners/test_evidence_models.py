@@ -1,0 +1,132 @@
+"""The result file of each stream runner is a model shared by writer and reader (ticket 3620).
+
+Evidence that does not fit the model is no evidence: the runner's no-result row, never an
+exception. Files written by the version before the models still map to the same result.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from torca.model import Outcome
+from torca.plugins import RunnerResult
+from torca.runners.claude_agent.child import _misfit
+from torca.runners.claude_agent.mapping import ClaudeEvidence, ClaudeResult
+from torca.runners.claude_agent.runner import ClaudeAgentRunner
+from torca.runners.codex_cli import CodexCliRunner
+from torca.runners.gemini_cli import GeminiCliRunner
+from torca.runners.stream import StreamEnd, StreamRunner, _write_evidence, read_evidence
+
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "tests" / "fixtures" / "runner_output" / "evidence"
+END = StreamEnd(
+    timed_out=False, timeout_s=600, cancelled=False, exit_code=0, signal=None, stderr_tail=""
+)
+ENV = {"HOME": "/nonexistent", "PATH": "/usr/bin"}
+
+
+def _runner(name: str) -> StreamRunner[Any]:
+    if name == "claude":
+        return ClaudeAgentRunner(environ=ENV)
+    if name == "codex":
+        return CodexCliRunner(environ=ENV)
+    return GeminiCliRunner(environ=ENV)
+
+
+def _map(path: Path) -> RunnerResult:
+    runner = _runner(path.name.split("_")[0])
+    return runner.map_events(read_evidence(path, runner.evidence_model), END)
+
+
+# The files below were written in the shape of the version before the models (the child's dict);
+# expected.json is what that version mapped them to (``raw`` aside, checked below).
+PRESENT = sorted(p.name for p in FIXTURES.glob("*_*.json"))
+
+
+@pytest.mark.parametrize("name", PRESENT)
+def test_a_file_of_the_present_version_maps_to_the_same_result(name: str) -> None:
+    expected = json.loads((FIXTURES / "expected.json").read_text(encoding="utf-8"))
+    got = _map(FIXTURES / name).model_dump(mode="json", exclude={"raw"})
+    assert got == expected[name.removesuffix(".json")]
+
+
+@pytest.mark.parametrize("name", [n for n in PRESENT if not n.startswith("codex")])
+def test_raw_is_the_result_as_written(name: str) -> None:
+    written = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    assert _map(FIXTURES / name).raw == written["result"]
+
+
+@pytest.mark.parametrize("name", [n for n in PRESENT if n.startswith("codex")])
+def test_codex_raw_is_the_evidence_as_written(name: str) -> None:
+    written = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    assert _map(FIXTURES / name).raw == written
+
+
+@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+@pytest.mark.parametrize(
+    "result", [[{"session_id": "s"}], "done", None], ids=["list", "str", "null"]
+)
+def test_a_result_that_is_not_an_object_is_no_result(
+    tmp_path: Path, runner: str, result: object
+) -> None:
+    source = next(n for n in PRESENT if n.startswith(runner) and "success" in n)
+    evidence = json.loads((FIXTURES / source).read_text(encoding="utf-8"))
+    # Codex has no ``result``: its turn's ``usage`` and the rollout's ``rate_limits`` are objects.
+    keys = ["usage", "rate_limits"] if runner == "codex" else ["result"]
+    for key in keys:
+        evidence[key] = result
+    if runner == "codex":
+        evidence["completed"] = False  # no terminal event: the no-result row
+    path = tmp_path / f"{runner}_result.json"
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+
+    res = _map(path)
+
+    assert (res.outcome, res.error_kind) == (Outcome.INFRA_FAILURE, "no_result"), res.detail
+
+
+@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+@pytest.mark.parametrize("text", ["[]", '"done"', "null", "{broken", "\xff"])
+def test_a_file_that_is_not_an_object_is_no_evidence(
+    tmp_path: Path, runner: str, text: str
+) -> None:
+    path = tmp_path / "result.json"
+    path.write_bytes(text.encode("latin-1"))
+    model = _runner(runner).evidence_model
+    assert read_evidence(path, model) is None
+    res = _runner(runner).map_events(None, END)
+    assert (res.outcome, res.error_kind) == (Outcome.INFRA_FAILURE, "no_result")
+
+
+def test_unknown_fields_are_ignored_and_missing_ones_get_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"result": {"subtype": "success"}, "new": 1}), encoding="utf-8")
+    ev = read_evidence(path, ClaudeEvidence)
+    assert ev is not None
+    assert ev.result is not None
+    assert (ev.turns, ev.windows, ev.result.session_id) == (0, None, None)
+
+
+def test_the_console_error_is_written_back_without_losing_fields(tmp_path: Path) -> None:
+    path = tmp_path / "result.json"
+    path.write_bytes((FIXTURES / "claude_agent_denied.json").read_bytes())
+    ev = read_evidence(path, ClaudeEvidence)
+    assert ev is not None
+    _write_evidence(path, ev.model_copy(update={"console_forward_error": "console file shrank"}))
+    written = json.loads(path.read_text(encoding="utf-8"))
+    before = json.loads((FIXTURES / "claude_agent_denied.json").read_text(encoding="utf-8"))
+    assert written == {**before, "console_forward_error": "console file shrank"}
+
+
+def test_a_misfit_names_the_field_never_the_value() -> None:
+    with pytest.raises(ValidationError) as caught:
+        ClaudeResult.model_validate({"session_id": ["FAKE-secret-value"]})
+    text = str(_misfit("ResultMessage", caught.value))
+    assert "session_id" in text
+    assert "ResultMessage" in text
+    assert "FAKE-secret-value" not in text
