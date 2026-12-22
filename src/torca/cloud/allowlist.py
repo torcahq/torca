@@ -14,6 +14,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from torca.contracts.cloud.base import EventRow, KindData
+from torca.merger_model import MergerEventType
 from torca.redact import redact_model
 
 __all__ = [
@@ -194,6 +195,38 @@ _JOB_FINISHED: Mapping[str, str] = {
     "summary_md": TICKETS,
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
+# The merger's events: ids, counts, states and commit ids are state; titles, branch names, pull
+# request links and reasons are tickets. A run's output is never sent.
+_MERGER: Mapping[str, str] = {
+    **dict.fromkeys(
+        (
+            "project",
+            "from",
+            "state",
+            "kind",
+            "paused",
+            "entry_id",
+            "pr_number",
+            "head_sha",
+            "merge_sha",
+            "run_id",
+            "sha",
+            "green_sha",
+            "red_sha",
+            "covers",
+            "tries",
+            "job_key",
+            "cause_id",
+            "closed_as",
+            "culprit_entry_id",
+            "culprit_sha",
+            "fix_attempts",
+            "fix_ticket_id",
+        ),
+        STATE,
+    ),
+    **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason", "signature"), TICKETS),
+}
 
 EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "job.finished"): _JOB_FINISHED,
@@ -212,6 +245,7 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "watch.route_unserved"): _WATCH,
     ("events", "watch.route_starved"): _WATCH,
     ("events", "reconcile.host_offline"): {"host": STATE, "last_seen": STATE},
+    **{("events", what.type): _MERGER for what in MergerEventType},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,
     # PR link, reset note) and so belongs to ``tickets``.
     ("ticket_events", "state"): {"to": STATE},

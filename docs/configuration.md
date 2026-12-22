@@ -49,6 +49,7 @@ See [config-migrate.md](config-migrate.md).
 | `repos` | table | empty | torca repos |
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | empty | the merge gate |
+| `merger` | table | empty | the merger, not active in this version ([merger.md](merger.md)) |
 | `gateway` | table | empty | the gateway |
 | `tiers` | tables | none | how hard a ticket is |
 | `sizes` | tables | none | how big a ticket is |
@@ -141,6 +142,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `promote` | `manual` or `on_pass` | `manual` | torca repos only: `on_pass` promotes a passing result; see [below](#torca-repos-and-promote) |
 | `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
 | `gate` | table | empty | the merge gate for this project |
+| `merger` | table | empty | the merger for this project, not active in this version |
 | `landing` | table | empty | how results land |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
 | `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
@@ -212,6 +214,32 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 | `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
 | `max_batch` | integer | `12` | at most this many results in one batch candidate |
 | `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
+
+### torca.toml: `[projects.<name>.merger]`
+
+See [merger.md](merger.md). **Not active in this version**: the keys are read and checked, but
+nothing merges yet. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
+on, `base_branch` may not be one of `never_merge_into`, and `[projects.<name>.gate]` must be off.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | from `[merger]` | let torca merge this project's pull requests into its base branch |
+| `policy` | `merge_first` | from `[merger]` | merge, then test the head of the base branch |
+| `batch_size` | integer 1-100 | from `[merger]` | most merges per pass |
+| `interval` | duration | from `[merger]` | least time between two merge rounds; `0` = every pass |
+| `test_delay` | duration | from `[merger]` | wait this long after the last merge before testing the head |
+| `max_untested` | integer | from `[merger]` | stop merging while more merged pull requests than this have no test result |
+| `method` | `merge` or `squash` | from `[merger]` | how a pull request is merged |
+| `test` | list of strings | the `verify` commands | what a test run runs |
+| `test_timeout` | duration | the project's `timeout_s` | how long a test run may take |
+| `require` | list of `proof`, `checks`, `approved`, `ticket` | from `[merger]` | what makes a pull request ready |
+| `while_red` | `hold` or `merge` | from `[merger]` | whether ordinary pull requests merge while the head is red |
+| `on_red` | `fix` | from `[merger]` | after the breaking pull request is found: open a fix ticket |
+| `retest_red` | integer 0-2 | from `[merger]` | retries of a red run on the same commit before it counts |
+| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets per cause before it needs a person |
+| `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
+| `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
+| `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
 
 ### torca.toml: `[projects.<name>.landing]`
 
@@ -385,6 +413,33 @@ See [gate.md](gate.md).
 | `ci_timeout_s` | duration | `1h` | how long the merge gate waits for pending checks before it blocks the ticket |
 | `method` | `merge`, `squash` or `rebase` | `squash` | how the gate merges |
 | `required_checks` | list of strings | unset (every check) | names of the checks whose failure blocks |
+
+### torca.toml: `[merger]`
+
+See [merger.md](merger.md). **Not active in this version.** The defaults of every
+[`[projects.<name>.merger]`](#torcatoml-projectsnamemerger), and two keys of the merger as a whole.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `false` | the merger is on for every project that does not say otherwise |
+| `policy` | `merge_first` | `merge_first` | merge, then test the head of the base branch |
+| `batch_size` | integer 1-100 | `12` | most merges per pass |
+| `interval` | duration | `0` | least time between two merge rounds; `0` = every pass |
+| `test_delay` | duration | `2m` | wait this long after the last merge before testing the head, so a burst is tested once |
+| `max_untested` | integer | `24` | stop merging while more merged pull requests than this have no test result |
+| `method` | `merge` or `squash` | `merge` | how a pull request is merged; `rebase` is refused |
+| `test` | list of strings | unset (the project's `verify` commands) | what a test run runs |
+| `test_timeout` | duration | unset (the project's `timeout_s`) | how long a test run may take |
+| `require` | list of `proof`, `checks`, `approved`, `ticket` | `["proof", "ticket"]` | what makes a pull request ready |
+| `while_red` | `hold` or `merge` | `hold` | whether ordinary pull requests merge while the head is red |
+| `on_red` | `fix` | `fix` | after the breaking pull request is found: open a fix ticket |
+| `retest_red` | integer 0-2 | `1` | retries of a red run on the same commit before it counts |
+| `max_fix_attempts` | integer 0-5 | `2` | fix tickets per cause before it needs a person |
+| `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
+| `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
+| `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |
+| `api_reserve` | integer | `1000` | GitHub calls per hour the merger leaves to the rest of torca |
+| `never_merge_into` | list of strings | `["main", "master", "production", "release/*"]` | branches (or globs) the merger never merges into; you may add to the list, not take these four out |
 
 ### torca.toml: `[gateway]`
 

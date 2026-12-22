@@ -1,0 +1,796 @@
+"""The merger's state in the Bridge store (``docs/merger.md``): tables ``merger_lanes``,
+``merger_entries``, ``merger_runs`` and ``merger_causes``.
+
+Reading is plain: one query, typed rows (:class:`Lane`, :class:`Entry`, :class:`Run`,
+:class:`Cause`). Writing goes through :func:`save_lane`, :func:`save_entry`, :func:`save_run` and
+:func:`save_cause` only (or their ``write_*`` forms inside a transaction that is already open).
+Each of them, in one :meth:`torca.store.Store.transaction`:
+
+1. reads the row as it is and checks the change of state against :mod:`torca.merger_model`
+   (a new row against the ``*_STARTS``);
+2. writes the event ``merger.<what>`` with the dedup key
+   ``merger:<project>:<subject>:<what>:<discriminator>``. When that key was used before, the
+   change was already made: nothing is written and the stored row comes back with
+   ``written = False``;
+3. writes the row, with ``event_id`` naming that event (the column is ``NOT NULL`` and a foreign
+   key, so a row without its event cannot be stored).
+
+Text that comes from outside (titles, branch names, reasons, test output, failing test names) is
+redacted and cut before it is stored; it is only ever treated as text.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict
+
+from torca.merger_model import (
+    CAUSE_STARTS,
+    ENTRY_STARTS,
+    LANE_STARTS,
+    RUN_STARTS,
+    CauseClosedAs,
+    CauseState,
+    EntryKind,
+    EntryState,
+    LaneState,
+    MergerEventType,
+    RunKind,
+    RunState,
+    check_cause_transition,
+    check_entry_transition,
+    check_lane_transition,
+    check_run_transition,
+    check_start,
+    dedup_key,
+    protected_branch,
+)
+from torca.redact import redact
+from torca.store import Store
+
+__all__ = [
+    "MAX_FAILING",
+    "MAX_OUTPUT_TAIL",
+    "MAX_TITLE",
+    "Cause",
+    "Entry",
+    "EventValue",
+    "Lane",
+    "MergerEvent",
+    "MergerStoreError",
+    "Proof",
+    "Run",
+    "Saved",
+    "causes",
+    "entries",
+    "entry_by_pr",
+    "find_cause",
+    "find_entry",
+    "find_lane",
+    "find_run",
+    "get_cause",
+    "get_entry",
+    "get_lane",
+    "get_run",
+    "lanes",
+    "open_cause",
+    "run_by_job_key",
+    "runs",
+    "save_cause",
+    "save_entry",
+    "save_lane",
+    "save_run",
+    "write_cause",
+    "write_entry",
+    "write_lane",
+    "write_run",
+]
+
+MAX_TITLE = 300
+MAX_OUTPUT_TAIL = 8 * 1024
+"""Bytes of UTF-8 kept of a run's output: the end of it."""
+MAX_FAILING = 50
+_MAX_TEXT = 300
+"""Characters kept of any other outside text: a branch name, a reason, a failing test's name."""
+
+type EventValue = str | int | float | bool | None
+"""A value of an event's ``data``: ids, counts, states, commit ids and short texts."""
+
+
+class MergerStoreError(ValueError):
+    """A change the merger's tables do not allow (other than a state transition)."""
+
+
+class Proof(BaseModel):
+    """The test proof of a pull request's head commit (``proof_json`` of an entry)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_key: str
+    commit: str
+    commands_digest: str
+    passed: int
+    host: str
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class MergerEvent:
+    """The event of one change. ``subject`` names the row (``lane``, ``pr:<n>``, ``run:<id>``,
+    ``cause:<id>``; the store fills it in when empty); ``discriminator`` makes this change of that
+    subject unique (a head commit, a run's tries, a count): a second change with the same key is
+    the same change and writes nothing."""
+
+    what: MergerEventType
+    discriminator: str
+    data: Mapping[str, EventValue] = field(default_factory=dict)
+    subject: str = ""
+    ticket_id: int | None = None
+    """The ticket of the event; an entry's own ``ticket_id`` when left unset."""
+
+
+@dataclass(frozen=True, slots=True)
+class Lane:
+    """One row of ``merger_lanes``: a project's base branch."""
+
+    project: str
+    state: LaneState
+    paused: bool = False
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    pause_reason: str | None = None
+    head_sha: str | None = None
+    head_seen_at: datetime | None = None
+    green_sha: str | None = None
+    green_at: datetime | None = None
+    api_remaining: int | None = None
+    api_limit: int | None = None
+    api_resets_at: datetime | None = None
+    last_round_at: datetime | None = None
+    updated_at: datetime | None = None
+    event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    """One row of ``merger_entries``: a pull request. ``id`` None: not stored yet."""
+
+    project: str
+    pr_number: int
+    pr_url: str
+    title: str
+    author: str
+    kind: EntryKind
+    head_branch: str
+    head_sha: str
+    base: str
+    state: EntryState
+    first_seen_at: datetime
+    reason: str = ""
+    ticket_id: int | None = None
+    proof: Proof | None = None
+    ready_at: datetime | None = None
+    merged_at: datetime | None = None
+    merge_sha: str | None = None
+    landed_at: datetime | None = None
+    held_by: str | None = None
+    held_at: datetime | None = None
+    cause_id: int | None = None
+    id: int | None = None
+    updated_at: datetime | None = None
+    event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    """One row of ``merger_runs``: a test run of one commit. ``id`` None: not stored yet."""
+
+    project: str
+    kind: RunKind
+    sha: str
+    state: RunState
+    queued_at: datetime
+    tries: int = 1
+    green_sha: str | None = None
+    covers: int = 0
+    job_key: str | None = None
+    host: str | None = None
+    signature: str | None = None
+    failing: tuple[str, ...] | None = None
+    output_tail: str | None = None
+    cause_id: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    id: int | None = None
+    updated_at: datetime | None = None
+    event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Cause:
+    """One row of ``merger_causes``: a thing that broke the base. ``id`` None: not stored yet."""
+
+    project: str
+    signature: str
+    state: CauseState
+    opened_at: datetime
+    closed_as: CauseClosedAs | None = None
+    first_run_id: int | None = None
+    red_sha: str | None = None
+    green_sha: str | None = None
+    culprit_entry_id: int | None = None
+    culprit_sha: str | None = None
+    fix_attempts: int = 0
+    fix_ticket_id: int | None = None
+    closed_at: datetime | None = None
+    needs_you_reason: str | None = None
+    id: int | None = None
+    updated_at: datetime | None = None
+    event_id: int | None = None
+
+
+type Row = Lane | Entry | Run | Cause
+
+
+@dataclass(frozen=True, slots=True)
+class Saved[R: Row]:
+    """What a ``save_*`` left: the row as stored, and whether this call wrote it."""
+
+    row: R
+    written: bool
+
+
+# ------------------------------------------------------------------------------------- text
+
+
+def _stamp(when: datetime) -> str:
+    if when.tzinfo is None:
+        raise ValueError("times must carry a time zone")
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _time(text: str | None) -> datetime | None:
+    return None if text is None else datetime.fromisoformat(text)
+
+
+def _when(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+def _cut(text: str, limit: int = _MAX_TEXT) -> str:
+    """``text`` redacted, made one line and cut to ``limit`` characters."""
+    line = " ".join(redact(text).split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _cut_or_none(text: str | None) -> str | None:
+    return None if text is None else _cut(text)
+
+
+def _tail(text: str) -> str:
+    """The end of ``text``, redacted, at most :data:`MAX_OUTPUT_TAIL` bytes of UTF-8."""
+    data = redact(text).encode("utf-8")
+    if len(data) <= MAX_OUTPUT_TAIL:
+        return data.decode("utf-8")
+    return data[-MAX_OUTPUT_TAIL:].decode("utf-8", errors="ignore")
+
+
+def _sql(value: object) -> object:
+    if isinstance(value, datetime):
+        return _stamp(value)
+    if isinstance(value, StrEnum):
+        return value.value
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, Proof):
+        return value.model_dump_json()
+    if isinstance(value, tuple):
+        return json.dumps(list(value))
+    return value
+
+
+_COLUMN = {"proof": "proof_json", "failing": "failing_json"}
+
+
+def _columns(row: Row) -> dict[str, object]:
+    return {_COLUMN.get(f.name, f.name): _sql(getattr(row, f.name)) for f in fields(row)}
+
+
+# ------------------------------------------------------------------------------------- rows
+
+
+def _lane(r: sqlite3.Row) -> Lane:
+    return Lane(
+        project=r["project"],
+        state=LaneState(r["state"]),
+        paused=bool(r["paused"]),
+        paused_by=r["paused_by"],
+        paused_at=_time(r["paused_at"]),
+        pause_reason=r["pause_reason"],
+        head_sha=r["head_sha"],
+        head_seen_at=_time(r["head_seen_at"]),
+        green_sha=r["green_sha"],
+        green_at=_time(r["green_at"]),
+        api_remaining=r["api_remaining"],
+        api_limit=r["api_limit"],
+        api_resets_at=_time(r["api_resets_at"]),
+        last_round_at=_time(r["last_round_at"]),
+        updated_at=_time(r["updated_at"]),
+        event_id=r["event_id"],
+    )
+
+
+def _entry(r: sqlite3.Row) -> Entry:
+    proof = r["proof_json"]
+    return Entry(
+        id=r["id"],
+        project=r["project"],
+        pr_number=r["pr_number"],
+        pr_url=r["pr_url"],
+        title=r["title"],
+        author=r["author"],
+        ticket_id=r["ticket_id"],
+        kind=EntryKind(r["kind"]),
+        head_branch=r["head_branch"],
+        head_sha=r["head_sha"],
+        base=r["base"],
+        state=EntryState(r["state"]),
+        reason=r["reason"],
+        proof=None if proof is None else Proof.model_validate_json(proof),
+        first_seen_at=_when(r["first_seen_at"]),
+        ready_at=_time(r["ready_at"]),
+        merged_at=_time(r["merged_at"]),
+        merge_sha=r["merge_sha"],
+        landed_at=_time(r["landed_at"]),
+        held_by=r["held_by"],
+        held_at=_time(r["held_at"]),
+        cause_id=r["cause_id"],
+        updated_at=_time(r["updated_at"]),
+        event_id=r["event_id"],
+    )
+
+
+def _failing(text: str | None) -> tuple[str, ...] | None:
+    if text is None:
+        return None
+    names = json.loads(text)
+    if not isinstance(names, list):
+        raise MergerStoreError("failing_json is not a list")
+    return tuple(str(name) for name in names)
+
+
+def _run(r: sqlite3.Row) -> Run:
+    return Run(
+        id=r["id"],
+        project=r["project"],
+        kind=RunKind(r["kind"]),
+        sha=r["sha"],
+        green_sha=r["green_sha"],
+        covers=r["covers"],
+        state=RunState(r["state"]),
+        job_key=r["job_key"],
+        host=r["host"],
+        tries=r["tries"],
+        signature=r["signature"],
+        failing=_failing(r["failing_json"]),
+        output_tail=r["output_tail"],
+        cause_id=r["cause_id"],
+        queued_at=_when(r["queued_at"]),
+        started_at=_time(r["started_at"]),
+        finished_at=_time(r["finished_at"]),
+        updated_at=_time(r["updated_at"]),
+        event_id=r["event_id"],
+    )
+
+
+def _cause(r: sqlite3.Row) -> Cause:
+    closed_as = r["closed_as"]
+    return Cause(
+        id=r["id"],
+        project=r["project"],
+        signature=r["signature"],
+        state=CauseState(r["state"]),
+        closed_as=None if closed_as is None else CauseClosedAs(closed_as),
+        first_run_id=r["first_run_id"],
+        red_sha=r["red_sha"],
+        green_sha=r["green_sha"],
+        culprit_entry_id=r["culprit_entry_id"],
+        culprit_sha=r["culprit_sha"],
+        fix_attempts=r["fix_attempts"],
+        fix_ticket_id=r["fix_ticket_id"],
+        opened_at=_when(r["opened_at"]),
+        closed_at=_time(r["closed_at"]),
+        needs_you_reason=r["needs_you_reason"],
+        updated_at=_time(r["updated_at"]),
+        event_id=r["event_id"],
+    )
+
+
+# ------------------------------------------------------------------------------------- reads
+
+
+def find_lane(db: sqlite3.Connection, project: str) -> Lane | None:
+    row = db.execute("SELECT * FROM merger_lanes WHERE project = ?", (project,)).fetchone()
+    return None if row is None else _lane(row)
+
+
+def find_entry(db: sqlite3.Connection, entry_id: int) -> Entry | None:
+    row = db.execute("SELECT * FROM merger_entries WHERE id = ?", (entry_id,)).fetchone()
+    return None if row is None else _entry(row)
+
+
+def find_run(db: sqlite3.Connection, run_id: int) -> Run | None:
+    row = db.execute("SELECT * FROM merger_runs WHERE id = ?", (run_id,)).fetchone()
+    return None if row is None else _run(row)
+
+
+def find_cause(db: sqlite3.Connection, cause_id: int) -> Cause | None:
+    row = db.execute("SELECT * FROM merger_causes WHERE id = ?", (cause_id,)).fetchone()
+    return None if row is None else _cause(row)
+
+
+def _entry_by_pr(db: sqlite3.Connection, project: str, pr_number: int) -> Entry | None:
+    row = db.execute(
+        "SELECT * FROM merger_entries WHERE project = ? AND pr_number = ?", (project, pr_number)
+    ).fetchone()
+    return None if row is None else _entry(row)
+
+
+def _run_by_key(db: sqlite3.Connection, run: Run) -> Run | None:
+    row = db.execute(
+        "SELECT * FROM merger_runs WHERE project = ? AND kind = ? AND sha = ? AND tries = ?",
+        (run.project, run.kind.value, run.sha, run.tries),
+    ).fetchone()
+    return None if row is None else _run(row)
+
+
+def _open_cause(db: sqlite3.Connection, project: str, signature: str) -> Cause | None:
+    row = db.execute(
+        "SELECT * FROM merger_causes WHERE project = ? AND signature = ? AND state != 'closed'",
+        (project, signature),
+    ).fetchone()
+    return None if row is None else _cause(row)
+
+
+def get_lane(store: Store, project: str) -> Lane | None:
+    with store.read() as db:
+        return find_lane(db, project)
+
+
+def lanes(store: Store) -> list[Lane]:
+    """Every lane, by project."""
+    with store.read() as db:
+        return [_lane(r) for r in db.execute("SELECT * FROM merger_lanes ORDER BY project")]
+
+
+def get_entry(store: Store, entry_id: int) -> Entry | None:
+    with store.read() as db:
+        return find_entry(db, entry_id)
+
+
+def entry_by_pr(store: Store, project: str, pr_number: int) -> Entry | None:
+    with store.read() as db:
+        return _entry_by_pr(db, project, pr_number)
+
+
+def _states(states: Sequence[StrEnum] | None) -> tuple[str, list[str]]:
+    if states is None:
+        return "", []
+    marks = ", ".join("?" for _ in states)
+    return f" AND state IN ({marks})", [s.value for s in states]
+
+
+def entries(store: Store, project: str, states: Sequence[EntryState] | None = None) -> list[Entry]:
+    """The entries of ``project`` (of ``states`` only, when given), by pull request number."""
+    where, params = _states(states)
+    with store.read() as db:
+        rows = db.execute(
+            f"SELECT * FROM merger_entries WHERE project = ?{where} ORDER BY pr_number",  # noqa: S608 - placeholders only
+            (project, *params),
+        ).fetchall()
+    return [_entry(r) for r in rows]
+
+
+def get_run(store: Store, run_id: int) -> Run | None:
+    with store.read() as db:
+        return find_run(db, run_id)
+
+
+def run_by_job_key(store: Store, job_key: str) -> Run | None:
+    with store.read() as db:
+        row = db.execute("SELECT * FROM merger_runs WHERE job_key = ?", (job_key,)).fetchone()
+    return None if row is None else _run(row)
+
+
+def runs(store: Store, project: str, states: Sequence[RunState] | None = None) -> list[Run]:
+    """The runs of ``project`` (of ``states`` only, when given), oldest first."""
+    where, params = _states(states)
+    with store.read() as db:
+        rows = db.execute(
+            f"SELECT * FROM merger_runs WHERE project = ?{where} ORDER BY id",  # noqa: S608 - placeholders only
+            (project, *params),
+        ).fetchall()
+    return [_run(r) for r in rows]
+
+
+def get_cause(store: Store, cause_id: int) -> Cause | None:
+    with store.read() as db:
+        return find_cause(db, cause_id)
+
+
+def open_cause(store: Store, project: str, signature: str) -> Cause | None:
+    """The cause of ``project`` with ``signature`` that is not closed (there is at most one)."""
+    with store.read() as db:
+        return _open_cause(db, project, signature)
+
+
+def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause]:
+    """The causes of ``project``, oldest first."""
+    tail = " AND state != 'closed'" if open_only else ""
+    with store.read() as db:
+        rows = db.execute(
+            f"SELECT * FROM merger_causes WHERE project = ?{tail} ORDER BY id",  # noqa: S608 - fixed text
+            (project,),
+        ).fetchall()
+    return [_cause(r) for r in rows]
+
+
+# ------------------------------------------------------------------------------------ writes
+
+
+def _event(
+    store: Store,
+    db: sqlite3.Connection,
+    project: str,
+    subject: str,
+    event: MergerEvent,
+    ticket_id: int | None,
+    facts: Mapping[str, EventValue],
+) -> int | None:
+    key = dedup_key(project, event.subject or subject, event.what, event.discriminator)
+    return store.insert_event(
+        db,
+        event.what.type,
+        dedup_key=key,
+        ticket_id=event.ticket_id if event.ticket_id is not None else ticket_id,
+        data={**event.data, **facts},
+    )
+
+
+def _upsert(db: sqlite3.Connection, table: str, key: str, columns: Mapping[str, object]) -> int:
+    """Insert or replace the row of ``table`` by ``key``; returns the rowid."""
+    names = [name for name in columns if not (name == "id" and columns[name] is None)]
+    marks = ", ".join("?" for _ in names)
+    updates = ", ".join(f"{name} = excluded.{name}" for name in names if name != key)
+    cursor = db.execute(
+        f"INSERT INTO {table} ({', '.join(names)}) VALUES ({marks})"  # noqa: S608 - names are ours
+        f" ON CONFLICT ({key}) DO UPDATE SET {updates}",
+        [columns[name] for name in names],
+    )
+    return cursor.lastrowid or 0
+
+
+def _now(store: Store) -> datetime:
+    return store.clock()
+
+
+def write_lane(store: Store, db: sqlite3.Connection, lane: Lane, event: MergerEvent) -> Saved[Lane]:
+    """:func:`save_lane` inside an open transaction."""
+    lane = replace(lane, pause_reason=_cut_or_none(lane.pause_reason))
+    if lane.paused != (lane.paused_at is not None):
+        raise MergerStoreError("a paused lane needs paused_at, and only a paused lane has one")
+    old = find_lane(db, lane.project)
+    if old is None:
+        check_start("merger lane", lane.state, LANE_STARTS)
+    elif old.state != lane.state:
+        check_lane_transition(old.state, lane.state)
+    facts: dict[str, EventValue] = {
+        "project": lane.project,
+        "from": None if old is None else old.state.value,
+        "state": lane.state.value,
+        "paused": lane.paused,
+        "head_sha": lane.head_sha,
+    }
+    event_id = _event(store, db, lane.project, "lane", event, None, facts)
+    if event_id is None:
+        if old is None:
+            raise MergerStoreError(f"lane {lane.project}: the event exists but the row does not")
+        return Saved(old, written=False)
+    stored = replace(lane, updated_at=_now(store), event_id=event_id)
+    _upsert(db, "merger_lanes", "project", _columns(stored))
+    return Saved(stored, written=True)
+
+
+def write_entry(
+    store: Store, db: sqlite3.Connection, entry: Entry, event: MergerEvent
+) -> Saved[Entry]:
+    """:func:`save_entry` inside an open transaction."""
+    if entry.pr_number < 1:
+        raise MergerStoreError(f"pull request number {entry.pr_number} is not a number")
+    entry = replace(
+        entry,
+        title=_cut(entry.title, MAX_TITLE),
+        author=_cut(entry.author),
+        head_branch=_cut(entry.head_branch),
+        base=_cut(entry.base),
+        reason=_cut(entry.reason),
+        held_by=_cut_or_none(entry.held_by),
+    )
+    if entry.state is EntryState.MERGING and (pattern := protected_branch(entry.base)):
+        raise MergerStoreError(
+            f"pull request {entry.pr_number}: the merger never merges into {entry.base!r}"
+            f" (matches {pattern!r})"
+        )
+    old = None if entry.id is None else find_entry(db, entry.id)
+    if entry.id is not None and old is None:
+        raise MergerStoreError(f"there is no merger entry {entry.id}")
+    if old is None:
+        check_start("merger entry", entry.state, ENTRY_STARTS)
+    else:
+        if (old.project, old.pr_number) != (entry.project, entry.pr_number):
+            raise MergerStoreError(f"merger entry {old.id} belongs to another pull request")
+        if old.state != entry.state:
+            check_entry_transition(old.state, entry.state)
+    facts: dict[str, EventValue] = {
+        "project": entry.project,
+        "entry_id": entry.id,
+        "pr_number": entry.pr_number,
+        "pr_url": entry.pr_url,
+        "kind": entry.kind.value,
+        "from": None if old is None else old.state.value,
+        "state": entry.state.value,
+        "head_sha": entry.head_sha,
+        "reason": entry.reason,
+    }
+    subject = f"pr:{entry.pr_number}"
+    event_id = _event(store, db, entry.project, subject, event, entry.ticket_id, facts)
+    if event_id is None:
+        stored_now = old or _entry_by_pr(db, entry.project, entry.pr_number)
+        if stored_now is None:
+            raise MergerStoreError(f"{subject}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
+    stored = replace(entry, updated_at=_now(store), event_id=event_id)
+    row_id = _upsert(db, "merger_entries", "id", _columns(stored))
+    return Saved(replace(stored, id=entry.id or row_id), written=True)
+
+
+def write_run(store: Store, db: sqlite3.Connection, run: Run, event: MergerEvent) -> Saved[Run]:
+    """:func:`save_run` inside an open transaction."""
+    if run.tries < 1:
+        raise MergerStoreError("a run's tries start at 1")
+    failing = None if run.failing is None else tuple(_cut(n) for n in run.failing[:MAX_FAILING])
+    run = replace(
+        run,
+        failing=failing,
+        output_tail=None if run.output_tail is None else _tail(run.output_tail),
+        signature=_cut_or_none(run.signature),
+        host=_cut_or_none(run.host),
+    )
+    old = None if run.id is None else find_run(db, run.id)
+    if run.id is not None and old is None:
+        raise MergerStoreError(f"there is no merger run {run.id}")
+    if old is None:
+        check_start("merger run", run.state, RUN_STARTS)
+    else:
+        same = (old.project, old.kind, old.sha, old.tries) == (
+            run.project,
+            run.kind,
+            run.sha,
+            run.tries,
+        )
+        if not same:
+            raise MergerStoreError(f"merger run {old.id} tests another commit")
+        if old.state != run.state:
+            check_run_transition(old.state, run.state)
+    facts: dict[str, EventValue] = {
+        "project": run.project,
+        "run_id": run.id,
+        "kind": run.kind.value,
+        "sha": run.sha,
+        "green_sha": run.green_sha,
+        "covers": run.covers,
+        "tries": run.tries,
+        "from": None if old is None else old.state.value,
+        "state": run.state.value,
+        "job_key": run.job_key,
+        "cause_id": run.cause_id,
+    }
+    subject = f"run:{run.kind.value}:{run.sha[:12]}:{run.tries}"
+    event_id = _event(store, db, run.project, subject, event, None, facts)
+    if event_id is None:
+        stored_now = old or _run_by_key(db, run)
+        if stored_now is None:
+            raise MergerStoreError(f"{subject}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
+    stored = replace(run, updated_at=_now(store), event_id=event_id)
+    row_id = _upsert(db, "merger_runs", "id", _columns(stored))
+    return Saved(replace(stored, id=run.id or row_id), written=True)
+
+
+def write_cause(
+    store: Store, db: sqlite3.Connection, cause: Cause, event: MergerEvent
+) -> Saved[Cause]:
+    """:func:`save_cause` inside an open transaction."""
+    cause = replace(
+        cause,
+        signature=_cut(cause.signature),
+        needs_you_reason=_cut_or_none(cause.needs_you_reason),
+    )
+    closed = cause.state is CauseState.CLOSED
+    if closed != (cause.closed_as is not None) or closed != (cause.closed_at is not None):
+        raise MergerStoreError("a closed cause needs closed_as and closed_at; an open one has none")
+    old = None if cause.id is None else find_cause(db, cause.id)
+    if cause.id is not None and old is None:
+        raise MergerStoreError(f"there is no merger cause {cause.id}")
+    if old is None:
+        check_start("merger cause", cause.state, CAUSE_STARTS)
+    else:
+        if (old.project, old.signature) != (cause.project, cause.signature):
+            raise MergerStoreError(f"merger cause {old.id} is another cause")
+        if old.state != cause.state:
+            check_cause_transition(old.state, cause.state)
+    facts: dict[str, EventValue] = {
+        "project": cause.project,
+        "cause_id": cause.id,
+        "signature": cause.signature,
+        "from": None if old is None else old.state.value,
+        "state": cause.state.value,
+        "closed_as": None if cause.closed_as is None else cause.closed_as.value,
+        "red_sha": cause.red_sha,
+        "green_sha": cause.green_sha,
+        "culprit_entry_id": cause.culprit_entry_id,
+        "culprit_sha": cause.culprit_sha,
+        "fix_attempts": cause.fix_attempts,
+        "fix_ticket_id": cause.fix_ticket_id,
+    }
+    subject = f"cause:{cause.signature}" if cause.id is None else f"cause:{cause.id}"
+    if cause.id is None and not event.discriminator:
+        raise MergerStoreError("a new cause's event needs a discriminator (its first run)")
+    event_id = _event(store, db, cause.project, subject, event, cause.fix_ticket_id, facts)
+    if event_id is None:
+        stored_now = old or _open_cause(db, cause.project, cause.signature)
+        if stored_now is None:
+            raise MergerStoreError(f"{subject}: the event exists but the row does not")
+        return Saved(stored_now, written=False)
+    stored = replace(cause, updated_at=_now(store), event_id=event_id)
+    row_id = _upsert(db, "merger_causes", "id", _columns(stored))
+    return Saved(replace(stored, id=cause.id or row_id), written=True)
+
+
+def _save[R: Row](
+    store: Store,
+    write: Callable[[Store, sqlite3.Connection, R, MergerEvent], Saved[R]],
+    row: R,
+    event: MergerEvent,
+) -> Saved[R]:
+    with store.transaction() as db:
+        return write(store, db, row, event)
+
+
+def save_lane(store: Store, lane: Lane, event: MergerEvent) -> Saved[Lane]:
+    """Write ``lane`` (new or changed) and ``event`` in one transaction (see the module)."""
+    return _save(store, write_lane, lane, event)
+
+
+def save_entry(store: Store, entry: Entry, event: MergerEvent) -> Saved[Entry]:
+    """Write ``entry`` (``id`` None: new) and ``event`` in one transaction (see the module).
+
+    An entry in ``merging`` whose base is one of the branches the merger never merges into is
+    refused, whatever the config says."""
+    return _save(store, write_entry, entry, event)
+
+
+def save_run(store: Store, run: Run, event: MergerEvent) -> Saved[Run]:
+    """Write ``run`` (``id`` None: new) and ``event`` in one transaction (see the module)."""
+    return _save(store, write_run, run, event)
+
+
+def save_cause(store: Store, cause: Cause, event: MergerEvent) -> Saved[Cause]:
+    """Write ``cause`` (``id`` None: new) and ``event`` in one transaction (see the module)."""
+    return _save(store, write_cause, cause, event)
