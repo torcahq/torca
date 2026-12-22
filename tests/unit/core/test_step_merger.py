@@ -592,7 +592,7 @@ def test_a_dry_run_does_not_stop_at_max_untested(tmp_path: Path) -> None:
     env.run()
     assert env.entry(last).state is EntryState.READY
     assert last in would(env)
-    # A live lane does stop there, until a test run of the base branch passes.
+    # A live lane does stop there (how it goes on: test_merger_head.py).
     env.config = make_config(keys)
     env.run()
     assert env.entry(last).reason == "max_untested reached"
