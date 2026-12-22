@@ -39,6 +39,7 @@ from torca.forges import (
     CheckState,
     CheckStatus,
     GuardedMerge,
+    MergedPull,
     MergeMethod,
     MergeResult,
     Retarget,
@@ -335,6 +336,14 @@ class FakeForge:
         pr.updated_at = datetime.now(UTC)
         self._heads[(repo.url, base)] = sha
         return GuardedMerge(outcome="merged", sha=sha)
+
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
+        self.calls.append(("merged_pull", (repo, pr_url)))
+        self._check_auth()
+        pr = self._by_url(pr_url)
+        if pr.state != "merged":
+            return None
+        return MergedPull(base=pr.base, sha=pr.merge_sha or _sha(f"{pr.url}:merged"))
 
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         self.calls.append(("retarget", (repo, pr_url, base)))

@@ -49,7 +49,7 @@ See [config-migrate.md](config-migrate.md).
 | `repos` | table | empty | torca repos |
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | empty | the merge gate |
-| `merger` | table | empty | the merger, not active in this version ([merger.md](merger.md)) |
+| `merger` | table | empty | the merger: merges ready pull requests; testing the head comes later ([merger.md](merger.md)) |
 | `gateway` | table | empty | the gateway |
 | `tiers` | tables | none | how hard a ticket is |
 | `sizes` | tables | none | how big a ticket is |
@@ -143,7 +143,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
-| `merger` | table | empty | torca merges this project's pull requests into its integration branch, not active in this version; see [merger.md](merger.md) |
+| `merger` | table | empty | torca merges this project's pull requests into its integration branch; testing the head comes later; see [merger.md](merger.md) |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
 | `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
 
@@ -217,8 +217,8 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 
 ### torca.toml: `[projects.<name>.merger]`
 
-See [merger.md](merger.md). **Not active in this version**: the keys are read and checked, but
-nothing merges yet. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
+See [merger.md](merger.md). **Partly active in this version**: ready pull requests are merged; testing the
+head of the base branch comes later. Start with `dry_run = true`. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
 on, `base_branch` may not be one of `never_merge_into`, `[projects.<name>.gate]` must be off, and
 the forge publisher (`promote_via`, else `publisher`) must have the merger methods.
 
@@ -241,6 +241,7 @@ the forge publisher (`promote_via`, else `publisher`) must have the merger metho
 | `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
+| `dry_run` | boolean | from `[merger]` | write what would be merged as rows and events; call nothing that writes to the forge |
 
 ### torca.toml: `[projects.<name>.landing]`
 
@@ -417,7 +418,7 @@ See [gate.md](gate.md).
 
 ### torca.toml: `[merger]`
 
-See [merger.md](merger.md). **Not active in this version.** The defaults of every
+See [merger.md](merger.md). **Partly active in this version** (see above). The defaults of every
 [`[projects.<name>.merger]`](#torcatoml-projectsnamemerger), and two keys of the merger as a whole.
 
 | Key | Type | Default | Meaning |
@@ -439,6 +440,7 @@ See [merger.md](merger.md). **Not active in this version.** The defaults of ever
 | `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
 | `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |
+| `dry_run` | boolean | `false` | write what would be merged as rows and events; call nothing that writes to the forge (how the merger is first switched on) |
 | `api_reserve` | integer | `1000` | GitHub calls per hour the merger leaves to the rest of torca |
 | `never_merge_into` | list of strings | `["main", "master", "production", "release/*"]` | branches (or globs) the merger never merges into; you may add to the list, not take these four out |
 

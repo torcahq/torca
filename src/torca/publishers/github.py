@@ -36,6 +36,7 @@ from torca.forges import (
     CheckStatus,
     GuardedMerge,
     GuardedMergeOutcome,
+    MergedPull,
     MergeMethod,
     MergeReason,
     MergeResult,
@@ -736,6 +737,16 @@ class GithubPublisher:
         else:
             outcome = "not_mergeable"
         return GuardedMerge(outcome=outcome, detail=said)
+
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
+        """One ``GET /pulls/<n>``: ``merge_commit_sha`` and the base of a merged pull request.
+        For an open one GitHub fills ``merge_commit_sha`` with a test merge: that is None here."""
+        _owner, path = self._pull_path(repo, pr_url)
+        data = read(self._request("GET", path, self._write_secret(repo)), PullDetail)
+        base = data.base.ref if data.base else None
+        if not (data.merged or data.merged_at) or not base or not data.merge_commit_sha:
+            return None
+        return MergedPull(base=base, sha=data.merge_commit_sha)
 
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         """``PATCH /pulls/<n>`` with ``base`` (write credential); an open pull request only.

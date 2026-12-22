@@ -151,6 +151,15 @@ class MergerForgeConformance(ForgeConformance):
         again = self.merge(url, sha)
         assert again.outcome == "already_merged", again
 
+    def test_merged_pull_reads_the_base_and_the_commit(self) -> None:
+        head, url, sha = self.open_lane("merged-pull")
+        assert self.merger.merged_pull(self.repo, url) is None
+        assert self.forge.pr_state(self.repo, head) == "open"
+        merged = self.merge(url, sha)
+        found = self.merger.merged_pull(self.repo, url)
+        assert found is not None
+        assert (found.base, found.sha) == (self.lane_base, merged.sha)
+
     def test_merge_at_a_conflict(self) -> None:
         head, url, sha = self.open_lane("conflict")
         self.make_conflict(head)

@@ -1,8 +1,10 @@
 # The merger
 
-> **Not active in this version.** torca reads and checks the `[merger]` settings and keeps the
-> merger's tables in its store, but no step of the Bridge merges, tests or repairs anything yet.
-> Turning the merger on changes nothing until a later version adds the step. Do not rely on it.
+> **Partly active in this version.** The reconcile step `merger` reads the open pull requests,
+> keeps one row per pull request with the reason it waits, and merges the ready ones. Testing the
+> head of the base branch and repairing a red head come in a later version: until then the lane
+> stays `untested` after a merge, and `test_delay`, `max_untested`, `retest_red`, `while_red`,
+> `on_red` and `max_fix_attempts` have no effect. Switch it on with `dry_run = true` first.
 
 ## What it does
 
@@ -163,3 +165,73 @@ GitHub named; the pass ends and the next one tries again.
   or app off every bypass list.
 - `torca doctor` checks, without merging anything, that the credential may write to each
   merger project's repository and warns when it has admin rights.
+
+## Each pass
+
+For each project with the merger on, the reconcile step `merger`:
+
+1. takes the repository's open pull requests from the pass's one snapshot, the same one the
+   reconcile pass and `landing_detect` read. When the read failed, nothing is decided for the
+   project in that pass;
+2. records the head of the base branch: a `green` lane becomes `untested` when it moves;
+3. gives every pull request into the base branch an entry and sets its state. A pull request
+   that waits says why, with the first requirement it does not meet, in this order: `paused`,
+   `draft` (`draft: verify failed`), `verify failed for this head`, `no ticket`,
+   `no test proof for this head` (or `the last verify names no commit (older torca): run the
+   ticket again`), `checks pending` or `checks failed`, `not approved`, a
+   conflict, `commit by an unknown author` (with `[projects.<p>.git] allowed_emails`; the commits
+   are read from the torca repos entry, and a pull request whose commits are not there waits
+   with `commit authors not known`), `base is red`, `waits for the next round` (`interval`);
+4. merges the `ready` ones, oldest first, at most `batch_size` in a pass. The merge names the
+   head commit that was checked, and its message carries the proof, for example
+   `Verified by torca: 2 commands passed at 3f9c2e1 (job …:r1, 2026-12-21 14:02 UTC)`;
+5. deletes the merged head branch once (`delete_branch`, only under `branch_prefix`). A branch
+   the forge keeps is recorded as `merger.branch_kept` and not tried again: turn on GitHub's
+   "automatically delete head branches", and keep rulesets off `torca/**`.
+
+Then:
+
+- **A pull request that left the open list** is read once: merged by a person into this base
+  (recorded as `merged`, so it is tested like the others), or closed or merged elsewhere
+  (`closed`). This only reads, also in a dry run.
+- **A conflict** is the state `conflict`; for a torca ticket the merger writes
+  `landing.conflict` once per head branch and base commit, and the
+  [landing actions](landing.md) take over (a merge run, rebuilds, then `blocked`). A new head
+  makes it wait again.
+- **A draft whose verify failed**, with `on_draft = "rebuild"`: after one pass as a draft, the
+  merger asks the landing actions for a rebuild of its ticket (`landing.rebuild_wanted`; same
+  `max_rebuilds`, then `blocked`). The rebuild's task says the earlier verify failed.
+- **A pull request aimed at a branch of `retarget_from`** is retargeted to the base once
+  (`merger.retargeted`). One aimed at any other branch is not this lane's and is left alone.
+- **A head that moved** between the check and the merge: the forge refuses the merge, the
+  proof is void, the pull request waits for a proof of its new head.
+- **A merge that changes `.github/workflows/`** and a credential without rights on workflows:
+  it waits with `changes workflow files: merge it by hand`, and is not tried again for that head.
+
+A crash at any point is safe: the merger writes `merging` before it calls the forge and the
+answer after; a pass that finds `merging` asks the forge again with the same head commit, and a
+merged pull request answers "already merged". The ticket of a merged pull request becomes `done`
+through the reconcile pass, as before, in the next pass.
+
+The commands named in the merge message are counted from the project's `verify` commands at the
+time of the merge.
+
+**A merge GitHub refuses** for a cause that may pass (a branch rule, a review it wants) waits with
+`merge refused: ...` and is asked again after 15 minutes, or at once for a new head.
+
+### Pause and hold
+
+A pause also stops the merges of a running pass that have not started. One that had started
+(`merging`, for example before a crash) is finished.
+
+A lane's `paused` flag stops merges, retargets and rebuild requests; its pull requests show
+`waiting · paused`. The pool is not paused: tickets keep being built. A held pull request is
+left alone until it is released. The commands that set them come in a later version.
+
+### Dry run
+
+With `dry_run = true` (in `[merger]` or `[projects.<name>.merger]`) the merger keeps its rows as
+usual and writes a `merger.ready` event with `dry_run` for each pull request it would merge, once
+per head commit, with the same `batch_size` and `interval`. A conflict stays `waiting`, and goes to
+the landing actions in the first pass without `dry_run`. The merger calls nothing that writes to the forge and hands nothing to the landing
+actions. This is how to switch the merger on for the first time.

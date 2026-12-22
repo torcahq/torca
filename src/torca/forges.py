@@ -58,6 +58,7 @@ __all__ = [
     "MergeMethod",
     "MergeReason",
     "MergeResult",
+    "MergedPull",
     "MergerForge",
     "Retarget",
     "RetargetOutcome",
@@ -284,6 +285,15 @@ class BranchDelete(BaseModel):
     detail: str = ""
 
 
+class MergedPull(BaseModel):
+    """A pull request that is merged: into which branch, and as which commit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    base: str
+    sha: str
+
+
 @runtime_checkable
 class MergerForge(Protocol):
     """The optional forge methods the merger needs (with :class:`~torca.plugins.OpenPullsReader`
@@ -314,6 +324,11 @@ class MergerForge(Protocol):
         ``base``. ``never``: the lane's ``never_merge_into``, checked here again."""
         ...
 
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
+        """Where ``pr_url`` was merged, or None when it is not merged (or the forge does not name
+        the commit). A read: it never merges, whatever happens to the pull request meanwhile."""
+        ...
+
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         """Make ``base`` the base branch of the open pull request ``pr_url``."""
         ...
@@ -327,7 +342,13 @@ class MergerForge(Protocol):
 
 
 #: The members of :class:`MergerForge`.
-MERGER_METHODS: tuple[str, ...] = ("open_pulls", "merge_at", "retarget", "delete_branch")
+MERGER_METHODS: tuple[str, ...] = (
+    "open_pulls",
+    "merge_at",
+    "merged_pull",
+    "retarget",
+    "delete_branch",
+)
 
 
 def is_merger_forge(obj: object) -> bool:
