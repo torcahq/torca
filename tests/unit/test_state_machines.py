@@ -40,6 +40,7 @@ ITEM_EDGES = {
     (S.CANCELLED, S.READY): {"T14"},
     (S.HELD, S.CANCELLED): {"T13"},
     (S.HELD, S.READY): {"T15"},
+    (S.READY, S.HELD): {"T16"},
 }
 
 JOB_EDGES = {
@@ -78,7 +79,7 @@ def test_item_transitions(src: ItemState, dst: ItemState) -> None:
 def test_item_table_matches_spec() -> None:
     assert {(r.src, r.dst) for r in ITEM_TRANSITIONS} == set(ITEM_EDGES)
     ids = {r.id for r in ITEM_TRANSITIONS}
-    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15)}
+    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15, 16)}
     assert set(ItemState) == {
         S.HELD, S.READY, S.CLAIMED, S.RUNNING, S.IN_REVIEW, S.DONE, S.BLOCKED, S.CANCELLED, S.RETRY,
     }  # fmt: skip
@@ -89,7 +90,8 @@ def test_held_transitions() -> None:
         ("T15", S.READY),
         ("T13", S.CANCELLED),
     }
-    assert not [r for r in ITEM_TRANSITIONS if r.dst is S.HELD]
+    # Only `torca ticket hold` makes a ticket held again, and only a ready one (not yet started).
+    assert [(r.id, r.src) for r in ITEM_TRANSITIONS if r.dst is S.HELD] == [("T16", S.READY)]
 
 
 def test_item_terminal_states() -> None:
