@@ -58,8 +58,9 @@ is taken. A step is skipped when:
 
 - a pause covers it (`all`, the project, its runner or its `account:<provider>/<label>`);
 - its account is at the quota reserve (`[quota] reserve`) or at `max_concurrent`;
-- no fresh host for the ticket's route has its runner logged in, or those hosts have no free slot (the look-ahead
-  counts per `<route>@<runner>` queue, see [Work queues](queues.md)).
+- no fresh host for the ticket's route has its runner logged in, or those hosts have no free slot left (their slots
+  and the look-ahead are shared with the other routes on the same hosts, see
+  [Work queues](queues.md#how-many-runs-intake-submits)).
 
 The steps of lower tiers (`allow_downgrade`) come after all of the tier's own steps, so they are only taken when none
 of those can start. The first run that goes to such a step adds one comment to the ticket, for example
