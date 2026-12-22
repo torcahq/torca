@@ -160,3 +160,102 @@ def test_limits_are_kept_per_token() -> None:
     a = shared_limits("https://api.github.com", "env:A")
     assert shared_limits("https://api.github.com/", "env:A") is a
     assert shared_limits("https://api.github.com", "env:B") is not a
+
+
+def _node(n: int) -> dict[str, object]:
+    return {
+        "number": n,
+        "url": f"https://github.com/example-org/web/pull/{n}",
+        "title": f"Change {n}\nwith a second line",
+        "headRefName": f"torca/T-{n}-x/r1",
+        "headRefOid": f"{n:040x}",
+        "baseRefName": "stage",
+        "isDraft": n == 2,
+        "isCrossRepository": False,
+        "mergeable": "MERGEABLE" if n % 2 else "UNKNOWN",
+        "updatedAt": "2026-12-01T00:00:00Z",
+        "reviewDecision": ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", None][n % 4],
+        "author": {"login": "torca-bot"} if n != 3 else None,
+        "labels": {"nodes": [{"name": "agent"}, {"name": f"n{n}"}]},
+        "statusCheckRollup": [
+            {"state": "SUCCESS"},
+            {"state": "FAILURE"},
+            {"state": "PENDING"},
+            None,
+            {"state": "ERROR"},
+        ][n % 5],
+        "baseRef": {"target": {"oid": "b" * 40}},
+    }
+
+
+def test_a_snapshot_over_several_pages_has_every_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    afters: list[object] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.content)
+        assert "reviewDecision" in query["query"]
+        after = query["variables"]["after"]
+        afters.append(after)
+        page = {None: (range(1, 3), True, "c1"), "c1": (range(3, 5), True, "c2")}.get(
+            after, (range(5, 6), False, None)
+        )
+        conn = {
+            "pageInfo": {"hasNextPage": page[1], "endCursor": page[2]},
+            "nodes": [_node(n) for n in page[0]],
+        }
+        return httpx.Response(200, json={"data": {"repository": {"pullRequests": conn}}})
+
+    snapshot = _publisher(httpx.MockTransport(handle), monkeypatch).open_pulls(REPO)
+    assert afters == [None, "c1", "c2"]
+    assert [p.number for p in snapshot.pulls] == [1, 2, 3, 4, 5]
+    assert snapshot.base_heads == {"stage": "b" * 40}
+    by = {p.number: p for p in snapshot.pulls}
+    assert by[1].title == "Change 1 with a second line"
+    assert by[1].author == "torca-bot"
+    assert by[3].author == ""
+    assert by[1].labels == ["agent", "n1"]
+    assert by[2].draft
+    assert [by[n].review_decision for n in (1, 2, 3, 4)] == [
+        "changes_requested",
+        "review_required",
+        "none",
+        "approved",
+    ]
+    assert [by[n].checks for n in (1, 2, 3, 4, 5)] == ["red", "pending", "none", "red", "green"]
+    assert by[1].mergeable == "clean"
+    assert by[2].mergeable == "unknown"
+    assert by[4].head_sha == f"{4:040x}"
+
+
+def test_the_rest_fallback_gives_titles_and_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def item(n: int) -> dict[str, object]:
+        repo = {"full_name": "example-org/web"}
+        return {
+            "number": n,
+            "html_url": f"https://github.com/example-org/web/pull/{n}",
+            "title": "x" * 500,
+            "user": {"login": "torca-bot"},
+            "labels": [{"name": "agent"}],
+            "head": {"ref": f"torca/T-{n}/r1", "sha": f"{n:040x}", "repo": repo},
+            "base": {"ref": "stage", "sha": "b" * 40, "repo": repo},
+        }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+        page = int(request.url.params["page"])
+        items = [item(n) for n in range(1, 101)] if page == 1 else [item(101)]
+        return httpx.Response(200, json=items)
+
+    snapshot = _publisher(httpx.MockTransport(handle), monkeypatch).open_pulls(REPO)
+    assert len(snapshot.pulls) == 101
+    assert not snapshot.mergeable_known
+    assert snapshot.base_heads == {}  # base.sha of a listing may lag: read as before
+    first = snapshot.pulls[0]
+    assert first.author == "torca-bot"
+    assert first.labels == ["agent"]
+    assert len(first.title) == 200
+    assert first.checks == "unknown"
+    assert first.review_decision == "unknown"

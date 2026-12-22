@@ -116,6 +116,9 @@ class _Pull:
     merge_method: str | None = None
     merge_commit_sha: str | None = None
     conflict: bool = False
+    merge_title: str | None = None
+    merge_message: str | None = None
+    review_decision: str | None = None
 
 
 @dataclass
@@ -148,6 +151,9 @@ class _Repo:
     check_runs: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # sha, name
     statuses: dict[str, dict[str, str]] = field(default_factory=dict)  # sha, context -> state
     required_checks: dict[str, list[str]] = field(default_factory=dict)  # protected branch
+    heads: dict[str, str] = field(default_factory=dict)  # branch -> commit, once pushed
+    deleted: set[str] = field(default_factory=set)
+    protected: set[str] = field(default_factory=set)  # may not be deleted
 
 
 @dataclass
@@ -216,6 +222,10 @@ class GithubEmulator:
         self.minted: list[str] = []
         self._ticks = 0
         self._last_id = 0
+        #: Answer ``POST /graphql`` (the open pull request snapshot); off: 404, as before.
+        self.graphql = False
+        #: Pull requests per GraphQL page (GitHub: at most 100).
+        self.graphql_page_size = 100
         router.route(url__regex=rf"^{re.escape(self.base_url)}(?=[/?]|$)").mock(
             side_effect=self._handle
         )
@@ -288,6 +298,11 @@ class GithubEmulator:
         """The made-up commit id of ``ref`` (a branch, or already a commit id)."""
         if re.fullmatch(r"[0-9a-f]{40}", ref):
             return ref
+        pushed = (
+            self._repos[slug.casefold()].heads.get(ref) if slug.casefold() in self._repos else None
+        )
+        if pushed:
+            return pushed
         return hashlib.sha1(f"{slug.casefold()}:{ref}".encode(), usedforsecurity=False).hexdigest()
 
     def set_check_run(
@@ -304,8 +319,31 @@ class GithubEmulator:
         statuses.setdefault(self.head_sha(slug, ref), {})[context] = state
 
     def protect_branch(self, slug: str, branch: str, required: Sequence[str]) -> None:
-        """Protect ``branch``, requiring the checks ``required``."""
-        self._seeded_repo(slug).required_checks[branch] = list(required)
+        """Protect ``branch``, requiring the checks ``required``; it may not be deleted."""
+        repo = self._seeded_repo(slug)
+        repo.required_checks[branch] = list(required)
+        repo.protected.add(branch)
+
+    def push(self, slug: str, ref: str) -> str:
+        """Move branch ``ref`` to a new made-up commit; return it."""
+        repo = self._seeded_repo(slug)
+        sha = hashlib.sha1(
+            f"{self.head_sha(slug, ref)}:{self._next_id()}".encode(), usedforsecurity=False
+        ).hexdigest()
+        repo.heads[ref] = sha
+        repo.deleted.discard(ref)
+        return sha
+
+    def review(self, slug: str, number: int, decision: str | None) -> None:
+        """Set GraphQL's ``reviewDecision`` of a pull request (``APPROVED``, ...)."""
+        _, pull = self._open_pull(slug, number)
+        pull.review_decision = decision
+
+    def pull(self, slug: str, number: int) -> _Pull:
+        """The pull request ``number`` as held (for asserts)."""
+        found = self._seeded_issue(slug, number).pull
+        assert found is not None
+        return found
 
     def add_app(self, app_id: int, private_key_pem: str, slug: str = "torca-test") -> None:
         """Add a GitHub App whose JWTs are signed with ``private_key_pem``."""
@@ -567,6 +605,8 @@ class GithubEmulator:
     ) -> httpx.Response:
         if method == "GET" and seg == ["user"]:
             return httpx.Response(200, json=_user_json(login))
+        if method == "POST" and seg == ["graphql"] and self.graphql:
+            return self._graphql(body, login)
         if len(seg) < 3 or seg[0] != "repos":
             raise _not_found()
         repo = self._repos.get(f"{seg[1]}/{seg[2]}".casefold())
@@ -598,6 +638,18 @@ class GithubEmulator:
                 return httpx.Response(200, json=self._pull_json(repo, issue) | extra)
             case "PUT", ["pulls", number, "merge"]:
                 return self._merge(repo, self._find(repo, number), body, login)
+            case "PATCH", ["pulls", number]:
+                return self._update_pull(repo, self._find(repo, number), body, login)
+            case "GET", ["git", "ref", "heads", *ref] if ref:
+                branch = "/".join(ref)
+                if branch in repo.deleted:
+                    raise _not_found()
+                sha = self.head_sha(f"{repo.owner}/{repo.name}", branch)
+                return httpx.Response(
+                    200, json={"ref": f"refs/heads/{branch}", "object": {"sha": sha}}
+                )
+            case "DELETE", ["git", "refs", "heads", *ref] if ref:
+                return self._delete_branch(repo, "/".join(ref), login)
             case "GET", ["commits", *ref, "check-runs"] if ref:
                 sha = self.head_sha(f"{repo.owner}/{repo.name}", "/".join(ref))
                 runs = list(repo.check_runs.get(sha, {}).values())
@@ -687,8 +739,16 @@ class GithubEmulator:
         del data["pull_request"], data["state_reason"], data["comments"]
         return data | {
             "draft": pull.draft,
-            "head": {"ref": pull.head, "label": f"{repo.owner}:{pull.head}"},
-            "base": {"ref": pull.base, "label": f"{repo.owner}:{pull.base}"},
+            "head": {
+                "ref": pull.head,
+                "label": f"{repo.owner}:{pull.head}",
+                "sha": self.head_sha(f"{repo.owner}/{repo.name}", pull.head),
+            },
+            "base": {
+                "ref": pull.base,
+                "label": f"{repo.owner}:{pull.base}",
+                "sha": self.head_sha(f"{repo.owner}/{repo.name}", pull.base),
+            },
             "merged_at": pull.merged_at,
             "merge_commit_sha": pull.merge_commit_sha,
         }
@@ -863,16 +923,24 @@ class GithubEmulator:
         method = body.get("merge_method", "merge") if isinstance(body, dict) else "merge"
         if method not in MERGE_METHODS:
             raise _invalid("merge_method must be merge, squash or rebase")
-        if issue.state != "open" or pull.draft or pull.conflict:
-            raise _ApiError(405, "Pull Request is not mergeable")
         slug = f"{repo.owner}/{repo.name}"
         sha = self.head_sha(slug, pull.head)
+        wanted = body.get("sha") if isinstance(body, dict) else None
+        if issue.state == "open" and wanted and wanted != sha:
+            raise _ApiError(409, "Head branch was modified. Review and try the merge again.")
+        if issue.state != "open" or pull.draft or pull.conflict:
+            raise _ApiError(405, "Pull Request is not mergeable")
         for name in repo.required_checks.get(pull.base, []):
             run = repo.check_runs.get(sha, {}).get(name, {})
             passed = run.get("conclusion") in ("success", "neutral", "skipped")
             if not passed and repo.statuses.get(sha, {}).get(name) != "success":
                 raise _ApiError(405, f'Required status check "{name}" is expected.')
         self.merge_pr(slug, issue.number, method)
+        if isinstance(body, dict):
+            pull.merge_title = body.get("commit_title")
+            pull.merge_message = body.get("commit_message")
+        assert pull.merge_commit_sha is not None
+        repo.heads[pull.base] = pull.merge_commit_sha
         return httpx.Response(
             200,
             json={
@@ -881,6 +949,79 @@ class GithubEmulator:
                 "message": "Pull Request successfully merged",
             },
         )
+
+    def _update_pull(self, repo: _Repo, issue: _Issue, body: Any, login: str) -> httpx.Response:
+        pull = issue.pull
+        if pull is None:
+            raise _not_found()
+        self._require(repo, login, "write")
+        base = body.get("base") if isinstance(body, dict) else None
+        if base is not None:
+            if not isinstance(base, str) or not base or base in repo.deleted:
+                raise _invalid("Proposed base branch was not found")
+            pull.base = base
+            issue.updated_at = self._now()
+        return httpx.Response(200, json=self._pull_json(repo, issue))
+
+    def _delete_branch(self, repo: _Repo, branch: str, login: str) -> httpx.Response:
+        self._require(repo, login, "write")
+        if branch in repo.deleted:
+            raise _ApiError(422, "Reference does not exist")
+        if branch in repo.protected or branch == "main":
+            raise _ApiError(422, "Cannot delete this protected branch")
+        repo.deleted.add(branch)
+        return httpx.Response(204)
+
+    def _graphql(self, body: Any, login: str) -> httpx.Response:
+        """The open pull request query of :mod:`torca.publishers.github_snapshot` only."""
+        variables = (body or {}).get("variables") or {} if isinstance(body, dict) else {}
+        slug = f"{variables.get('owner')}/{variables.get('name')}"
+        repo = self._repos.get(slug.casefold())
+        if repo is None or (repo.private and self._role(repo, login) == "none"):
+            return httpx.Response(200, json={"data": {"repository": None}})
+        opened = [i for i in repo.issues.values() if i.pull is not None and i.state == "open"]
+        start = int(variables.get("after") or 0)
+        size = self.graphql_page_size
+        chunk = opened[start : start + size]
+        more = start + size < len(opened)
+        nodes = [self._graphql_node(repo, i) for i in chunk]
+        conn = {
+            "pageInfo": {"hasNextPage": more, "endCursor": str(start + size) if more else None},
+            "nodes": nodes,
+        }
+        return httpx.Response(200, json={"data": {"repository": {"pullRequests": conn}}})
+
+    def _graphql_node(self, repo: _Repo, issue: _Issue) -> dict[str, Any]:
+        pull = issue.pull
+        assert pull is not None
+        slug = f"{repo.owner}/{repo.name}"
+        sha = self.head_sha(slug, pull.head)
+        states = set(repo.statuses.get(sha, {}).values())
+        rollup = None
+        if states:
+            if states & {"failure", "error"}:
+                rollup = {"state": "FAILURE"}
+            elif "pending" in states:
+                rollup = {"state": "PENDING"}
+            else:
+                rollup = {"state": "SUCCESS"}
+        return {
+            "number": issue.number,
+            "url": f"{self._web_url}/{slug}/pull/{issue.number}",
+            "title": issue.title,
+            "headRefName": pull.head,
+            "headRefOid": sha,
+            "baseRefName": pull.base,
+            "isDraft": pull.draft,
+            "isCrossRepository": False,
+            "mergeable": "CONFLICTING" if pull.conflict else "MERGEABLE",
+            "updatedAt": issue.updated_at,
+            "reviewDecision": pull.review_decision,
+            "author": {"login": issue.user},
+            "labels": {"nodes": [{"name": n} for n in issue.labels]},
+            "statusCheckRollup": rollup,
+            "baseRef": {"target": {"oid": self.head_sha(slug, pull.base)}},
+        }
 
     def _create_pull(self, repo: _Repo, body: Any, login: str) -> httpx.Response:
         data = body if isinstance(body, dict) else {}

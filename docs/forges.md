@@ -19,6 +19,20 @@ can be named in a project's `promote_via`.
 Credential problems raise `PublisherAuthError`, everything else `PublisherError` (both in `torca.plugins`).
 `is_forge(obj)` tells whether an object or a plug-in class has every method.
 
+### Optional: the merger methods
+
+A forge that can run the [merger](merger.md) also has these methods (`torca.forges.MergerForge`, found with
+`isinstance`; `merger_support(obj)` says what a forge lacks). A forge without them works as before.
+
+| Method | Returns | What it does |
+|---|---|---|
+| `open_pulls(repo)` | `OpenPulls` | Every open pull request in one read, with title, author, labels, review decision, checks and base heads. |
+| `merge_at(repo, pr_url, *, base, expected_head, method, title, message)` | `GuardedMerge` | Merges only while the head is `expected_head`, with that commit title and message. `outcome` is `merged`, `head_moved`, `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule`, `denied` or `refused` (a `base` of `main`, `master`, `production` or `release/*`, or not the pull request's base: no call is made). |
+| `retarget(repo, pr_url, base)` | `Retarget` | Changes the base of an open pull request: `retargeted`, `unchanged`, `not_open`, `refused` or `denied`. |
+| `delete_branch(repo, name, expected_head, *, branch_prefix)` | `BranchDelete` | Deletes a branch under `<branch_prefix>/` that is still at `expected_head`: `deleted`, `gone`, `kept` (protected), `moved`, `outside_prefix` (no call) or `denied`. |
+
+`torca.testing.conformance.merger.MergerForgeConformance` is their suite (it includes `ForgeConformance`).
+
 `torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.
 
@@ -68,7 +82,8 @@ Nothing in torca calls `check_status` yet, and the publisher that torca builds f
 | any other 405 (draft, closed, already merged, method not allowed, missing review) | `not_mergeable` |
 
 Any other error raises, as for every call. `merge` does not pin the head commit: commits pushed after `check_status`
-are merged too.
+are merged too. `merge_at` does: it sends the checked commit as `sha`, and GitHub answers 409 when the head no longer
+matches (`head_moved`).
 
 ## Testing a forge
 

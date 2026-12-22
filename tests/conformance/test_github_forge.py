@@ -6,7 +6,8 @@ import pytest
 
 from torca.forges import CheckState
 from torca.publishers.github import GithubPublisher
-from torca.testing.conformance.forge import ForgeConformance
+from torca.publishers.github_snapshot import clear_shared
+from torca.testing.conformance.merger import MergerForgeConformance
 
 from ..support.github_api import GithubEmulator, github_api
 
@@ -15,7 +16,7 @@ __all__ = ["github_api"]
 SLUG = "example-org/app"
 
 
-class TestGithubForge(ForgeConformance):
+class TestGithubForge(MergerForgeConformance):
     forge: GithubPublisher
     api: GithubEmulator
 
@@ -25,10 +26,12 @@ class TestGithubForge(ForgeConformance):
         github_api.add_user("torca-bot", "test-token")
         github_api.grant(SLUG, "torca-bot", "write")
         monkeypatch.setenv("TORCA_TEST_GITHUB_TOKEN", "test-token")
+        github_api.graphql = True
+        clear_shared()
         self.api = github_api
 
     def make_forge(self) -> GithubPublisher:
-        return GithubPublisher(token="env:TORCA_TEST_GITHUB_TOKEN")  # noqa: S106
+        return GithubPublisher(token="env:TORCA_TEST_GITHUB_TOKEN", sleep=lambda _s: None)  # noqa: S106
 
     def seed_branch(self, head: str) -> None:
         pass  # the emulator has no git: any branch name exists
@@ -45,3 +48,15 @@ class TestGithubForge(ForgeConformance):
         assert pr is not None
         assert pr.number is not None
         self.api.conflict_pr(SLUG, pr.number)
+
+    def push(self, head: str) -> str:
+        return self.api.push(SLUG, head)
+
+    def add_branch_rule(self, base: str) -> None:
+        self.api.protect_branch(SLUG, base, ["ci"])
+
+    def protect(self, branch: str) -> None:
+        self.api.protect_branch(SLUG, branch, [])
+
+    def deny_merges(self) -> None:
+        self.api.grant(SLUG, "torca-bot", "read")

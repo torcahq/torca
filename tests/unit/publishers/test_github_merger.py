@@ -1,0 +1,281 @@
+"""The merger methods of the GitHub publisher: guarded merge, retarget, delete, the snapshot."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from torca.contracts.jobspec import RepoRef
+from torca.forges import MergerForge, merger_support
+from torca.plugins import PublisherUnavailable
+from torca.publishers.github import GithubPublisher
+from torca.publishers.github_snapshot import WRITE_GAP_S
+from torca.redact import get_redactor
+from torca.testing.fake_forge import FakeForge
+
+REPO = RepoRef(url="https://github.com/example-org/web.git", base_branch="stage")
+PR = "https://github.com/example-org/web/pull/7"
+HEAD = "a" * 40
+NOW = 1_800_000_000.0
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def _pull(**extra: Any) -> dict[str, Any]:
+    return {
+        "number": 7,
+        "state": "open",
+        "merged": False,
+        "draft": False,
+        "head": {"ref": "torca/T-1-x/r1", "sha": HEAD},
+        "base": {"ref": "stage", "sha": "b" * 40},
+    } | extra
+
+
+class Recorder:
+    def __init__(self, answers: dict[str, list[httpx.Response]]) -> None:
+        self.answers = answers
+        self.seen: list[tuple[str, str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        key = f"{request.method} {request.url.path}"
+        body = json.loads(request.content) if request.content else None
+        self.seen.append((request.method, request.url.path, body))
+        queue = self.answers.get(key)
+        if not queue:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def calls(self) -> list[str]:
+        return [f"{m} {p}" for m, p, _ in self.seen]
+
+
+@pytest.fixture
+def make(monkeypatch: pytest.MonkeyPatch) -> Callable[..., tuple[GithubPublisher, list[float]]]:
+    monkeypatch.setenv("GH_TOKEN", "ghp_" + "FAKE" + "x")
+    slept: list[float] = []
+
+    def build(handler: Handler, clock: Callable[[], float] = lambda: NOW) -> Any:
+        publisher = GithubPublisher(
+            token="env:GH_TOKEN",  # noqa: S106 - a secret reference
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            clock=clock,
+            sleep=slept.append,
+        )
+        return publisher, slept
+
+    return build
+
+
+PULL_PATH = "/repos/example-org/web/pulls/7"
+
+
+def _merge(publisher: GithubPublisher, **kw: Any) -> Any:
+    args: dict[str, Any] = {
+        "base": "stage",
+        "expected_head": HEAD,
+        "method": "squash",
+        "title": "Add the thing (#7)",
+        "message": "Tested at " + HEAD,
+    }
+    return publisher.merge_at(REPO, PR, **(args | kw))
+
+
+def test_the_publisher_is_a_merger_forge() -> None:
+    assert isinstance(GithubPublisher(token="env:X"), MergerForge)  # noqa: S106
+    assert merger_support(GithubPublisher) is None
+
+
+def test_a_forge_without_the_methods_says_so() -> None:
+    plain = FakeForge.without_merger()
+    assert not isinstance(plain, MergerForge)
+    reason = merger_support(plain)
+    assert reason is not None
+    assert "merge_at" in reason
+    assert isinstance(FakeForge(), MergerForge)
+
+
+def test_merge_sends_the_checked_head_title_and_message(make: Any) -> None:
+    secret = "s3cr3t-" + "value-in-a-title"
+    get_redactor().register(secret)
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull())],
+            f"PUT {PULL_PATH}/merge": [httpx.Response(200, json={"sha": "c" * 40})],
+        }
+    )
+    publisher, _ = make(rec)
+    result = _merge(publisher, title=f"Add {secret}\nsecond line " + "x" * 400)
+    assert result.outcome == "merged"
+    assert result.sha == "c" * 40
+    assert rec.calls() == [f"GET {PULL_PATH}", f"PUT {PULL_PATH}/merge"]
+    body = rec.seen[1][2]
+    assert body["sha"] == HEAD
+    assert body["merge_method"] == "squash"
+    assert secret not in body["commit_title"]
+    assert "\n" not in body["commit_title"]
+    assert len(body["commit_title"]) <= 200
+    assert body["commit_message"] == "Tested at " + HEAD
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "outcome"),
+    [
+        (409, "Head branch was modified. Review and try the merge again.", "head_moved"),
+        (405, "Pull Request is not mergeable", "not_mergeable"),
+        (
+            405,
+            "At least 1 approving review is required by reviewers with write access.",
+            "branch_rule",
+        ),
+        (405, "Repository rule violations found", "branch_rule"),
+        (403, "Resource not accessible by integration", "denied"),
+        (422, "Merge commits are not allowed on this repository.", "not_mergeable"),
+    ],
+)
+def test_each_refusal_is_its_own_result(
+    make: Any,
+    status: int,
+    message: str,
+    outcome: str,
+) -> None:
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull())],
+            f"PUT {PULL_PATH}/merge": [httpx.Response(status, json={"message": message})],
+        }
+    )
+    publisher, _ = make(rec)
+    result = _merge(publisher)
+    assert result.outcome == outcome
+    assert not result.merged
+
+
+def test_a_conflict_is_told_from_the_pull_request(make: Any) -> None:
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull(mergeable_state="dirty"))],
+            f"PUT {PULL_PATH}/merge": [httpx.Response(405, json={"message": "not mergeable"})],
+        }
+    )
+    publisher, _ = make(rec)
+    assert _merge(publisher).outcome == "conflict"
+
+
+@pytest.mark.parametrize(
+    ("pull", "outcome"),
+    [
+        (_pull(merged=True, state="closed", merge_commit_sha="d" * 40), "already_merged"),
+        (_pull(state="closed"), "closed"),
+        (_pull(head={"ref": "torca/T-1-x/r1", "sha": "e" * 40}), "head_moved"),
+        (_pull(base={"ref": "main"}), "refused"),
+        (_pull(base={"ref": "other"}), "refused"),
+        (_pull(draft=True), "not_mergeable"),
+    ],
+)
+def test_the_read_answers_without_a_write(
+    make: Any,
+    pull: dict[str, Any],
+    outcome: str,
+) -> None:
+    rec = Recorder({f"GET {PULL_PATH}": [httpx.Response(200, json=pull)]})
+    publisher, _ = make(rec)
+    result = _merge(publisher)
+    assert result.outcome == outcome
+    assert rec.calls() == [f"GET {PULL_PATH}"]
+    if outcome == "already_merged":
+        assert result.sha == "d" * 40
+
+
+@pytest.mark.parametrize("base", ["main", "master", "production", "release/1.2", "Main"])
+def test_never_into_a_production_branch_not_even_a_call(make: Any, base: str) -> None:
+    rec = Recorder({})
+    publisher, _ = make(rec)
+    assert _merge(publisher, base=base).outcome == "refused"
+    assert _merge(publisher, expected_head="").outcome == "refused"
+    assert rec.seen == []
+
+
+def test_writes_are_spaced_and_a_retry_after_ends_the_round(make: Any) -> None:
+    limited = httpx.Response(
+        403,
+        json={"message": "You have exceeded a secondary rate limit"},
+        headers={"retry-after": "30"},
+    )
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull())],
+            f"PUT {PULL_PATH}/merge": [httpx.Response(200, json={"sha": "c" * 40}), limited],
+        }
+    )
+    publisher, slept = make(rec)
+    assert _merge(publisher).outcome == "merged"
+    with pytest.raises(PublisherUnavailable) as caught:
+        _merge(publisher)
+    assert caught.value.retry_after_s == 30
+    assert slept == [pytest.approx(WRITE_GAP_S)]  # the second write waited for the gap
+    before = len(rec.seen)
+    with pytest.raises(PublisherUnavailable):  # no write before the time GitHub named
+        publisher.retarget(REPO, PR, "stage-2")
+    assert [c for c in rec.calls()[before:] if not c.startswith("GET")] == []
+
+
+def test_retarget(make: Any) -> None:
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=_pull())],
+            f"PATCH {PULL_PATH}": [httpx.Response(200, json=_pull(base={"ref": "next"}))],
+        }
+    )
+    publisher, _ = make(rec)
+    assert publisher.retarget(REPO, PR, "stage").outcome == "unchanged"
+    assert publisher.retarget(REPO, PR, "next").outcome == "retargeted"
+    assert rec.seen[-1] == ("PATCH", PULL_PATH, {"base": "next"})
+
+
+REF_PATH = "/repos/example-org/web/git/ref/heads/torca/T-1-x/r1"
+REFS_PATH = "/repos/example-org/web/git/refs/heads/torca/T-1-x/r1"
+
+
+@pytest.mark.parametrize(
+    ("answer", "outcome"),
+    [
+        (httpx.Response(204), "deleted"),
+        (httpx.Response(422, json={"message": "Reference does not exist"}), "gone"),
+        (httpx.Response(422, json={"message": "Cannot delete this protected branch"}), "kept"),
+    ],
+)
+def test_delete_branch(make: Any, answer: httpx.Response, outcome: str) -> None:
+    rec = Recorder(
+        {
+            f"GET {REF_PATH}": [httpx.Response(200, json={"object": {"sha": HEAD}})],
+            f"DELETE {REFS_PATH}": [answer],
+        }
+    )
+    publisher, _ = make(rec)
+    result = publisher.delete_branch(REPO, "torca/T-1-x/r1", HEAD, branch_prefix="torca")
+    assert result.outcome == outcome
+
+
+def test_delete_branch_that_moved_or_is_gone(make: Any) -> None:
+    rec = Recorder({f"GET {REF_PATH}": [httpx.Response(200, json={"object": {"sha": "f" * 40}})]})
+    publisher, _ = make(rec)
+    moved = publisher.delete_branch(REPO, "torca/T-1-x/r1", HEAD, branch_prefix="torca")
+    assert moved.outcome == "moved"
+    rec.answers.clear()
+    gone = publisher.delete_branch(REPO, "torca/T-1-x/r1", HEAD, branch_prefix="torca")
+    assert gone.outcome == "gone"
+    assert not any(c.startswith("DELETE") for c in rec.calls())
+
+
+@pytest.mark.parametrize("name", ["main", "stage", "torca", "torcax/a", "feature/torca/a"])
+def test_a_branch_outside_the_prefix_is_never_deleted(make: Any, name: str) -> None:
+    rec = Recorder({})
+    publisher, _ = make(rec)
+    assert publisher.delete_branch(REPO, name, HEAD, branch_prefix="torca").outcome == (
+        "outside_prefix"
+    )
+    assert rec.seen == []

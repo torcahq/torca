@@ -8,6 +8,12 @@ and Gitea are interchangeable. A forge is a publisher that can also:
 - report the pull request (:meth:`Forge.find_pr`, :meth:`Forge.pr_state`);
 - report the CI checks of a head (:meth:`Forge.check_status`) and merge (:meth:`Forge.merge`).
 
+A forge that the merger can drive also has the optional methods of :class:`MergerForge`, found
+by ``isinstance`` (as :class:`~torca.plugins.OpenPullsReader`): a guarded merge
+(:meth:`MergerForge.merge_at`, which sends the head commit that was checked), retargeting a pull
+request and deleting a branch. A forge without them works as before; :func:`merger_support` says
+what it lacks.
+
 Raise :class:`~torca.plugins.PublisherAuthError` for credential problems and
 :class:`~torca.plugins.PublisherError` for everything else. ``torca.testing.conformance.forge``
 holds the suite every forge must pass; ``torca.testing.fake_forge.FakeForge`` is the scripted
@@ -16,23 +22,51 @@ in-memory one.
 
 from __future__ import annotations
 
+import fnmatch
+import re
 from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
-from torca.plugins import CheckResult, PublishRequest, PullRequest, PullRequestState
+from torca.plugins import (
+    CheckResult,
+    OpenPulls,
+    PublishRequest,
+    PullRequest,
+    PullRequestState,
+)
+from torca.redact import redact
 
 __all__ = [
     "FORGE_METHODS",
+    "LABEL_MAX",
+    "LOGIN_MAX",
+    "MERGER_METHODS",
+    "MESSAGE_MAX",
+    "NEVER_MERGE_INTO",
+    "TITLE_MAX",
+    "BranchDelete",
+    "BranchDeleteOutcome",
     "CheckState",
     "CheckStatus",
     "Forge",
+    "GuardedMerge",
+    "GuardedMergeOutcome",
     "MergeMethod",
     "MergeReason",
     "MergeResult",
+    "MergerForge",
+    "Retarget",
+    "RetargetOutcome",
+    "in_prefix",
     "is_forge",
+    "is_merger_forge",
+    "merge_refusal",
+    "merger_support",
+    "never_merge_into",
+    "outside_text",
 ]
 
 CheckState = Literal["pending", "green", "red", "none"]
@@ -127,3 +161,183 @@ def is_forge(obj: object) -> bool:
     plug-in class before it is built.
     """
     return all(callable(getattr(obj, name, None)) for name in FORGE_METHODS)
+
+
+# ---------------------------------------------------------------------------------- merger
+
+NEVER_MERGE_INTO: tuple[str, ...] = ("main", "master", "production", "release/*")
+"""Base branches torca never merges into by itself (``fnmatch`` patterns, case-insensitive).
+Not configurable: gating such a branch is the ``[gate]``'s separate, deliberate choice."""
+
+TITLE_MAX = 200
+"""Longest title (of a pull request or a merge commit) kept from outside text."""
+MESSAGE_MAX = 4000
+"""Longest merge commit message sent."""
+LABEL_MAX = 50
+LOGIN_MAX = 100
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def never_merge_into(branch: str) -> bool:
+    """True when ``branch`` matches :data:`NEVER_MERGE_INTO`."""
+    folded = branch.strip().casefold()
+    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_MERGE_INTO)
+
+
+def in_prefix(branch: str, prefix: str) -> bool:
+    """True when ``branch`` is under ``<prefix>/`` (and is not the prefix itself)."""
+    prefix = prefix.strip("/")
+    return bool(prefix) and branch.startswith(f"{prefix}/") and len(branch) > len(prefix) + 1
+
+
+def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) -> str:
+    """Text from outside (a title, a branch name, a login, test output), made safe to store and
+    show: secrets redacted, control characters removed, at most ``limit`` characters.
+    ``one_line`` also turns line breaks into spaces."""
+    text = redact(text)
+    if one_line:
+        text = " ".join(text.split())
+    text = _CONTROL.sub("", text)
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def merge_refusal(base: str, lane_base: str) -> str | None:
+    """Why a merge into ``base`` must not be made by the merger whose lane is ``lane_base``,
+    else None. Checked by every :meth:`MergerForge.merge_at`, whatever the configuration said."""
+    for branch in (lane_base, base):
+        if never_merge_into(branch):
+            return f"torca never merges into {outside_text(branch, 100)!r}"
+    if base != lane_base:
+        return (
+            f"the pull request's base is {outside_text(base, 100)!r}, "
+            f"not the lane's {outside_text(lane_base, 100)!r}"
+        )
+    return None
+
+
+GuardedMergeOutcome = Literal[
+    "merged",
+    "head_moved",
+    "already_merged",
+    "closed",
+    "conflict",
+    "not_mergeable",
+    "branch_rule",
+    "denied",
+    "refused",
+]
+"""``merged``: done, ``sha`` is the new base commit. ``head_moved``: the head is not the commit
+that was checked (nothing merged; the proof is void). ``already_merged``: someone merged it,
+``sha`` is that merge commit when the forge says it. ``closed``: closed without a merge.
+``conflict``: it conflicts with its base. ``not_mergeable``: refused for another reason (draft,
+method not allowed, not computed yet). ``branch_rule``: a rule of the base branch refuses it
+(required reviews, required checks, a ruleset). ``denied``: the credential may not merge.
+``refused``: torca refused before any call (:func:`merge_refusal`)."""
+
+
+class GuardedMerge(BaseModel):
+    """What :meth:`MergerForge.merge_at` did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    outcome: GuardedMergeOutcome
+    sha: str | None = None
+    """The base commit after the merge (``merged``, and ``already_merged`` when known)."""
+    head: str | None = None
+    """The head the forge saw, when it said (``head_moved``)."""
+    detail: str = ""
+    """The forge's words, redacted and cut."""
+
+    @property
+    def merged(self) -> bool:
+        return self.outcome == "merged"
+
+
+RetargetOutcome = Literal["retargeted", "unchanged", "not_open", "refused", "denied"]
+"""``unchanged``: the base already was that branch. ``not_open``: merged or closed, left alone.
+``refused``: the forge refused the new base (for example it does not exist)."""
+
+
+class Retarget(BaseModel):
+    """What :meth:`MergerForge.retarget` did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    outcome: RetargetOutcome
+    detail: str = ""
+
+
+BranchDeleteOutcome = Literal["deleted", "gone", "kept", "moved", "outside_prefix", "denied"]
+"""``gone``: there was no such branch (a second call gives this). ``kept``: the forge refused
+(a protected or default branch). ``moved``: the branch is not at ``expected_head``, so it was
+left alone. ``outside_prefix``: not under ``<branch_prefix>/``; nothing was asked."""
+
+
+class BranchDelete(BaseModel):
+    """What :meth:`MergerForge.delete_branch` did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    outcome: BranchDeleteOutcome
+    detail: str = ""
+
+
+@runtime_checkable
+class MergerForge(Protocol):
+    """The optional forge methods the merger needs (with :class:`~torca.plugins.OpenPullsReader`
+    for its one read per repository and pass). Writes; each is one forge call or a few, never
+    waits on the forge, and a refusal is a result, not an error. "Not now" (a rate limit, a
+    ``retry-after``, an outage) raises :class:`~torca.plugins.PublisherUnavailable`: the caller
+    ends its round and tries again in a later pass."""
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        """The snapshot (see :class:`~torca.plugins.OpenPullsReader`)."""
+        ...
+
+    def merge_at(
+        self,
+        repo: RepoRef,
+        pr_url: str,
+        *,
+        base: str,
+        expected_head: str,
+        method: MergeMethod,
+        title: str,
+        message: str = "",
+    ) -> GuardedMerge:
+        """Merge ``pr_url`` into ``base`` only if its head is still ``expected_head``, with a
+        merge commit of ``title`` and ``message``. Refuses (``refused``, no call) a base for
+        which :func:`merge_refusal` gives a reason, and a pull request whose base is not
+        ``base``."""
+        ...
+
+    def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
+        """Make ``base`` the base branch of the open pull request ``pr_url``."""
+        ...
+
+    def delete_branch(
+        self, repo: RepoRef, name: str, expected_head: str, *, branch_prefix: str
+    ) -> BranchDelete:
+        """Delete branch ``name`` if it is under ``<branch_prefix>/`` and still at
+        ``expected_head``."""
+        ...
+
+
+#: The members of :class:`MergerForge`.
+MERGER_METHODS: tuple[str, ...] = ("open_pulls", "merge_at", "retarget", "delete_branch")
+
+
+def is_merger_forge(obj: object) -> bool:
+    """True when ``obj`` (an instance or a class) is a :class:`Forge` with every method of
+    :class:`MergerForge` (names only, like :func:`is_forge`)."""
+    return is_forge(obj) and all(callable(getattr(obj, n, None)) for n in MERGER_METHODS)
+
+
+def merger_support(obj: object) -> str | None:
+    """None when ``obj`` can run a merger, else what it lacks, in words for a person."""
+    if is_merger_forge(obj):
+        return None
+    if not is_forge(obj):
+        return "it is not a forge (no pull requests or merges)"
+    missing = [n for n in MERGER_METHODS if not callable(getattr(obj, n, None))]
+    return f"it has no {', '.join(missing)}"

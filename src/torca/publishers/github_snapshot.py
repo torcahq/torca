@@ -7,20 +7,26 @@ asking about every waiting ticket (``docs/landing.md``, "How often torca asks Gi
 
     repository(owner, name) { pullRequests(states: OPEN, first: 100, after) { ... } }
 
-GitHub prices a query by the connections it may fetch, divided by 100 and rounded, at least 1
-point ("Rate limits and query limits for the GraphQL API"): this query has one connection of at
-most 100 nodes, so **each page costs 1 point**. The points count against the **GraphQL primary
-limit** (``x-ratelimit-resource: graphql``; 5,000 points an hour for a user token, 5,000 up to
-12,500 for an app installation), which is separate from the REST limit that workers use to
-publish. ``baseRef { target { oid } }`` gives the current commit of each base branch in the same
-query, and ``mergeable`` comes with each pull request (``UNKNOWN`` while GitHub computes it).
+GitHub prices a query by the connections it may fetch, divided by 100 and rounded, at least 1 point
+("Rate limits and query limits for the GraphQL API"): this query needs 1 request for the pull
+requests and 1 per pull request for its labels (``labels(first: 20)``), 101 in all, so **each page
+costs 1 point**. Each pull request also gives what the merger needs: title, author, labels,
+``reviewDecision`` and the combined checks of its head (``statusCheckRollup.state``, ``SUCCESS``,
+``PENDING``, ``EXPECTED``, ``FAILURE`` or ``ERROR``; null when it has none). The points count
+against the **GraphQL primary limit** (``x-ratelimit-resource: graphql``; 5,000 points an hour for a
+user token, 5,000 up to 12,500 for an app installation), which is separate from the REST limit that
+workers use to publish. ``baseRef { target { oid } }`` gives the current commit of each base branch
+in the same query, and ``mergeable`` comes with each pull request (``UNKNOWN`` while GitHub computes
+it).
 
 **REST fallback.** When GraphQL is refused (GitHub Enterprise without it, a token without the
 right, an answer of an unexpected shape), ``GET /repos/{o}/{r}/pulls?state=open&per_page=100``
 is read page by page with ``If-None-Match``. GitHub: "making a conditional request does not count
 against your primary rate limit if a 304 response is returned and the request was made while
 correctly authorized with an Authorization header" ("Best practices for using the REST API").
-The list has no ``mergeable``: such a snapshot says ``mergeable_known = False``. A refusal is
+The list has no ``mergeable``, review decision or checks: such a snapshot says
+``mergeable_known = False`` and ``unknown`` for the other two, and no base heads (``base.sha``
+of a listed pull request may lag its branch; the caller reads the branch as before). A refusal is
 remembered for :data:`REFUSED_RETRY_S`.
 
 **The limit.** :class:`Limits` keeps ``x-ratelimit-remaining`` and ``x-ratelimit-reset`` of the
@@ -41,6 +47,7 @@ from datetime import datetime
 import httpx
 
 from torca.config.secrets import SecretValue
+from torca.forges import LABEL_MAX, LOGIN_MAX, outside_text
 from torca.plugins import (
     OpenPull,
     OpenPulls,
@@ -56,6 +63,7 @@ __all__ = [
     "PAGE_SIZE",
     "REFUSED_RETRY_S",
     "SLOW_INTERVAL_S",
+    "WRITE_GAP_S",
     "Limits",
     "clear_shared",
     "read_open_pulls",
@@ -69,6 +77,9 @@ LOW_REMAINING = 500
 """Below this many calls left, snapshots are read only every :data:`SLOW_INTERVAL_S`, so that
 workers can still publish."""
 SLOW_INTERVAL_S = 300.0
+WRITE_GAP_S = 1.0
+"""Least time between two writes with one credential (GitHub's advice against secondary
+limits: "wait at least one second between each request" that is a write)."""
 REFUSED_RETRY_S = 3600.0
 """How long a GraphQL refusal sends this publisher to the REST fallback."""
 PAGE_SIZE = 100
@@ -80,13 +91,28 @@ QUERY = """query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number url headRefName headRefOid baseRefName isDraft isCrossRepository mergeable
-        updatedAt baseRef { target { oid } }
+        number url title headRefName headRefOid baseRefName isDraft isCrossRepository mergeable
+        updatedAt reviewDecision author { login } labels(first: 20) { nodes { name } }
+        statusCheckRollup { state } baseRef { target { oid } }
       }
     }
   }
 }"""
 _MERGEABLE = {"MERGEABLE": "clean", "CONFLICTING": "conflict"}
+_REVIEW = {
+    "APPROVED": "approved",
+    "CHANGES_REQUESTED": "changes_requested",
+    "REVIEW_REQUIRED": "review_required",
+}
+_ROLLUP = {
+    "SUCCESS": "green",
+    "PENDING": "pending",
+    "EXPECTED": "pending",
+    "FAILURE": "red",
+    "ERROR": "red",
+}
+MAX_LABELS = 20
+"""Labels read per pull request (``labels(first: 20)``); more are left out."""
 # GraphQL error types that mean "this token or server may not use GraphQL here".
 _REFUSED_TYPES = frozenset({"FORBIDDEN", "INSUFFICIENT_SCOPES", "UNAUTHORIZED"})
 
@@ -116,7 +142,14 @@ class Limits:
     etags: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     """REST fallback: page URL -> (ETag, its body)."""
     warned: set[tuple[str, float]] = field(default_factory=set)
+    last_write: float = 0.0
+    """When the last write (merge, retarget, delete) ended: writes are at least
+    :data:`WRITE_GAP_S` apart."""
+    writes_blocked_until: float = 0.0
+    """A write answered "not now" with a time: no write is sent before it."""
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    write_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    """Held for the whole of one write, so that writes go one at a time."""
 
     def seen(self, resp: httpx.Response) -> None:
         """Count one answered call and keep its limit headers."""
@@ -293,6 +326,8 @@ class _Reader:
                     target = (node.get("baseRef") or {}).get("target") or {}
                     if target.get("oid"):
                         bases[base] = str(target["oid"])
+                    labels = (node.get("labels") or {}).get("nodes") or []
+                    rollup = node.get("statusCheckRollup")
                     pulls.append(
                         OpenPull(
                             number=int(node["number"]),
@@ -303,6 +338,15 @@ class _Reader:
                             draft=bool(node.get("isDraft")),
                             mergeable=_MERGEABLE.get(str(node.get("mergeable")), "unknown"),
                             updated_at=node.get("updatedAt"),
+                            title=outside_text(str(node.get("title") or "")),
+                            author=outside_text(_login(node.get("author")), LOGIN_MAX),
+                            labels=[outside_text(str(lb["name"]), LABEL_MAX) for lb in labels],
+                            review_decision=_REVIEW.get(str(node.get("reviewDecision")), "none"),
+                            checks=(
+                                _ROLLUP.get(str(rollup.get("state")), "unknown")
+                                if isinstance(rollup, dict)
+                                else "none"
+                            ),
                         )
                     )
             except (KeyError, TypeError, ValueError, AttributeError) as e:
@@ -353,6 +397,12 @@ class _Reader:
                             base=str(base["ref"]),
                             draft=bool(item.get("draft")),
                             updated_at=item.get("updated_at"),
+                            title=outside_text(str(item.get("title") or "")),
+                            author=outside_text(_login(item.get("user")), LOGIN_MAX),
+                            labels=[
+                                outside_text(str(lb["name"]), LABEL_MAX)
+                                for lb in (item.get("labels") or [])[:MAX_LABELS]
+                            ],
                         )
                     )
             except (KeyError, TypeError, ValueError, AttributeError) as e:
@@ -362,6 +412,11 @@ class _Reader:
             if len(items) < PAGE_SIZE:
                 return OpenPulls(pulls=pulls, mergeable_known=False)
         raise PublisherError(f"more than {MAX_PAGES * PAGE_SIZE} open pull requests")
+
+
+def _login(actor: object) -> str:
+    """The ``login`` of a GraphQL ``author`` or REST ``user`` (a deleted account has none)."""
+    return str(actor.get("login") or "") if isinstance(actor, dict) else ""
 
 
 def read_open_pulls(
