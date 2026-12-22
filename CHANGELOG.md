@@ -6,6 +6,20 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.3 (2026-12-21)
+
+## Changed
+
+- `slots = "auto"` counts each job at its typical memory (the 80th percentile of its project's average use, now recorded in `usage.json`) plus room for the two largest peaks at once, instead of every job at its peak, so workers no longer sit idle with far fewer jobs than they can run; projects without history still count with the whole 4 GB. (SLOTS-TYPICAL)
+
+## Fixed
+
+- The `claude_agent` console log no longer shows terminal colour codes or cursor moves as `?[32m`: escape sequences are removed whole before redaction, so a secret split by a colour code is still redacted. Cut text is now marked by its own line `[cut] <n> bytes of output <N> not kept` (was `[out N] [cut]`); the caps are unchanged. (CONSOLE-WRITER-FIXES)
+- A draining worker takes no queued job any more, so `torca worker drain --wait` and `torca worker upgrade` finish on a busy pool too. (DRAIN-TAKES-NOTHING)
+- Routes served by the same machines no longer count those machines' free slots twice: intake counts each host's free slots once per pass, shares them (and `lookahead`) between the routes on it in fair-share order, and so submits no more runs than those machines can take. (QUEUES-FIX-DOUBLECOUNT)
+- A project with more ready tickets than one intake pass reads (500) no longer hides every other project: the window now holds each project's best ready tickets first, so the fair share and the route-starved notice see them too. (QUEUES-FIX-WINDOW)
+
+
 # torca 1.5.2 (2026-12-19)
 
 ## Changed
