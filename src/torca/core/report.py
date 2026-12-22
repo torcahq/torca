@@ -61,6 +61,7 @@ from torca.policy import (
     decide,
 )
 from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
+from torca.queue_store import queue_id_of_item
 from torca.redact import redact
 from torca.store import Event, Store
 
@@ -105,7 +106,9 @@ _utc_now: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 - a d
 class PrefectPort(Protocol):
     """What the report needs from :mod:`torca.prefect_io` (or its double)."""
 
-    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo: ...
+    def submit_job(
+        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+    ) -> RunInfo: ...
 
     def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
 
@@ -632,7 +635,8 @@ def _requeue(
     else:
         index = first_step(events, len(specs))
     spec = specs[index]
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
+    queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
+    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at, queue=queue)
     _event(
         deps,
         ticket_id,

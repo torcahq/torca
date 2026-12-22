@@ -80,6 +80,7 @@ __all__ = [
     "PAUSES_VARIABLE",
     "POOL",
     "POOL_TYPE",
+    "QUEUE_TAG",
     "RECONCILE_DEPLOYMENT",
     "REPORT_DEPLOYMENT",
     "REPORT_TAG_PREFIX",
@@ -517,9 +518,14 @@ def report_tag(job_key: str) -> str:
     return f"{REPORT_TAG_PREFIX}{job_key}"
 
 
-def job_tags(spec: JobSpec) -> list[str]:
-    """Tags of a job run (SPEC §8.3 with the R31 cut: no tier tag)."""
-    return [
+QUEUE_TAG = "torca-queue:"
+"""Tag prefix of a job run's ticket queue id (``docs/ticket-queues.md``)."""
+
+
+def job_tags(spec: JobSpec, queue: str | None = None) -> list[str]:
+    """Tags of a job run (SPEC §8.3 with the R31 cut: no tier tag), and ``torca-queue:<id>`` of
+    the ticket queue it was started from, when known."""
+    tags = [
         "torca",
         f"torca-project:{spec.project}",
         f"torca-ticket:{spec.item.tracker}/{spec.item.id}",
@@ -527,6 +533,9 @@ def job_tags(spec: JobSpec) -> list[str]:
         f"torca-runner:{spec.runner.name}",
         f"torca-route:{spec.route}",
     ]
+    if queue:
+        tags.append(f"{QUEUE_TAG}{queue}")
+    return tags
 
 
 def job_run_name(spec: JobSpec) -> str:
@@ -849,8 +858,12 @@ def _create_run(
 # --------------------------------------------------------------------------------- job runs
 
 
-def submit_job(spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo:
+def submit_job(
+    spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+) -> RunInfo:
     """Create the job run of ``spec`` (SPEC §8.3), or return the existing one for its key (V2).
+
+    ``queue`` is the id of the ticket queue the job was started from (tag ``torca-queue:<id>``).
 
     The idempotency key is ``spec.job_key``; a repeated key returns the run that already exists,
     whatever its state, and the repeated call's parameters, queue, tags and name are ignored.
@@ -860,7 +873,7 @@ def submit_job(spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo
         parameters={"spec": spec.model_dump(mode="json", by_alias=True)},
         idempotency_key=spec.job_key,
         name=job_run_name(spec),
-        tags=job_tags(spec),
+        tags=job_tags(spec, queue),
         work_queue_name=queue_for(spec.route, spec.runner.name),
         scheduled_time=scheduled_time,
         op="submit_job",

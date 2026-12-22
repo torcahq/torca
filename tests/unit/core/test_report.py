@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, JobResult, VerifyResult
@@ -414,6 +415,18 @@ def test_infra_requeue_next_run_with_backoff(tmp_path: Path) -> None:
     # The ticket never passed through `ready` (T7).
     moves = [e.data.get("to") for e in env.store.ticket_events(1) if "to" in e.data]
     assert "ready" not in moves[1:]
+
+
+def test_requeued_run_has_the_tag_of_its_tickets_queue(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    config = env.deps.config
+    queue_store.ensure_route_queues(env.store, config)
+    nightly = queue_store.add_queue(env.store, "nightly", actor="cli:octo").queue.id
+    queue_store.assign_queue(env.store, "nightly", projects=["api"], actor="cli:octo")
+    env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
 def test_second_infra_failure_uses_second_backoff(tmp_path: Path) -> None:

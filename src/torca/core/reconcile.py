@@ -127,6 +127,7 @@ from torca.promote import (
     verify_ok,
 )
 from torca.publishers.github_app import app_kwargs
+from torca.queue_store import queue_id_of_item
 from torca.redact import redact
 from torca.store import Event, Store, StoreError
 
@@ -202,7 +203,9 @@ class PrefectPort(Protocol):
         message: str | None = None,
     ) -> bool: ...
 
-    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo: ...
+    def submit_job(
+        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+    ) -> RunInfo: ...
 
     def submit_report(self, result: JobResult) -> RunInfo: ...
 
@@ -742,7 +745,10 @@ class _Pass:
         except ResolveError as exc:
             _log.warning("reconcile: cannot resubmit orphan claim %s: %s", key, exc)
             return
-        run = self.deps.prefect.submit_job(spec)
+        queue = queue_id_of_item(
+            self.deps.store, self.deps.config, _ticket_id(key), spec.project, spec.route
+        )
+        run = self.deps.prefect.submit_job(spec, queue=queue)
         self._repair(
             RepairKind.ORPHAN_CLAIM,
             key,
