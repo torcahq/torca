@@ -1,0 +1,1 @@
+A red base branch gets a fix ticket per failure and attempt; its pull request merges first, a passed run closes the failure and merging goes on; after `max_fix_attempts` a person is told once. The third flaky result of a test in a week opens one ticket ([merger](docs/merger.md#a-red-head)). (MERGER-RED)

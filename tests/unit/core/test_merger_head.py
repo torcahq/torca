@@ -248,7 +248,7 @@ def test_red_twice_holds_merges_and_sends_one_notice(tmp_path: Path) -> None:
     env.run()
     env.report(Outcome.TASK_FAILED)
     env.run()
-    assert env.lane().state is LaneState.RED
+    assert env.lane().state is LaneState.FIXING  # red, with a fix ticket (MERGER-RED)
     number = env.pr()
     for _ in range(5):
         env.run()

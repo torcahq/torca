@@ -62,8 +62,9 @@ MERGER_TRACKER = "merger"
 """The tracker part of a run's job key; :mod:`torca.core.report` routes its reports here."""
 MAX_LOST = 3
 """Runs of one commit that may end without a verdict in a row before the lane needs a person."""
-TESTS = frozenset({RunKind.HEAD, RunKind.RETEST})
-"""The kinds of run that test the head of the lane."""
+TESTS = frozenset({RunKind.HEAD, RunKind.RETEST, RunKind.CONFIRM})
+"""The kinds of run that test the head of the lane. ``confirm``: once more after a fix ticket that
+changed nothing (:mod:`torca.core.merger_causes`)."""
 ACTIVE = frozenset({RunState.QUEUED, RunState.RUNNING})
 _FINAL = frozenset(
     {RunState.PASSED, RunState.FAILED, RunState.FLAKY, RunState.LOST, RunState.CANCELLED}

@@ -81,6 +81,7 @@ __all__ = [
     "Saved",
     "StaleRowError",
     "causes",
+    "causes_since",
     "entries",
     "entries_in",
     "entry_by_pr",
@@ -621,6 +622,16 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
             f"SELECT * FROM merger_causes WHERE project = ?{tail} ORDER BY id",  # noqa: S608 - fixed text
             (project,),
         ).fetchall()
+    return [_cause(r) for r in rows]
+
+
+def causes_since(db: sqlite3.Connection, project: str, since: datetime | None) -> list[Cause]:
+    """The causes of ``project`` opened at or after ``since`` (None: all), oldest first, inside
+    an open transaction."""
+    rows = db.execute(
+        "SELECT * FROM merger_causes WHERE project = ? AND opened_at >= ? ORDER BY id",
+        (project, stamp(since) if since is not None else ""),
+    ).fetchall()
     return [_cause(r) for r in rows]
 
 
