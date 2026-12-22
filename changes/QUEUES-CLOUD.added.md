@@ -1,0 +1,1 @@
+The web app shows ticket queues (record `tqueue`, and each ticket's and project's queue and band) and, with `[cloud] queue_actions = true`, may add, set, rename, delete, restore, assign, pause and resume them as signed `queue.*` requests; a queue's share now counts only the queues of its own priority, as the planner does ([cloud](docs/cloud.md#queue-actions)). (QUEUES-CLOUD)

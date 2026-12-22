@@ -23,6 +23,9 @@ class ProjectData(KindData):
     base_branch: str | None = None
     weight: float | None = Field(default=None, ge=0)
     limits: dict[str, int] | None = None
+    queue: str | None = Field(
+        default=None, description="The id of the queue (`tqueue`) of the project's tickets."
+    )
 
     def record_key(self) -> str:
         return self.name

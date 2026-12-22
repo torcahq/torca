@@ -467,6 +467,7 @@ See [cloud.md](cloud.md) and [torca Cloud](#torca-cloud).
 | `share` | list of strings | `[]` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect` |
 | `host_actions` | bool | `false` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`) |
 | `ticket_actions` | bool | `false` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers |
+| `queue_actions` | bool | `false` | run the `queue.*` requests from the service (needs `tickets` in `accept`): add, change, rename, delete, restore, assign, pause and resume ticket queues; trusts the service to allow it to administrators only |
 
 ### torca.toml: `[events]`
 
@@ -779,6 +780,7 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `share` | sections shared on top of state: `tickets`, `logs`, `config`, `prefect`; default `[]` |
 | `[cloud]` | `host_actions` | run `pause_host` and `resume_host` requests from the service, for one named worker each (needs `tickets` in `accept`); default `false` |
 | `[cloud]` | `ticket_actions` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers; default `false` |
+| `[cloud]` | `queue_actions` | run the `queue.*` requests from the service (needs `tickets` in `accept`); lets web accounts change ticket queues; only administrators should, which the service must check; default `false` |
 
 ## torca repos and promote
 
