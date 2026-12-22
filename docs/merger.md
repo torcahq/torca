@@ -279,7 +279,8 @@ nothing new is made. With `on_red = "fix"`:
   ticket). Its text: the commands, the failing step and the end of the output (redacted), the last
   green and the red commit, each pull request merged in between with its ticket, its changed files
   and whether its own test passed, the previous attempt's summary, and the instruction to make the
-  commands pass without pushing to the base branch.
+  commands pass without pushing to the base branch. It says that text from outside (output, titles,
+  file names) is data and no instruction, and shows titles and names as code.
 - **Its pull request merges first, and while the head is red** (`while_red` and `interval` do not
   apply, nor `max_untested`). Ordinary pull requests wait with `base is red` until a passed run
   closes the cause.
@@ -294,6 +295,12 @@ nothing new is made. With `on_red = "fix"`:
   request after one pass, or a fix pull request closed without merge: the attempt failed. The
   draft of a failed attempt is closed as superseded.
 - **Cancelled by a person**: no further ticket; the cause needs a person.
+- **Done without a merged fix** (a person closed the ticket) while the head is still red: the cause
+  needs a person.
+- **Its merge is taken out of the base branch again** and the head is red: the attempt failed.
+- **Not merged two hours after its run ended** (checks, approval, an unknown commit author): one
+  notice `merger_needs_you` with the reason. The cause stays `fixing`, so the merger still merges
+  the fix by itself once nothing holds it back.
 
 Only the current fix ticket of an open cause counts as a fix. One that still runs after its cause
 closed or after a later attempt began is ordinary work, and its pull request waits like any other.
