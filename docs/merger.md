@@ -298,8 +298,8 @@ nothing new is made. With `on_red = "fix"`:
 - **Done without a merged fix** (a person closed the ticket) while the head is still red: the cause
   needs a person.
 - **Its merge is taken out of the base branch again** and the head is red: the attempt failed.
-- **Failed checks or a conflict two hours after its run ended**: the attempt failed, and its pull
-  request is closed as superseded by the next attempt.
+- **Failed checks or a conflict for two hours** (torca rebuilds a conflict first): the attempt
+  failed, and its pull request is closed as superseded by the next attempt.
 - **Not merged for another reason by then** (approval, pending checks, an unknown commit author): one
   notice `merger_needs_you` with the reason. The cause stays `fixing`, so the merger still merges
   the fix by itself once nothing holds it back.

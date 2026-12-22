@@ -717,3 +717,27 @@ def test_a_fix_that_cannot_merge_as_it_is_becomes_a_failed_attempt(
     assert f"was not mergeable: {reason}" in second.body
     assert causes(env)[0].fix_attempts == 2
     assert closed == [pull.url]
+
+
+def test_failed_checks_after_a_long_wait_start_their_own_wait(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path, make_config(require=["ticket", "checks"])))
+    env.forge.script_checks(env.forge.prs[0].head, ["green"])
+    env.run()
+    red(env)
+    [ticket] = fix_tickets(env)
+    fix = open_fix_pr(env, ticket)
+    pull = env.forge.prs[fix - 1]
+    env.forge.script_checks(pull.head, ["pending"])
+    env.run()
+    env.clock[0] += merger_causes.FIX_WAIT * 2
+    env.run()
+    env.forge.script_checks(pull.head, ["red"])
+    for _ in range(3):
+        env.run()
+    assert the_entry(env, fix).reason == Reason.CHECKS_FAILED
+    assert len(fix_tickets(env)) == 1
+    env.clock[0] += merger_causes.FIX_WAIT
+    for _ in range(3):
+        env.run()
+    assert len(fix_tickets(env)) == 2
+    assert causes(env)[0].fix_attempts == 2
