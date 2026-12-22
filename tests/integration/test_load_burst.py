@@ -32,8 +32,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from prefect.client.orchestration import PrefectClient
-from prefect.exceptions import PrefectHTTPStatusError
 
 from tests.integration.test_spread import (
     _accepting,
@@ -41,6 +39,7 @@ from tests.integration.test_spread import (
     _start_keeper,
     _stop,
     configured,  # noqa: F401 - module fixture
+    create_run,
 )
 from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
@@ -197,7 +196,7 @@ async def _submit(
     async with server.client() as client:
         # One after another: the test server's SQLite answers 503 to many writes at once.
         return [
-            await _create(
+            await create_run(
                 client,
                 deployment,
                 {"marks": str(marks), "seconds": seconds, "fill": fill},
@@ -205,24 +204,6 @@ async def _submit(
             )
             for i in range(n)
         ]
-
-
-async def _create(
-    client: PrefectClient, deployment: uuid.UUID, parameters: dict[str, object], *, key: str
-) -> str:
-    """Create one run. A busy test server may answer 503 (seen in CI); the idempotency key makes
-    asking again safe, also when the run was created and only the answer was lost."""
-    for attempt in range(5):
-        try:
-            run = await client.create_flow_run_from_deployment(
-                deployment, parameters=parameters, tags=["torca"], idempotency_key=key
-            )
-            return str(run.id)
-        except PrefectHTTPStatusError as error:
-            if error.response.status_code != 503 or attempt == 4:
-                raise
-            await asyncio.sleep(2)
-    raise AssertionError("unreachable")
 
 
 async def _histories(server: PrefectServer, ids: list[str]) -> dict[str, list[tuple[str, float]]]:
