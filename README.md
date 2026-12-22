@@ -71,6 +71,7 @@ kind.
 
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
+- [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
 - [Git over SSH for torca repos](docs/repos-ssh.md): worker keys that can only fetch and push torca repos
 - [Moving a project to torca repos](docs/repos-migration.md): step by step, from worker tokens to promote on the Bridge
 - [Release checklist](docs/release-checklist.md)
