@@ -256,8 +256,15 @@ ENTRY_TRANSITIONS: tuple[Transition[EntryState], ...] = (
     _ET("E14", _E.READY, _E.HELD, "a person holds it"),
     _ET("E14", _E.CONFLICT, _E.HELD, "a person holds it"),
     _ET("E15", _E.HELD, _E.WAITING, "a person releases it"),
+    _ET("E16", _E.WAITING, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.READY, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.CONFLICT, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.HELD, _E.MERGED, "a person merged it on the forge"),
 )
-"""Allowed entry transitions. ``landed``, ``reverted`` and ``closed`` are final."""
+"""Allowed entry transitions. ``landed``, ``reverted`` and ``closed`` are final. The merger's own
+merges pass through ``merging``; ``E16`` only records a merge a person made on the forge
+(:mod:`torca.merger_store` refuses it for anything else), so the pull request is
+tested, and can be named as a culprit, like any other."""
 
 _R = RunState
 _RT = Transition[RunState]

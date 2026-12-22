@@ -120,9 +120,10 @@ Each table allows only the state changes listed in `torca.merger_model`. Every c
 written together with an event `merger.<what>` (for example `merger.merged`, `merger.red`,
 `merger.cause_opened`) in one transaction: a row is never stored without its event. A change made
 from an older copy of a row is refused, so a pass never undoes a pause or a hold that a person set
-while it was working. Titles, branch
-names and test output come from outside; they are redacted and cut before they are stored (a title
-to 300 characters, a test run's output to its last 8 kB).
+while it was working. A pull request
+that a person merges on the forge is recorded as `merged` too, so it is tested like the others.
+Titles, branch names and test output come from outside; they are redacted and cut before they are
+stored (a title to 300 characters, a test run's output to its last 8 kB).
 
 ## What the forge does
 
