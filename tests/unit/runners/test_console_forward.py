@@ -313,6 +313,38 @@ def test_an_early_stop_is_said_in_the_log_and_kept(
     assert fwd.error == "console file shrank"
 
 
+def test_lines_held_back_when_the_file_shrinks_go_out_before_the_reason(
+    tmp_path: Path, clock: Clock, redactor: Redactor
+) -> None:
+    # CONSOLE-SHRINK-RACE: a line still held back (hold, not yet idle) when the cut is seen was
+    # sent after the stop notice, so the reason was not the last line of the run log.
+    sink = Sink()
+    fwd, path = make(tmp_path, clock, redactor, sink)
+    append(path, "[agent] a first line of the session\n")
+    fwd.poll()
+    assert sink.lines == []  # held back: shorter than the hold, not idle yet
+    path.write_text("[x]\n", encoding="utf-8")
+    fwd.poll()
+    fwd.poll(final=True)
+    assert sink.lines == [
+        "[agent] a first line of the session",
+        "[console forwarding stopped] console file shrank",
+    ]
+    assert fwd.error == "console file shrank"
+
+
+def test_a_file_cut_at_the_final_poll_is_reported_last(
+    tmp_path: Path, clock: Clock, redactor: Redactor
+) -> None:
+    sink = Sink()
+    fwd, path = make(tmp_path, clock, redactor, sink)
+    append(path, "[agent] one\n")
+    fwd.poll()
+    path.write_text("", encoding="utf-8")
+    fwd.poll(final=True)
+    assert sink.lines == ["[agent] one", "[console forwarding stopped] console file shrank"]
+
+
 def test_a_failure_inside_the_forwarder_is_said_and_kept(
     tmp_path: Path, clock: Clock, redactor: Redactor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +373,9 @@ def test_a_full_run_log_is_not_an_error(
     assert not any("forwarding stopped" in line for line in sink.lines)
 
 
-def test_stream_runner_records_why_forwarding_stopped_in_result_json(tmp_path: Path) -> None:
+def test_stream_runner_records_why_forwarding_stopped_in_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
     import sys
     from collections.abc import Mapping, Sequence
@@ -354,10 +388,12 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(tmp_path: P
     from torca.runners.stream import StreamEnd, StreamRunner
 
     script = (
-        "import json, sys, time\n"
+        "import json, os, sys, time\n"
         "d = sys.argv[1]\n"
         "open(d + '/console.log', 'a').write('[agent] a first line of the session\\n')\n"
-        "time.sleep(1.5)\n"
+        "deadline = time.monotonic() + 20\n"
+        "while not os.path.exists(d + '/read') and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
         "open(d + '/console.log', 'w').write('[x]\\n')\n"
         "json.dump({'ok': True}, open(d + '/result.json', 'w'))\n"
     )
@@ -379,6 +415,18 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(tmp_path: P
 
     log_dir = tmp_path / "logs"
     (tmp_path / "repo").mkdir()
+
+    # No sleep lengths: the child cuts its file only once the forwarder has read the first line
+    # (which is then usually still held back), so the cut is always seen, whatever the CPU load.
+    real_read = ConsoleForwarder._read
+
+    def read(self: ConsoleForwarder) -> str | None:
+        reason = real_read(self)
+        if self._offset > 0:
+            (log_dir / "read").touch()
+        return reason
+
+    monkeypatch.setattr(ConsoleForwarder, "_read", read)
     seen: list[str] = []
     ctx = RunContext(
         process=ProcessHost(term_grace_s=2),
@@ -397,7 +445,10 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(tmp_path: P
         log_dir=log_dir,
     )
     assert Console().run(req, ctx).outcome is Outcome.SUCCESS
-    assert seen[-1] == "[console forwarding stopped] console file shrank"
+    assert seen == [
+        "[agent] a first line of the session",
+        "[console forwarding stopped] console file shrank",
+    ]
     evidence = json.loads((log_dir / "result.json").read_text(encoding="utf-8"))
     assert evidence == {"ok": True, "console_forward_error": "console file shrank"}
     assert mapped == [evidence]

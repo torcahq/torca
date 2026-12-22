@@ -203,7 +203,15 @@ class ConsoleForwarder:
         if self._stopped:
             return
         try:
-            self._read()
+            reason = self._read()
+            if reason is not None:
+                # The text read before the file went wrong is still this job's: it goes out
+                # first, so the reason is the last line of the run log, whatever the timing.
+                with contextlib.suppress(Exception):
+                    self._release(True)
+                    self._flush(True)
+                self._stop(reason)
+                return
             self._release(final)
             self._flush(final)
         except Exception as exc:
@@ -217,20 +225,19 @@ class ConsoleForwarder:
             with contextlib.suppress(Exception):
                 self._send(f"[console forwarding stopped] {self.error}")
 
-    def _read(self) -> None:
+    def _read(self) -> str | None:
+        """Read what is new; return why forwarding must stop, else ``None``."""
         flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
         try:
             fd = os.open(self._path, flags)
         except OSError:
-            return  # not there yet (or a symlink: never followed)
+            return None  # not there yet (or a symlink: never followed)
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-                self._stop("console file is not a regular file of this user")
-                return
+                return "console file is not a regular file of this user"
             if st.st_size < self._offset:  # replaced under us: the old text is not this file's
-                self._stop("console file shrank")
-                return
+                return "console file shrank"
             f.seek(self._offset)
             data = f.read(_CONSOLE_READ_MAX)
         self._offset += len(data)
@@ -240,6 +247,7 @@ class ConsoleForwarder:
         cut = data.rfind(b"\n") + 1
         self._raw = data[cut:][:_CONSOLE_PENDING_MAX]
         self._pending += data[:cut].decode("utf-8", "replace")
+        return None
 
     def _release(self, final: bool) -> None:
         """Redact the part of ``_pending`` that later text can no longer change."""
