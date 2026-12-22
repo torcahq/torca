@@ -142,6 +142,7 @@ __all__ = [
     "RepairKind",
     "bridge_publisher",
     "reconcile_pass",
+    "run_steps",
 ]
 
 V11_CONFIRMED = True
@@ -350,6 +351,21 @@ def reconcile_pass(deps: ReconcileDeps) -> ReconcileOutcome:
     return _Pass(deps).run()
 
 
+def run_steps(
+    deps: ReconcileDeps,
+    modules: Sequence[str],
+    *,
+    notice: Callable[[Notification], None] | None = None,
+) -> ReconcileOutcome:
+    """Run only the steps ``modules`` as a pass runs them (the pass's clock, pull request
+    snapshots, notices and repairs), none of the pass's own checks (``torca merger pass``).
+    ``notice``: where the steps' notices go instead of the notifiers."""
+    one = _Pass(deps)
+    one.steps(modules, notice)
+    one.pulls.log_calls()
+    return one.out
+
+
 class _Pass:
     def __init__(self, deps: ReconcileDeps) -> None:
         self.deps = deps
@@ -449,10 +465,16 @@ class _Pass:
         except Exception as exc:
             self._skip("steps", exc)
             return
+        self.steps(modules)
+
+    def steps(
+        self, modules: Sequence[str], notice: Callable[[Notification], None] | None = None
+    ) -> None:
+        """Run the steps ``modules`` in order; a failing step is skipped."""
         ctx = reconcile_steps.StepContext(
             deps=self.deps,
             now=self.now,
-            notice=self._notice,
+            notice=notice or self._notice,
             repair=lambda kind, ref, detail: self._repair(
                 kind, ref, detail, dedup_key=f"{kind}:{ref}"
             ),

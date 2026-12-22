@@ -335,3 +335,41 @@ def test_contains_without_an_answer_is_an_error(make: Any) -> None:
     publisher, _ = make(lambda request: httpx.Response(200, json={}))
     with pytest.raises(PublisherError):
         publisher.contains(REPO, "b" * 40, "a" * 40)
+
+
+def test_the_reads_of_a_dry_run_need_only_the_read_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Bridge whose publisher has only a ``read_token`` can run the merger in a dry run, also
+    when a person merges a pull request."""
+    monkeypatch.setenv("GH_READ", "ghp_" + "FAKE" + "r")
+    merged = _pull(state="closed", merged=True, merge_commit_sha="c" * 40)
+    root = "/repos/example-org/web"
+    listed = {
+        "number": 7,
+        "html_url": PR,
+        "state": "closed",
+        "merged_at": "2026-01-01T00:00:00Z",
+        "head": {"ref": "torca/T-1-x/r1", "sha": HEAD},
+        "base": {"ref": "stage"},
+    }
+    rec = Recorder(
+        {
+            f"GET {PULL_PATH}": [httpx.Response(200, json=merged)],
+            f"GET {root}/pulls": [httpx.Response(200, json=[listed])],
+            f"GET {root}/git/ref/heads/stage": [
+                httpx.Response(200, json={"object": {"sha": "b" * 40}})
+            ],
+            f"GET {root}/compare/{'b' * 40}...{HEAD}": [
+                httpx.Response(200, json={"status": "behind"})
+            ],
+        }
+    )
+    client = httpx.Client(transport=httpx.MockTransport(rec))
+    publisher = GithubPublisher(read_token="env:GH_READ", client=client)  # noqa: S106
+    assert publisher.pr_state(REPO, "torca/T-1-x/r1") == "merged"
+    found = publisher.merged_pull(REPO, PR)
+    assert found is not None
+    assert (found.base, found.sha) == ("stage", "c" * 40)
+    assert publisher.base_head(REPO, "stage") == "b" * 40
+    assert publisher.contains(REPO, "b" * 40, HEAD)
+    with pytest.raises(PublisherError, match="no token"):  # a merge still needs the write token
+        _merge(publisher)

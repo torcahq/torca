@@ -206,3 +206,16 @@ def test_login_shell_form_keeps_args(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("TORCA_REMOTE_CMD", remote._LOGIN_SHELL)
     assert _seen(torca("--on", "host-a", "ticket", "show", "3"))["args"] == ["ticket", "show", "3"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["merger", "status", "app", "--json"],
+        ["merger", "pause", "--reason", "a freeze; two words"],
+        ["merger", "show", "app#7"],
+        ["merger", "pass", "--dry-run"],
+    ],
+)
+def test_merger_commands_run_on_the_bridge(torca: Run, args: list[str]) -> None:
+    assert _seen(torca("--on", "host-a", *args))["args"] == args
