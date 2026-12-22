@@ -13,7 +13,8 @@ the way real jobs make a machine busy, so the test machine is never loaded.
    completes and none is declined, retried or failed.
 2. **Light jobs.** Both hosts stay free with plenty of memory: after the gradual start (a step of
    two at a time) each host runs as many runs at once as ``limit`` allows (one job per CPU
-   bounds it too, as ``slots = "auto"`` always does).
+   bounds it too, as ``slots = "auto"`` always does). The first runs keep their slot until their
+   host has been full once, so a slow machine starting processes late cannot hide the peak.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import threading
 import uuid
@@ -37,6 +39,7 @@ from tests.integration.test_spread import (
     _start_keeper,
     _stop,
     configured,  # noqa: F401 - module fixture
+    create_run,
 )
 from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
@@ -53,6 +56,7 @@ BURST = 30
 BUSY_ABOVE = 70.0
 RESUME_BELOW = 50.0
 STEP = 2
+RAMP_MARGIN_S = 30.0
 
 NEW_JOB_GB = (DEFAULT_JOB_BYTES + TORCA_PROCESS_BYTES) / GIB
 """What SLOTS-AUTO counts a new job with on a host without usage records."""
@@ -187,19 +191,19 @@ async def _deployment(server: PrefectServer) -> uuid.UUID:
 
 
 async def _submit(
-    server: PrefectServer, deployment: uuid.UUID, n: int, marks: Path, seconds: float
+    server: PrefectServer, deployment: uuid.UUID, n: int, marks: Path, seconds: float, fill: int
 ) -> list[str]:
     async with server.client() as client:
         # One after another: the test server's SQLite answers 503 to many writes at once.
-        runs = [
-            await client.create_flow_run_from_deployment(
+        return [
+            await create_run(
+                client,
                 deployment,
-                parameters={"marks": str(marks), "seconds": seconds},
-                tags=["torca"],
+                {"marks": str(marks), "seconds": seconds, "fill": fill},
+                key=f"{marks}:{i}",
             )
-            for _ in range(n)
+            for i in range(n)
         ]
-    return [str(r.id) for r in runs]
 
 
 async def _histories(server: PrefectServer, ids: list[str]) -> dict[str, list[tuple[str, float]]]:
@@ -257,9 +261,10 @@ def _burst(
     limit: int,
     settle_s: int,
     seconds: float,
+    fill: int = 0,
 ) -> list[Run]:
     """Two workers, :data:`BURST` runs at once; returns the runs once all completed, after
-    checking that none was declined, retried or failed."""
+    checking that none was declined, retried or failed. ``fill``: see ``torca_it_flows.burst``."""
     deployment = asyncio.run(_deployment(server))
     envs = {h: _host_env(tmp_path / h, server, h, limit=limit, settle_s=settle_s) for h in HOSTS}
     files = {h: Path(envs[h][TEST_READING_ENV]) for h in HOSTS}
@@ -273,7 +278,7 @@ def _burst(
             wait_until(
                 lambda: all(_accepting(h) for h in HOSTS), timeout=120, interval=1, what="hosts"
             )
-            ids = asyncio.run(_submit(server, deployment, BURST, marks, seconds))
+            ids = asyncio.run(_submit(server, deployment, BURST, marks, seconds, fill))
             wait_until(
                 lambda: _all_in(server, ids, "COMPLETED"),
                 timeout=600,
@@ -334,15 +339,28 @@ def test_a_burst_of_light_jobs_fills_every_slot(
     models = dict.fromkeys(HOSTS, free)
     limit = 4
     settle_s = 5
-    runs = _burst(configured, tmp_path, models, limit=limit, settle_s=settle_s, seconds=20)
+    expected = free.slots(limit)
+    # How long after its first run a host may take its last one: a settling time per step, plus a
+    # margin for the runs both workers reach for (the copy that loses still settles) and a busy
+    # machine. Measured on when the worker takes a run, not on when its process is up.
+    ramp_s = math.ceil(expected / STEP) * settle_s + RAMP_MARGIN_S
+    # The first runs on a host keep their slot until it has had `expected` runs at once: whether
+    # the 4th run starts before the 1st one's 20 s are over depends on how fast the machine
+    # starts processes and the API answers, not on what the worker takes (CI-FLAKY-APPLY).
+    runs = _burst(
+        configured, tmp_path, models, limit=limit, settle_s=settle_s, seconds=20, fill=expected
+    )
 
     assert len(runs) == BURST
     for host in HOSTS:
         mine = sorted((r for r in runs if r.host == host), key=lambda r: r.taken)
-        expected = free.slots(limit)
         peak = _peak(runs, host)
-        print(f"LOAD-SHOW light {host}: {len(mine)} runs, peak {peak} of {expected}")
-        assert peak == expected, (host, peak, expected)
+        ramp = mine[expected - 1].taken - mine[0].taken if len(mine) >= expected else math.inf
+        print(f"LOAD-SHOW light {host}: {len(mine)} runs, peak {peak} of {expected}, {ramp:.1f} s")
+        full = (tmp_path / "marks" / "full" / host).exists()
+        assert peak == expected, (host, peak, expected, f"host had {expected} at once: {full}")
+        # The hold above must not hide a worker that fills its slots far too slowly.
+        assert ramp <= ramp_s, (host, ramp, ramp_s, [r.taken for r in mine[:expected]])
         # Gradually: no more than a step of runs taken within one settling time.
         for i, run in enumerate(mine):
             window = [r for r in mine[i:] if r.taken < run.taken + settle_s - 1]
