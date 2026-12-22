@@ -85,7 +85,7 @@ A red run on a release branch comes first: fix it before the next feature is mer
 | `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
 | `secrets` | gitleaks over the commits of the pull request (the whole history nightly) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
-| `ci-ok` | fails if any job above failed or was cancelled |
+| `ci-ok` | fails if any job above failed or was cancelled; only a `unit-macos` that GitHub never started (no macOS runner free) passes, with a warning |
 
 A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
 only people with triage access can set. Set it when you open the pull request. If you add it later, press
