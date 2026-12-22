@@ -664,7 +664,7 @@ class _Lane:
             if not new_head:
                 return
             again = replace(
-                entry, state=_E.WAITING, head_sha=pull.head_sha, proof=None, reason="new head"
+                entry, state=_E.WAITING, head_sha=pull.head_sha, proof=None, reason=Reason.NEW_HEAD
             )
             changed = self._change(entry, again, _W.WAITING)
             if changed is None:
