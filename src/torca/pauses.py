@@ -9,7 +9,7 @@ doubling of repeated quota pauses (R31) and no ``budget:`` scope.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple, assert_never
 
 from torca.contracts.jobspec import JobSpec
@@ -30,18 +30,32 @@ def merge(old: Pause, new: Pause) -> Pause:
     without an end); ``auto_resume`` only if both resume on their own, so a manual pause is never
     turned into one that expires. ``reason``, ``set_by`` and ``note`` come from the pause that lasts
     longer; on a tie the newer one (it carries the latest explanation).
+
+    ``changed_at`` moves on with every newer pause, also when ``new`` changes nothing else (a later
+    pause that ends sooner), so that a resume which names the mark it saw (:attr:`Pause.mark`) never
+    lifts a pause added after: it is ``new``'s mark, or just after ``old``'s when that is not later.
+    A ``new`` that changes nothing and whose mark is not later than ``old``'s was merged in before
+    (a worker's result read twice): ``old`` stays as it is, the mark included.
     """
     if old.scope != new.scope:
         raise ValueError(f"cannot merge pauses of scopes {old.scope} and {new.scope}")
     lead = old if _ends_later(old, new) else new
     until = None if old.until is None or new.until is None else max(old.until, new.until)
-    return lead.model_copy(
+    merged = lead.model_copy(
         update={
             "since": min(old.since, new.since),
             "until": until,
             "auto_resume": old.auto_resume and new.auto_resume,
+            "changed_at": old.changed_at,
         }
     )
+    if merged == old and new.mark <= old.mark:
+        return old
+    return merged.model_copy(update={"changed_at": max(new.mark, old.mark + TICK)})
+
+
+TICK = timedelta(microseconds=1)
+"""The least step of a mark: a newer pause always gives a mark later than the one before."""
 
 
 def add_pause(pauses: Iterable[Pause], new: Pause) -> list[Pause]:
