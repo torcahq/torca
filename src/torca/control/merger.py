@@ -1162,6 +1162,8 @@ class CauseChange(ViewModel):
     changed: bool
     """False: the cause was closed already, nothing was written."""
     cause: CauseLine
+    fix_ticket: FixTicketView | None
+    """The cause's newest fix ticket as it is now: closing a cause does not stop it."""
 
 
 def _first_line(text: str) -> str:
@@ -1235,12 +1237,23 @@ def _cause_pulls(store: Store, cause: Cause, runs: Sequence[Run]) -> list[CauseP
     return pulls
 
 
+def _fix_ticket(store: Store, cause: Cause) -> FixTicketView | None:
+    ticket = None if cause.fix_ticket_id is None else store.get_ticket(cause.fix_ticket_id)
+    if ticket is None:
+        return None
+    return FixTicketView(
+        id=ticket.id,
+        title=outside_text(ticket.title),
+        state=ticket.state.value,
+        external_ref=ticket.external_ref,
+    )
+
+
 def show_cause(store: Store, cause_id: int) -> CauseDetail:
     """One cause: its commits, the pull requests merged in its range, its newest runs and its
     current fix ticket."""
     cause = _known_cause(store, cause_id)
     runs = merger_store.cause_runs(store, cause_id, CAUSE_RUNS)
-    ticket = None if cause.fix_ticket_id is None else store.get_ticket(cause.fix_ticket_id)
     detail = CauseDetail.model_validate(
         {
             **_cause_line(cause),
@@ -1250,14 +1263,7 @@ def show_cause(store: Store, cause_id: int) -> CauseDetail:
             "culprit_sha": cause.culprit_sha,
             "pulls": _cause_pulls(store, cause, runs),
             "runs": [_run_line(r) for r in runs],
-            "fix_ticket": None
-            if ticket is None
-            else FixTicketView(
-                id=ticket.id,
-                title=outside_text(ticket.title),
-                state=ticket.state.value,
-                external_ref=ticket.external_ref,
-            ),
+            "fix_ticket": _fix_ticket(store, cause),
         }
     )
     return redact_model(detail)
@@ -1286,6 +1292,13 @@ def _retry_refusal(config: TorcaConfig, store: Store, cause: Cause) -> str | Non
     return None
 
 
+def _moved_on(cause_id: int) -> ControlError:
+    return ControlError(
+        f"cause {cause_id} changed while you ran this (a merger pass ran); nothing was done."
+        f" Look at torca merger cause {cause_id} and run it again if it is still needed"
+    )
+
+
 def retry_cause(config: TorcaConfig, store: Store, cause_id: int) -> CauseChange:
     """One more fix attempt of a cause that needs a person
     (:func:`torca.core.merger_causes.retry`). Refused for a project whose merger is off, in a dry
@@ -1300,9 +1313,9 @@ def retry_cause(config: TorcaConfig, store: Store, cause_id: int) -> CauseChange
         done = merger_causes.retry(config, store, cause.project, cause_id, by=BY_PERSON)
     except merger_causes.CauseError as error:
         raise ControlError(f"{error} (see torca merger cause {cause_id})") from None
-    return redact_model(
-        CauseChange(changed=True, cause=CauseLine.model_validate(_cause_line(done)))
-    )
+    except merger_store.StaleRowError:
+        raise _moved_on(cause_id) from None
+    return _cause_change(store, done, changed=True)
 
 
 def close_cause(store: Store, cause_id: int, *, reason: str = "") -> CauseChange:
@@ -1310,9 +1323,20 @@ def close_cause(store: Store, cause_id: int, *, reason: str = "") -> CauseChange
     a closed one stays as it is."""
     cause = _known_cause(store, cause_id)
     was_open = cause.state is not CauseState.CLOSED
-    done = merger_causes.close_by_person(
-        store, cause.project, cause_id, by=BY_PERSON, reason=outside_text(reason, 300)
-    )
+    try:
+        done = merger_causes.close_by_person(
+            store, cause.project, cause_id, by=BY_PERSON, reason=outside_text(reason, 300)
+        )
+    except merger_store.StaleRowError:
+        raise _moved_on(cause_id) from None
+    return _cause_change(store, done, changed=was_open)
+
+
+def _cause_change(store: Store, done: Cause, *, changed: bool) -> CauseChange:
     return redact_model(
-        CauseChange(changed=was_open, cause=CauseLine.model_validate(_cause_line(done)))
+        CauseChange(
+            changed=changed,
+            cause=CauseLine.model_validate(_cause_line(done)),
+            fix_ticket=_fix_ticket(store, done),
+        )
     )

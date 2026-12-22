@@ -311,8 +311,40 @@ def test_close_in_text(store: Store) -> None:
     lane(store, LaneState.UNTESTED, LaneState.TESTING, LaneState.RED, LaneState.FIXING)
     c = cause(store, CauseState.FIXING)
     text = invoke("close", str(c.id)).stdout
-    assert text == f"cause {c.id}: closed by a person; the head of app is tested again\n"
-    assert len(fix_tickets(store)) == 1  # its fix ticket is left as it is
+    (ticket,) = fix_tickets(store)  # it is left as it is, and the answer says so
+    assert text == (
+        f"cause {c.id}: closed by a person; the head of app is tested again\n"
+        f"its fix ticket {ticket.id} ({ticket.state.value}) goes on: closing does not stop it\n"
+    )
+    again = as_json("close", str(c.id))
+    assert (again["fix_ticket"]["id"], again["fix_ticket"]["state"]) == (
+        ticket.id,
+        ticket.state.value,
+    )
+
+
+def test_close_without_a_fix_ticket_says_nothing_of_one(store: Store) -> None:
+    lane(store, LaneState.UNTESTED, LaneState.TESTING, LaneState.RED)
+    c = cause(store, CauseState.OPEN, ticket=False)
+    assert "fix ticket" not in invoke("close", str(c.id)).stdout
+
+
+@pytest.mark.parametrize("command", ["retry", "close"])
+def test_a_pass_that_ran_in_between_is_a_clear_refusal(
+    store: Store, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    lane(store, LaneState.UNTESTED, LaneState.TESTING, LaneState.RED, LaneState.NEEDS_YOU)
+    c = cause(store, CauseState.NEEDS_YOU)
+    before = len(fix_tickets(store))
+
+    def stale(*_args: object, **_kwargs: object) -> None:
+        raise merger_store.StaleRowError("merger cause was changed since it was read")
+
+    monkeypatch.setattr(merger_store, "write_cause", stale)
+    result = invoke(command, str(c.id))
+    assert result.exit_code == 1
+    assert "changed while you ran this" in result.output
+    assert len(fix_tickets(store)) == before
 
 
 # ----------------------------------------------------------------------------------- closed

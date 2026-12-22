@@ -330,7 +330,8 @@ person can run next. A head that passes closes every open cause. What a person c
   fix ticket (exactly one; a second `retry` is refused, as the cause is `fixing` again). It is
   refused, with what to do instead, while the project's merger is off, in a dry run or paused.
 - `torca merger close ID [--reason TEXT]`: the cause is dealt with (reverted or fixed by hand). It
-  closes as `by_person`; its fix ticket is left as it is. Closing a closed cause changes nothing.
+  closes as `by_person`; its fix ticket is left as it is, and the answer says so when it is not
+  finished. Closing a closed cause changes nothing.
 
 Either makes the lane `untested`, so its head is tested again. `torca merger causes` lists the
 open causes (`--all`: also the newest 20 closed ones) and `torca merger cause ID` shows one with

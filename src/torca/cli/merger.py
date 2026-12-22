@@ -19,6 +19,7 @@ from torca.control import ControlError, NotFound
 from torca.control import merger as control
 from torca.forges import strip_control
 from torca.merger_model import EntryState
+from torca.model import ItemState
 from torca.redact import redact
 from torca.store import Store
 
@@ -323,6 +324,10 @@ def render_cause(view: control.CauseDetail) -> str:
     return "\n".join(lines)
 
 
+_ENDED = (ItemState.DONE.value, ItemState.CANCELLED.value)
+"""Ticket states in which nothing more happens."""
+
+
 def _cause_change(what: str, view: control.CauseChange) -> str:
     c = view.cause
     if not view.changed:
@@ -332,7 +337,11 @@ def _cause_change(what: str, view: control.CauseChange) -> str:
             f"cause {c.id}: fix attempt {c.attempts}, ticket {c.fix_ticket_id}; the head of"
             f" {c.project} is tested again"
         )
-    return f"cause {c.id}: closed by a person; the head of {c.project} is tested again"
+    text = f"cause {c.id}: closed by a person; the head of {c.project} is tested again"
+    ticket = view.fix_ticket
+    if ticket is not None and ticket.state not in _ENDED:
+        text += f"\nits fix ticket {ticket.id} ({ticket.state}) goes on: closing does not stop it"
+    return text
 
 
 # --------------------------------------------------------------------------------- commands
