@@ -1,0 +1,306 @@
+"""``torca queue``: make, name and change ticket queues (``docs/ticket-queues.md``).
+
+The command line and, later, the web app call these functions. Each one reads the config, makes
+the queues of the configured routes that are missing (:func:`torca.queue_store.ensure_route_queues`)
+and then does one change in one store transaction.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import getpass
+import socket
+import sqlite3
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from datetime import datetime
+from typing import Any
+
+from pydantic import Field
+
+from torca import queue_store
+from torca import queues as rules
+from torca.config.load import load_config
+from torca.config.schema import TorcaConfig
+from torca.control import NotFound, ViewModel
+from torca.model import ItemState
+from torca.store import Store, StoreError
+
+__all__ = [
+    "LATER_NOTE",
+    "QueueChangeView",
+    "QueueError",
+    "QueueEventView",
+    "QueueListView",
+    "QueueShowView",
+    "QueueView",
+    "add_queue",
+    "assign",
+    "delete_queue",
+    "list_queues",
+    "rename_queue",
+    "restore_queue",
+    "set_queue",
+    "show_queue",
+]
+
+LATER_NOTE = "Priority, share and limit are kept now and take effect with a later torca version."
+_RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
+
+
+class QueueError(Exception):
+    """A queue command that cannot be done (exit 1)."""
+
+
+class QueueView(ViewModel):
+    id: str
+    name: str
+    priority: str
+    weight: int
+    #: The queue's weight as a percentage of the weights of all queues.
+    share_pct: float
+    max_running: int | None
+    route: str | None
+    default: bool
+    projects: list[str]
+    running: int
+    ready: int
+    held: int
+    created_at: datetime
+    created_by: str
+    changed_at: datetime
+    changed_by: str
+    deleted_at: datetime | None = None
+
+
+class QueueListView(ViewModel):
+    queues: list[QueueView]
+    note: str = LATER_NOTE
+
+
+class QueueEventView(ViewModel):
+    ts: datetime
+    actor: str
+    what: str
+    old: dict[str, Any]
+    new: dict[str, Any]
+
+
+class QueueShowView(ViewModel):
+    queue: QueueView
+    #: Old names that still work, with the time they stop.
+    aliases: dict[str, datetime]
+    events: list[QueueEventView]
+    #: The old name given on the command line, if one was.
+    old_name: str | None = None
+    note: str = LATER_NOTE
+
+
+class QueueChangeView(ViewModel):
+    action: str
+    queue: QueueView
+    #: False when the queue already was as asked: nothing was written.
+    changed: bool
+    #: The old name given on the command line, if one was.
+    old_name: str | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+def _actor() -> str:
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        user = "unknown"
+    return f"cli:{user}@{socket.gethostname().split('.')[0].lower()}"
+
+
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
+    try:
+        yield
+    except queue_store.QueueNotFound as error:
+        raise NotFound(str(error)) from error
+    except (rules.QueueRuleError, queue_store.QueueConflict) as error:
+        raise QueueError(str(error)) from error
+    except (StoreError, sqlite3.Error, OSError) as error:
+        raise QueueError(str(error)) from error
+
+
+def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
+    config = load_config(config_path)
+    with _errors():
+        store = Store.in_data_dir(config.bridge.data_dir)
+        if not store.read_only:
+            queue_store.ensure_route_queues(store, config)
+    return config, store
+
+
+def _views(
+    store: Store, config: TorcaConfig, queues: Sequence[queue_store.Queue]
+) -> list[QueueView]:
+    lookup = queue_store.queue_map(store, config)
+    counts: Counter[tuple[str, str]] = Counter()
+    states = [ItemState.HELD, ItemState.READY, *_RUNNING]
+    for ticket in store.list_tickets(states):
+        kind = "running" if ticket.state in _RUNNING else ticket.state.value
+        counts[(lookup.of(ticket).id, kind)] += 1
+    projects: dict[str, set[str]] = {}
+    for project in {*config.projects, *lookup.projects}:
+        projects.setdefault(lookup.project_queue(project).id, set()).add(project)
+    total = sum(q.weight for q in lookup.queues.values()) or 1
+    return [
+        QueueView(
+            id=q.id,
+            name=q.name,
+            priority=q.priority,
+            weight=q.weight,
+            share_pct=round(100 * q.weight / total, 1) if q.deleted_at is None else 0.0,
+            max_running=q.max_running,
+            route=q.route,
+            default=q.is_default,
+            projects=sorted(projects.get(q.id, ())),
+            running=counts[(q.id, "running")],
+            ready=counts[(q.id, "ready")],
+            held=counts[(q.id, "held")],
+            created_at=q.created_at,
+            created_by=q.created_by,
+            changed_at=q.changed_at,
+            changed_by=q.changed_by,
+            deleted_at=q.deleted_at,
+        )
+        for q in queues
+    ]
+
+
+def _change(
+    store: Store, config: TorcaConfig, action: str, change: queue_store.Change
+) -> QueueChangeView:
+    return QueueChangeView(
+        action=action,
+        queue=_views(store, config, [change.queue])[0],
+        changed=change.changed,
+        old_name=change.alias,
+        detail=change.detail,
+    )
+
+
+def list_queues(config_path: str | None = None) -> QueueListView:
+    """Every queue, by name."""
+    config, store = _open(config_path)
+    with _errors():
+        return QueueListView(queues=_views(store, config, queue_store.list_queues(store)))
+
+
+def show_queue(config_path: str | None, ref: str) -> QueueShowView:
+    """One queue (a deleted one too) with its old names and its events."""
+    config, store = _open(config_path)
+    with _errors():
+        queue, alias = queue_store.find_queue(store, ref, deleted=True)
+        now = store.clock()
+        with store.read() as db:
+            aliases = {
+                r["name"]: datetime.fromisoformat(r["until"])
+                for r in db.execute(
+                    "SELECT name, until FROM queue_aliases WHERE queue_id = ? ORDER BY name",
+                    (queue.id,),
+                )
+                if datetime.fromisoformat(r["until"]) > now
+            }
+        events = [
+            QueueEventView(ts=e.ts, actor=e.actor, what=e.what, old=e.old, new=e.new)
+            for e in queue_store.queue_events(store, queue.id)
+        ]
+        return QueueShowView(
+            queue=_views(store, config, [queue])[0],
+            aliases=aliases,
+            events=events,
+            old_name=alias,
+        )
+
+
+def add_queue(
+    config_path: str | None,
+    name: str | None = None,
+    *,
+    priority: str = "normal",
+    weight: int = 1,
+    max_running: int | None = None,
+    default: bool = False,
+) -> QueueChangeView:
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.add_queue(
+            store,
+            name,
+            priority=priority,
+            weight=weight,
+            max_running=max_running,
+            default=default,
+            actor=_actor(),
+        )
+        return _change(store, config, "add", change)
+
+
+def set_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    priority: str | None = None,
+    weight: int | None = None,
+    max_running: int | queue_store.Keep | None = "keep",
+    default: bool = False,
+) -> QueueChangeView:
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.set_queue(
+            store,
+            ref,
+            priority=priority,
+            weight=weight,
+            max_running=max_running,
+            default=default,
+            actor=_actor(),
+        )
+        return _change(store, config, "set", change)
+
+
+def rename_queue(config_path: str | None, ref: str, new_name: str) -> QueueChangeView:
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.rename_queue(store, ref, new_name, actor=_actor())
+        return _change(store, config, "rename", change)
+
+
+def delete_queue(config_path: str | None, ref: str) -> QueueChangeView:
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.delete_queue(store, ref, actor=_actor())
+        return _change(store, config, "rm", change)
+
+
+def restore_queue(config_path: str | None, ref: str) -> QueueChangeView:
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.restore_queue(store, ref, actor=_actor())
+        return _change(store, config, "restore", change)
+
+
+def assign(
+    config_path: str | None,
+    ref: str,
+    *,
+    projects: Sequence[str] = (),
+    tickets: Sequence[int] = (),
+) -> QueueChangeView:
+    """Store projects in the queue and move tickets (held or ready) to it."""
+    if not projects and not tickets:
+        raise QueueError("name at least one --project or --ticket")
+    config, store = _open(config_path)
+    unknown = [p for p in projects if p not in config.projects]
+    if unknown:
+        raise NotFound(f"no project {', '.join(repr(p) for p in unknown)} in the config")
+    with _errors():
+        change = queue_store.assign_queue(
+            store, ref, projects=projects, tickets=tickets, actor=_actor()
+        )
+        return _change(store, config, "assign", change)

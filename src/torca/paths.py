@@ -10,6 +10,9 @@ from pathlib import Path
 _APP = "torca"
 _INSTALLATION_FILE = "installation"
 
+DRAIN_FILE = "drain"
+"""``<state_dir>/drain``: while it exists the host takes no new jobs (who and when inside)."""
+
 #: An installation id is part of every job key, so it must not contain the key's separator.
 INSTALLATION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,32}")
 

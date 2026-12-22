@@ -415,10 +415,10 @@ def test_intake_picks_in_the_new_order(store: Store, config_file: Path) -> None:
 def test_a_store_of_the_previous_version_keeps_its_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from torca.store_migrations import m0011_ticket_place
+    from torca.store_migrations import m0012_ticket_place
 
     path = tmp_path / DB_NAME
-    before = store_module.MIGRATIONS.index(m0011_ticket_place.STATEMENTS)
+    before = store_module.MIGRATIONS.index(m0012_ticket_place.STATEMENTS)
     rows = [(50, "2026-01-02"), (70, "2026-01-03"), (50, "2026-01-01"), (50, "2026-01-02")]
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:before])
