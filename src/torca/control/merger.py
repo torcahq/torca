@@ -20,7 +20,7 @@ import sqlite3
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
@@ -34,7 +34,7 @@ from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job
 from torca.core.steps.merger import BUSY, REFUSED
 from torca.forges import MergedPull, MergerForge, is_merger_forge, outside_text
 from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
-from torca.merger_store import Entry, Lane, MergerEvent, Run
+from torca.merger_store import Entry, Lane, MergerEvent, PassHealth, Run
 from torca.notify import notify
 from torca.plugins import (
     CheckResult,
@@ -417,6 +417,17 @@ class LaneView(ViewModel):
     api_resets_at: datetime | None
     numbers: list[str]
     """The last day in numbers, each with its period and sample."""
+    last_good_pass_at: datetime | None = None
+    """When a merger pass of this project last ended well (None: none since the upgrade)."""
+    failing_since: datetime | None = None
+    """The first failed pass of the passes failing now; None while they end well, or
+    while the merger is off."""
+    failed_passes: int = 0
+    """Passes failed since ``failing_since``."""
+    failure_reason: str = ""
+    """Why the last pass failed (redacted, cut)."""
+    stuck: str = ""
+    """``no pass since 11:00 (66 passes failed): <reason>`` while passes fail, else empty."""
     line: str
     """The one line of ``torca status``."""
 
@@ -530,10 +541,33 @@ def _short(sha: str | None) -> str:
     return sha[:7] if sha else "-"
 
 
+def _clock(at: datetime, now: datetime) -> str:
+    """``11:00`` today (UTC), else the day too."""
+    at, now = at.astimezone(UTC), now.astimezone(UTC)
+    return at.strftime("%H:%M" if at.date() == now.date() else "%Y-%m-%d %H:%M")
+
+
+def stuck_text(health: PassHealth | None, now: datetime) -> str:
+    """``no pass since 11:00 (66 passes failed): <reason>`` while the passes of a project fail;
+    empty when the last one ended well or none ran."""
+    if health is None or health.failing_since is None:
+        return ""
+    noun = "pass" if health.failures == 1 else "passes"
+    if health.last_good_at is not None:
+        head = f"no pass since {_clock(health.last_good_at, now)}"
+        count = f"{health.failures} {noun} failed"
+    else:
+        head = "no good pass yet"
+        count = f"{health.failures} {noun} failed since {_clock(health.failing_since, now)}"
+    return f"{head} ({count}): {health.reason or 'unknown'}"
+
+
 def _status_line(view: LaneView) -> str:
     if not view.enabled and view.state is None:
         return f"merger {view.project}: off"
     parts = [view.state or "not seen yet"]
+    if view.stuck:
+        parts.insert(0, view.stuck)
     if not view.enabled:
         parts.append("off")
     elif view.dry_run:
@@ -563,6 +597,9 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
     counts = merger_store.entry_counts(store, project)
     counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
     running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
+    health = merger_store.pass_health(store, project)
+    # Switched off, no pass runs: the failures of before are not a state of now.
+    failing = health if settings.enabled else None
     periods = merger_stats.red_periods(merger_stats.lane_changes(store, project, since), now, since)
     numbers = [
         merger_stats.wait_to_merge(entries, now).text,
@@ -590,6 +627,11 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
         api_limit=None if lane is None else lane.api_limit,
         api_resets_at=None if lane is None else lane.api_resets_at,
         numbers=numbers,
+        last_good_pass_at=None if health is None else health.last_good_at,
+        failing_since=None if failing is None else failing.failing_since,
+        failed_passes=0 if failing is None else failing.failures,
+        failure_reason="" if failing is None else failing.reason,
+        stuck=stuck_text(failing, now),
         line="",
     )
     return redact_model(view.model_copy(update={"line": _status_line(view)}))
