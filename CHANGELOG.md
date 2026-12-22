@@ -6,6 +6,17 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.7 (2026-12-22)
+
+## Added
+
+- `torca merger status`, `list`, `show`, `runs`, `run`, `pause`, `resume`, `hold`, `release`, `test` and `pass [--dry-run]` show what the merger does and why a pull request waits, and stop it at once; `torca status`, `torca doctor` and `torca metrics` show the merger's lanes ([merger](docs/merger.md)). (MERGER-CLI) (MERGER-CLI)
+
+## Fixed
+
+- A merger in a dry run no longer stops when a person merges a pull request and the publisher has only a `read_token`: how it was merged is read with that token. (MERGER-READ-TOKEN) (MERGER-READ-TOKEN)
+
+
 # torca 1.5.6 (2026-12-22)
 
 ## Added
