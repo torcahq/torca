@@ -52,9 +52,12 @@ from torca.core import merger_causes, merger_runs
 from torca.core.merger import (
     RED_STATES,
     Judged,
+    PathsCheck,
     Reason,
     TicketView,
     find_proof,
+    held_detail,
+    held_files,
     judge,
     merge_message,
     merge_order,
@@ -67,7 +70,7 @@ from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT
 from torca.core.steps.landing_act import REBUILD_WANTED
 from torca.core.steps.landing_detect import CONFLICT
-from torca.forges import GuardedMerge, MergerForge, in_prefix, merge_refusal
+from torca.forges import GuardedMerge, MergerForge, PullFilesReader, in_prefix, merge_refusal
 from torca.host.workspace import email_allowed
 from torca.merger_model import (
     CauseState,
@@ -88,6 +91,7 @@ from torca.merger_store import (
     Lane,
     MergerEvent,
     MergerStoreError,
+    PullFiles,
     Run,
     Saved,
 )
@@ -122,7 +126,11 @@ REFUSED_RETRY = timedelta(minutes=15)
 """How long such a pull request of the same head waits before the forge is asked again."""
 _OURS = frozenset({EntryKind.WORK, EntryKind.FIX})
 """Entries of torca tickets: their head branches are torca's."""
-_SAME = ("state", "reason", "kind", "ticket_id", "proof", "head_sha")
+_SAME = ("state", "reason", "detail", "kind", "ticket_id", "proof", "head_sha")
+FILES_RETRY = timedelta(minutes=15)
+"""How long a file list the forge could not give is not asked again for the same head."""
+_FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
+"""Reasons a person lifts with ``torca merger release`` (``hold_paths``)."""
 
 
 @runtime_checkable
@@ -200,6 +208,7 @@ class _Lane:
         guarded = self.proj.git.allowed_emails is not None
         guarded = guarded or config.defaults.git.allowed_emails is not None
         self.git = git if guarded else None
+        self.hold_paths = tuple(self.settings.hold_paths)
         self.round = _Round()
 
     # ------------------------------------------------------------------------------- writes
@@ -367,6 +376,86 @@ class _Lane:
             return None
         return all(email_allowed(a, git) and email_allowed(c, git) for _s, a, c in found)
 
+    # --------------------------------------------------------------------------- hold_paths
+
+    def _paths(self, forge: _Forge, entry: Entry, pull: OpenPull) -> PathsCheck:
+        """``hold_paths``: whether the head may merge without a person. A head a person
+        released is free without a read; else the changed files are read once per head."""
+        if entry.paths_released_sha and entry.paths_released_sha == pull.head_sha:
+            return PathsCheck()
+        if not isinstance(forge, PullFilesReader):
+            return PathsCheck(Reason.FILES_UNKNOWN, "this publisher cannot list them", ask=True)
+        files = self._files(forge, pull)
+        if files is None or files.paths is None:
+            return PathsCheck(Reason.FILES_UNKNOWN, "the forge did not list them")
+        held = held_files(files.paths, self.hold_paths)
+        if held:
+            return PathsCheck(Reason.HELD_PATHS, held_detail(held), ask=True)
+        if not files.complete:
+            listed = len(files.paths)
+            only = f"the forge listed only {listed} of them"
+            return PathsCheck(Reason.FILES_UNKNOWN, only, ask=True)
+        return PathsCheck()
+
+    def _files(self, forge: PullFilesReader, pull: OpenPull) -> PullFiles | None:
+        """The changed files of the head of ``pull``: from the store when they were read for this
+        head (a failed read is asked again after :data:`FILES_RETRY`), else one read, stored.
+        None: not known in this pass (a rate limit, a head that moved)."""
+        kept = merger_store.pull_files(self.store, self.name, pull.number)
+        if (
+            kept is not None
+            and (kept.head_sha, kept.base) == (pull.head_sha, pull.base)
+            and (kept.paths is not None or self.now - kept.read_at < FILES_RETRY)
+        ):
+            return kept
+        if not pull.head_sha:
+            return None
+        try:
+            got = forge.pull_files(self.repo, pull.url)
+        except PublisherUnavailable as exc:
+            _log.info("merger %s: #%d: files not read: %s", self.name, pull.number, exc)
+            return None
+        except PublisherError as exc:
+            _log.info("merger %s: #%d: files not read: %s", self.name, pull.number, exc)
+            got = None
+        if got is not None and (got.head_sha, got.base) != (pull.head_sha, pull.base):
+            return None  # the head or the base changed: the next pass judges the new one
+        files = PullFiles(
+            project=self.name,
+            pr_number=pull.number,
+            head_sha=pull.head_sha,
+            base=pull.base,
+            paths=None if got is None else tuple(got.paths),
+            complete=got is not None and got.complete,
+            read_at=self.now,
+        )
+        merger_store.save_pull_files(self.store, files)
+        return files
+
+    def _waits_for_a_person(self, entry: Entry) -> None:
+        """One notice per pull request and head that waits for a person (``hold_paths``)."""
+        key = f"merger:{self.name}:pr:{entry.pr_number}:needs_you:paths:{entry.head_sha}"
+        data = {"project": self.name, "pr_number": entry.pr_number, "reason": entry.reason}
+        if not self.store.append_event(_W.NEEDS_YOU.type, dedup_key=key, data=data):
+            return
+        detail = f": {redact(entry.detail)}" if entry.detail else ""
+        self.ctx.notice(
+            Notification(
+                kind="merger_needs_you",
+                severity="info",
+                title=f"merger: #{entry.pr_number} of {self.name} waits for a person",
+                body_md=(
+                    f"Pull request {entry.pr_url} ({entry.head_sha[:12]}) {entry.reason}"
+                    f"{detail}. Do what it needs before its merge, then let it go with "
+                    f"`torca merger release {self.name}#{entry.pr_number} --head "
+                    f"{entry.head_sha}`. A new head waits "
+                    "again."
+                ),
+                dedup_key=f"merger_needs_you:{self.name}:{entry.pr_number}:{entry.head_sha}:paths",
+                facts={"project": self.name, "pr": str(entry.pr_number), "sha": entry.head_sha},
+            )
+        )
+
     # ----------------------------------------------------------------------------- the pass
 
     def run(self) -> None:
@@ -519,6 +608,7 @@ class _Lane:
         if refused_at is not None and not new_head and self.now - refused_at < REFUSED_RETRY:
             return
         ticket = self._ticket(tickets, pull)
+        judging = entry
         judged = judge(
             pull,
             settings=self.settings,
@@ -530,6 +620,7 @@ class _Lane:
             # A dry run merges nothing: what it reported stays ready between its rounds.
             round_is_open=is_open or (self.dry and self._reported(pull.number, pull.head_sha)),
             base_red=red,
+            paths=(lambda: self._paths(forge, judging, pull)) if self.hold_paths else None,
         )
         if self.dry and judged.state is _E.CONFLICT:
             # Not handed over in a dry run: it stays ``waiting``, so the first live pass does it.
@@ -539,6 +630,7 @@ class _Lane:
             entry,
             state=judged.state,
             reason=judged.reason,
+            detail=judged.detail,
             kind=judged.kind,
             ticket_id=judged.ticket_id,
             proof=judged.proof,
@@ -558,7 +650,12 @@ class _Lane:
             self._conflict(entry, target, base_sha)
             return
         what = _W.READY if target.state is _E.READY else _W.WAITING
-        self._change(entry, target, what)
+        if target.reason in _FOR_A_PERSON:
+            saved = self._change(entry, target, what, detail=target.detail)
+        else:
+            saved = self._change(entry, target, what)
+        if saved is not None and judged.ask:
+            self._waits_for_a_person(saved)
 
     def _conflict(self, old: Entry, entry: Entry, base_sha: str | None) -> None:
         """Write ``conflict`` and, for a torca ticket, ``landing.conflict`` in one transaction."""

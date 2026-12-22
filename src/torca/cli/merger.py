@@ -173,6 +173,13 @@ def render_entry(view: control.EntryDetail) -> str:
     ]
     if view.held_by:
         lines.append(f"  held:    by {view.held_by} since {_when(view.held_at)}")
+    if view.release_command:
+        lines.append(f"  release: {view.release_command}")
+    if view.paths_released_sha:
+        lines.append(
+            f"  paths:   released for {_short(view.paths_released_sha)} by"
+            f" {view.paths_released_by} at {_when(view.paths_released_at)}"
+        )
     if view.merged_at:
         lines.append(f"  merged:  {_when(view.merged_at)} as {_short(view.merge_sha)}")
     if view.proof is None:
@@ -350,11 +357,26 @@ def hold_cmd(ctx: typer.Context, ref: RefArg, json_output: JsonOption = False) -
 
 
 @app.command("release")
-def release_cmd(ctx: typer.Context, ref: RefArg, json_output: JsonOption = False) -> None:
-    """Let a held pull request be merged again (the next pass judges it)."""
+def release_cmd(
+    ctx: typer.Context,
+    ref: RefArg,
+    head: Annotated[
+        str | None,
+        typer.Option(
+            "--head",
+            metavar="SHA",
+            help="The head commit you looked at; needed when it waits because of hold_paths.",
+        ),
+    ] = None,
+    json_output: JsonOption = False,
+) -> None:
+    """Let a held pull request be merged again (the next pass judges it).
+
+    One that waits because of the files it changes (hold_paths) is let go for the commit in
+    --head only; `torca merger show` prints the exact command."""
     config, store = _open(ctx)
     with _errors():
-        view = control.release_ref(config, store, ref, now=_now(store))
+        view = control.release_ref(config, store, ref, now=_now(store), head=head)
     _out(ctx, json_output, view, lambda: f"{view.project}#{view.pr_number}: {view.label}")
 
 
