@@ -50,7 +50,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from torca import paths, queue_store
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
@@ -72,7 +72,7 @@ from torca.landing import InflightItem
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.notify import notify
 from torca.pauses import add_pause
-from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, plan
+from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, Reason, plan
 from torca.plugins import (
     Notification,
     Notifier,
@@ -727,18 +727,47 @@ def _enforce_budgets(deps: IntakeDeps, now: datetime, dry_run: bool) -> list[Pau
     return []
 
 
-def _budget_reasons(waiting: dict[ItemRef, str], pauses: Iterable[Pause]) -> None:
-    """Prefix the wait reason of a ticket held by a budget pause with the budget's reason."""
-    texts = {
-        f"paused: {p.scope} until": p.note.split(";")[0]
+def _other(text: str) -> Reason:
+    """A reason the planner did not give: a failed resolve, refresh, claim or submit."""
+    return Reason("other", {}, text)
+
+
+def _budget_reasons(reasons: dict[ItemRef, Reason], pauses: Iterable[Pause]) -> None:
+    """Prefix the wait reason of a ticket held by a budget pause with the budget's reason; its
+    code becomes ``budget``, with the budget's text in ``budget``."""
+    texts: dict[tuple[object, object], str] = {
+        (p.scope.kind, p.scope.value): p.note.split(";")[0]
         for p in pauses
         if p.reason is PauseReason.BUDGET
     }
-    for ref, why in waiting.items():
-        for prefix, text in texts.items():
-            if why.startswith(prefix):
-                waiting[ref] = f"{text}; {why}"
-                break
+    for ref, why in reasons.items():
+        if why.code != "paused" or "steps" in why.args:
+            continue
+        text = texts.get((why.args.get("scope"), why.args.get("value")))
+        if text is not None:
+            reasons[ref] = Reason("budget", {**why.args, "budget": text}, f"{text}; {why.text}")
+
+
+def _store_reasons(
+    deps: IntakeDeps, reasons: Mapping[ItemRef, Reason], started: Iterable[Candidate], at: datetime
+) -> None:
+    """Keep why each ready torca ticket waits (``docs/queues.md``), with code ``after`` for the
+    ones that wait for a prerequisite. A failure is logged and never fails the pass."""
+    if not isinstance(deps.tracker, TicketsTracker):
+        return
+    try:
+        gone = {c.item.ref for c in started}
+        rows: dict[int, tuple[str, Mapping[str, Any], str]] = {}
+        for ticket_id, prereqs in deps.store.unfinished_prerequisites().items():
+            numbers = ", ".join(str(i) for i in prereqs)
+            rows[ticket_id] = ("after", {"tickets": prereqs}, f"waits for ticket {numbers}")
+        for ref, why in reasons.items():
+            number = _ticket_id(deps, ref)
+            if number is not None and ref not in gone:
+                rows[number] = (why.code, why.args, why.text)
+        deps.store.replace_wait_reasons(rows, at)
+    except Exception as exc:
+        _log.warning("could not store why the ready tickets wait: %s", exc)
 
 
 # ------------------------------------------------------------------------------------- pass
@@ -805,26 +834,34 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             queue_shares=queues.shares if queues else False,
         )
     )
-    waiting = {**failed, **decided.waiting}
-    _budget_reasons(waiting, pauses)
+    reasons = {ref: _other(why) for ref, why in failed.items()} | decided.reasons
+    _budget_reasons(reasons, pauses)
     if dry_run:
-        return Plan(selected=list(decided.selected), waiting=waiting, queue_of=decided.queue_of)
+        return _plan(list(decided.selected), reasons, decided.queue_of)
 
     blocked = _refresh_bases(deps, decided.selected)
     submitted: list[Candidate] = []
     stop_reason: str | None = None
     for c in decided.selected:
         if c.spec.project in blocked:
-            waiting[c.item.ref] = blocked[c.spec.project]
+            reasons[c.item.ref] = _other(blocked[c.spec.project])
             continue
         if stop_reason is not None:
-            waiting[c.item.ref] = f"not tried: {stop_reason}"
+            reasons[c.item.ref] = _other(f"not tried: {stop_reason}")
             continue
         ok, reason, stop = _start(deps, c)
         if ok:
             submitted.append(c)
             continue
-        waiting[c.item.ref] = reason or "not started"
+        reasons[c.item.ref] = _other(reason or "not started")
         if stop:
             stop_reason = reason
-    return Plan(selected=submitted, waiting=waiting, queue_of=decided.queue_of)
+    _store_reasons(deps, reasons, submitted, now)
+    return _plan(submitted, reasons, decided.queue_of)
+
+
+def _plan(
+    selected: list[Candidate], reasons: dict[ItemRef, Reason], queue_of: dict[ItemRef, str]
+) -> Plan:
+    waiting = {ref: why.text for ref, why in reasons.items()}
+    return Plan(selected=selected, waiting=waiting, reasons=reasons, queue_of=queue_of)
