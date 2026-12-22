@@ -6,9 +6,12 @@ the result still merges (``docs/landing.md``):
 
 - ``repos`` projects: the base branch of the torca repos entry is fetched (once per pass) and
   :meth:`~torca.codestore.CodeStore.merge_check` runs ``git merge-tree`` in the bare entry;
-- other projects: the publisher's optional :class:`~torca.plugins.MergeChecker` methods
-  (``github``: one ``GET /pulls/<n>`` per ticket, with the read token). A publisher without them
-  is skipped.
+- other projects: the publisher's optional :class:`~torca.plugins.MergeChecker` methods. A
+  publisher that also reads :class:`~torca.plugins.OpenPulls` (``github``) answers from the pass's
+  one snapshot of the repository (:mod:`torca.core.pull_snapshots`): the base head and
+  ``mergeable`` come from it, a pull request not in it is not checked, and a failed snapshot
+  skips the project this pass. Without a snapshot (or when it cannot tell ``mergeable``, as the
+  REST fallback) ``merge_check`` is asked per ticket. A publisher without them is skipped.
 
 ``clean`` and ``conflict`` record the event ``landing.checked`` (dedup key
 ``landing.checked:<ticket>:<branch>:<base sha>``), so the same base is checked once per result.
@@ -39,6 +42,9 @@ from torca.plugins import (
     MergeCheck,
     MergeChecker,
     Notification,
+    OpenPull,
+    OpenPulls,
+    OpenPullsReader,
     PluginLoadError,
     Publisher,
     PublisherError,
@@ -84,12 +90,27 @@ class _Project:
     store: CodeStore | None = None
     checker: MergeChecker | None = None
     repo: RepoRef | None = None
+    snapshot: OpenPulls | None = None
 
 
 def _seen(store: Store, dedup_key: str) -> bool:
     with store.read() as db:
         row = db.execute("SELECT 1 FROM events WHERE dedup_key = ?", (dedup_key,)).fetchone()
     return row is not None
+
+
+def _open_pull(snapshot: OpenPulls, branch: str, base: str, pr_url: object) -> OpenPull | None:
+    """The result's open pull request in the snapshot: by its URL, else by branch and base."""
+    found = snapshot.with_url(str(pr_url)) if pr_url else None
+    return found or snapshot.with_head(branch, base)
+
+
+def _from_snapshot(pull: OpenPull) -> MergeCheck:
+    if pull.mergeable == "clean":
+        return MergeCheck.clean()
+    if pull.mergeable == "conflict":
+        return MergeCheck.conflict()  # GitHub names no paths
+    return MergeCheck.unknown("GitHub has not computed mergeability yet")
 
 
 def _ticket_id(item: WorkItem) -> int | None:
@@ -108,6 +129,7 @@ class _Detect:
         self.warned: set[str] = set()
         self.broken: set[str] = set()
         """Projects whose base could not be read this pass."""
+        self.pulls = ctx.pulls
 
     # ---------------------------------------------------------------------------- per project
 
@@ -116,6 +138,8 @@ class _Detect:
         return cfg is not None and cfg.type == "repos"
 
     def _publisher(self, name: str) -> Publisher | None:
+        if self.pulls is not None:
+            return self.pulls.publisher(name)
         if name not in self.publishers:
             from torca.core.reconcile import bridge_publisher  # the pass imports this step
 
@@ -161,8 +185,18 @@ class _Detect:
         publisher = self._publisher(proj.publisher)
         if not isinstance(publisher, MergeChecker):
             return None  # this publisher cannot tell: skipped
-        head = publisher.base_head(repo, proj.base_branch)
-        return _Project(base=proj.base_branch, head=head, checker=publisher, repo=repo)
+        snapshot = None
+        if self.pulls is not None and isinstance(publisher, OpenPullsReader):
+            snapshot = self.pulls.snapshot(proj.publisher, repo)
+            if snapshot is None:  # failed or put off (logged by the pass): next pass
+                self.broken.add(name)
+                return None
+        head = snapshot.base_heads.get(proj.base_branch) if snapshot is not None else None
+        if head is None:
+            head = publisher.base_head(repo, proj.base_branch)
+        return _Project(
+            base=proj.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
+        )
 
     # ----------------------------------------------------------------------------- per ticket
 
@@ -202,7 +236,17 @@ class _Detect:
         pr_url = item.extra.get("pr_url")
         if state.store is not None:
             result: MergeCheck | None = state.store.merge_check(project, str(branch), state.base)
+        elif state.snapshot is not None and state.snapshot.mergeable_known:
+            pull = _open_pull(state.snapshot, str(branch), state.base, pr_url)
+            if pull is None:
+                return  # not open: the pass's pull request check handles it
+            result = _from_snapshot(pull)
         elif state.checker is not None:
+            if (
+                state.snapshot is not None
+                and _open_pull(state.snapshot, str(branch), state.base, pr_url) is None
+            ):
+                return
             result = state.checker.merge_check(
                 repo, str(branch), state.base, pr_url=str(pr_url) if pr_url else None
             )

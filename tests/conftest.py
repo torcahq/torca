@@ -71,3 +71,13 @@ def _store_writable_again() -> object:
 
     yield
     store.set_read_only(False)
+
+
+@pytest.fixture(autouse=True)
+def _github_limits_forgotten() -> Iterator[None]:
+    """The GitHub limits a publisher saw are process-wide; no test sees another's."""
+    from torca.publishers import github_snapshot
+
+    github_snapshot.clear_shared()
+    yield
+    github_snapshot.clear_shared()

@@ -85,9 +85,10 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
-from torca.core import outage, reconcile_steps
+from torca.core import outage, pull_snapshots, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
+from torca.core.pull_snapshots import PassPulls
 from torca.core.report import parse_job_key
 from torca.core.steps import landing_act
 from torca.model import ItemState, Outcome, Pause, WorkItem, job_key
@@ -355,7 +356,8 @@ class _Pass:
         self.cfg = deps.config.reconcile
         self.now = _aware(deps.clock())
         self.out = ReconcileOutcome()
-        self._publishers: dict[str, Publisher | None] = {}
+        build = deps.publisher or (lambda n: bridge_publisher(deps.config, n))
+        self.pulls = PassPulls(build)
 
     def run(self) -> ReconcileOutcome:
         self._expire_pauses()
@@ -374,6 +376,7 @@ class _Pass:
             self._merged_without_pr(tickets)
         self._host_notices()
         self._extra_steps()
+        self.pulls.log_calls()
         return self.out
 
     # ------------------------------------------------------------------------- bookkeeping
@@ -453,6 +456,7 @@ class _Pass:
             repair=lambda kind, ref, detail: self._repair(
                 kind, ref, detail, dedup_key=f"{kind}:{ref}"
             ),
+            pulls=self.pulls,
         )
         for module in modules:
             try:
@@ -791,14 +795,7 @@ class _Pass:
     # ------------------------------------------------------------------ (f) pull requests
 
     def _publisher(self, name: str) -> Publisher | None:
-        if name not in self._publishers:
-            build = self.deps.publisher or (lambda n: bridge_publisher(self.deps.config, n))
-            try:
-                self._publishers[name] = build(name)
-            except (plugins.UnknownPluginError, plugins.PluginLoadError) as exc:
-                _log.warning("reconcile: cannot build publisher %s: %s", name, exc)
-                self._publishers[name] = None
-        return self._publishers[name]
+        return self.pulls.publisher(name)
 
     def _pull_requests(self, tickets: list[WorkItem]) -> None:
         installation = self.deps.installation_id()
@@ -815,10 +812,12 @@ class _Pass:
                 # The job's repo is the torca repos entry; the pull request is on the forge.
                 if proj.promote_via is None:
                     continue
-                publisher = self._publisher(proj.promote_via)
+                name = proj.promote_via
+                publisher = self._publisher(name)
                 repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
             else:
-                publisher = self._publisher(proj.publisher)
+                name = proj.publisher
+                publisher = self._publisher(name)
                 try:  # The repository exactly as the job saw it.
                     repo = resolve_job(
                         item, project, self.deps.config, item.runs, installation
@@ -830,6 +829,10 @@ class _Pass:
                     continue
             if publisher is None:
                 continue
+            if self.pulls.reads_snapshots(name) and not self._needs_read(
+                item, name, repo, str(pr_url), str(head)
+            ):
+                continue
             try:
                 state = publisher.pr_state(repo, str(head))
             except PublisherError as exc:
@@ -839,6 +842,21 @@ class _Pass:
                 self._pr_moves(item, str(pr_url), state)
             except (TrackerUnavailable, TrackerError) as exc:
                 self._skip(f"pull request of ticket {item.ref}", exc)
+
+    def _needs_read(self, item: WorkItem, name: str, repo: RepoRef, pr_url: str, head: str) -> bool:
+        """With the repository's snapshot: does the pull request of ``item`` need its own read?
+
+        No when the snapshot failed (asked again next pass, never read as closed), when the head
+        has an open pull request (open: nothing to do), or when it is settled.
+        """
+        snapshot = self.pulls.snapshot(name, repo)
+        if snapshot is None:
+            return False
+        tid = int(item.ref.id) if item.ref.id.isascii() and item.ref.id.isdigit() else None
+        if snapshot.with_head(head) is not None or snapshot.with_url(pr_url) is not None:
+            pull_snapshots.reopen(self.deps.store, pr_url, tid)
+            return False
+        return not pull_snapshots.settled(self.deps.store, pr_url)
 
     def _pr_moves(self, item: WorkItem, pr_url: str, state: str) -> None:
         ref = ItemRef(tracker=item.ref.tracker, id=item.ref.id)
@@ -856,7 +874,10 @@ class _Pass:
             )
         elif state == "closed":
             if landing_act.superseded(self.deps.store, pr_url):
-                return  # a rebuild replaced it (docs/landing.md): not a rejection
+                # A rebuild replaced it (docs/landing.md): not a rejection, and nothing more to
+                # ask until the ticket gets another pull request or this one is reopened.
+                pull_snapshots.settle(self.deps.store, pr_url, tid, "closed and superseded")
+                return
             note = (
                 f"The pull request {pr_url} was closed without a merge, so the ticket is blocked. "
                 f"Requeue it with `torca ticket requeue {item.ref.id}` if the work is still wanted."
