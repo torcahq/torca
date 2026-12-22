@@ -1,0 +1,1 @@
+`hold_paths` in `[merger]` and `[projects.<p>.merger]`: a pull request that changes such a file (globs, `!` takes files out) waits with `changes held paths` until a person releases its head with `torca merger release`; a file list that cannot be read or is cut waits too ([merger](docs/merger.md#paths-that-wait-for-a-person)). (MERGER-HOLD-PATHS)

@@ -173,6 +173,11 @@ def render_entry(view: control.EntryDetail) -> str:
     ]
     if view.held_by:
         lines.append(f"  held:    by {view.held_by} since {_when(view.held_at)}")
+    if view.paths_released_sha:
+        lines.append(
+            f"  paths:   released for {_short(view.paths_released_sha)} by"
+            f" {view.paths_released_by} at {_when(view.paths_released_at)}"
+        )
     if view.merged_at:
         lines.append(f"  merged:  {_when(view.merged_at)} as {_short(view.merge_sha)}")
     if view.proof is None:

@@ -140,14 +140,38 @@ def hold(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
     return merger_store.save_entry(store, changed, event).row
 
 
+_FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
+
+
 def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
-    """Let a held pull request be merged again (it waits; the next pass judges it)."""
+    """Let a held pull request be merged again (it waits; the next pass judges it).
+
+    A hold by hand is lifted, and only that. A pull request that waits for a person because of
+    ``hold_paths`` (``changes held paths``, ``changed files not known``) is let go for the head
+    commit it has now, the one the person saw: who and when are kept, and a new head waits
+    again."""
     entry = _entry(store, project, pr_number)
-    if entry.state is not EntryState.HELD:
-        return entry
-    changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
-    event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
-    return merger_store.save_entry(store, changed, event).row
+    if entry.state is EntryState.HELD:
+        changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
+        event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
+        return merger_store.save_entry(store, changed, event).row
+    if entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON:
+        if entry.paths_released_sha == entry.head_sha:
+            return entry
+        freed = replace(
+            entry,
+            paths_released_sha=entry.head_sha,
+            paths_released_by=by,
+            paths_released_at=store.clock(),
+        )
+        data: dict[str, merger_store.EventValue] = {
+            "by": by,
+            "paths": True,
+            "head_sha": entry.head_sha,
+        }
+        event = MergerEvent(MergerEventType.RELEASED, f"paths:{entry.head_sha}", data)
+        return merger_store.save_entry(store, freed, event).row
+    return entry
 
 
 _TESTABLE = frozenset({LaneState.GREEN, LaneState.UNTESTED, LaneState.RED, LaneState.NEEDS_YOU})
@@ -243,6 +267,11 @@ _WORDS: dict[str, str] = {
     Reason.HEAD_MOVED: "a new commit came after the check: it is checked again",
     Reason.WORKFLOW: "it changes workflow files, which the merger does not merge: merge it by hand",
     Reason.LEFT: "the pull request is no longer open",
+    Reason.HELD_PATHS: "it changes files of hold_paths: a person lets it go (torca merger release)",
+    Reason.FILES_UNKNOWN: (
+        "its changed files could not all be read, so hold_paths cannot be checked: a person lets "
+        "it go (torca merger release)"
+    ),
     Reason.NOT_IN_BASE: "it was merged, but the base branch went back and lost it",
 }
 
@@ -270,6 +299,8 @@ def why(entry: Entry, lane: Lane | None) -> str:
     if reason.startswith(REFUSED):
         outcome = reason.removeprefix(REFUSED)
         return f"GitHub refused the merge ({outcome}); it is asked again later"
+    if reason in _FOR_A_PERSON and entry.detail:
+        return f"{_WORDS[reason]}; {entry.detail}"
     if reason:
         return _WORDS.get(reason, reason)
     return _STATE_WORDS.get(entry.state, entry.state.value)
@@ -380,6 +411,8 @@ class EntryLine(ViewModel):
     """The short reason as stored."""
     why: str
     """The reason in words."""
+    detail: str
+    """More about the reason: the first held files of ``changes held paths``."""
     ticket_id: int | None
     head_sha: str
     age_s: int | None
@@ -416,6 +449,10 @@ class EntryDetail(EntryLine):
     landed_at: datetime | None
     held_by: str | None
     held_at: datetime | None
+    paths_released_sha: str | None
+    """The head commit a person let merge although it changes held paths."""
+    paths_released_by: str | None
+    paths_released_at: datetime | None
     cause_id: int | None
     history: list[HistoryLine]
 
@@ -546,6 +583,7 @@ def _entry_line(entry: Entry, lane: Lane | None, now: datetime) -> dict[str, obj
         "label": _label(entry, lane),
         "reason": entry.reason,
         "why": why(entry, lane),
+        "detail": entry.detail,
         "ticket_id": entry.ticket_id,
         "head_sha": entry.head_sha,
         "age_s": _seconds(entry.first_seen_at, now),
@@ -654,6 +692,9 @@ def show(config: TorcaConfig, store: Store, ref: str, *, now: datetime) -> Entry
             "landed_at": entry.landed_at,
             "held_by": entry.held_by,
             "held_at": entry.held_at,
+            "paths_released_sha": entry.paths_released_sha,
+            "paths_released_by": entry.paths_released_by,
+            "paths_released_at": entry.paths_released_at,
             "cause_id": entry.cause_id,
             "history": _history(store, entry),
         }

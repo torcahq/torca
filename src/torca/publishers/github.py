@@ -40,6 +40,7 @@ from torca.forges import (
     MergeMethod,
     MergeReason,
     MergeResult,
+    PullFiles,
     Retarget,
     in_prefix,
     merge_refusal,
@@ -122,6 +123,8 @@ _WORKFLOW_PATH = re.compile(r"\.github/workflows/[^\s`'\")]+")
 WORKFLOW_DIR = ".github/workflows/"
 _REPOS_PATH = re.compile(r"/repos/([^/]+)/")
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
+PULL_FILES_PAGES = 30
+"""Pages of 100 of ``GET /pulls/<n>/files``: GitHub lists at most 3,000 files."""
 LANDED_MAX_FILES = 30
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
 # How GitHub words a 405 from a rule of the base branch (protection or a ruleset).
@@ -748,6 +751,41 @@ class GithubPublisher:
         if not (data.merged or data.merged_at) or not base or not data.merge_commit_sha:
             return None
         return MergedPull(base=base, sha=data.merge_commit_sha)
+
+    def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
+        """The changed files of an open pull request (read token): ``GET /pulls/<n>/files``, 100
+        per page until a short page, then ``GET /pulls/<n>`` for its head and the number of
+        changed files. ``1 + ceil((files + 1) / 100)`` calls, at most 31.
+
+        The list is read first: a head that moves meanwhile shows in the head of the second
+        read, so the caller, which compares it with the head it judged, never takes a newer
+        head's files for an older one. Fewer files than ``changed_files`` (GitHub stops at
+        3,000) is ``complete = False``."""
+        _owner, path = self._pull_path(repo, pr_url)
+        secret = self._read_secret(repo)
+        paths: list[str] = []
+        listed = 0
+        for page in range(1, PULL_FILES_PAGES + 1):
+            params = {"per_page": "100", "page": str(page)}
+            chunk = read_list(
+                self._request("GET", f"{path}/files", secret, params=params), ChangedFile
+            )
+            for entry in chunk:
+                if entry.previous_filename:
+                    paths.append(entry.previous_filename)
+                paths.append(entry.filename)
+            listed += len(chunk)
+            if len(chunk) < 100:
+                break
+        pr = read(self._request("GET", path, secret), PullDetail)
+        head = pr.head.sha if pr.head else None
+        if not head or pr.changed_files is None:
+            raise PublisherError(
+                f"GitHub's answer to GET {path} does not fit: head.sha or changed_files (missing)"
+            )
+        return PullFiles(
+            head_sha=head, paths=list(dict.fromkeys(paths)), complete=listed >= pr.changed_files
+        )
 
     def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
         """``GET /compare/<sha>...<commit>``: ``behind`` or ``identical`` means that ``sha`` has
