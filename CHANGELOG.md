@@ -6,6 +6,19 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.9 (2026-12-22)
+
+## Added
+
+- `hold_paths` in `[merger]` and `[projects.<p>.merger]`: a pull request that changes such a file (globs, `!` takes files out) waits with `changes held paths` until a person releases its head with `torca merger release --head`; a file list that cannot be read or is cut waits too ([merger](docs/merger.md#paths-that-wait-for-a-person)). (MERGER-HOLD-PATHS) (MERGER-HOLD-PATHS)
+- A merger that stands still says so: `torca merger status` and `torca status` start with `no pass since 11:00 (66 passes failed): <reason>` (JSON: `last_good_pass_at`, `failing_since`, `failed_passes`, `failure_reason`), one notice `merger_stuck` is sent 10 minutes into a failure period (not before a rate limit's known end) and one when it goes on again; one pull request that cannot be read no longer stops the others; `torca doctor` checks the reads of a dry run and, without `dry_run`, a credential to merge. New store table `merger_passes` (migration 19) ([merger](docs/merger.md#a-merger-that-stands-still)). (MERGER-STUCK) (MERGER-STUCK)
+- A pause now carries a mark, `changed_at`, that moves on with every pause of the same scope merged into it, so a later pause that ends sooner no longer leaves no trace. The cloud record `pause` and the results of `pause_host` and `queue.pause` send it; `resume_host` and `queue.resume` take it as `expect.pause_changed_at` and are refused as `changed`, lifting nothing, when the pause changed since. That lets the web app offer an Undo of a pause. Without it they work as before, and `torca resume` is unchanged. A pauses store written by an older torca stays readable, and older workers ignore the new field. (PAUSE-TRACE) (PAUSE-TRACE)
+
+## Fixed
+
+- A dry run of the merger no longer stops at `max_untested`: it starts no test runs, so what people merged meanwhile could never clear it ([merger](docs/merger.md#dry-run)). (MERGER-DRY-UNTESTED) (MERGER-DRY-UNTESTED)
+
+
 # torca 1.5.8 (2026-12-22)
 
 ## Added
