@@ -62,8 +62,9 @@ MERGER_TRACKER = "merger"
 """The tracker part of a run's job key; :mod:`torca.core.report` routes its reports here."""
 MAX_LOST = 3
 """Runs of one commit that may end without a verdict in a row before the lane needs a person."""
-TESTS = frozenset({RunKind.HEAD, RunKind.RETEST})
-"""The kinds of run that test the head of the lane."""
+TESTS = frozenset({RunKind.HEAD, RunKind.RETEST, RunKind.CONFIRM})
+"""The kinds of run that test the head of the lane. ``confirm``: once more after a fix ticket that
+changed nothing (:mod:`torca.core.merger_causes`)."""
 ACTIVE = frozenset({RunState.QUEUED, RunState.RUNNING})
 _FINAL = frozenset(
     {RunState.PASSED, RunState.FAILED, RunState.FLAKY, RunState.LOST, RunState.CANCELLED}
@@ -121,14 +122,14 @@ def run_job(config: TorcaConfig, run: Run, installation: str) -> JobSpec:
         overrides=TicketOverrides(runner=runner),
     )
     spec = resolve_job(item, project, config, run.tries, installation)
-    publisher_name = config.merger_publisher(proj)
+    publisher_name = config.merger_test_publisher(proj)
     publisher = config.publishers.get(publisher_name)
     kind = publisher.type if publisher is not None else None
     app = kind == "github" and getattr(publisher, "auth", None) == "app"
     timeout = settings.test_timeout or proj.verify.timeout_s
     return spec.model_copy(
         update={
-            # The commit is on the forge the merger merges through, not in a torca repos entry.
+            # The commit is on the forge the merger merges on, not in a torca repos entry.
             "repo": spec.repo.model_copy(
                 update={
                     "url": proj.repo,

@@ -24,6 +24,14 @@ A ticket that a conflict sent back to ``ready`` for a rebuild (``landing.rebuild
 ``pr_url``) is watched until its rebuild run is claimed (LANDED-WHILE-READY): once the old pull
 request has left the pass's open-pull snapshot and its work is proven in the base, the ticket is
 done without the run (:meth:`_Detect.waiting_rebuilds`).
+
+A ticket whose newest run torca queued by itself (a rebuild, a ``merge`` run, a requeue of its own
+report) has earlier pull requests, superseded ones included (LANDED-OLDER-PR). Before a conflict
+of its newest result is recorded, and while its rebuild waits ``ready``, each of them that is not
+open is asked about (``merged_pull``, one read): merged into the base branch, the ticket is done
+with that pull request as the proof (``landing.landed`` with ``older``). Earlier runs are only
+those since the last run that torca did not queue by itself (:meth:`_Detect._origin`), so a run
+a person asked for is never cut short by a pull request merged before they asked.
 """
 
 from __future__ import annotations
@@ -31,11 +39,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.contracts.jobspec import RepoRef
+from torca.core import pull_snapshots
 from torca.core.code_refresh import BaseRefresher
 from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT, requeue_claim_id
@@ -59,7 +68,10 @@ from torca.plugins import (
     UnknownPluginError,
 )
 from torca.redact import redact
-from torca.store import Event, Store
+from torca.store import Event, Store, TicketEvent
+
+if TYPE_CHECKING:
+    from torca.forges import MergedPull
 
 _log = logging.getLogger(__name__)
 
@@ -96,6 +108,27 @@ COMMENT_PATHS = 20
 """At most this many paths are named in the ticket comment."""
 EVENT_PATHS = 500
 """At most this many paths are kept in the ``landing.conflict`` event."""
+
+
+@runtime_checkable
+class MergedPullReader(Protocol):
+    """The optional forge method that tells whether a pull request is merged, and into which
+    branch (``github``: one ``GET /pulls/<n>``, read token)."""
+
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None: ...
+
+
+@dataclass(frozen=True)
+class _Older:
+    """A pull request of an earlier run of the ticket."""
+
+    run: int
+    branch: str | None
+    pr_url: str
+
+
+_TORCA_NOTES = ("landing: rebuild as run r{run}", "landing: merge run as run r{run}")
+"""The notes of torca's own requeues for run ``run`` (``landing_act._requeue``)."""
 
 
 @runtime_checkable
@@ -288,6 +321,15 @@ class _Detect:
             if proof is not None:  # already in the base: nothing to merge or rebuild
                 self._record_landed(item, project, str(branch), state, proof, pr_url)
                 return
+            events = self.deps.store.list_events(int(tid)) if _ticket_id(item) else []
+            first = self._origin(tid, events, item.runs) if events else item.runs
+            older = self._older_merged(
+                item, project, repo, events, first, item.runs, exclude={str(pr_url or "")}
+            )
+            if older is not None:  # an earlier pull request is merged: the ticket is done
+                found, earlier = older
+                self._record_landed(item, project, str(branch), state, found, pr_url, older=earlier)
+                return
             self._conflict(item, project, str(branch), state.base, state.head, result, pr_url)
         self.deps.store.append_event(
             CHECKED,
@@ -409,15 +451,19 @@ class _Detect:
         state: _Project,
         proof: Landed,
         pr_url: object,
+        *,
+        older: _Older | None = None,
     ) -> None:
         tid = item.ref.id
-        data = {
+        data: dict[str, object] = {
             "branch": branch,
             "base": state.head,
             "ref": proof.ref,
             "how": proof.detail,
             "pr_url": str(pr_url) if pr_url else None,
         }
+        if older is not None:
+            data["older"] = {"run": older.run, "branch": older.branch, "pr_url": older.pr_url}
         # The event comes first: a crash before the state change is repaired by the next pass.
         self.deps.store.append_event(
             LANDED,
@@ -485,6 +531,156 @@ class _Detect:
             publisher.close_landed(repo, pr_url, ref)
         except PublisherError as exc:
             _log.warning("landing: ticket %s: cannot close %s: %s", tid, pr_url, redact(str(exc)))
+
+    # ------------------------------------------------------------- earlier pull requests (older)
+
+    def _origin(self, tid: str, events: list[Event], run: int) -> int:
+        """The first run of the chain that ends with ``run`` in which torca queued each next run
+        by itself; ``run`` itself when a person (or intake for another reason) started it."""
+        history = self.deps.store.ticket_events(int(tid))
+        queued = {
+            int(e.data.get("run", -1) or -1) for e in events if e.type in (REBUILD, MERGE_QUEUED)
+        }
+        while run > 1 and self._queued_by_torca(tid, history, queued, run):
+            run -= 1
+        return run
+
+    def _queued_by_torca(
+        self, tid: str, history: list[TicketEvent], queued: set[int], run: int
+    ) -> bool:
+        """Whether torca queued run ``run`` by itself: its claim is the requeue of run
+        ``run - 1`` by its own report, or it follows torca's own requeue to ``ready`` for that
+        run (``landing.rebuild``, ``landing.merge_queued``) with no change by a person between."""
+        at = next(
+            (
+                i
+                for i in range(len(history) - 1, -1, -1)
+                if history[i].kind == "claim" and history[i].data.get("run") == run
+            ),
+            None,
+        )
+        if at is None:
+            return False
+        prev = job_key(self.deps.installation_id(), self.deps.tracker.name, tid, run - 1)
+        if history[at].data.get("claim_id") == requeue_claim_id(prev):
+            return True
+        if run not in queued:
+            return False
+        notes = {n.format(run=run) for n in _TORCA_NOTES}
+        for event in reversed(history[:at]):
+            if (
+                event.kind == "state"
+                and event.body in notes
+                and event.data.get("to") == ItemState.READY.value
+            ):
+                return True
+            if event.kind in ("state", "reset", "release", "claim"):
+                return False  # a person changed the ticket after torca's requeue
+        return False
+
+    def _older_pulls(
+        self, tid: str, events: list[Event], first: int, last: int, exclude: set[str]
+    ) -> list[_Older]:
+        """The pull requests of runs ``first`` to ``last``, newest first, without ``exclude``:
+        those of the runs' reports and those the rebuilds of these runs superseded."""
+        inst, tracker = self.deps.installation_id(), self.deps.tracker.name
+        finished = {e.job_key: e for e in events if e.type == FINISHED_EVENT}
+        found: dict[str, _Older] = {}
+
+        def add(run: int, branch: object, pr_url: object) -> None:
+            url = str(pr_url) if pr_url else ""
+            if url and url not in exclude and url not in found:
+                found[url] = _Older(run=run, branch=str(branch) if branch else None, pr_url=url)
+
+        # A rebuild queued as run ``n`` names the pull request it superseded, of run ``n - 1``.
+        rebuilds = {int(e.data.get("run", -1) or -1): e for e in events if e.type == REBUILD}
+        for run in range(last, first - 1, -1):
+            done = finished.get(job_key(inst, tracker, tid, run))
+            if done is not None:
+                add(run, done.data.get("branch"), done.data.get("pr_url"))
+            rebuilt = rebuilds.get(run + 1)
+            if rebuilt is not None:
+                prev = rebuilt.data.get("previous_attempt") or {}
+                branch = prev.get("branch") if isinstance(prev, Mapping) else None
+                add(run, branch, rebuilt.data.get("pr_url"))
+        return list(found.values())
+
+    def _merge_reader(
+        self, project: str, repo: RepoRef | None
+    ) -> tuple[MergedPullReader, RepoRef] | None:
+        """The forge that has the project's pull requests, if it can tell a merge."""
+        proj = self.deps.config.projects[project]
+        if self._is_repos(proj.publisher):
+            name, repo = proj.promote_via, RepoRef(url=proj.repo, base_branch=proj.base_branch)
+        else:
+            name = proj.publisher
+        if name is None or repo is None:
+            return None
+        publisher = self._publisher(name)
+        if not isinstance(publisher, MergedPullReader):
+            return None
+        return publisher, repo
+
+    def _older_merged(
+        self,
+        item: WorkItem,
+        project: str,
+        repo: RepoRef | None,
+        events: list[Event],
+        first: int,
+        last: int,
+        *,
+        exclude: set[str],
+        skip_settled: bool = False,
+    ) -> tuple[Landed, _Older] | None:
+        """An earlier pull request of runs ``first`` to ``last`` that the forge says is merged
+        into the project's base branch, else ``None``. A pull request in the pass's open-pull
+        snapshot costs no call; one found closed and not merged into the base is settled
+        (:func:`~torca.core.pull_snapshots.settle`), and with ``skip_settled`` a settled one is
+        not asked about again for now.
+
+        Raises :class:`PublisherUnavailable` when the open pull requests or a pull request cannot
+        be read now: nothing is decided for the ticket this pass."""
+        tid = item.ref.id
+        pulls = self._older_pulls(tid, events, first, last, exclude) if first < last else []
+        if not pulls:
+            return None
+        reader = self._merge_reader(project, repo)
+        if reader is None:
+            return None
+        forge, forge_repo = reader
+        has, snapshot = self._watch(project, repo)
+        if has and snapshot is None:
+            raise PublisherUnavailable("the open pull requests could not be read this pass")
+        base = self.deps.config.projects[project].base_branch
+        tid_int = _ticket_id(item)
+        for pull in pulls:
+            if snapshot is not None and snapshot.with_url(pull.pr_url) is not None:
+                pull_snapshots.reopen(self.deps.store, pull.pr_url, tid_int)
+                continue  # open: not merged
+            if skip_settled and pull_snapshots.settled(self.deps.store, pull.pr_url):
+                continue
+            try:
+                merged = forge.merged_pull(forge_repo, pull.pr_url)
+            except PublisherUnavailable:
+                raise
+            except PublisherError as exc:
+                _log.warning(
+                    "landing: ticket %s: cannot read %s: %s",
+                    item.ref,
+                    pull.pr_url,
+                    redact(str(exc)),
+                )
+                if snapshot is not None:  # do not ask again every pass while a rebuild waits
+                    pull_snapshots.settle(self.deps.store, pull.pr_url, tid_int, "unreadable")
+                continue
+            if merged is not None and merged.base == base:
+                how = f"pull request {pull.pr_url} of run r{pull.run} was merged into {base}"
+                return Landed.yes(pull.pr_url, f"{how} ({merged.sha[:12]})"), pull
+            if snapshot is not None:  # not open, and not merged into the base: closed for good
+                why = "merged into another branch" if merged is not None else "closed unmerged"
+                pull_snapshots.settle(self.deps.store, pull.pr_url, tid_int, why)
+        return None
 
     def blocked_rebuilds(self) -> None:
         """A rebuild that found nothing to do (``no_changes``) left its ticket blocked: check the
@@ -849,25 +1045,57 @@ class _Detect:
         if not has:
             self._ready_settle(tid, run, {"skipped": "no open-pull snapshot to watch"})
             return
-        if snapshot is None or snapshot.with_url(pr_url) is not None:
-            return  # still open, or not read this pass: no call
+        if snapshot is None:
+            return  # not read this pass: no call
+        events = self.deps.store.list_events(int(tid))
+        older = self._older_merged(
+            item,
+            project,
+            repo,
+            events,
+            self._origin(tid, events, run - 1),
+            run - 1,
+            exclude={pr_url},
+            skip_settled=True,
+        )
+        if older is None and snapshot.with_url(pr_url) is not None:
+            return  # still open: no call
         state = self.project(project, repo)
         if project in self.broken:
             return  # the base could not be read this pass: asked again next pass
         if state is None or state.head is None:
             self._ready_settle(tid, run, {"skipped": "the base cannot be read"})
             return
+        if older is not None:  # an earlier pull request was merged: the rebuild never starts
+            self._ready_landed(item, project, branch, state, pr_url, *older)
+            return
         proof = self._prove(item, project, state, branch, pr_url)
         if proof is None:  # closed without a merge (or not provable): the rebuild goes on
             self._ready_settle(tid, run, {"branch": branch, "base": state.head, "landed": None})
             return
-        data = {
+        self._ready_landed(item, project, branch, state, pr_url, proof)
+
+    def _ready_landed(
+        self,
+        item: WorkItem,
+        project: str,
+        branch: str,
+        state: _Project,
+        pr_url: str,
+        proof: Landed,
+        older: _Older | None = None,
+    ) -> None:
+        tid = item.ref.id
+        run = item.runs + 1
+        data: dict[str, object] = {
             "branch": branch,
             "base": state.head,
             "ref": proof.ref,
             "how": proof.detail,
             "pr_url": pr_url,
         }
+        if older is not None:
+            data["older"] = {"run": older.run, "branch": older.branch, "pr_url": older.pr_url}
         # The event comes first: a crash before the state change is repaired by the next pass.
         self.deps.store.append_event(
             LANDED, dedup_key=f"{LANDED}:{tid}:{branch}", ticket_id=int(tid), data=data

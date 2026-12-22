@@ -38,6 +38,7 @@ from prefect.exceptions import PrefectHTTPStatusError
 
 from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
+from torca.contracts.pauses import PausesEnvelope
 from torca.testing.prefect_harness import PrefectServer, scaled, wait_until
 
 pytestmark = pytest.mark.timeout(600)
@@ -353,5 +354,89 @@ def test_a_busy_worker_leaves_the_runs_to_the_other(
             what="every run to complete",
         )
     finally:
+        for keeper in keepers.values():
+            _stop(keeper)
+
+
+def _set_host_pause(host: str | None) -> None:
+    """Pause ``host`` alone (``torca pause host:<host>``), or lift every host pause."""
+    from datetime import UTC, datetime
+
+    from torca.model import Pause, PauseReason, PauseScope
+
+    def change(env: PausesEnvelope) -> PausesEnvelope:
+        kept = [p for p in env.pauses if p.scope.kind != "host"]
+        if host is not None:
+            kept.append(
+                Pause(
+                    scope=PauseScope(kind="host", value=host),
+                    reason=PauseReason.MANUAL,
+                    since=datetime.now(UTC),
+                    set_by="cli:it",
+                )
+            )
+        return env.model_copy(update={"pauses": kept})
+
+    value = prefect_io.read_variable(prefect_io.PAUSES_VARIABLE)
+    current = (
+        PausesEnvelope(installation="it01")
+        if value is None
+        else PausesEnvelope.model_validate(value)
+    )
+    new = change(current).model_dump(mode="json", by_alias=True)
+    prefect_io.write_variable(prefect_io.PAUSES_VARIABLE, new)
+
+
+def test_a_paused_host_leaves_the_waiting_runs_to_the_other(
+    configured: PrefectServer, tmp_path: Path
+) -> None:
+    """HOST-PAUSE-SAFE: pausing a working host lets its job finish, and every run that arrives
+    meanwhile starts on the other host of the route, without a decline."""
+    deployment = asyncio.run(_setup_queue_and_deployment(configured))
+    envs = {h: _host_env(tmp_path / h, configured, h) for h in HOSTS}
+    logs = {h: configured.home / f"host-pause-{h}.log" for h in HOSTS}
+    keepers: dict[str, subprocess.Popen[bytes]] = {}
+    gate = tmp_path / "gate"
+    try:
+        # host-b alone takes a run and works on it.
+        keepers["host-b"] = _start_keeper(envs["host-b"], logs["host-b"])
+        wait_until(lambda: _accepting("host-b"), timeout=120, interval=1, what="host-b up")
+        first = asyncio.run(_submit(configured, deployment, 1, gate))
+        seen = wait_until(
+            lambda: _all_in(configured, first, "RUNNING"),
+            timeout=120,
+            interval=0.5,
+            what="host-b to take the first run",
+        )
+        assert [h for _, h in seen] == ["host-b"]
+        keepers["host-a"] = _start_keeper(envs["host-a"], logs["host-a"])
+        wait_until(lambda: _accepting("host-a"), timeout=120, interval=1, what="host-a up")
+
+        # host-b is paused while it works: its next check holds its worker child.
+        _set_host_pause("host-b")
+        wait_until(lambda: not _accepting("host-b"), timeout=120, interval=1, what="host-b to hold")
+        waiting = asyncio.run(_submit(configured, deployment, 3, gate))
+        seen = wait_until(
+            lambda: _all_in(configured, waiting, "RUNNING"),
+            timeout=180,
+            interval=0.5,
+            what="the waiting runs to start on host-a",
+        )
+        assert {h for _, h in seen} == {"host-a"}
+        names = asyncio.run(_state_names(configured, waiting + first))
+        assert names <= ALLOWED_STATES, names  # nothing declined, retried or failed
+
+        # The job of the paused host finishes; the resume opens it again, no restart needed.
+        gate.touch()
+        seen = wait_until(
+            lambda: _all_in(configured, first + waiting, "COMPLETED"),
+            timeout=60,
+            what="every run to complete",
+        )
+        assert seen[0][1] == "host-b"
+        _set_host_pause(None)
+        wait_until(lambda: _accepting("host-b"), timeout=120, interval=1, what="host-b resumed")
+    finally:
+        _set_host_pause(None)
         for keeper in keepers.values():
             _stop(keeper)
