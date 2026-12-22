@@ -191,7 +191,13 @@ RUNNER_SET_WAIT_S = 900.0
 taking work meanwhile); then the child takes nothing new, and restarts once it is drained."""
 
 STOP_POLL_S = 5.0
-"""Between two questions to Prefect whether a held child may be stopped, outside the checks."""
+"""Between two questions to Prefect whether a held child may be stopped, outside the checks.
+While Prefect cannot answer, only the checks ask: each question can take its whole time-out."""
+
+HOLD_SETTLE_S = 15.0
+"""How long the hold must have been in force before "nothing is starting" is believed. The child
+looks at the hold file once per poll (Prefect's default of 10 s plus up to 30 % jitter; it inherits
+no ``PREFECT_*`` setting), so a poll that began before the hold may still take a run."""
 
 REFUSED_DETAIL = (
     "the gateway refuses this host's token (401); is it revoked? Put a new one "
@@ -762,6 +768,8 @@ class Watchkeeper:
         self._runners_hold = False
         """Whether the pending runner set holds the child so that it can restart."""
         self._next_stop_poll = 0.0
+        self._held_since: float | None = None
+        """When the present hold began (monotonic); ``None`` while the child may take work."""
         self.child: Child | None = None
         self.healthy = False
         self._checks_fail = True
@@ -1068,6 +1076,10 @@ class Watchkeeper:
         """Write :data:`~torca.paths.HOLD_FILE` (one reason a line) while a reason is left and
         remove it once none is; returns the reasons."""
         reasons = self._hold_reasons()
+        if not reasons:
+            self._held_since = None
+        elif self._held_since is None:
+            self._held_since = self.clock.monotonic()
         path = self.state_dir / HOLD_FILE
         text = "".join(r + "\n" for r in reasons)
         try:
@@ -1087,18 +1099,23 @@ class Watchkeeper:
         """The one way the Watchkeeper stops its child on purpose (a failed hard check, a
         refused version, a new runner set): hold, then stop once :meth:`_drained`. Stopping it
         while it starts a run would leave that run Pending until ``pending_timeout_s`` and its
-        ticket ``claimed`` (C5-RETRY-STUCK). Outside the checks (``due``) Prefect is asked at
+        ticket ``claimed`` (C5-RETRY-STUCK). The hold must be :data:`HOLD_SETTLE_S` old first, so
+        that the child has seen it. Outside the checks (``due``) Prefect is asked at
         most every :data:`STOP_POLL_S`."""
         self._update_runner_hold(now)
         reasons = self._sync_hold()
         if reasons and self.child is not None:
             if self.running_jobs():
                 return  # they finish first; no need to ask Prefect
+            if self._held_since is None or now < self._held_since + HOLD_SETTLE_S:
+                return  # a poll that began before the hold may still take a run
             if not due and now < self._next_stop_poll:
                 return
             if not self._drained():
                 # A run the child has just taken has no meta.json yet.
-                self._next_stop_poll = now + STOP_POLL_S
+                self._next_stop_poll = now + (
+                    self.check_interval_s if self._drain_read_failed else STOP_POLL_S
+                )
                 log.debug("held (%s); the child may be starting a run", "; ".join(reasons))
                 return
             log.warning("stopping the worker child: %s", "; ".join(reasons))

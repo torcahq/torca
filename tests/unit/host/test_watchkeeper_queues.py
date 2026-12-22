@@ -22,7 +22,7 @@ from tests.unit.host.test_watchkeeper import (
 from tests.unit.host.test_watchkeeper_drain import queued_run
 from torca import paths
 from torca.config.schema import RunnerConfig
-from torca.host.watchkeeper import BACKOFF_START_S, Watchkeeper, set_auth_flag
+from torca.host.watchkeeper import BACKOFF_START_S, HOLD_SETTLE_S, Watchkeeper, set_auth_flag
 from torca.plugins import RunnerProbe
 from torca.prefect_io import RouteInfo, StateType
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -92,17 +92,22 @@ def test_runner_set_change_restarts_child_when_idle(
     assert not first.stopped
     assert len(spawner.calls) == 1
 
-    # The job ends: the next tick restarts the child on the new queues.
+    # The job ends: the child is held, and restarts on the new queues once it has seen the hold.
     (job / "meta.json").unlink()
     clock.advance(1)
+    keeper.tick()
+    assert not first.stopped
+    clock.advance(HOLD_SETTLE_S)
     keeper.tick()
     assert first.stopped
     assert len(spawner.calls) == 2
     assert queues_of(spawner.calls[1][0]) == ["default@claude", "default@codex"]
 
-    # Codex is removed again (no job running): restarted at once.
+    # Codex is removed again (no job running): restarted as soon as the hold is seen.
     available["codex"] = False
     clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    clock.advance(HOLD_SETTLE_S)
     keeper.tick()
     assert spawner.children[1].stopped
     assert queues_of(spawner.calls[2][0]) == ["default@claude"]
@@ -173,7 +178,7 @@ def test_runner_set_change_waits_for_a_run_the_child_may_be_starting(
     assert len(spawner.calls) == 1
 
     fake.set_run_state(run_id, StateType.COMPLETED, force=True)
-    clock.advance(10)
+    clock.advance(HOLD_SETTLE_S)
     keeper.tick()
     assert first.stopped
     assert len(spawner.calls) == 2
@@ -208,7 +213,7 @@ def test_runner_set_change_is_not_put_off_for_ever_by_a_busy_host(
     assert not first.stopped  # the running job finishes first
 
     (job / "meta.json").unlink()
-    clock.advance(1)
+    clock.advance(HOLD_SETTLE_S)
     keeper.tick()
     assert first.stopped
     assert queues_of(spawner.calls[1][0]) == ["default@claude", "default@codex"]
@@ -241,3 +246,36 @@ def test_runner_set_change_back_lifts_the_hold(
     assert not hold.exists()
     assert keeper.child is first
     assert not first.stopped
+
+
+def test_an_idle_child_is_not_stopped_before_it_has_seen_the_hold(
+    tmp_path: Path,
+    fake: FakePrefectIO,
+    clock: FakeClock,
+    spawner: Spawner,
+    checks: Checks,
+    killed: list[int],
+) -> None:
+    """A poll that began before the hold may still take a run after Prefect said "idle"."""
+    available = {"claude": True, "codex": False}
+    keeper = _keeper(tmp_path, fake, clock, spawner, checks, killed, available)
+    keeper.start()
+    keeper.tick()
+    first = spawner.last
+
+    available["codex"] = True
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert (keeper.state_dir / paths.HOLD_FILE).exists()
+    assert not first.stopped  # not in the tick that writes the hold
+
+    run_id = queued_run(keeper, fake, StateType.PENDING)  # that poll took a run
+    clock.advance(HOLD_SETTLE_S)
+    keeper.tick()
+    assert not first.stopped
+
+    fake.set_run_state(run_id, StateType.COMPLETED, force=True)
+    clock.advance(keeper.check_interval_s)
+    keeper.tick()
+    assert first.stopped
+    assert len(spawner.calls) == 2

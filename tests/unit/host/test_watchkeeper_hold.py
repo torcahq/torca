@@ -239,3 +239,36 @@ def test_the_hold_stays_until_the_second_reason_is_gone(
     assert not hold.exists()
     assert keeper.child is child
     assert not child.stopped
+
+
+def test_a_held_child_asks_an_unreachable_prefect_only_at_the_checks(
+    keeper: Watchkeeper,
+    fake: FakePrefectIO,
+    spawner: Spawner,
+    checks: Checks,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each question can take its whole time-out, so asking every few seconds blocks the loop."""
+    keeper.start()
+    keeper.tick()
+    fail_and_check(keeper, checks, clock)
+    asked: list[bool] = []
+    drained = keeper._drained
+
+    def count() -> bool:
+        asked.append(True)
+        return drained()
+
+    monkeypatch.setattr(keeper, "_drained", count)
+    fake.unavailable = True
+    for _ in range(60):
+        clock.advance(1)
+        keeper.tick()
+    assert 1 <= len(asked) <= 3
+    assert not spawner.last.stopped
+
+    fake.unavailable = False
+    clock.advance(30)
+    keeper.tick()
+    assert spawner.last.stopped

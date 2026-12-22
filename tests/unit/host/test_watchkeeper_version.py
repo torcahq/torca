@@ -22,7 +22,7 @@ from tests.unit.host.test_watchkeeper import (
 from tests.unit.host.test_watchkeeper_drain import queued_run
 from torca import paths, prefect_io
 from torca.contracts.base import CONTRACT_MAJOR
-from torca.host.watchkeeper import INSTALL_CHECK_TTL_S, Watchkeeper
+from torca.host.watchkeeper import HOLD_SETTLE_S, INSTALL_CHECK_TTL_S, Watchkeeper
 from torca.prefect_io import StateType
 from torca.testing.fake_prefect_io import FakePrefectIO
 
@@ -92,7 +92,7 @@ def test_too_old_stops_child_keeps_jobs(
 
     # The job ends: now the child stops.
     (job / "meta.json").unlink()
-    clock.advance(1)
+    clock.advance(HOLD_SETTLE_S)
     keeper.tick()
     assert child.stopped
     assert keeper.child is None
