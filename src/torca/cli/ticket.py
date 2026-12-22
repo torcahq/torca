@@ -505,7 +505,8 @@ def approve(
         if plan.held and not yes:
             _confirm(plan.held)
         done = control.approve(_config(chosen), [t.id for t in plan.held])
-    view = control.ApproveView(approved=done.approved, skipped=plan.skipped + done.skipped)
+    ready = [control.SkippedView(id=i, reason="not held: it is ready") for i in done.unchanged]
+    view = control.ApproveView(approved=done.approved, skipped=plan.skipped + done.skipped + ready)
     if json_output or chosen.json_output:
         emit_json(view)
     else:
@@ -585,6 +586,13 @@ def move_command(
     ctx: typer.Context,
     ticket_id: TicketId,
     top: Annotated[bool, typer.Option("--top", help="To the top of its project's line.")] = False,
+    bottom: Annotated[
+        bool,
+        typer.Option(
+            "--bottom",
+            help="After every other ticket of its priority, which does not change.",
+        ),
+    ] = False,
     before: Annotated[
         int | None,
         typer.Option(
@@ -595,11 +603,16 @@ def move_command(
 ) -> None:
     """Move a held or ready ticket inside its project's line."""
     chosen = options(ctx)
-    if top == (before is not None):
-        raise typer.BadParameter("give --top or --before ID")
+    if top + bottom + (before is not None) != 1:
+        raise typer.BadParameter("give one of --top, --bottom or --before ID")
     with _failures():
-        view = control.move(_config(chosen), ticket_id, before=before)
-    where = "moved to the top" if before is None else f"moved before ticket {view.before}"
+        view = control.move(_config(chosen), ticket_id, before=before, bottom=bottom)
+    if bottom:
+        where = "moved to the bottom"
+    elif before is None:
+        where = "moved to the top"
+    else:
+        where = f"moved before ticket {view.before}"
     _line_change(view, json_output or chosen.json_output, where)
 
 
