@@ -96,6 +96,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN", "TID251
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.cast".msg = "Parse the value into a typed model instead of casting it."
+"typing_extensions.cast".msg = "Parse the value into a typed model instead of casting it."
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ANN", "TID251"]
@@ -114,9 +115,15 @@ plugins = ["pydantic.mypy"]
 disallow_any_explicit = true
 disallow_any_decorated = true
 
-# Tests and the test helpers are type-checked, but not strictly.
+# The shipped test helpers are strict, except for the `Any` rules above.
 [[tool.mypy.overrides]]
-module = ["tests.*", "torca.testing.*"]
+module = ["torca.testing.*"]
+disallow_any_explicit = false
+disallow_any_decorated = false
+
+# Tests are type-checked, but not strictly.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
 check_untyped_defs = true
 disallow_any_explicit = false
 disallow_any_decorated = false
