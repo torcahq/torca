@@ -49,7 +49,7 @@ from torca.config.load import load_host_config
 from torca.config.schema import HostConfig, RetryConfig
 from torca.config.secrets import SecretError, SecretResolver
 from torca.contracts.jobresult import JobResult
-from torca.contracts.jobspec import JobSpec
+from torca.contracts.jobspec import PUBLISH_NONE, JobSpec
 from torca.core.job import (
     JOB_ID_ENV,
     SLOT_ENV,
@@ -125,12 +125,20 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
     token is the ``host.toml`` secret named like the publisher, else ``github_token``. Without
     ``publish.type`` (a JobSpec from an older Bridge) the name decides: ``fake`` selects the test
     publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``, anything else
-    ``github``. Any other type is a :class:`~torca.plugins.PublisherError`.
+    ``github``. ``"none"`` builds the publisher of ``publish.clone_type`` (the job pushes nothing,
+    see :func:`torca.core.job.publish`). Any other type is a :class:`~torca.plugins.PublisherError`.
     """
 
     def build(spec: JobSpec) -> Publisher:
         name = spec.publish.publisher
         kind = spec.publish.type
+        if kind == PUBLISH_NONE:
+            # Publishes nothing (core.job.publish); the publisher only lends the clone its
+            # credentials.
+            kind = spec.publish.clone_type
+            spec = spec.model_copy(
+                update={"publish": spec.publish.model_copy(update={"type": kind})}
+            )
         if kind == "repos":
             cls = load("publisher", "repos")
             return cls(  # type: ignore[return-value]

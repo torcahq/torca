@@ -117,16 +117,28 @@ class VerifySpec(WireModel):
     on_fail: Literal["draft_pr", "fail", "ignore"] = "draft_pr"
 
 
+PUBLISH_NONE = "none"
+"""``publish.type`` of a job that publishes nothing (a test of a commit that exists already)."""
+
+
 class PublishSpec(WireModel):
     """How the result is published (SPEC §4.2 ``publish``).
 
     ``push_to`` (R31, F4) pushes onto this existing branch (fast-forward only, never force) and
     opens no new pull request. ``type`` is the publisher's ``type`` (``"github"``, ``"repos"``),
     or ``None`` for a publisher without a ``[publishers.<name>]`` table such as ``fake``.
+
+    ``type = "none"`` (:data:`PUBLISH_NONE`) publishes nothing: the job ends after its verify,
+    nothing is pushed and no pull request is opened. The publisher named in ``publisher`` (of
+    kind ``clone_type``) only lends its credentials to the clone. A worker older than this value
+    does not know the type and ends the job ``infra_failure`` before it clones: it never pushes.
     """
 
     publisher: str = Field(min_length=1)
     type: str | None = None
+    clone_type: str | None = None
+    """With ``type = "none"``: the kind of ``publisher`` whose credentials the clone uses
+    (``"github"``, ``"repos"``, or None as for ``type``). Added within major 1."""
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
