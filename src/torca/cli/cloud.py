@@ -127,10 +127,10 @@ JsonOption = Annotated[bool, typer.Option("--json", help="Print the result as JS
 
 
 def _event_writer(data_dir: str | None) -> loop.EventWriter:
-    """Writes the events of host actions to the Bridge's store, opened (writable) on first use.
+    """Writes the events of requests to the Bridge's store, opened (writable) on first use.
 
-    The connector only reads the store otherwise. This is the one write: an event row naming who
-    asked, so it is opened only when a host action ran.
+    The connector only reads the store otherwise, but for the change a ticket request makes: an
+    event row naming who asked, so it is opened only when a request ran.
     """
     opened: list[Store] = []
 
@@ -314,7 +314,9 @@ def run(ctx: typer.Context) -> None:
                     store=store,
                     state_path=loop.state_path(prepared.state_dir),
                     record_event=(
-                        _event_writer(prepared.data_dir) if prepared.settings.host_actions else None
+                        _event_writer(prepared.data_dir)
+                        if prepared.settings.host_actions or prepared.settings.ticket_actions
+                        else None
                     ),
                     event_filter=functools.partial(
                         allowlist.reduce_event_row,

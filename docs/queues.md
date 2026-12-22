@@ -114,6 +114,7 @@ is; inside a project the line does. A ticket at or above `[intake] urgent_priori
 torca ticket set 12 --priority high      # or urgent, normal, low, or a number such as 65
 torca ticket move 12 --top               # first in its project's line
 torca ticket move 12 --before 9          # right before ticket 9 of the same project
+torca ticket move 12 --bottom            # after every other ticket of its priority
 torca ticket hold 12                     # take it out of the line until 'ticket approve'
 ```
 
@@ -124,6 +125,8 @@ torca ticket hold 12                     # take it out of the line until 'ticket
   ticket takes the priority of the ticket it goes before, so going above a higher band raises its band, and the
   answer says so. A move never makes a ticket urgent: before an urgent ticket (or with `--top` when the line starts
   with urgent ones) it goes to the top of the tickets that are not.
+  `--bottom` never changes the priority: the ticket goes after every other ticket of its own priority, so it is
+  last of the line unless tickets of a lower priority wait below it.
 - Both work only on a `held` or `ready` ticket; for a started ticket they are refused, since they would have no effect
   on its run. A value the ticket already has changes and records nothing.
 
