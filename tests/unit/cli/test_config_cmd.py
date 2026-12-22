@@ -101,6 +101,19 @@ def test_show_has_the_merger_only_when_the_file_does(good: Path) -> None:
     view = json.loads(run("--json", "config", "show", "--resolved", "--project", "api").stdout)
     merger = view["project"]["merger"]
     assert (merger["batch_size"], merger["method"], merger["enabled"]) == (3, "squash", False)
+    # Resolved, publisher is the one the merger uses: here the project's own.
+    assert merger["publisher"] == "github"
+
+
+def test_show_has_the_merger_publisher(good: Path) -> None:
+    good.write_text(
+        GOOD + '[publishers.app]\ntype = "github"\n[projects.api.merger]\npublisher = "app"\n'
+    )
+    shown = json.loads(run("--json", "config", "show").stdout)["config"]["projects"]["api"]
+    assert shown["merger"]["publisher"] == "app"
+    assert shown["publisher"] == "github"
+    view = json.loads(run("--json", "config", "show", "--resolved", "--project", "api").stdout)
+    assert view["project"]["merger"]["publisher"] == "app"
 
 
 def test_show_text_is_toml(good: Path) -> None:

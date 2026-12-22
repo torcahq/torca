@@ -404,3 +404,16 @@ def test_lane_numbers_of_the_last_day() -> None:
     assert (numbers.runs_n, numbers.runs_failed, numbers.runs_flaky) == (3, 1, 1)
     # One hour of the first cause, one hour and 30 s of the open one, in whole minutes.
     assert (numbers.red_s, numbers.red_n) == (2 * 3600 + 0, 2)
+
+
+def test_the_merger_publisher_is_not_sent(home: Path, store: Store) -> None:
+    """``[projects.<p>.merger] publisher`` names a local table: no section sends it."""
+    path = home / "config" / "torca.toml"
+    path.write_text(
+        CONFIG.format(merger=MERGER_ON + 'publisher = "merging-app"\n')
+        + '[publishers.merging-app]\ntype = "github"\n',
+        encoding="utf-8",
+    )
+    _fill(store, "Add CSV export")
+    every = merger_records(home, "tickets", "logs", "config", "prefect")
+    assert "merging-app" not in json.dumps([r.model_dump(mode="json") for r in every])
