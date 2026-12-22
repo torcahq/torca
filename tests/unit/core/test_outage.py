@@ -13,7 +13,7 @@ from torca.config.schema import TorcaConfig
 from torca.core import outage
 from torca.core.github_feeder import TrackerFeed
 from torca.flows import github_issues as flow_module
-from torca.plugins import Notification, PublisherAuthError, PublisherError
+from torca.plugins import Notification, PublisherAuthError, PublisherError, PublisherUnavailable
 from torca.store import DB_NAME, Store
 from torca.testing.fake_notifier import FakeNotifier
 from torca.trackers.github_api import GithubIssuesApi
@@ -81,9 +81,41 @@ def test_auth_error_not_counted() -> None:
     assert not outage.is_outage(PublisherAuthError("GitHub answered 401 for POST /pulls"))
     assert not outage.is_outage(CodeStoreError("git push failed: returned error: 403"))
     assert not outage.is_outage(PublisherError("GitHub answered 404 for GET /pulls: Not Found"))
-    assert outage.is_outage(PublisherError("GitHub is unreachable: ConnectError"))
-    assert outage.is_outage(PublisherError("GitHub answered 502 for GET /pulls: "))
+    assert outage.is_outage(PublisherUnavailable("GitHub is unreachable: ConnectError"))
+    assert outage.is_outage(PublisherUnavailable("Gitea answered 502 for GET /pulls"))
     assert outage.is_outage(CodeStoreError("git push failed: Could not resolve host: x"))
+
+
+def test_outage_is_decided_by_type_not_wording() -> None:
+    assert outage.is_outage(PublisherUnavailable("the forge said something new"))
+    assert not outage.is_outage(PublisherError("GitHub answered 502 for GET /pulls: "))
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [("github", "GitHub"), ("gitea", "Gitea"), ("gitlab", "GitLab"), ("other", "other")],
+)
+def test_notices_name_the_forge(store: Store, kind: str, name: str) -> None:
+    forge = outage.forge_name(kind)
+    assert forge == name
+    down = [
+        outage.record(store, SOURCE, False, T0 + timedelta(minutes=n), "x", forge) for n in range(3)
+    ]
+    assert down[2] is not None
+    assert down[2].title == f"{name} unreachable ({SOURCE})"
+    resumed = outage.record(store, SOURCE, True, T0 + timedelta(minutes=5), forge=forge)
+    assert resumed is not None
+    assert resumed.body_md == f"{name} reachable again; 3 passes failed."
+
+
+def test_counter_of_an_older_version_loads(store: Store) -> None:
+    """Unknown fields are ignored; a missing field gets its default."""
+    store.append_event(
+        outage.STATE_EVENT, data={"source": SOURCE, "failures": 2, "since": None, "extra": 1}
+    )
+    assert outage.record(store, SOURCE, False, T0) is not None
+    store.append_event(outage.STATE_EVENT, data={"source": SOURCE})
+    assert outage.record(store, SOURCE, False, T0) is None
 
 
 @pytest.mark.parametrize(("status", "notices"), [(502, ["feeder_down", "resumed"]), (401, [])])

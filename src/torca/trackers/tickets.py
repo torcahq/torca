@@ -136,13 +136,19 @@ _CLAIMED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW)
 _SETTLED = (ItemState.IN_REVIEW, ItemState.DONE, ItemState.BLOCKED, ItemState.CANCELLED)
 
 
+_BUSY_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+"""SQLite's codes for "another connection holds the lock; try again"."""
+
+
 @contextlib.contextmanager
 def _errors() -> Iterator[None]:
     """Turn store and state machine errors into the tracker errors of SPEC §5.1."""
     try:
         yield
     except sqlite3.OperationalError as exc:
-        if "locked" in str(exc) or "busy" in str(exc):
+        # The primary code is the low byte; SQLITE_BUSY_TIMEOUT and the like extend it.
+        # Only SQLite sets the code; an error raised by Python code has none.
+        if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _BUSY_CODES:
             raise TrackerUnavailable(f"ticket store is busy: {exc}") from exc
         raise TrackerError(f"ticket store: {exc}") from exc
     except (sqlite3.Error, StoreError, OSError, ValueError) as exc:

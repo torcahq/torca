@@ -45,22 +45,23 @@ one comments request and the new comments if it has something to say.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from pydantic import BaseModel, ConfigDict
+
 from torca.config.resolve import _repo_slug
 from torca.config.schema import TorcaConfig, TrackerConfig
 from torca.config.secrets import SecretResolver
 from torca.control.tickets import LineInput, _add, _Context
 from torca.model import ItemState, TicketSource
-from torca.plugins import TrackerError, TrackerUnavailable
+from torca.plugins import TrackerError, TrackerNotFound, TrackerUnavailable
 from torca.publishers.github_app import shared_app
 from torca.store import Store, Ticket
-from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue, _repo_path
+from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue
 from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
@@ -414,10 +415,8 @@ def _resolve_dependencies(it: _Issue) -> tuple[list[int], list[str]]:
 
 def _is_open(api: GithubIssuesApi, repo: str, number: int) -> bool:
     """Whether the issue is open; one that cannot be read counts as open."""
-    # The client has no public call for one issue.
     try:
-        response = api._request("GET", f"{_repo_path(repo)}/issues/{number}")
-        return bool(api._json(response)["state"] != "closed")
+        return api.issue_state(repo, number) != "closed"
     except (TrackerError, TrackerUnavailable) as e:
         _log.info("github issues: cannot read %s#%d, taken as open: %s", repo, number, e)
         return True
@@ -570,19 +569,28 @@ def sync_pass(
             except TrackerUnavailable as e:
                 result.unavailable = str(e)
                 break
-            except TrackerError as e:
-                if not _is_gone(e):
-                    result.failed[issue] = str(e)
-                    continue
+            except TrackerNotFound as e:
                 result.gone.append(issue)
                 if store.append_event(f"{SYNC_EVENT}.gone", dedup_key=f"{SYNC_EVENT}.gone:{issue}"):
                     _log.warning("github issues: %s is gone, not synced: %s", issue, e)
+            except TrackerError as e:
+                result.failed[issue] = str(e)
+                continue
         if not result.failed:
             reached = position
     if reached is not None and reached != cursor:
         data = {"updated_at": reached[0].isoformat(), "ticket_id": reached[1]}
         store.append_event(SYNC_EVENT, data=data)
     return result
+
+
+class _Cursor(BaseModel):
+    """The fields of a :data:`SYNC_EVENT` that the sync reads back."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    updated_at: datetime
+    ticket_id: int
 
 
 def _cursor(store: Store) -> tuple[datetime, int] | None:
@@ -592,13 +600,8 @@ def _cursor(store: Store) -> tuple[datetime, int] | None:
         ).fetchone()
     if row is None:
         return None
-    data = json.loads(row[0])
-    return datetime.fromisoformat(data["updated_at"]), int(data["ticket_id"])
-
-
-def _is_gone(error: TrackerError) -> bool:
-    # The client has no status attribute; this is how its messages start.
-    return str(error).startswith(("GitHub answered 404 ", "GitHub answered 410 "))
+    data = _Cursor.model_validate_json(row[0])
+    return data.updated_at, data.ticket_id
 
 
 def _mirror(store: Store, api: GithubIssuesApi, repo: str, number: int, ticket: Ticket) -> None:

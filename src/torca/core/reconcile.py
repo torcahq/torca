@@ -966,7 +966,11 @@ class _Pass:
     def _record_forges(self, reached: Mapping[str, str]) -> None:
         for via, error in reached.items():
             try:
-                notice = outage.record(self.deps.store, f"forge:{via}", not error, self.now, error)
+                cfg = self.deps.config.publishers.get(via)
+                forge = outage.forge_name(cfg.type if cfg is not None else "github")
+                notice = outage.record(
+                    self.deps.store, f"forge:{via}", not error, self.now, error, forge
+                )
             except (StoreError, sqlite3.Error) as exc:
                 self._skip(f"outage state of {via}", exc)
                 continue

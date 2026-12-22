@@ -10,13 +10,17 @@ to the forge as an ``Authorization: token`` header. Gitea and Forgejo take the t
 password with any user name, so git uses the askpass default, ``x-access-token``.
 
 Credential failures (HTTP 401/403) raise :class:`~torca.plugins.PublisherAuthError` whose message
-starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`.
+starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`. No connection, 5xx and 429 raise
+:class:`~torca.plugins.PublisherUnavailable`. Answers are read into the small models below; one
+that does not fit is a :class:`~torca.plugins.PublisherError` naming the request and the field.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -30,6 +34,7 @@ from torca.plugins import (
     CheckResult,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PublishRequest,
     PublishResult,
     PullRequest,
@@ -38,6 +43,8 @@ from torca.plugins import (
     SecretValue,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.publishers.answers import Answer, parse, parse_list
+from torca.publishers.github_limits import retry_after_s
 
 __all__ = ["GiteaPublisher"]
 
@@ -56,6 +63,74 @@ _GREEN = frozenset({"success", "skipped"})
 
 def _auth_error(what: str) -> PublisherAuthError:
     return PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} {what}")
+
+
+# ----------------------------------------------------------------------------- Gitea's answers
+
+
+class _Ref(Answer):
+    """The head or base of a pull request."""
+
+    ref: str | None = None
+    label: str | None = None
+    sha: str | None = None
+    repo_id: int | None = None
+
+
+class _Pull(Answer):
+    number: int | None = None
+    html_url: str
+    state: str | None = None
+    merged: bool | None = None
+    title: str | None = None
+    mergeable: bool | None = None
+    merge_commit_sha: str | None = None
+    updated_at: datetime | None = None
+    head: _Ref | None = None
+    base: _Ref | None = None
+
+
+class _Created(Answer):
+    number: int
+    html_url: str
+
+
+class _Label(Answer):
+    id: int
+    name: str
+
+
+class _Commit(Answer):
+    id: str
+
+
+class _Branch(Answer):
+    commit: _Commit
+
+
+class _Status(Answer):
+    status: str | None = None
+    state: str | None = None
+    context: str | None = None
+    target_url: str | None = None
+
+
+class _Combined(Answer):
+    state: str | None = None
+    statuses: list[_Status] | None = None
+
+
+class _User(Answer):
+    login: str | None = None
+
+
+class _Permissions(Answer):
+    push: bool | None = None
+    admin: bool | None = None
+
+
+class _Repo(Answer):
+    permissions: _Permissions | None = None
 
 
 class GiteaPublisher:
@@ -93,8 +168,10 @@ class GiteaPublisher:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.type = "gitea"
+        self._clock = clock
         self._token_ref = token
         self._read_ref = read_token or token
         self._api_url = api_url.rstrip("/")
@@ -153,9 +230,17 @@ class GiteaPublisher:
                 method, self._api_url + path, headers=headers, params=params, json=json
             )
         except httpx.HTTPError as e:
-            raise PublisherError(f"Gitea is unreachable: {type(e).__name__}") from e
+            raise PublisherUnavailable(f"Gitea is unreachable: {type(e).__name__}") from e
         status = resp.status_code
-        if 200 <= status < 300 or status in ok_statuses:
+        if 200 <= status < 300:
+            return resp
+        # Before ok_statuses: "not now" is never a refusal the caller reads as an answer.
+        if status >= 500 or status == 429:
+            raise PublisherUnavailable(
+                f"Gitea answered {status} for {method} {path}: {_message(resp)}".rstrip(": "),
+                retry_after_s(resp, self._clock()),
+            )
+        if status in ok_statuses:
             return resp
         if status in (401, 403):
             raise _auth_error(f"Gitea answered {status} for {method} {path}")
@@ -163,13 +248,27 @@ class GiteaPublisher:
 
     def _pages(
         self, path: str, secret: SecretValue, params: dict[str, str] | None = None
-    ) -> Iterator[Any]:
+    ) -> Iterator[object]:
         """The JSON of each page. The server may cap the page size, so the caller ends on an
         empty page."""
         for page in range(1, _MAX_PAGES + 1):
             query = {**(params or {}), "page": str(page), "limit": str(_PAGE_SIZE)}
             yield _json(self._request("GET", path, secret, params=query))
         raise PublisherError(f"Gitea lists more than {_MAX_PAGES} pages for {path}")
+
+    def _list_pages[A: Answer](
+        self,
+        model: type[A],
+        path: str,
+        secret: SecretValue,
+        params: dict[str, str] | None = None,
+    ) -> Iterator[list[A]]:
+        """Each page of a list endpoint read into ``model``, up to the first empty one."""
+        for page in self._pages(path, secret, params):
+            items = parse_list(model, page, f"Gitea GET {path}", PublisherError)
+            if not items:
+                return
+            yield items
 
     # ------------------------------------------------------------------------------------ publish
 
@@ -198,26 +297,24 @@ class GiteaPublisher:
             if existing is None:
                 raise PublisherError(f"Gitea refused the pull request: {_message(resp)}")
             return existing.url
-        data = _json(resp)
+        data = _parse(_Created, _json(resp), f"POST {base}/pulls")
         if req.labels:
             ids = self._label_ids(base, req.labels, secret)
             self._request(
-                "POST", f"{base}/issues/{data['number']}/labels", secret, json={"labels": ids}
+                "POST", f"{base}/issues/{data.number}/labels", secret, json={"labels": ids}
             )
-        return str(data["html_url"])
+        return data.html_url
 
     def _label_ids(self, base: str, names: Sequence[str], secret: SecretValue) -> list[int]:
         """Gitea takes label ids; create the labels the repository does not have."""
         have: dict[str, int] = {}
-        for page in self._pages(f"{base}/labels", secret):
-            if not page:
-                break
-            have.update({str(item["name"]): int(item["id"]) for item in page})
+        for page in self._list_pages(_Label, f"{base}/labels", secret):
+            have.update({item.name: item.id for item in page})
         for name in names:
             if name not in have:
                 body = {"name": name, "color": _LABEL_COLOR}
                 resp = self._request("POST", f"{base}/labels", secret, json=body)
-                have[name] = int(_json(resp)["id"])
+                have[name] = _parse(_Label, _json(resp), f"POST {base}/labels").id
         return [have[name] for name in names]
 
     # ----------------------------------------------------------------------------------- lookups
@@ -230,26 +327,25 @@ class GiteaPublisher:
         Gitea cannot filter the list by head, so every page is read.
         """
         found = []
-        for page in self._pages(f"{self._repo_path(repo)}/pulls", secret, {"state": state}):
-            if not page:
-                break
+        path = f"{self._repo_path(repo)}/pulls"
+        for page in self._list_pages(_Pull, path, secret, {"state": state}):
             for item in page:
                 if not _has_head(item, head):
                     continue
-                if item.get("merged"):
+                if item.merged:
                     st: PullRequestState = "merged"
-                elif item.get("state") == "open":
+                elif item.state == "open":
                     st = "open"
                 else:
                     st = "closed"
                 pr = PullRequest(
-                    url=str(item["html_url"]),
-                    number=item.get("number"),
+                    url=item.html_url,
+                    number=item.number,
                     head=head,
                     state=st,
-                    updated_at=item.get("updated_at"),
+                    updated_at=item.updated_at,
                 )
-                found.append((pr, str((item.get("head") or {}).get("sha") or "")))
+                found.append((pr, (item.head.sha if item.head else None) or ""))
         return sorted(found, key=lambda f: -(f[0].number or 0))
 
     def _open_pr(self, repo: RepoRef, head: str, secret: SecretValue) -> PullRequest | None:
@@ -282,7 +378,7 @@ class GiteaPublisher:
         path = f"{self._repo_path(repo)}/branches/{quote(head)}"
         resp = self._request("GET", path, secret, ok_statuses=(404,))
         if resp.status_code != 404:
-            return str(_json(resp)["commit"]["id"])
+            return _parse(_Branch, _json(resp), f"GET {path}").commit.id
         best = self._best_pr(repo, head, secret)
         if best is None or not best[1]:
             raise PublisherError(f"branch {head!r} is not on the forge")
@@ -297,14 +393,15 @@ class GiteaPublisher:
         sha = self._head_sha(repo, head, secret)
         path = f"{self._repo_path(repo)}/commits/{sha}/status"
         combined: set[str] = set()
-        statuses: list[dict[str, Any]] = []
+        statuses: list[_Status] = []
         # The server combines only the statuses of the page it returns, so read them all.
         for page in self._pages(path, secret):
-            found = page.get("statuses") or []
+            answer = _parse(_Combined, page, f"GET {path}")
+            found = answer.statuses or []
             if not found:
                 break
             statuses += found
-            combined.add(str(page.get("state", "")))
+            combined.add(answer.state or "")
         if not statuses:
             return CheckStatus(state="none")
         state: CheckState = "pending"
@@ -315,8 +412,8 @@ class GiteaPublisher:
         failed = [s for s in statuses if _status_of(s) in _RED]
         failing: list[str] = []
         if state == "red":
-            failing = sorted({str(s.get("context") or "status") for s in failed}) or ["status"]
-        urls = [str(s.get("target_url") or "") for s in (failed or statuses)]
+            failing = sorted({s.context or "status" for s in failed}) or ["status"]
+        urls = [s.target_url or "" for s in (failed or statuses)]
         url = next((u for u in urls if u.startswith(("http://", "https://"))), None)
         return CheckStatus(state=state, failing=failing, url=url)
 
@@ -330,8 +427,8 @@ class GiteaPublisher:
             raise PublisherError(f"{pr_url!r} is not a pull request of {repo.url!r}")
         secret = self._write()
         path = f"{base}/pulls/{match.group(1)}"
-        pr = _json(self._request("GET", path, secret))
-        if pr.get("merged") or pr.get("state") != "open":
+        pr = _parse(_Pull, _json(self._request("GET", path, secret)), f"GET {path}")
+        if pr.merged or pr.state != "open":
             return MergeResult(merged=False, reason="not_mergeable")
         resp = self._request(
             "POST",
@@ -341,11 +438,13 @@ class GiteaPublisher:
             ok_statuses=(403, 405, 409, 422),
         )
         if resp.status_code < 300:
-            try:
-                sha = _json(self._request("GET", path, secret)).get("merge_commit_sha")
-            except PublisherError:
-                sha = None  # merged all the same
-            return MergeResult(merged=True, sha=sha, reason="ok")
+            # The merge answer holds no commit; the pull request names it once merged.
+            merged = _parse(_Pull, _json(self._request("GET", path, secret)), f"GET {path}")
+            if not merged.merge_commit_sha:
+                raise PublisherError(
+                    f"Gitea merged {pr_url} but GET {path} names no merge_commit_sha"
+                )
+            return MergeResult(merged=True, sha=merged.merge_commit_sha, reason="ok")
         return MergeResult(merged=False, reason=self._refusal(resp, path, secret))
 
     def _refusal(self, resp: httpx.Response, path: str, secret: SecretValue) -> MergeReason:
@@ -361,12 +460,12 @@ class GiteaPublisher:
             return "checks"
         if "not allowed to merge" in message:
             return "denied"
-        pr = _json(self._request("GET", path, secret))
-        if pr.get("merged") or pr.get("state") != "open":
+        pr = _parse(_Pull, _json(self._request("GET", path, secret)), f"GET {path}")
+        if pr.merged or pr.state != "open":
             return "not_mergeable"
-        if _DRAFT_TITLE.match(str(pr.get("title", ""))):
+        if _DRAFT_TITLE.match(pr.title or ""):
             return "not_mergeable"
-        return "conflict" if pr.get("mergeable") is False else "not_mergeable"
+        return "conflict" if pr.mergeable is False else "not_mergeable"
 
     # ------------------------------------------------------------------------------- healthcheck
 
@@ -374,17 +473,18 @@ class GiteaPublisher:
         """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
         try:
             secret = self._write()
-            login = _json(self._request("GET", "/user", secret)).get("login")
+            login = _parse(_User, _json(self._request("GET", "/user", secret)), "GET /user").login
             if repo is None:
                 return CheckResult(ok=True, detail=f"token is valid ({login})")
             path = self._repo_path(repo)
-            perms = _json(self._request("GET", path, secret)).get("permissions") or {}
+            answer = _parse(_Repo, _json(self._request("GET", path, secret)), f"GET {path}")
         except PublisherError as e:
             return CheckResult(ok=False, detail=str(e))
+        perms = answer.permissions or _Permissions()
         slug = path.removeprefix("/repos/")
-        if not (perms.get("push") or perms.get("admin")):
+        if not (perms.push or perms.admin):
             return CheckResult(ok=False, detail=f"the token cannot push to {slug}")
-        if perms.get("admin"):
+        if perms.admin:
             return CheckResult(
                 ok=True,
                 detail=f"warning: the token's user has admin rights on {slug}; "
@@ -393,25 +493,29 @@ class GiteaPublisher:
         return CheckResult(ok=True, detail=f"token can push to {slug}")
 
 
-def _has_head(item: dict[str, Any], branch: str) -> bool:
+def _has_head(item: _Pull, branch: str) -> bool:
     """True when the pull request's head is ``branch`` of the repository itself (not of a fork).
 
     After the branch is deleted, ``head.ref`` reads ``refs/pull/<n>/head`` and only ``head.label``
     still names it.
     """
-    head = item.get("head") or {}
-    if branch not in (head.get("ref"), head.get("label")):
+    head = item.head or _Ref()
+    if branch not in (head.ref, head.label):
         return False
-    theirs, ours = head.get("repo_id"), (item.get("base") or {}).get("repo_id")
+    theirs, ours = head.repo_id, (item.base or _Ref()).repo_id
     return not (theirs and ours and theirs > 0 and theirs != ours)
 
 
-def _status_of(status: dict[str, Any]) -> str:
+def _status_of(status: _Status) -> str:
     # The state of one status is ``status``; the combined one is ``state``.
-    return str(status.get("status") or status.get("state") or "")
+    return status.status or status.state or ""
 
 
-def _json(resp: httpx.Response) -> Any:  # noqa: ANN401 - JSON body
+def _parse[A: Answer](model: type[A], data: object, what: str) -> A:
+    return parse(model, data, f"Gitea {what}", PublisherError)
+
+
+def _json(resp: httpx.Response) -> object:
     try:
         return resp.json()
     except ValueError as e:
