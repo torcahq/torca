@@ -1,0 +1,1 @@
+A stream runner's `result.json` is now read into a model its child also writes (`claude_agent`, `codex_cli`, `gemini_cli`). A result file whose `result` is not an object (a list, a string) is treated like a missing result, the runner's `no_result` row, instead of crashing the job after the agent had finished. (RUNNER-EVIDENCE)
