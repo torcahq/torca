@@ -155,6 +155,72 @@ def _budget_metric(cfg: TorcaConfig, store: Store, now: datetime) -> Metric:
     )
 
 
+def _merger_metrics(cfg: TorcaConfig, store: Store, now: datetime) -> list[Metric]:
+    """The merger's numbers per lane (``docs/merger.md``); none without the merger."""
+    from torca import merger_stats, merger_store  # here: only with the merger on
+    from torca.merger_model import EntryState, LaneState, RunState
+
+    entries: dict[tuple[str, ...], float] = {}
+    oldest: dict[tuple[str, ...], float] = {}
+    lane_state: dict[tuple[str, ...], float] = {}
+    red: dict[tuple[str, ...], float] = {}
+    run_count: Counter[tuple[str, ...]] = Counter()
+    merges: dict[tuple[str, ...], float] = {}
+    remaining: dict[tuple[str, ...], float] = {}
+    lanes = {lane.project: lane for lane in merger_store.lanes(store)}
+    names = sorted(set(cfg.merger_projects()) | (set(lanes) & set(cfg.projects)))
+    finished = set(RunState) - {RunState.QUEUED, RunState.RUNNING}
+    for name in names:
+        lane = lanes.get(name)
+        rows = merger_store.entries(store, name)
+        for state in EntryState:
+            entries[name, state.value] = sum(e.state is state for e in rows)
+        ready = [e.ready_at for e in rows if e.state is EntryState.READY and e.ready_at]
+        oldest[(name,)] = max(((now - min(ready)).total_seconds(), 0.0)) if ready else 0.0
+        for lane_kind in LaneState:
+            lane_state[name, lane_kind.value] = float(lane is not None and lane.state is lane_kind)
+        changes = merger_stats.lane_changes(store, name)
+        red[(name,)] = merger_stats.red_seconds(merger_stats.red_periods(changes, now))
+        for run in merger_store.runs(store, name, sorted(finished)):
+            run_count[name, run.kind.value, run.state.value] += 1
+        merges[(name,)] = sum(e.merged_at is not None for e in rows)
+        if lane is not None and lane.api_remaining is not None:
+            remaining[(name,)] = lane.api_remaining
+    return [
+        _metric("merger_entries", "Pull requests of a merger lane.", ("project", "state"), entries),
+        _metric(
+            "merger_oldest_ready_seconds",
+            "Age of the oldest ready pull request (0: none).",
+            ("project",),
+            oldest,
+        ),
+        _metric(
+            "merger_lane_state", "1 for the state of a lane.", ("project", "state"), lane_state
+        ),
+        _metric(
+            "merger_red_seconds_total",
+            "Seconds the base branch was red.",
+            ("project",),
+            red,
+            "counter",
+        ),
+        _metric(
+            "merger_runs_total",
+            "Finished test runs of the merger.",
+            ("project", "kind", "result"),
+            run_count,
+            "counter",
+        ),
+        _metric("merger_merges_total", "Pull requests merged.", ("project",), merges, "counter"),
+        _metric(
+            "merger_api_remaining",
+            "GitHub calls left in the window, as last seen.",
+            ("project",),
+            remaining,
+        ),
+    ]
+
+
 def _prefect_metrics(prefect: MetricsPort, now: datetime) -> list[Metric]:
     runs: dict[str, RunInfo] = {}
     # One read per state, so that many scheduled runs cannot hide the running ones. A run that
@@ -266,6 +332,7 @@ def collect(
         _metric("up", "1 if the component answered.", ("component",), {("prefect",): up}),
         *_store_metrics(store, now),
         *([_budget_metric(cfg, store, now)] if budget_limits(cfg) else []),
+        *(_merger_metrics(cfg, store, now) if cfg.merger_projects() else []),
         *from_prefect,
     ]
 
