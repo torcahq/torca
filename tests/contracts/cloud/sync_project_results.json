@@ -22,6 +22,7 @@
         "weight": 3,
         "max_running": null,
         "set_at": "2026-12-16T10:00:08.120000+00:00",
+        "digest": "14c2529eb4498c5d1ffd6915d05bf58a91bdda796af59f41d480d11c099d0479",
         "old": {
           "weight": 2
         },
@@ -42,6 +43,7 @@
         "weight": 1,
         "max_running": 4,
         "set_at": null,
+        "digest": "4b5e57f6eb2f42b9039b3d1e13929295f231749c510cbe341cd68036d9af97e2",
         "old": {
           "max_running": null
         },

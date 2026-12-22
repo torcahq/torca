@@ -38,9 +38,16 @@ class ProjectData(KindData):
     ready: int | None = Field(default=None, ge=0)
     held: int | None = Field(default=None, ge=0)
     set_by: str | None = Field(
-        default=None, description="Who set the stored value set last; `null`: only the file's."
+        default=None,
+        description="Who set the stored value set last: `cloud:<member>`, or `cli` for someone at"
+        " the Bridge; `null`: only the file's.",
     )
     set_at: AwareDatetime | None = None
+    digest: str | None = Field(
+        default=None,
+        description="Of the share and limit in effect, the stored values and the stored queue."
+        " A `project.set` names it in `expect.digest`.",
+    )
 
     def record_key(self) -> str:
         return self.name

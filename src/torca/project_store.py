@@ -151,15 +151,18 @@ class ProjectChange:
 
     values: ProjectValues
     changed: bool
+    #: The id of the queue in effect, and of the one a person stored, as this change left them.
     queue: str | None = None
+    stored_queue: str | None = None
     old: dict[str, Value] = field(default_factory=dict)
     old_unset: list[str] = field(default_factory=list)
     queue_alias: str | None = None
 
 
 ProjectGuard = Callable[[ProjectValues, "str | None"], None]
-"""Runs inside the transaction of a change with the project's values and the id of its queue in
-effect; raises :class:`ProjectStale` when they are no longer as the person saw them."""
+"""Runs inside the transaction of a change with the project's values and the id of the queue a
+person stored for it, if one did; raises :class:`ProjectStale` when they are no longer as the
+person who asked saw them."""
 
 
 def _stamp(when: datetime) -> str:
@@ -283,7 +286,7 @@ def set_project(
         if guard is not None:
             guard(
                 values_in_effect(config, {project: before})[project],
-                queue_store.project_queue_in(db, config, project),
+                queue_store.stored_project_queue_in(db, project),
             )
         old: dict[str, Value] = {}
         new: dict[str, Value] = {}
@@ -341,6 +344,7 @@ def set_project(
             values=values,
             changed=bool(undo or unset),
             queue=queue_store.project_queue_in(db, config, project),
+            stored_queue=queue_store.stored_project_queue_in(db, project),
             old=undo,
             old_unset=unset,
             queue_alias=alias,

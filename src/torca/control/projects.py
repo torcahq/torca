@@ -122,9 +122,16 @@ def _errors() -> Iterator[None]:
 
 
 def _views(
-    store: Store, config: TorcaConfig, names: Sequence[str] | None = None
+    store: Store,
+    config: TorcaConfig,
+    names: Sequence[str] | None = None,
+    change: project_store.ProjectChange | None = None,
 ) -> list[ProjectView]:
+    """``change``: show its project as that change left it, not as someone else's change after it
+    did (an undo is built from this)."""
     values = project_store.projects_in_effect(store, config)
+    if change is not None:
+        values[change.values.project] = change.values
     try:
         lookup: queue_store.QueueMap | None = queue_store.queue_map(store, config)
     except queue_store.QueueNotFound:
@@ -137,13 +144,18 @@ def _views(
     for name in sorted(values) if names is None else names:
         v = values[name]
         queue = None if lookup is None else lookup.project_queue(name)
+        queue_id = None if queue is None else queue.id
+        queue_set = lookup is not None and name in lookup.projects
+        if change is not None and change.values.project == name:
+            queue = None if lookup is None else lookup.queues.get(change.queue or "")
+            queue_id, queue_set = change.queue, change.stored_queue is not None
         latest = v.latest()
         out.append(
             ProjectView(
                 name=name,
-                queue=None if queue is None else queue.id,
+                queue=queue_id,
                 queue_name=None if queue is None else queue.name,
-                queue_set=lookup is not None and name in lookup.projects,
+                queue_set=queue_set,
                 weight=v.weight,
                 max_running=v.max_running,
                 file_weight=v.file_weight,
@@ -247,7 +259,7 @@ def set_project(
             guard=guard,
         )
         return ProjectChangeView(
-            project=_views(store, config, [project])[0],
+            project=_views(store, config, [project], change)[0],
             changed=change.changed,
             old=change.old,
             old_unset=change.old_unset,

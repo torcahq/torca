@@ -129,8 +129,9 @@ service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
 `[intake] urgent_priority`), `priority_set_by` and `priority_set_at`. `project` carries `queue`, and in section
 `state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
-`running`, `ready` and `held`, and `set_by` and `set_at` of the value a person set last (both `null` while only
-`torca.toml` decides). `weight` was listed under `config` before and never filled.
+`running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
+`torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
+change made at the Bridge: the local user and host name are never sent. `weight` was listed under `config` before and never filled.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
@@ -395,10 +396,15 @@ A member left out keeps its value; `"max_running": null` stores "no limit", whic
 again. `weight` and `max_running` are whole numbers of 1 or more: `0`, `true`, a fraction or a value
 both set and reset are `unknown_request` (to stop a project, pause it). An unknown project or queue is
 `refused`, code `changed`. `expect.changed_at`, when given, is compared with the project's `set_at`.
+`expect.digest`, when given, is compared with the project's `digest` now, inside the transaction of the change;
+it covers the share and limit in effect, every stored value with its time, and the stored queue, so it also
+notices a change of the queue and works for a project with nothing stored, where `changed_at` cannot. Like the
+digest of a ticket it is keyed by the Bridge: the service only echoes it.
 
-**Result**: `project`, `changed`, the values in effect (`queue`, `weight`, `max_running`, `set_at`),
+**Result**: `project`, `changed`, the values in effect (`queue`, `weight`, `max_running`, `set_at`), the new `digest`,
 `old` (the stored value before of each name that changed) and `old_unset` (the names that changed and
-had no stored value). **Undo**: `project.set` with `old` and `"reset": old_unset`. The project's
+had no stored value). **Undo**: `project.set` with `old` and `"reset": old_unset`,
+and the result's `digest` as `expect.digest`, so an Undo never overwrites what someone else set in between. The project's
 history names `cloud:<member>`; the request writes one Bridge event `cloud.project_set` with
 `project`, `changed`, the request id and `requested_by`. Examples:
 `tests/contracts/cloud/sync_answer_projects.json` and `tests/contracts/cloud/sync_project_results.json`.
@@ -406,7 +412,8 @@ history names `cloud:<member>`; the request writes one Bridge event `cloud.proje
 **Service obligations. Only administrators may change queues and projects.** The Bridge cannot see a member's
 role: the service must check that the member is an administrator of the account before it signs
 any `queue.*` or `project.set` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
-shown with every change of an existing queue, and name queues by id.
+shown with every change of an existing queue, and `expect.digest` as shown (for an Undo, from the result) with every
+`project.set`, and name queues by id.
 
 ## Canonical JSON
 

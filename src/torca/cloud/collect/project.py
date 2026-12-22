@@ -8,6 +8,8 @@ from collections.abc import Iterable
 
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import SourceUnavailable, config_of, open_store
+from torca.cloud.collect._projects import project_digest, shown_actor
+from torca.cloud.collect._tickets import digest_key
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.project import ProjectData
@@ -25,6 +27,7 @@ class ProjectCollector(Collector):
             views = {v.name: v for v in control.read_projects(config, open_store(config))}
         except (ControlError, QueueError) as error:
             raise SourceUnavailable(f"store: {error}") from error
+        key = digest_key(config)
         out: list[KindData] = []
         for name, project in sorted(config.projects.items()):
             v = views[name]
@@ -41,8 +44,16 @@ class ProjectCollector(Collector):
                         running=v.running,
                         ready=v.ready,
                         held=v.held,
-                        set_by=v.set_by,
+                        set_by=shown_actor(v.set_by),
                         set_at=v.set_at,
+                        digest=project_digest(
+                            name,
+                            weight=v.weight,
+                            max_running=v.max_running,
+                            stored=v.stored,
+                            stored_queue=v.queue if v.queue_set else None,
+                            key=key,
+                        ),
                     ),
                     ctx.shared,
                 )

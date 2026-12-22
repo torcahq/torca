@@ -1793,7 +1793,7 @@
             }
           ],
           "default": null,
-          "description": "Who set the stored value set last; `null`: only the file's.",
+          "description": "Who set the stored value set last: `cloud:<member>`, or `cli` for someone at the Bridge; `null`: only the file's.",
           "title": "Set By"
         },
         "set_at": {
@@ -1808,6 +1808,19 @@
           ],
           "default": null,
           "title": "Set At"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Of the share and limit in effect, the stored values and the stored queue. A `project.set` names it in `expect.digest`.",
+          "title": "Digest"
         }
       },
       "required": [

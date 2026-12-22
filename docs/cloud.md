@@ -316,7 +316,8 @@ The checks are those of [host actions](#host-actions); the three settings are in
   (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request
   id and who asked. The result carries what the web app needs to undo the change.
 - `project.set` names the project by its name in `torca.toml`; an unknown project is refused. Its
-  `expect.changed_at` is the project's `set_at`. It writes one Bridge event `cloud.project_set`, and
+  `expect.changed_at` is the project's `set_at`, and its `expect.digest` the project's `digest`, which
+  also covers the queue: a project that changed since is refused. It writes one Bridge event `cloud.project_set`, and
   the project's history names `cloud:<member>`.
 
 The protocol, results and what the service must do are in

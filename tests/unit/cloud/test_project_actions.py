@@ -168,6 +168,83 @@ def test_undo_built_only_from_the_result(env: Env, args: dict[str, Any]) -> None
     assert state() == before
 
 
+def undo_of(result: dict[str, Any]) -> dict[str, Any]:
+    undo: dict[str, Any] = {"project": result["project"], **result["old"]}
+    if result["old_unset"]:
+        undo["reset"] = result["old_unset"]
+    return undo
+
+
+@pytest.mark.parametrize("first", [{"weight": 5}, {"reset": ["weight"]}, {"queue": "fast"}])
+@pytest.mark.parametrize("other", ["weight", "max_running", "queue"])
+def test_an_undo_never_overwrites_a_change_made_in_between(
+    env: Env, first: dict[str, Any], other: str
+) -> None:
+    fast, slow = env.make("fast"), env.make("slow")
+    control.set_project(None, "api", weight=3)
+    args = {k: fast if v == "fast" else v for k, v in first.items()}
+    result = done(env.do("project.set", {"project": "api", **args}))
+    if other == "queue":
+        control.set_project(None, "api", queue=slow)
+    elif other == "weight":
+        control.set_project(None, "api", weight=8)
+    else:
+        control.set_project(None, "api", max_running=8)
+    before = state()
+    refused = env.do("project.set", undo_of(result), expect={"digest": result["digest"]})
+    assert refused["refusal"]["code"] == "changed"
+    assert state() == before
+
+
+def test_an_undo_with_the_digest_runs_when_nothing_changed(env: Env) -> None:
+    before = state()
+    result = done(env.do("project.set", {"project": "api", "weight": 5, "max_running": 2}))
+    done(env.do("project.set", undo_of(result), expect={"digest": result["digest"]}))
+    assert state() == before
+
+
+def test_the_record_and_the_request_agree_on_the_digest(env: Env) -> None:
+    from torca.cloud.collect._projects import project_digest
+    from torca.cloud.collect._tickets import digest_key
+    from torca.config.load import load_config
+
+    def shown() -> str:
+        p = view()
+        return project_digest(
+            p.name,
+            weight=p.weight,
+            max_running=p.max_running,
+            stored=p.stored,
+            stored_queue=p.queue if p.queue_set else None,
+            key=digest_key(load_config(None)),
+        )
+
+    seen = shown()  # nothing stored: no changed_at could guard this
+    result = done(env.do("project.set", {"project": "api", "weight": 5}, expect={"digest": seen}))
+    assert result["digest"] == shown() != seen
+    again = env.do("project.set", {"project": "api", "weight": 6}, expect={"digest": seen})
+    assert again["refusal"]["code"] == "changed"
+    assert view().weight == 5
+
+
+def test_the_result_is_what_this_change_left(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Someone else's change right after the transaction must not get into the result's digest."""
+    real = project_store.set_project
+
+    def then_someone_else(*args: Any, **kwargs: Any) -> project_store.ProjectChange:
+        change = real(*args, **kwargs)
+        real(args[0], args[1], "api", weight=9, actor="cli:other")
+        return change
+
+    with monkeypatch.context() as patch:
+        patch.setattr(project_store, "set_project", then_someone_else)
+        result = done(env.do("project.set", {"project": "api", "weight": 5}))
+    assert result["weight"] == 5
+    refused = env.do("project.set", undo_of(result), expect={"digest": result["digest"]})
+    assert refused["refusal"]["code"] == "changed"
+    assert view().weight == 9
+
+
 @pytest.mark.parametrize("bad", [1.5, True, 0, "2"])
 def test_the_arguments_take_whole_numbers_only(bad: object) -> None:
     from pydantic import ValidationError

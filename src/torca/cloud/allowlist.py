@@ -70,6 +70,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "held": STATE,
         "set_by": STATE,
         "set_at": STATE,
+        "digest": STATE,
     },
     "ticket": {
         **dict.fromkeys(
