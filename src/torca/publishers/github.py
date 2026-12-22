@@ -28,7 +28,23 @@ from pydantic import BaseModel, ConfigDict
 
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
-from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, MergeResult
+from torca.forges import (
+    MESSAGE_MAX,
+    TITLE_MAX,
+    BranchDelete,
+    CheckState,
+    CheckStatus,
+    GuardedMerge,
+    GuardedMergeOutcome,
+    MergeMethod,
+    MergeReason,
+    MergeResult,
+    Retarget,
+    in_prefix,
+    merge_refusal,
+    never_merge_into,
+    outside_text,
+)
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
     GitError,
@@ -52,9 +68,15 @@ from torca.plugins import (
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
+from torca.publishers.github_limits import SECONDARY_WAIT_S, unavailable
 from torca.publishers.github_limits import message as _message
-from torca.publishers.github_limits import unavailable
-from torca.publishers.github_snapshot import Limits, read_open_pulls, shared_limits, usage
+from torca.publishers.github_snapshot import (
+    WRITE_GAP_S,
+    Limits,
+    read_open_pulls,
+    shared_limits,
+    usage,
+)
 
 if TYPE_CHECKING:
     from torca.config.schema import PublisherConfig
@@ -81,6 +103,11 @@ _REPOS_PATH = re.compile(r"/repos/([^/]+)/")
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
 LANDED_MAX_FILES = 30
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
+# How GitHub words a 405 from a rule of the base branch (protection or a ruleset).
+_BRANCH_RULE = re.compile(
+    r"rule violation|protected branch|review|status check|required|signed|linear history",
+    re.IGNORECASE,
+)
 # Check run conclusions that do not fail a required check on GitHub; all others do.
 _PASSING = frozenset({"success", "neutral", "skipped"})
 _SEVERITY: dict[CheckState, int] = {"green": 0, "pending": 1, "red": 2}
@@ -153,6 +180,7 @@ class GithubPublisher:
         config: Config | None = None,
         lease: BridgeTokens | None = None,
         clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -167,6 +195,7 @@ class GithubPublisher:
         self._lease = lease
         self._required_checks = (config or GithubPublisher.Config()).required_checks
         self._clock = clock
+        self._sleep = sleep
         self._who = "lease" if lease else f"app:{app.app_id}" if app else self._read_ref
         """Whose limit the calls count against (never a token)."""
         self._pushed: dict[str, str] = {}
@@ -549,6 +578,214 @@ class GithubPublisher:
             else:
                 reason = "not_mergeable"
         return MergeResult(merged=False, reason=reason)
+
+    def _pull_path(self, repo: RepoRef, pr_url: str) -> tuple[str, str]:
+        """``(owner, /repos/<o>/<r>/pulls/<n>)`` of ``pr_url``, which must be of ``repo``."""
+        owner, name = self._owner_repo(repo)
+        found = _PULL_NUMBER.search(pr_url)
+        wanted = f"/{owner}/{name}/pull/".casefold()
+        if found is None or wanted not in pr_url.casefold():
+            raise PublisherError(f"{pr_url!r} is not a pull request of {owner}/{name}")
+        return owner, f"/repos/{owner}/{name}/pulls/{found.group(1)}"
+
+    def _write(
+        self,
+        owner: str,
+        method: str,
+        path: str,
+        secret: SecretValue,
+        *,
+        json: Any = None,  # noqa: ANN401 - JSON body
+        ok_statuses: Sequence[int] = (),
+    ) -> httpx.Response:
+        """One write: one at a time per credential, :data:`WRITE_GAP_S` apart. After an answer
+        that names a time to wait (``retry-after``, a used-up limit) every write raises
+        :class:`PublisherUnavailable` without a call until that time: the round ends there."""
+        limits = self._limits(owner)
+        with limits.write_lock:
+            now = self._clock()
+            if limits.writes_blocked_until > now:
+                raise PublisherUnavailable(
+                    "GitHub asked to wait before the next write",
+                    limits.writes_blocked_until - now,
+                )
+            gap = limits.last_write + WRITE_GAP_S - now
+            if gap > 0:
+                self._sleep(gap)
+            try:
+                return self._request(method, path, secret, json=json, ok_statuses=ok_statuses)
+            except PublisherUnavailable as exc:
+                if exc.retry_after_s is not None or "rate limit" in str(exc).lower():
+                    wait = exc.retry_after_s if exc.retry_after_s is not None else SECONDARY_WAIT_S
+                    limits.writes_blocked_until = self._clock() + wait
+                raise
+            finally:
+                limits.last_write = self._clock()
+
+    def merge_at(
+        self,
+        repo: RepoRef,
+        pr_url: str,
+        *,
+        base: str,
+        expected_head: str,
+        method: MergeMethod,
+        title: str,
+        message: str = "",
+    ) -> GuardedMerge:
+        """Merge ``pr_url`` into ``base`` only while its head is ``expected_head`` (write
+        credential: the token, or the app's installation token).
+
+        One ``GET /pulls/<n>`` first: a base that is not ``base``, a head that moved, a pull
+        request already merged or closed is answered from it without a write. Then ``PUT
+        /pulls/<n>/merge`` with ``sha`` = ``expected_head``, ``commit_title`` and
+        ``commit_message``. GitHub: ``sha`` is the "SHA that pull request head must match to
+        allow merge", answered with "409 Conflict if sha was provided and pull request head did
+        not match"; 405 "if merge cannot be performed" (a conflict, a rule of the base branch, a
+        draft); 403 when the credential may not; 422 for a failed validation. An app without the
+        ``workflows`` permission may not merge a change of ``.github/workflows/``, whatever the
+        status: ``workflow_refused``.
+        """
+        # The lane's base itself first: a protected branch is refused before any call.
+        refusal = merge_refusal(base, base) if expected_head else "no checked head commit"
+        if refusal is not None:
+            return GuardedMerge(outcome="refused", detail=refusal)
+        owner, path = self._pull_path(repo, pr_url)
+        secret = self._write_secret(repo)
+        data = self._request("GET", path, secret).json()
+        seen_base = str((data.get("base") or {}).get("ref") or "")
+        seen_head = str((data.get("head") or {}).get("sha") or "")
+        if data.get("merged") or data.get("merged_at"):
+            sha = data.get("merge_commit_sha")
+            return GuardedMerge(outcome="already_merged", sha=str(sha) if sha else None)
+        if data.get("state") != "open":
+            return GuardedMerge(outcome="closed")
+        refusal = merge_refusal(seen_base, base)
+        if refusal is not None:
+            return GuardedMerge(outcome="refused", detail=refusal)
+        if seen_head != expected_head:
+            return GuardedMerge(outcome="head_moved", head=seen_head or None)
+        if data.get("draft"):
+            return GuardedMerge(outcome="not_mergeable", detail="it is a draft")
+        body = {
+            "merge_method": method,
+            "sha": expected_head,
+            "commit_title": outside_text(title, TITLE_MAX) or f"Merge pull request {pr_url}",
+            "commit_message": outside_text(message, MESSAGE_MAX, one_line=False),
+        }
+        resp = self._write(
+            owner, "PUT", f"{path}/merge", secret, json=body, ok_statuses=(403, 405, 409, 422)
+        )
+        status = resp.status_code
+        if status < 300:
+            return GuardedMerge(outcome="merged", sha=str(resp.json()["sha"]))
+        said = outside_text(_message(resp), 300)
+        outcome: GuardedMergeOutcome
+        if _WORKFLOW_REFUSED.search(_message(resp)):
+            return GuardedMerge(
+                outcome="workflow_refused",
+                detail="it changes workflow files and the Bridge's credential has no right on"
+                f" workflows: merge it by hand. GitHub: {said}",
+            )
+        if status == 409:
+            outcome = "head_moved"
+        elif status == 403:  # a rate limit raised PublisherUnavailable already: never "denied"
+            outcome = "denied"
+        elif status == 405 and (
+            "conflict" in said.lower()
+            or data.get("mergeable") is False
+            or data.get("mergeable_state") == "dirty"
+        ):
+            outcome = "conflict"
+        elif status == 405 and _BRANCH_RULE.search(said):
+            outcome = "branch_rule"
+        elif "already merged" in said.lower():
+            outcome = "already_merged"
+        else:
+            outcome = "not_mergeable"
+        return GuardedMerge(outcome=outcome, detail=said)
+
+    def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
+        """``PATCH /pulls/<n>`` with ``base`` (write credential); an open pull request only.
+        GitHub: the base "should be an existing branch on the current repository"."""
+        owner, path = self._pull_path(repo, pr_url)
+        secret = self._write_secret(repo)
+        data = self._request("GET", path, secret).json()
+        if data.get("state") != "open":
+            return Retarget(outcome="not_open")
+        if (data.get("base") or {}).get("ref") == base:
+            return Retarget(outcome="unchanged")
+        resp = self._write(
+            owner, "PATCH", path, secret, json={"base": base}, ok_statuses=(403, 422)
+        )
+        said = outside_text(_message(resp), 300) if resp.status_code >= 300 else ""
+        if resp.status_code == 403:
+            return Retarget(outcome="denied", detail=said)
+        if resp.status_code == 422:
+            return Retarget(outcome="refused", detail=said)
+        return Retarget(outcome="retargeted")
+
+    def delete_branch(
+        self, repo: RepoRef, name: str, expected_head: str, *, branch_prefix: str
+    ) -> BranchDelete:
+        """Delete branch ``name`` (write credential) if it is under ``<branch_prefix>/`` and at
+        ``expected_head``.
+
+        GitHub's ``DELETE /git/refs/heads/<name>`` takes no expected commit, so the branch is
+        read first (``GET /git/ref/heads/<name>``) and left alone when it moved; a push between
+        the two calls is not seen. The base of an open pull request (``GET /pulls?base=<name>``)
+        is ``kept``: GitHub closes a pull request whose base goes. GitHub answers 204, or 422
+        "Validation failed, an attempt was made to delete the default branch" (and for a
+        protected branch): ``kept``; a branch that does not exist is ``gone``.
+        """
+        if not in_prefix(name, branch_prefix):
+            return BranchDelete(
+                outcome="outside_prefix",
+                detail=f"{outside_text(name, 100)!r} is not under {branch_prefix!r}/",
+            )
+        if never_merge_into(name):
+            return BranchDelete(
+                outcome="kept", detail=f"torca never deletes {outside_text(name, 100)!r}"
+            )
+        owner, repo_name = self._owner_repo(repo)
+        secret = self._write_secret(repo)
+        ref = quote(name, safe="/")
+        found = self._request(
+            "GET", f"/repos/{owner}/{repo_name}/git/ref/heads/{ref}", secret, ok_statuses=(404,)
+        )
+        if found.status_code == 404:
+            return BranchDelete(outcome="gone")
+        data = found.json()
+        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
+        if sha != expected_head:
+            return BranchDelete(outcome="moved", detail=f"the branch is at {str(sha)[:12]}")
+        onto = self._request(
+            "GET",
+            f"/repos/{owner}/{repo_name}/pulls",
+            secret,
+            params={"state": "open", "base": name, "per_page": "1"},
+        ).json()
+        if not isinstance(onto, list):
+            raise PublisherError("GitHub gave no list of pull requests")
+        if onto:
+            return BranchDelete(
+                outcome="kept", detail=f"it is the base of pull request #{onto[0].get('number')}"
+            )
+        resp = self._write(
+            owner,
+            "DELETE",
+            f"/repos/{owner}/{repo_name}/git/refs/heads/{ref}",
+            secret,
+            ok_statuses=(403, 404, 409, 422),
+        )
+        said = outside_text(_message(resp), 300) if resp.status_code >= 300 else ""
+        if resp.status_code < 300:
+            return BranchDelete(outcome="deleted")
+        if resp.status_code == 404 or "does not exist" in said.lower():
+            return BranchDelete(outcome="gone")
+        if resp.status_code == 403:
+            return BranchDelete(outcome="denied", detail=said)
+        return BranchDelete(outcome="kept", detail=said)
 
     # ---------------------------------------------------------------------------------- landing
 
