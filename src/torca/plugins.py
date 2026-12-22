@@ -551,14 +551,26 @@ class OpenPull(BaseModel):
     mergeable: Literal["clean", "conflict", "unknown"] = "unknown"
     """``unknown``: the forge has not computed it yet, or the snapshot cannot tell."""
     updated_at: datetime | None = None
+    title: str = ""
+    """Text from outside: redacted and cut by the reader, shown as text only."""
+    author: str = ""
+    """The login of whoever opened it (``""`` when the forge does not say)."""
+    labels: list[str] = Field(default_factory=list)
+    review_decision: Literal[
+        "approved", "changes_requested", "review_required", "none", "unknown"
+    ] = "unknown"
+    """``none``: no review is required. ``unknown``: the snapshot cannot tell."""
+    checks: Literal["green", "pending", "red", "none", "unknown"] = "unknown"
+    """The combined checks of the head commit; ``none``: it has none; ``unknown``: the snapshot
+    cannot tell (then ask :meth:`~torca.forges.Forge.check_status`)."""
 
 
 class OpenPulls(BaseModel):
     """Every open pull request of one repository, all base branches, read at one moment.
 
-    A snapshot is complete: a reader that could not read every page raises instead of
-    returning one. ``base_heads`` maps a base branch to its commit where the read gave it (only
-    bases with an open pull request); ``mergeable_known`` is False when the read cannot tell
+    A snapshot is complete: a reader that could not read every page raises instead of returning one.
+    ``base_heads`` maps a base branch to its commit where the read gave it (only bases with an open
+    pull request; none from a REST fallback); ``mergeable_known`` is False when the read cannot tell
     ``mergeable`` at all (then every pull request says ``unknown`` and a caller asks as before).
     """
 
