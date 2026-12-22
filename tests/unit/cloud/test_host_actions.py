@@ -196,6 +196,39 @@ def test_resume_host_without_a_pause_is_done_and_lifts_nothing(env: Env) -> None
     assert env.results()[request["id"]]["result"] == {"host": "host-a", "lifted": False}
 
 
+def test_resume_host_with_the_mark_it_saw(env: Env) -> None:
+    """An Undo names the pause it means: after a later pause of the host was merged into it, a
+    resume with the first mark is refused and lifts nothing; one with the present mark lifts it."""
+    paused = env.ask("pause_host")
+    env.run(rounds=3)
+    first = env.results()[paused["id"]]["result"]["changed_at"]
+    assert first == env.held()["host:host-a"].since.isoformat()
+
+    control.pause(None, PauseScope("host", "host-a"), duration_s=7200, set_by="cli:me@here")
+    merged = env.held()["host:host-a"]
+    assert merged.until is None  # the first pause still decides how long it holds
+    assert merged.mark.isoformat() != first
+
+    stale = env.ask("resume_host", expect={"pause_changed_at": first})
+    env.run(rounds=3)
+    result = env.results()[stale["id"]]
+    assert result["state"] == "refused"
+    assert result["refusal"]["code"] == "changed"
+    assert env.held()["host:host-a"] == merged
+    assert [kind for kind, _, _ in env.events] == ["cloud.host_paused"]
+
+    present = env.ask("resume_host", expect={"pause_changed_at": merged.mark.isoformat()})
+    env.run(rounds=3)
+    assert env.results()[present["id"]]["result"] == {"host": "host-a", "lifted": True}
+    assert env.held() == {}
+
+
+def test_resume_host_with_a_mark_and_no_pause_is_refused(env: Env) -> None:
+    request = env.ask("resume_host", expect={"pause_changed_at": "2026-12-16T10:00:00Z"})
+    env.run(rounds=3)
+    assert env.results()[request["id"]]["refusal"]["code"] == "changed"
+
+
 def test_off_by_default_nothing_runs_and_nothing_is_reported(env: Env) -> None:
     request = env.ask("pause_host")
     env.run(host_actions=False)

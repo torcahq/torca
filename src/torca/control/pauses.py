@@ -14,6 +14,8 @@ from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Protocol
 
+from pydantic import Field
+
 from torca import paths, prefect_io, queue_store
 from torca import pauses as pause_ops
 from torca.bridge import prefect_home as bridge_prefect_home
@@ -21,13 +23,14 @@ from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
-from torca.control import ControlError, NotFound, ViewModel
+from torca.control import ControlError, NotFound, PolicyRefused, ViewModel
 from torca.model import Pause, PauseReason, PauseScope
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
 
 __all__ = [
     "MAX_REASON_CHARS",
+    "PauseChanged",
     "PauseResult",
     "PauseView",
     "PausesPort",
@@ -65,6 +68,10 @@ class PauseView(ViewModel):
     auto_resume: bool
     note: str
     active: bool
+    changed_at: datetime = Field(exclude=True)
+    """The pause's mark (:attr:`torca.model.Pause.mark`): it changes with every pause merged in.
+    For the cloud only (record ``pause``, results): not in the JSON of ``torca status``,
+    ``pause`` and ``resume``, which stay as they were."""
 
 
 class PauseResult(ViewModel):
@@ -74,6 +81,10 @@ class PauseResult(ViewModel):
     warning: str = ""
     kept: bool = False
     """The scope was paused already and, with ``keep_held``, that pause was left as it is."""
+
+
+class PauseChanged(PolicyRefused):
+    """A resume named a mark that is not the pause's (any more): nothing was lifted."""
 
 
 class ResumeResult(ViewModel):
@@ -127,6 +138,7 @@ def pause_view(pause: Pause, now: datetime, names: Mapping[str, str] | None = No
         auto_resume=pause.auto_resume,
         note=pause.note,
         active=pause.active_at(now),
+        changed_at=pause.mark,
     )
 
 
@@ -230,13 +242,19 @@ def resume(
     config_path: str | os.PathLike[str] | None,
     scope: PauseScope | None,
     *,
+    expect_mark: datetime | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> ResumeResult:
     """Remove the pause of ``scope``, or every pause when it is None.
 
     Raises :class:`~torca.control.NotFound` when there is no pause of that scope. ``all`` is a
-    scope of its own: resuming it leaves project, host and runner pauses in place.
+    scope of its own: resuming it leaves project, host and runner pauses in place. With
+    ``expect_mark`` (a scope must be given) the pause's mark (:attr:`~torca.model.Pause.mark`) is
+    compared with it under the pauses lock: no pause of the scope, or another mark, raises
+    :class:`PauseChanged` and nothing is lifted.
     """
+    if expect_mark is not None and scope is None:
+        raise ValueError("expect_mark needs a scope")
     config = load_config(config_path)
     if scope is not None:
         scope = _queue_scope(config, scope, deleted=True)
@@ -248,6 +266,10 @@ def resume(
         removed.clear()
         for held in envelope.pauses:
             (removed if scope is None or held.scope == scope else kept).append(held)
+        if expect_mark is not None and not any(_same_mark(p.mark, expect_mark) for p in removed):
+            raise PauseChanged(
+                f'the pause of scope "{scope}" changed after it was shown; nothing was lifted'
+            )
         if scope is not None and not removed:
             raise NotFound(f'no pause of scope "{scope}"')
         return envelope.model_copy(update={"pauses": kept})
@@ -264,10 +286,18 @@ def resume(
     )
 
 
+def _same_mark(actual: datetime, given: datetime) -> bool:
+    try:
+        return actual == given
+    except TypeError:  # one with a zone, one without
+        return False
+
+
 def resume_host(
     config_path: str | os.PathLike[str] | None,
     host: str,
     *,
+    expect_mark: datetime | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> ResumeResult:
     """``torca resume host:<host>``: lift the pause of that one host and no other.
@@ -279,4 +309,4 @@ def resume_host(
     scope = PauseScope.parse(f"host:{host}")
     if scope.kind != "host" or scope.value != host:
         raise ValueError(f"not a host name: {host!r}")
-    return resume(config_path, scope, clock=clock)
+    return resume(config_path, scope, expect_mark=expect_mark, clock=clock)

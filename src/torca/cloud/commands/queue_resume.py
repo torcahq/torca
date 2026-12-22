@@ -21,7 +21,11 @@ class ResumeQueue(RequestHandler[ResumeQueueArgs]):
         with queue_refusals():
             queue = live_queue(ctx.config_path, args.queue, expect)
             try:
-                removed = pauses.resume(ctx.config_path, PauseScope("queue", queue.id)).removed
+                removed = pauses.resume(
+                    ctx.config_path,
+                    PauseScope("queue", queue.id),
+                    expect_mark=expect.pause_changed_at,
+                ).removed
             except NotFound:
                 removed = []
         # A pause that had run out was only still listed: lifting it changes nothing.

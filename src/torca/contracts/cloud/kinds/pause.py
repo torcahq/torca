@@ -23,6 +23,10 @@ class PauseData(KindData):
     auto_resume: bool = False
     note: str = ""
     active: bool = True
+    changed_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The pause's mark: ``since``, or when the last pause of the scope was merged into it. Send it
+    as ``expect.pause_changed_at`` with ``resume_host`` or ``queue.resume`` (null: an older Bridge,
+    which does not check it)."""
 
     def record_key(self) -> str:
         return self.scope
