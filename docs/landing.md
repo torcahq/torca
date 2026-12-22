@@ -169,9 +169,25 @@ against the old result's branch, with the same three proofs: proven, the ticket 
 above; not proven, it stays blocked and gets a comment that the work may already be in the base.
 `blocked → done` (T17) is allowed for this proof only: a late job report or a command never makes
 a blocked ticket done, and a ticket that was requeued or cancelled while the proof was read is left alone. Tickets that come `after` it are free once it is done.
-This check runs once per rebuild: the event `landing.landed_checked` settles the rebuild, also
-when its run ended otherwise or the ticket moved on, and a settled rebuild is not read again. A
-rebuild whose run has not finished yet costs no tracker call.
+The check tries the branches of all earlier runs of the ticket, newest first (the rebuilt one,
+then those of the earlier runs' reports), and stops at the first proof; the comment names the
+newest branch and is written once per ticket and branch.
+
+The outcome that counts is that of the last run that continues the rebuild. A run torca queued by
+itself (an `infra_failure` or a decline retried as the next run number) continues it: its report
+decided `requeue` and claimed the next run with the claim id `requeue:<job key>` of the run
+before. A run started for another reason (a person's `torca ticket requeue`, which intake claims
+with a random id) does not; the rebuild is then settled and the ticket left alone.
+
+The event `landing.landed_checked` settles the rebuild, also when its last run ended otherwise
+or the ticket moved on. A settled rebuild is not read again, with one exception: settled without
+proof while an old pull request was open, it lists those pull requests (`watch`) and is checked
+again once one of them is no longer in the pass's open-pull snapshot (no call per ticket). A
+merge then proves it; a pull request closed without a merge leaves no proof and settles it for
+good. A rebuild whose run has not finished yet costs no tracker call.
+
+Rebuilds that a version before LANDED-RECHECK settled (their event has no `v`) and did not prove
+are checked once more with these rules after the upgrade, at most 5 per pass.
 
 ## Merging the base into a result
 

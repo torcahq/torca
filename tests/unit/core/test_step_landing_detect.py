@@ -17,6 +17,7 @@ import respx
 from torca.codestore import CodeStore
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
+from torca.core.pull_snapshots import PassPulls
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import landing_detect
 from torca.model import ItemState, WorkItem, check_item_transition, job_key
@@ -25,7 +26,10 @@ from torca.plugins import (
     Landed,
     MergeCheck,
     Notification,
+    OpenPull,
+    OpenPulls,
     PublisherError,
+    PublisherUnavailable,
     TrackerError,
 )
 from torca.publishers.github import GithubPublisher
@@ -126,13 +130,17 @@ class Pass:
             publisher=lambda name: publisher,
             installation_id=lambda: "test",
         )
+        self.snapshots: object = None
+        """A publisher read through the pass's open-pull snapshots (``PassPulls``), if set."""
 
     def run(self) -> None:
+        forge = self.snapshots
         ctx = StepContext(
             deps=cast("Any", self.deps),
             now=NOW,
             notice=self.notices.append,
             repair=lambda *args: None,
+            pulls=None if forge is None else PassPulls(lambda name: cast("Any", forge)),
         )
         landing_detect.step(ctx)
 
@@ -1033,3 +1041,405 @@ def test_real_tracker_set_state_never_takes_blocked_to_done(tmp_path: Path, repo
     with pytest.raises(TrackerError):
         run.real.set_state(run.ref, ItemState.DONE, "pull request merged")
     assert run.item().state is ItemState.BLOCKED
+
+
+# ------------------------------- LANDED-RECHECK: a retry, a later merge, an older branch (#3700)
+
+INSTALL = "test"
+
+
+def _key(run: int, tid: str = "7") -> str:
+    return job_key(INSTALL, "tickets", tid, run)
+
+
+def _rebuild(run: Pass, rebuild_run: int, branch: str, pr_url: str | None = None) -> None:
+    run.store.append_event(
+        "landing.rebuild",
+        dedup_key=f"landing.rebuild:7:{rebuild_run}",
+        ticket_id=7,
+        data={"run": rebuild_run, "pr_url": pr_url, "previous_attempt": {"branch": branch}},
+    )
+
+
+def _finished(
+    run: Pass,
+    n: int,
+    outcome: str,
+    *,
+    requeue: bool = False,
+    branch: str | None = None,
+    pr_url: str | None = None,
+    tid: str = "7",
+) -> None:
+    run.store.append_event(
+        "job.finished",
+        dedup_key=f"finished:{_key(n, tid)}",
+        ticket_id=int(tid),
+        job_key=_key(n, tid),
+        data={"outcome": outcome, "requeue": requeue, "branch": branch, "pr_url": pr_url},
+    )
+
+
+def _claimed(run: Pass, n: int, claim_id: str) -> None:
+    run.store.append_event(
+        "item.claimed",
+        dedup_key=f"item.claimed:{_key(n)}",
+        ticket_id=7,
+        job_key=_key(n),
+        data={"claim_id": claim_id, "run": n, "project": "app"},
+    )
+
+
+def _set(run: Pass, state: ItemState, runs: int) -> None:
+    run.tracker.items = [run.tracker.items[0].model_copy(update={"state": state, "runs": runs})]
+
+
+def test_retry_by_torca_is_followed_to_its_last_run(tmp_path: Path, repos: Repos) -> None:
+    """Gap 1: run 2 (the rebuild) ended with infra_failure and torca queued run 3 itself."""
+    repos.result({"a.txt": "mine\n"})
+    squash = repos.move_base({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _rebuild(run, 2, BRANCH)
+    _finished(run, 2, "infra_failure", requeue=True)
+    _set(run, ItemState.RETRY, 2)
+    run.run()  # torca's next run is not claimed yet: wait
+    assert run.events("landing.landed_checked") == []
+    _claimed(run, 3, f"requeue:{_key(2)}")
+    _set(run, ItemState.RUNNING, 3)
+    run.run()  # run 3 is running: wait
+    assert run.events("landing.landed_checked") == []
+    _finished(run, 3, "no_changes")
+    _set(run, ItemState.BLOCKED, 3)
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {squash}")]
+    assert [(e["run"], e["last_run"]) for e in run.events("landing.landed_checked")] == [(2, 3)]
+
+
+def test_real_tracker_retry_is_followed_without_its_claimed_event(
+    tmp_path: Path, repos: Repos
+) -> None:
+    """``item.claimed`` is written after the job was submitted (never, when Prefect is down): the
+    claim itself must be enough, while run 3 is claimed and after it ended."""
+    repos.result({"a.txt": "mine\n"})
+    commit = repos.move_base({"a.txt": "mine\n"})
+    run = RealPass(tmp_path, repos, MergedPulls({}))
+    tid = str(run.tid)
+    claim = run._claim(1)
+    run.real.set_state(run.ref, ItemState.IN_REVIEW, "run r1: success")
+    run.real.release(run.ref, claim, "ready", "run r1: success", "attempt")
+    run.real.set_state(run.ref, ItemState.BLOCKED, "rebuild")
+    run.real.requeue(run.ref)
+    run.store.append_event(
+        "landing.rebuild",
+        dedup_key=f"landing.rebuild:{tid}:2",
+        ticket_id=run.tid,
+        data={"run": 2, "pr_url": PR_URL, "previous_attempt": {"branch": BRANCH}},
+    )
+    claim = run._claim(2)
+    _finished(run, 2, "infra_failure", requeue=True, tid=tid)
+    run.real.release(run.ref, claim, "retry", "run r2: infra_failure", "infra")
+    claim = f"requeue:{_key(2, tid)}"
+    assert run.real.claim(run.item(), claim, 3).ok
+    run.run()
+    assert run.events("landing.landed_checked") == []
+
+    run.real.set_state(run.ref, ItemState.RUNNING, "run r3 accepted")
+    _finished(run, 3, "no_changes", tid=tid)
+    run.real.release(run.ref, claim, "blocked", "run r3: no_changes", "attempt")
+    run.run()
+    assert run.item().state is ItemState.DONE
+    assert [e["ref"] for e in run.events("landing.landed")] == [commit]
+
+
+def test_retry_after_a_persons_requeue_is_left_alone(tmp_path: Path, repos: Repos) -> None:
+    """Run 3 was claimed by intake (a person's requeue with new instructions), not by torca's
+    retry of run 2: its no_changes is not the rebuild's outcome."""
+    repos.result({"a.txt": "mine\n"})
+    repos.move_base({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _rebuild(run, 2, BRANCH)
+    _finished(run, 2, "infra_failure", requeue=True)
+    _claimed(run, 3, "0123456789abcdef0123456789abcdef")
+    _finished(run, 3, "no_changes")
+    _set(run, ItemState.BLOCKED, 3)
+    run.run()
+    run.run()
+    assert run.tracker.states == []
+    assert run.tracker.comments == {}
+    assert [e["skipped"] for e in run.events("landing.landed_checked")] == [
+        "the rebuild did not end with no_changes"  # run 2's own outcome: the chain ends there
+    ]
+
+
+def _push(repos: Repos, branch: str, files: dict[str, str]) -> None:
+    git(repos.work, "checkout", "-q", "-B", branch, "main")
+    repos.commit(files)
+    git(repos.work, "push", "-q", str(repos.entry), f"HEAD:refs/heads/{branch}")
+    git(repos.work, "checkout", "-q", "main")
+
+
+B1, B2 = "torca/7-fix-it/r1", "torca/7-fix-it/r2"
+
+
+def _older_branch_history(run: Pass) -> None:
+    """Run 1 left B1, run 2 left B2, run 3 rebuilt B2 and ended with no_changes."""
+    _finished(run, 1, "success", branch=B1)
+    _finished(run, 2, "success", branch=B2)
+    _rebuild(run, 3, B2)
+    _finished(run, 3, "no_changes")
+    _set(run, ItemState.BLOCKED, 3)
+
+
+def test_older_branch_is_checked_newest_first(tmp_path: Path, repos: Repos) -> None:
+    """Gap 3: the work landed through run 1's branch, not through the rebuilt run 2's."""
+    _push(repos, B1, {"a.txt": "mine\n"})
+    _push(repos, B2, {"a.txt": "mine, rebuilt\n"})
+    squash = repos.move_base({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _older_branch_history(run)
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {squash}")]
+    assert [e["branch"] for e in run.events("landing.landed")] == [B1]
+
+
+def test_no_proof_on_any_branch_stays_blocked(tmp_path: Path, repos: Repos) -> None:
+    _push(repos, B1, {"a.txt": "mine\n"})
+    _push(repos, B2, {"a.txt": "mine, rebuilt\n"})
+    repos.move_base({"b.txt": "other\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _older_branch_history(run)
+    run.run()
+    run.run()
+    assert run.tracker.states == []
+    assert list(run.tracker.comments) == [f"landing.landed_checked:{B2}"]
+    assert [e["checked"] for e in run.events("landing.landed_checked")] == [[B2, B1]]
+
+
+class Forge:
+    """A github-like forge read through the pass's open-pull snapshot; counts every call."""
+
+    def __init__(self) -> None:
+        self.open = [PR_URL]
+        self.merged: dict[str, str] = {}  # branch -> merge commit
+        self.down = False  # GitHub's limit is used up, or it is unreachable
+        self.calls: list[str] = []
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        self.calls.append("open_pulls")
+        pulls = [OpenPull(number=12, url=u, head=BRANCH, base="main") for u in self.open]
+        return OpenPulls(pulls=pulls, base_heads={"main": "b" * 40})
+
+    def base_head(self, repo: RepoRef, base: str) -> str:
+        self.calls.append("base_head")
+        return "b" * 40
+
+    def merge_check(
+        self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+    ) -> MergeCheck:
+        self.calls.append("merge_check")
+        return MergeCheck.conflict()
+
+    def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Landed:
+        self.calls.append(f"landed {head}")
+        if self.down:
+            raise PublisherUnavailable("rate limited")
+        if head in self.merged:
+            return Landed.yes(self.merged[head], "merged")
+        return Landed.no("not in the base")
+
+    def landed_commit(self, repo: RepoRef, sha: str, base: str) -> Landed:
+        self.calls.append("landed_commit")
+        return Landed.no("no")
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        self.calls.append("close_landed")
+
+
+def _github_blocked(tmp_path: Path) -> tuple[Pass, Forge]:
+    forge = Forge()
+    run = Pass(tmp_path, GITHUB_CONFIG, [_blocked_item("web")], publisher=forge)
+    run.snapshots = forge
+    _rebuild(run, 2, BRANCH, PR_URL)
+    _finished(run, 2, "no_changes")
+    return run, forge
+
+
+def _quiet(run: Pass, forge: Forge) -> None:
+    """Two more passes: no forge call and no new event."""
+    events, calls = run.store.list_events(), list(forge.calls)
+    run.run()
+    run.run()
+    assert forge.calls == calls
+    assert run.store.list_events() == events
+
+
+def test_merged_later_is_checked_again_once_the_pull_request_left(tmp_path: Path) -> None:
+    """Gap 2: no proof while the old pull request is open; it is merged later."""
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    assert run.tracker.states == []
+    assert [e.get("watch") for e in run.events("landing.landed_checked")] == [[PR_URL]]
+    forge.calls.clear()
+    run.run()  # still open: only the pass's one snapshot read, no event
+    assert forge.calls == ["open_pulls"]
+    assert len(run.events("landing.landed_checked")) == 1
+
+    forge.open, forge.merged = [], {BRANCH: "c" * 40}
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {'c' * 40}")]
+    assert len(run.tracker.comments) == 2  # the note once, then "Already in the base branch"
+    _set(run, ItemState.DONE, 2)
+    _quiet(run, forge)
+
+
+def test_unread_open_pulls_do_not_count_as_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    forge.calls.clear()
+
+    def refused(repo: RepoRef) -> OpenPulls:
+        raise PublisherUnavailable("rate limited")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(forge, "open_pulls", refused)
+        run.run()
+    assert forge.calls == []
+    assert len(run.events("landing.landed_checked")) == 1
+
+    forge.open, forge.merged = [], {BRANCH: "c" * 40}
+    run.run()  # still watched
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {'c' * 40}")]
+
+
+def test_forge_down_at_the_recheck_is_asked_again(tmp_path: Path) -> None:
+    """No answer is not "no proof": the one check after the merge must not be lost."""
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    forge.open, forge.merged, forge.down = [], {BRANCH: "c" * 40}, True
+    with pytest.raises(RuntimeError, match="rate limited"):
+        run.run()
+    assert run.tracker.states == []
+    assert len(run.events("landing.landed_checked")) == 1
+
+    forge.down = False
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {'c' * 40}")]
+
+
+def test_forge_down_during_a_conflict_check_starts_no_rebuild(tmp_path: Path) -> None:
+    forge = Forge()
+    forge.down = True
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=forge)
+    with pytest.raises(RuntimeError, match="rate limited"):
+        run.run()
+    assert run.events("landing.conflict") == []
+    forge.down = False
+    run.run()
+    assert len(run.events("landing.conflict")) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"side_effect": httpx.ConnectError("down")},
+        {"return_value": httpx.Response(429, json={"message": "rate limit"})},
+    ],
+    ids=["unreachable", "rate-limit"],
+)
+def test_github_that_cannot_answer_now_is_raised(tmp_path: Path, answer: dict[str, Any]) -> None:
+    pub = _github(tmp_path)
+    repo = RepoRef(url="https://github.com/example-org/web.git", base_branch="main")
+    with respx.mock() as router:
+        router.get(url__startswith=API).mock(**answer)
+        with pytest.raises(PublisherUnavailable):
+            pub.landed(repo, BRANCH, "main", pr_url=PR_URL)
+        with pytest.raises(PublisherUnavailable):
+            pub.landed_commit(repo, "d" * 40, "main")
+
+
+def test_closed_without_merge_is_settled_for_good(tmp_path: Path) -> None:
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    forge.open = []  # closed, never merged
+    run.run()
+    assert run.tracker.states == []
+    assert [e.get("recheck") for e in run.events("landing.landed_checked")] == [True, None]
+    assert len(run.tracker.comments) == 1  # the note is not written again
+    _quiet(run, forge)
+
+
+def test_old_history_of_a_retry_is_repaired_once(tmp_path: Path, repos: Repos) -> None:
+    """What the old version wrote for gap 1: run 2 settled although torca retried it."""
+    repos.result({"a.txt": "mine\n"})
+    squash = repos.move_base({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _rebuild(run, 2, BRANCH)
+    _finished(run, 2, "infra_failure", requeue=True)
+    run.store.append_event(
+        "landing.landed_checked",
+        dedup_key="landing.landed_checked:7:2",
+        ticket_id=7,
+        data={"run": 2, "skipped": "the rebuild did not end with no_changes"},
+    )
+    _claimed(run, 3, f"requeue:{_key(2)}")
+    _finished(run, 3, "no_changes")
+    _set(run, ItemState.BLOCKED, 3)
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {squash}")]
+    _set(run, ItemState.DONE, 3)
+    events = run.store.list_events()
+    run.run()
+    run.run()
+    assert run.store.list_events() == events
+
+
+def test_old_history_of_an_older_branch_is_repaired_once(tmp_path: Path, repos: Repos) -> None:
+    _push(repos, B1, {"a.txt": "mine\n"})
+    _push(repos, B2, {"a.txt": "mine, rebuilt\n"})
+    squash = repos.move_base({"a.txt": "mine\n"})
+    run = Pass(tmp_path, repos.config, [_blocked_item("app")], code_store=repos.code)
+    _older_branch_history(run)
+    run.store.append_event(
+        "landing.landed_checked",
+        dedup_key="landing.landed_checked:7:3",
+        ticket_id=7,
+        data={"run": 3, "branch": B2, "base": "x"},
+    )
+    run.tracker.comments[f"landing.landed_checked:{B2}"] = "the old note"
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {squash}")]
+    assert run.tracker.comments[f"landing.landed_checked:{B2}"] == "the old note"
+
+
+def test_old_histories_are_repaired_over_several_passes(tmp_path: Path, repos: Repos) -> None:
+    run = Pass(tmp_path, repos.config, [], code_store=repos.code)
+    gets: list[str] = []
+    run.tracker.get = lambda ref: gets.append(ref.id)  # type: ignore[method-assign]
+    count = landing_detect.REPAIRS_PER_PASS + 2
+    for tid in range(1, count + 1):
+        run.store.append_event(
+            "landing.rebuild",
+            dedup_key=f"landing.rebuild:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "previous_attempt": {"branch": BRANCH}},
+        )
+        _finished(run, 2, "task_failed", tid=str(tid))
+        run.store.append_event(
+            "landing.landed_checked",
+            dedup_key=f"landing.landed_checked:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "skipped": "the rebuild did not end with no_changes"},
+        )
+
+    def repaired() -> int:
+        return sum(1 for e in run.events("landing.landed_checked") if e.get("v"))
+
+    run.run()
+    assert repaired() == landing_detect.REPAIRS_PER_PASS
+    run.run()
+    assert repaired() == count
+    run.run()
+    assert repaired() == count
+    assert gets == []  # an outcome other than no_changes costs no tracker call
