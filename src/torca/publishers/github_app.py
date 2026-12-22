@@ -27,7 +27,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Protocol
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -36,6 +36,13 @@ from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.plugins import PublisherAuthError, PublisherError, PublisherUnavailable
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_limits import unavailable
+from torca.publishers.github_models import (
+    AppInfo,
+    Installation,
+    InstallationToken,
+    ManifestConversion,
+    read,
+)
 from torca.redact import Redactor, get_redactor
 
 __all__ = [
@@ -202,7 +209,7 @@ class GithubApp:
         method: str,
         path: str,
         *,
-        json_body: Any = None,  # noqa: ANN401 - JSON body
+        json_body: object = None,
         ok: tuple[int, ...] = (),
     ) -> httpx.Response:
         headers = {
@@ -235,16 +242,18 @@ class GithubApp:
         with self._lock:
             if self._install_url is None:
                 try:
-                    data = self._request("GET", "/app").json()
-                    self._install_url = f"{str(data['html_url']).rstrip('/')}/installations/new"
-                except (PublisherError, ValueError, KeyError, TypeError):
+                    info = read(self._request("GET", "/app"), AppInfo)
+                    if info.html_url is None:
+                        raise PublisherError("GitHub named no html_url for the app")
+                    self._install_url = f"{info.html_url.rstrip('/')}/installations/new"
+                except PublisherError:
                     return f"{web_url(self._api_url)}/settings/installations"
             return self._install_url
 
     def check(self) -> str:
         """The app's slug, if GitHub accepts the JWT."""
-        data = self._request("GET", "/app").json()
-        return str(data.get("slug", self.app_id))
+        info = read(self._request("GET", "/app"), AppInfo)
+        return info.slug or str(self.app_id)
 
     def installation_id(self, owner: str, repo: str) -> int:
         """The installation on ``owner`` (cached per owner)."""
@@ -255,7 +264,7 @@ class GithubApp:
         resp = self._request("GET", f"/users/{quote(owner, safe='')}/installation", ok=(404,))
         if resp.status_code == 404:
             raise AppNotInstalled(f"{owner}/{repo}", self.install_url())
-        installation = int(resp.json()["id"])
+        installation = read(resp, Installation).id
         with self._lock:
             self._installations[key] = installation
         return installation
@@ -287,7 +296,7 @@ class GithubApp:
         if token is not None:
             return token
         installation = self.installation_id(owner, repo)
-        body: dict[str, Any] = {"repositories": [repo]}
+        body: dict[str, object] = {"repositories": [repo]}
         if permissions is not None:
             body["permissions"] = dict(permissions)
         resp = self._request(
@@ -301,15 +310,16 @@ class GithubApp:
                 with self._lock:
                     self._installations.pop(owner.casefold(), None)
             raise AppNotInstalled(slug, self.install_url())
+        answer = read(resp, InstallationToken)
+        value = answer.token
         try:
-            data = resp.json()
-            value = str(data["token"])
-            expires = datetime.fromisoformat(str(data["expires_at"])).timestamp()
-            granted = {str(k): str(v) for k, v in (data.get("permissions") or {}).items()}
-        except (ValueError, KeyError, TypeError):
+            expires = datetime.fromisoformat(answer.expires_at).timestamp()
+        except ValueError:
             raise PublisherError(
-                "GitHub sent an installation token answer torca cannot read"
+                "GitHub's answer to POST /app/installations/<id>/access_tokens does not fit: "
+                "expires_at (not a time)"
             ) from None
+        granted = dict(answer.permissions or {})
         self._redactor.register(value)
         token = _Token(SecretValue(value, f"github-app:{self.app_id}/{slug}"), expires, granted)
         with self._lock:
@@ -369,7 +379,7 @@ class _AppSettings(Protocol):
     def read_token(self) -> str: ...
 
 
-def app_kwargs(cfg: _AppSettings) -> dict[str, Any]:
+def app_kwargs(cfg: _AppSettings) -> dict[str, object]:
     """The credential keyword arguments of the ``github`` publisher for a ``[publishers.<p>]``."""
     if cfg.auth == "app":
         return {"app_id": cfg.app_id, "private_key": cfg.private_key}
@@ -379,7 +389,7 @@ def app_kwargs(cfg: _AppSettings) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------- manifest
 
 
-def app_manifest(name: str, *, redirect_url: str, url: str = _REPO_URL) -> dict[str, Any]:
+def app_manifest(name: str, *, redirect_url: str, url: str = _REPO_URL) -> dict[str, object]:
     """The app manifest: a private app with exactly :data:`APP_PERMISSIONS` and no webhook."""
     return {
         "name": name,
@@ -429,20 +439,16 @@ def convert_manifest_code(
         raise PublisherError(
             f"GitHub answered {resp.status_code} for the code; codes work once, for one hour"
         )
-    try:
-        data = resp.json()
-        pem = str(data["pem"])
-        credentials = AppCredentials(
-            app_id=int(data["id"]),
-            slug=str(data["slug"]),
-            html_url=str(data["html_url"]),
-            private_key=SecretValue(pem, "github-app-manifest"),
-        )
-    except (ValueError, KeyError, TypeError):
-        raise PublisherError("GitHub sent an answer torca cannot read") from None
+    data = read(resp, ManifestConversion)
+    credentials = AppCredentials(
+        app_id=data.id,
+        slug=data.slug,
+        html_url=data.html_url,
+        private_key=SecretValue(data.pem, "github-app-manifest"),
+    )
     registry = redactor or get_redactor()
-    for secret in (pem, data.get("client_secret"), data.get("webhook_secret")):
-        if isinstance(secret, str) and secret:
+    for secret in (data.pem, data.client_secret, data.webhook_secret):
+        if secret:
             registry.register(secret)
     return credentials
 
@@ -457,7 +463,7 @@ _FORM = """<!doctype html>
 """
 
 
-def manifest_form(action: str, manifest: Mapping[str, Any]) -> str:
+def manifest_form(action: str, manifest: Mapping[str, object]) -> str:
     """The page that posts ``manifest`` to GitHub (the manifest flow needs a form POST)."""
     from html import escape
 
