@@ -50,7 +50,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from torca import paths, queue_store
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
@@ -68,11 +68,12 @@ from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.core.code_refresh import RefreshResult
 from torca.core.report import changed_files
+from torca.forecast import HISTORY, Forecast, ForecastInputs, Job, forecast
 from torca.landing import InflightItem
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.notify import notify
 from torca.pauses import add_pause
-from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, plan
+from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, Reason, plan
 from torca.plugins import (
     Notification,
     Notifier,
@@ -81,8 +82,14 @@ from torca.plugins import (
     TrackerUnavailable,
     WorkItem,
 )
-from torca.prefect_io import PrefectError, PrefectUnavailable, RunInfo, StateType
-from torca.store import Event, Store, StoreError
+from torca.prefect_io import (
+    HOST_TAG_PREFIX,
+    PrefectError,
+    PrefectUnavailable,
+    RunInfo,
+    StateType,
+)
+from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError
 from torca.testing import faults
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
@@ -727,18 +734,151 @@ def _enforce_budgets(deps: IntakeDeps, now: datetime, dry_run: bool) -> list[Pau
     return []
 
 
-def _budget_reasons(waiting: dict[ItemRef, str], pauses: Iterable[Pause]) -> None:
-    """Prefix the wait reason of a ticket held by a budget pause with the budget's reason."""
-    texts = {
-        f"paused: {p.scope} until": p.note.split(";")[0]
+def _other(text: str) -> Reason:
+    """A reason the planner did not give: a failed resolve, refresh, claim or submit."""
+    return Reason("other", {}, text)
+
+
+def _budget_reasons(reasons: dict[ItemRef, Reason], pauses: Iterable[Pause]) -> None:
+    """Prefix the wait reason of a ticket held by a budget pause with the budget's reason; its
+    code becomes ``budget``, with the budget's text in ``budget``."""
+    texts: dict[tuple[object, object], str] = {
+        (p.scope.kind, p.scope.value): p.note.split(";")[0]
         for p in pauses
         if p.reason is PauseReason.BUDGET
     }
-    for ref, why in waiting.items():
-        for prefix, text in texts.items():
-            if why.startswith(prefix):
-                waiting[ref] = f"{text}; {why}"
-                break
+    for ref, why in reasons.items():
+        if why.code != "paused" or "steps" in why.args:
+            continue
+        text = texts.get((why.args.get("scope"), why.args.get("value")))
+        if text is not None:
+            reasons[ref] = Reason("budget", {**why.args, "budget": text}, f"{text}; {why.text}")
+
+
+def _tag(run: RunInfo, prefix: str) -> str:
+    return next((t.removeprefix(prefix) for t in run.tags if t.startswith(prefix)), "")
+
+
+def _job(run: RunInfo, *, started: bool) -> Job:
+    return Job(
+        project=_tag(run, _PROJECT_TAG),
+        route=_tag(run, _ROUTE_TAG),
+        runner=_tag(run, _RUNNER_TAG) or None,
+        queue=_tag(run, _QUEUE_TAG),
+        host=(_tag(run, HOST_TAG_PREFIX) or None) if started else None,
+        started_at=run.start_time if started else None,
+    )
+
+
+def _after_pass(inputs: PlanInputs, submitted: Sequence[Candidate]) -> PlanInputs:
+    """The planner's inputs as the pass left them: its submits are unfinished runs now."""
+    gone = {c.item.ref for c in submitted}
+    by_project = dict(inputs.running_by_project)
+    by_runner = dict(inputs.running_by_runner)
+    by_queue = dict(inputs.running_by_queue)
+    by_queue_project = dict(inputs.running_by_queue_project)
+    for c in submitted:
+        project, runner = c.spec.project, c.spec.runner.name
+        by_project[project] = by_project.get(project, 0) + 1
+        by_runner[runner] = by_runner.get(runner, 0) + 1
+        if c.queue:
+            by_queue[c.queue] = by_queue.get(c.queue, 0) + 1
+            key = (c.queue, project)
+            by_queue_project[key] = by_queue_project.get(key, 0) + 1
+    return dataclasses.replace(
+        inputs,
+        candidates=[c for c in inputs.candidates if c.item.ref not in gone],
+        running_by_project=by_project,
+        running_by_runner=by_runner,
+        running_by_queue=by_queue,
+        running_by_queue_project=by_queue_project,
+    )
+
+
+def _forecast(
+    deps: IntakeDeps,
+    inputs: PlanInputs,
+    submitted: Sequence[Candidate],
+    unstarted_runs: Sequence[RunInfo],
+    started_runs: Sequence[RunInfo],
+) -> Forecast | None:
+    """What starts next and where (``docs/queues.md``), worked out after the pass's submits.
+    ``None`` when it fails: the error is logged and the stored forecast is marked old."""
+    if not isinstance(deps.tracker, TicketsTracker):
+        return None
+    try:
+        durations, pool = deps.store.finished_run_times(HISTORY)
+        unstarted = sorted(
+            unstarted_runs, key=lambda r: (r.expected_start_time is None, r.expected_start_time)
+        )
+        own = [
+            Job(c.spec.project, c.spec.route, c.spec.runner.name, queue=c.queue) for c in submitted
+        ]
+        return forecast(
+            ForecastInputs(
+                plan=_after_pass(inputs, submitted),
+                running=[_job(r, started=True) for r in started_runs],
+                unstarted=[*(_job(r, started=False) for r in unstarted), *own],
+                durations=durations,
+                pool_durations=pool,
+            )
+        )
+    except Exception:
+        _log.exception("could not work out what starts next; the stored forecast is old")
+        return None
+
+
+def _forecast_rows(
+    deps: IntakeDeps, ahead: Forecast | None, at: datetime
+) -> tuple[ForecastPass, list[ForecastRow]] | None:
+    """``ahead`` as the store keeps it; ``None`` without one, or when this fails (logged)."""
+    if ahead is None:
+        return None
+    try:
+        rows = [
+            ForecastRow(number, p.position, p.host, p.wave, p.eta_s)
+            for p in ahead.placed
+            if (number := _ticket_id(deps, p.ref)) is not None
+        ]
+        facts = ForecastPass(
+            at=at,
+            horizon_s=ahead.horizon_s,
+            lookahead=ahead.lookahead,
+            placed=len(ahead.placed),
+            cut=ahead.cut,
+        )
+    except Exception:
+        _log.exception("could not store what starts next; the stored forecast is old")
+        return None
+    return facts, rows
+
+
+def _store_reasons(
+    deps: IntakeDeps,
+    reasons: Mapping[ItemRef, Reason],
+    started: Iterable[Candidate],
+    at: datetime,
+    ahead: Forecast | None = None,
+) -> None:
+    """Keep why each ready torca ticket waits (``docs/queues.md``), with code ``after`` for the
+    ones that wait for a prerequisite, and the forecast of the pass (``ahead``; ``None`` marks
+    the stored one old). A failure is logged and never fails the pass."""
+    if not isinstance(deps.tracker, TicketsTracker):
+        return
+    try:
+        gone = {c.item.ref for c in started}
+        rows: dict[int, tuple[str, Mapping[str, Any], str]] = {}
+        for ticket_id, prereqs in deps.store.unfinished_prerequisites().items():
+            numbers = ", ".join(str(i) for i in prereqs)
+            rows[ticket_id] = ("after", {"tickets": prereqs}, f"waits for ticket {numbers}")
+        for ref, why in reasons.items():
+            number = _ticket_id(deps, ref)
+            if number is not None and ref not in gone:
+                rows[number] = (why.code, why.args, why.text)
+        stored = _forecast_rows(deps, ahead, at)
+        deps.store.replace_wait_reasons(rows, at, forecast=stored, forecast_old=stored is None)
+    except Exception as exc:
+        _log.warning("could not store why the ready tickets wait: %s", exc)
 
 
 # ------------------------------------------------------------------------------------- pass
@@ -775,56 +915,64 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         if runner_cfg.max_concurrent is not None:
             key = accounts[name]
             caps[key] = min(caps.get(key, runner_cfg.max_concurrent), runner_cfg.max_concurrent)
-    decided = plan(
-        PlanInputs(
-            candidates=candidates,
-            unmatched=unmatched,
-            pauses=pauses,
-            unstarted_by_route=unstarted,
-            unstarted_by_queue=_unstarted_by_queue(unstarted_runs),
-            host_reports=reports,
-            now=now,
-            lookahead=cfg.intake.lookahead,
-            max_claims_per_pass=cfg.intake.max_claims_per_pass,
-            report_interval_s=HOST_REPORT_INTERVAL_S,
-            quota_reserve=cfg.quota.reserve,
-            quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
-            inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
-            landing={name: proj.landing for name, proj in cfg.projects.items()},
-            running_by_project=running,
-            weights={name: proj.weight for name, proj in cfg.projects.items()},
-            max_running={name: proj.max_running for name, proj in cfg.projects.items()},
-            max_running_total=cfg.intake.max_running_total,
-            urgent_priority=cfg.intake.urgent_priority,
-            accounts=accounts,
-            running_by_runner=_running_by_runner([*unstarted_runs, *started_runs]) if caps else {},
-            max_concurrent=caps,
-            queues=queues.queues if queues else {},
-            running_by_queue=queues.running if queues else {},
-            running_by_queue_project=queues.running_in_queue if queues else {},
-            queue_shares=queues.shares if queues else False,
-        )
+    inputs = PlanInputs(
+        candidates=candidates,
+        unmatched=unmatched,
+        pauses=pauses,
+        unstarted_by_route=unstarted,
+        unstarted_by_queue=_unstarted_by_queue(unstarted_runs),
+        host_reports=reports,
+        now=now,
+        lookahead=cfg.intake.lookahead,
+        max_claims_per_pass=cfg.intake.max_claims_per_pass,
+        report_interval_s=HOST_REPORT_INTERVAL_S,
+        quota_reserve=cfg.quota.reserve,
+        quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
+        inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
+        landing={name: proj.landing for name, proj in cfg.projects.items()},
+        running_by_project=running,
+        weights={name: proj.weight for name, proj in cfg.projects.items()},
+        max_running={name: proj.max_running for name, proj in cfg.projects.items()},
+        max_running_total=cfg.intake.max_running_total,
+        urgent_priority=cfg.intake.urgent_priority,
+        accounts=accounts,
+        running_by_runner=_running_by_runner([*unstarted_runs, *started_runs]) if caps else {},
+        max_concurrent=caps,
+        queues=queues.queues if queues else {},
+        running_by_queue=queues.running if queues else {},
+        running_by_queue_project=queues.running_in_queue if queues else {},
+        queue_shares=queues.shares if queues else False,
     )
-    waiting = {**failed, **decided.waiting}
-    _budget_reasons(waiting, pauses)
+    decided = plan(inputs)
+    reasons = {ref: _other(why) for ref, why in failed.items()} | decided.reasons
+    _budget_reasons(reasons, pauses)
     if dry_run:
-        return Plan(selected=list(decided.selected), waiting=waiting, queue_of=decided.queue_of)
+        return _plan(list(decided.selected), reasons, decided.queue_of)
 
     blocked = _refresh_bases(deps, decided.selected)
     submitted: list[Candidate] = []
     stop_reason: str | None = None
     for c in decided.selected:
         if c.spec.project in blocked:
-            waiting[c.item.ref] = blocked[c.spec.project]
+            reasons[c.item.ref] = _other(blocked[c.spec.project])
             continue
         if stop_reason is not None:
-            waiting[c.item.ref] = f"not tried: {stop_reason}"
+            reasons[c.item.ref] = _other(f"not tried: {stop_reason}")
             continue
         ok, reason, stop = _start(deps, c)
         if ok:
             submitted.append(c)
             continue
-        waiting[c.item.ref] = reason or "not started"
+        reasons[c.item.ref] = _other(reason or "not started")
         if stop:
             stop_reason = reason
-    return Plan(selected=submitted, waiting=waiting, queue_of=decided.queue_of)
+    ahead = _forecast(deps, inputs, submitted, unstarted_runs, started_runs)
+    _store_reasons(deps, reasons, submitted, now, ahead)
+    return _plan(submitted, reasons, decided.queue_of)
+
+
+def _plan(
+    selected: list[Candidate], reasons: dict[ItemRef, Reason], queue_of: dict[ItemRef, str]
+) -> Plan:
+    waiting = {ref: why.text for ref, why in reasons.items()}
+    return Plan(selected=selected, waiting=waiting, reasons=reasons, queue_of=queue_of)

@@ -1,0 +1,1 @@
+After every intake pass torca keeps why each ready ticket waits, as a code with arguments, the text and since when; `torca ticket show` prints it as `waiting: <text> (since ...)` and the cloud ticket record sends it in `waiting_reason` ([work queues](docs/queues.md#why-a-ready-ticket-waits)). (QUEUES-PLAN-REASONS)

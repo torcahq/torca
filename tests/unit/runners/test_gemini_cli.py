@@ -22,7 +22,7 @@ from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
 from torca.plugins import CredentialPlan, HomeBind, RunContext, RunnerRequest, RunnerResult
-from torca.runners.gemini_cli import GeminiCliRunner
+from torca.runners.gemini_cli import GeminiCliRunner, GeminiEvidence
 from torca.runners.stream import StreamEnd
 
 pytestmark = [
@@ -182,7 +182,7 @@ def test_mapping_rows(
     outcome: Outcome,
     error_kind: str | None,
 ) -> None:
-    res = run.runner().map_events(evidence, _end(stderr_tail=stderr))
+    res = run.runner().map_events(GeminiEvidence.model_validate(evidence), _end(stderr_tail=stderr))
     assert (res.outcome, res.error_kind) == (outcome, error_kind), res.detail
 
 

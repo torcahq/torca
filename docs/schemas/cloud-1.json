@@ -42,6 +42,7 @@
     "host": "#/$defs/HostData",
     "notice": "#/$defs/NoticeData",
     "pause": "#/$defs/PauseData",
+    "plan": "#/$defs/PlanData",
     "project": "#/$defs/ProjectData",
     "queue": "#/$defs/QueueData",
     "quota": "#/$defs/QuotaData",
@@ -1266,6 +1267,172 @@
         "host"
       ],
       "title": "PauseHostArgs",
+      "type": "object"
+    },
+    "PlanData": {
+      "description": "The forecast of the intake pass whose picture last changed. Key: ``current``.\n\nIt is sent again only when a position, reason, host or the minute of an expected start\nchanged (or the forecast became old), so ``at`` is the pass of that change.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "horizon_s": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Horizon S",
+          "type": "number"
+        },
+        "lookahead": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Lookahead",
+          "type": "integer"
+        },
+        "placed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Placed",
+          "type": "integer"
+        },
+        "cut": {
+          "default": false,
+          "description": "The line stopped at its most tickets.",
+          "title": "Cut",
+          "type": "boolean"
+        },
+        "old": {
+          "default": false,
+          "description": "A later pass could not work out a forecast.",
+          "title": "Old",
+          "type": "boolean"
+        },
+        "tickets": {
+          "items": {
+            "$ref": "#/$defs/PlanTicket"
+          },
+          "title": "Tickets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "title": "PlanData",
+      "type": "object"
+    },
+    "PlanTicket": {
+      "description": "A ready ticket: its place in the forecast when it has one, and why it waits now.",
+      "properties": {
+        "ticket_id": {
+          "minimum": 1,
+          "title": "Ticket Id",
+          "type": "integer"
+        },
+        "project": {
+          "default": "",
+          "title": "Project",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1 starts first; none: not in line.",
+          "title": "Position"
+        },
+        "likely_host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A guess: workers pull their runs.",
+          "title": "Likely Host"
+        },
+        "wave": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wave"
+        },
+        "eta_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Seconds from `at` to the expected start, to the minute.",
+          "title": "Eta S"
+        },
+        "starts_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The expected start, to the minute.",
+          "title": "Starts At"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The code of the wait reason.",
+          "title": "Code"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The text of the wait reason.",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "ticket_id"
+      ],
+      "title": "PlanTicket",
       "type": "object"
     },
     "Policy": {

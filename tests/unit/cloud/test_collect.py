@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -516,3 +517,76 @@ def test_runs_carry_their_start_time(home: Path, prefect: FakePrefectIO, store: 
     assert runs[new_key].model_dump()["started_at"] == new_start
     assert runs[old_key].model_dump()["started_at"] == started
     assert runs[waiting_key].model_dump()["started_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "args", "text", "plain"),
+    [
+        (
+            "overlap",
+            {"ticket": "7", "path": "src/secret_plan.py"},
+            "overlaps ticket 7: src/secret_plan.py",
+            "overlaps ticket 7",
+        ),
+        ("other", {}, "cannot resolve: src/secret_plan.py", "not started"),
+        ("made_later", {}, "src/secret_plan.py", "not started"),
+        ("cap", {"limit": 2}, "pool at max_running_total 2", "pool at max_running_total 2"),
+    ],
+)
+def test_waiting_reason_without_shared_tickets_has_no_path_or_error(
+    home: Path,
+    prefect: FakePrefectIO,
+    store: Store,
+    code: str,
+    args: dict[str, Any],
+    text: str,
+    plain: str,
+) -> None:
+    ticket, _ = store.add_ticket(project="api", title="t", created_by="cli:x")
+    store.replace_wait_reasons({ticket.id: (code, args, text)}, NOW)
+
+    def sent(*shared: str) -> object:
+        (record,) = [r for r in collect_all(ctx(home, *shared)).records if r.KIND == "ticket"]
+        return record.model_dump()["waiting_reason"]
+
+    assert sent() == plain
+    assert sent("tickets") == text
+
+
+def test_waiting_reason_is_sent_again_only_when_it_changes(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    import tomllib
+
+    from torca.config.schema import TorcaConfig
+    from torca.core.intake import IntakeDeps, intake_pass
+    from torca.model import Pause, PauseReason
+    from torca.trackers.tickets import TicketsTracker
+
+    store.add_ticket(project="api", title="t", created_by="cli:x")
+    config = TorcaConfig.model_validate(tomllib.loads(CONFIG))
+
+    def a_pass(minutes: int) -> KindData:
+        deps = IntakeDeps(
+            config=config,
+            tracker=TicketsTracker(store=store),
+            prefect=prefect,
+            store=store,
+            clock=lambda: NOW + timedelta(minutes=minutes),
+        )
+        intake_pass(deps)
+        (ticket,) = [r for r in collect_all(ctx(home)).records if r.KIND == "ticket"]
+        return ticket
+
+    first = a_pass(0)
+    assert first.model_dump()["waiting_reason"] == "no host online for route default"
+    second = a_pass(5)
+    assert second.to_record(NOW).rev == first.to_record(NOW).rev
+
+    pause = Pause.model_validate(
+        {"scope": "project:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:x"}
+    )
+    prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [pause]}))
+    third = a_pass(10)
+    assert third.model_dump()["waiting_reason"] == "paused: project:api until resumed"
+    assert third.to_record(NOW).rev != first.to_record(NOW).rev

@@ -85,6 +85,7 @@ __all__ = [
     "SecretValue",
     "TrackerAdapter",
     "TrackerError",
+    "TrackerNotFound",
     "TrackerUnavailable",
     "UnknownPluginError",
     "Usage",
@@ -106,6 +107,10 @@ class TrackerUnavailable(Exception):
 
 class TrackerError(Exception):
     """Permanent tracker error (bad config, 4xx)."""
+
+
+class TrackerNotFound(TrackerError):
+    """The tracker no longer has what was asked for (HTTP 404 or 410): a deleted issue, say."""
 
 
 class PublisherError(Exception):

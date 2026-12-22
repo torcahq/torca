@@ -217,8 +217,15 @@ class TicketDetailView(TicketView):
     summary: str | None
     run_url: str | None
     run_state: str | None
-    #: Why a ``ready`` ticket is held by a pause, such as ``project paused``.
+    #: Why a ``ready`` ticket waits: the text the last intake pass stored (``docs/queues.md``),
+    #: else, before any pass, the pause that holds it, such as ``project paused``.
     waiting: str | None
+    #: The stored reason's code and arguments, when it began, and when the intake pass
+    #: that found it ran (an old time means the passes stopped, e.g. the tracker was down).
+    waiting_code: str | None = None
+    waiting_args: dict[str, Any] | None = None
+    waiting_since: datetime | None = None
+    waiting_checked_at: datetime | None = None
     #: The name of the ticket's queue (``docs/ticket-queues.md``); ``None`` before the Bridge
     #: made the queues.
     queue: str | None = None
@@ -621,8 +628,16 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     except queue_store.QueueNotFound:
         queue = None
     waiting = None
+    stored = None
+    checked_at = None
     if ticket.state is ItemState.READY:
-        waiting = _paused(ctx, ticket.project, resolved.get("runner"), queue)
+        with _errors():
+            stored = ctx.store.wait_reasons(ticket.id).get(ticket.id)
+            checked_at = ctx.store.wait_pass_at() if stored is not None else None
+        if stored is not None:
+            waiting = stored.text
+        else:
+            waiting = _paused(ctx, ticket.project, resolved.get("runner"), queue)
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
@@ -639,6 +654,10 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             run_state=run_state,
             run_error=run_error,
             waiting=waiting,
+            waiting_code=None if stored is None else stored.code,
+            waiting_args=None if stored is None else stored.args,
+            waiting_since=None if stored is None else stored.since,
+            waiting_checked_at=checked_at,
             queue=None if queue is None else queue.name,
             changed_files=changed,
             resolved=resolved,
