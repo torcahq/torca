@@ -354,6 +354,7 @@ class FakeForge:
             raise PublisherError(f"cannot list the files of {pr_url}")
         return PullFiles(
             head_sha=self.head_of(repo, pr.head),
+            base=pr.base,
             paths=list(self.files.get(pr.number, [])),
             complete=pr.number not in self.files_incomplete,
         )

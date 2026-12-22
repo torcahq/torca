@@ -418,8 +418,8 @@ class _Lane:
         except PublisherError as exc:
             _log.info("merger %s: #%d: files not read: %s", self.name, pull.number, exc)
             got = None
-        if got is not None and got.head_sha != pull.head_sha:
-            return None  # the head moved: the next pass judges the new one
+        if got is not None and (got.head_sha, got.base) != (pull.head_sha, pull.base):
+            return None  # the head or the base changed: the next pass judges the new one
         files = PullFiles(
             project=self.name,
             pr_number=pull.number,
@@ -448,7 +448,7 @@ class _Lane:
                     f"Pull request {entry.pr_url} ({entry.head_sha[:12]}) {entry.reason}"
                     f"{detail}. Do what it needs before its merge, then let it go with "
                     f"`torca merger release {self.name}#{entry.pr_number} --head "
-                    f"{entry.head_sha[:12]}`. A new head waits "
+                    f"{entry.head_sha}`. A new head waits "
                     "again."
                 ),
                 dedup_key=f"merger_needs_you:{self.name}:{entry.pr_number}:{entry.head_sha}:paths",

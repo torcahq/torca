@@ -303,6 +303,8 @@ class PullFiles(BaseModel):
 
     head_sha: str
     """The head commit the list is of."""
+    base: str
+    """The branch the pull request goes into: what a file list is compared with."""
     paths: list[str] = Field(default_factory=list)
     """Every changed path: added, changed and deleted files, and both names of a renamed one."""
     complete: bool = True

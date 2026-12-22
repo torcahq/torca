@@ -757,9 +757,9 @@ class GithubPublisher:
         per page until a short page, then ``GET /pulls/<n>`` for its head and the number of
         changed files. ``1 + ceil((files + 1) / 100)`` calls, at most 31.
 
-        The list is read first: a head that moves meanwhile shows in the head of the second
-        read, so the caller, which compares it with the head it judged, never takes a newer
-        head's files for an older one. Fewer files than ``changed_files`` (GitHub stops at
+        The list is read first: a head or a base that changes meanwhile shows in the second
+        read, so the caller, which compares both with what it judged, never takes the files of
+        one for the other. Fewer files than ``changed_files`` (GitHub stops at
         3,000) is ``complete = False``."""
         _owner, path = self._pull_path(repo, pr_url)
         secret = self._read_secret(repo)
@@ -779,12 +779,17 @@ class GithubPublisher:
                 break
         pr = read(self._request("GET", path, secret), PullDetail)
         head = pr.head.sha if pr.head else None
-        if not head or pr.changed_files is None:
+        base = pr.base.ref if pr.base else None
+        if not head or not base or pr.changed_files is None:
             raise PublisherError(
-                f"GitHub's answer to GET {path} does not fit: head.sha or changed_files (missing)"
+                f"GitHub's answer to GET {path} does not fit: head.sha, base.ref or changed_files "
+                "(missing)"
             )
         return PullFiles(
-            head_sha=head, paths=list(dict.fromkeys(paths)), complete=listed >= pr.changed_files
+            head_sha=head,
+            base=base,
+            paths=list(dict.fromkeys(paths)),
+            complete=listed >= pr.changed_files,
         )
 
     def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:

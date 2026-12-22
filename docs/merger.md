@@ -367,7 +367,7 @@ hold_paths = ["src/db/schema/**", "migrations/", "!**/*.test.ts"]
   publisher that cannot list files; not a read that is tried again), one notice
   `merger_needs_you` is sent per pull request and head commit.
 - `torca merger release PROJECT#N --head SHA` lets it go **for that head commit**, the one the
-  person looked at (`show` and the notice print the exact command). When a new head came
+  person looked at (its whole id; `show` and the notice print the exact command). When a new head came
   meanwhile, nothing is released. Who and when are kept (`show`); a new head waits again. The
   release of a head also covers patterns that are added to `hold_paths` later. A hold by hand (`torca merger
   hold`) is separate and needs no `--head`: the release of paths does not lift it, and releasing a hold by hand does not
@@ -400,7 +400,7 @@ torca merger pause [PROJECT] --reason "release freeze"
 torca merger resume [PROJECT]
 torca merger hold app#1482
 torca merger release app#1482
-torca merger release app#1482 --head 3f9c2e1   # one that waits because of hold_paths
+torca merger release app#1482 --head <commit>   # one that waits because of hold_paths
 torca merger test app                      # test the head of the base branch now
 torca merger pass --dry-run                # what one pass would do; writes and calls nothing
 ```

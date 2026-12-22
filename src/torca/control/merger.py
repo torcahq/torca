@@ -143,15 +143,11 @@ def hold(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
 _FOR_A_PERSON = frozenset({Reason.HELD_PATHS, Reason.FILES_UNKNOWN})
 
 
-MIN_HEAD = 7
-"""Characters of a commit id that name a head well enough."""
-
-
 def release_command(entry: Entry) -> str:
     """The command that lets ``entry`` go; one that waits for its files names the head seen."""
     command = f"torca merger release {entry.project}#{entry.pr_number}"
     if entry.state is EntryState.WAITING and entry.reason in _FOR_A_PERSON:
-        return f"{command} --head {entry.head_sha[:12]}"
+        return f"{command} --head {entry.head_sha}"
     return command
 
 
@@ -162,12 +158,11 @@ def _check_head(entry: Entry, head: str | None) -> None:
             f"{ref} waits because of the files it changes: name the head commit you looked at, "
             f"`{release_command(entry)}`"
         )
-    if len(head) < MIN_HEAD:
-        raise ControlError(f"--head {head}: give at least {MIN_HEAD} characters of the commit")
-    if not entry.head_sha.startswith(head.lower()):
+    # The whole id: a shorter one could be made to fit another commit.
+    if head.lower() != entry.head_sha.lower():
         raise ControlError(
-            f"the head of {ref} is {entry.head_sha[:12]} now, not {head[:12]}: nothing was "
-            f"released; look at it again (torca merger show {ref})"
+            f"the head of {ref} is {entry.head_sha} now, not {head}: nothing was released; look "
+            f"at it again (torca merger show {ref}). --head takes the whole commit id"
         )
 
 
@@ -178,7 +173,7 @@ def release(
 
     A hold by hand is lifted, and only that. A pull request that waits for a person because of
     ``hold_paths`` (``changes held paths``, ``changed files not known``) is let go for ``head``,
-    the commit the person saw (at least :data:`MIN_HEAD` characters): who and when are kept, and
+    the commit the person saw (its whole id): who and when are kept, and
     a new head waits again. Without ``head``, or when it is not the head any more, that is
     refused, so a commit that came meanwhile is never let go unseen."""
     entry = _entry(store, project, pr_number)

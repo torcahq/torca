@@ -27,7 +27,7 @@ SCHEMA = ["src/db/schema/**", "!**/*.test.ts"]
 
 def let_go(env: Env, number: int) -> None:
     """Release the head that is stored now, as a person who just looked at it."""
-    head = env.entry(number).head_sha[:12]
+    head = env.entry(number).head_sha
     control.release(env.store, "app", number, by="cli:t", head=head)
 
 
@@ -174,10 +174,10 @@ def test_a_head_that_came_meanwhile_is_not_released_unseen(tmp_path: Path) -> No
     env.run()
     seen = env.entry(number)
     assert control.release_command(seen) in env.waits()[0].body_md
-    with pytest.raises(ControlError, match=f"--head {seen.head_sha[:12]}"):
+    with pytest.raises(ControlError, match=f"--head {seen.head_sha}"):
         control.release(env.store, "app", number, by="cli:t")
-    with pytest.raises(ControlError, match="at least 7"):
-        control.release(env.store, "app", number, by="cli:t", head=seen.head_sha[:4])
+    with pytest.raises(ControlError, match="whole commit id"):
+        control.release(env.store, "app", number, by="cli:t", head=seen.head_sha[:12])
     env.forge.push(REPO, "torca/1-fix/r1")
     env.run()  # the new head is judged, and stored, before the person answers
     with pytest.raises(ControlError, match="nothing was released"):
@@ -313,3 +313,23 @@ def test_the_stored_list_survives_a_new_lane_object(tmp_path: Path) -> None:
     assert kept.base == "develop"
     assert kept.paths == ("src/app/x.py",)
     assert kept.complete
+
+
+def test_files_of_another_base_are_not_taken(tmp_path: Path) -> None:
+    """The base changed while the list was read: that list says nothing about this base."""
+    env = held_env(tmp_path)
+    number = env.pr(1)
+    env.forge.files[number] = ["src/app/x.py"]
+    read = env.forge.pull_files
+    other = lambda repo, pr_url: read(repo, pr_url).model_copy(  # noqa: E731
+        update={"base": "milestone/x"}
+    )
+    env.forge.pull_files = other  # type: ignore[method-assign]
+    env.run()
+    assert env.entry(number).reason == Reason.FILES_UNKNOWN
+    assert merger_store.pull_files(env.store, "app", number) is None
+    assert env.forge.merged() == []
+    assert env.waits() == []
+    env.forge.pull_files = read  # type: ignore[method-assign]
+    env.run()
+    assert env.forge.merged() == [number]

@@ -396,6 +396,7 @@ def test_pull_files_reads_the_list_then_the_head(make: Any) -> None:
     publisher, _ = make(rec)
     files = publisher.pull_files(REPO, PR)
     assert files.head_sha == HEAD
+    assert files.base == "stage"
     assert files.paths == ["db/old.sql", "db/new.sql", "db/gone.sql"]
     assert files.complete
     assert rec.calls() == [f"GET {PULL_PATH}/files", f"GET {PULL_PATH}"]

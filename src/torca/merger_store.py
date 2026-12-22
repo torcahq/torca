@@ -600,8 +600,9 @@ def save_pull_files(store: Store, files: PullFiles) -> None:
         db.execute(
             "INSERT INTO merger_pull_files (project, pr_number, head_sha, base, paths_json,"
             " complete, read_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (project, pr_number)"
-            " DO UPDATE SET head_sha = excluded.head_sha, base = excluded.base, paths_json = excluded.paths_json,"
-            " complete = excluded.complete, read_at = excluded.read_at",
+            " DO UPDATE SET head_sha = excluded.head_sha, base = excluded.base,"
+            " paths_json = excluded.paths_json, complete = excluded.complete,"
+            " read_at = excluded.read_at",
             (
                 files.project,
                 files.pr_number,
