@@ -11,7 +11,15 @@ from pathlib import Path
 import pytest
 
 from torca.config.secrets import SecretValue
-from torca.host.process import TAIL_CHARS, ProcessHost, kill_group, scrub_env
+from torca.host.process import (
+    TAIL_CHARS,
+    ProcessHost,
+    command_line,
+    descendants,
+    kill_descendants,
+    kill_group,
+    scrub_env,
+)
 from torca.redact import REDACTED, Redactor
 
 pytestmark = [
@@ -355,6 +363,30 @@ def test_kill_group_directly(tmp_path: Path) -> None:
             proc.kill()
             proc.wait()
     assert kill_group(proc.pid, grace_s=1) is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+def test_kill_descendants_leaves_the_root(tmp_path: Path) -> None:
+    # root -> child -> grandchild in a new session (as the Claude binary starts Bash commands).
+    grandchild = "import time; time.sleep(300)  # leftover"
+    child = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}], start_new_session=True)\n"
+        "time.sleep(300)\n"
+    )
+    root_code = f"import subprocess, time\nsubprocess.Popen({py(child)!r})\ntime.sleep(300)\n"
+    root = subprocess.Popen(py(root_code))  # noqa: S603 - test command
+    try:
+        assert wait_until(lambda: len(descendants(root.pid)) == 2)
+        tree = descendants(root.pid)
+        assert any("# leftover" in (command_line(p) or "") for p in tree)
+        assert kill_descendants(root.pid, grace_s=2) is True
+        assert wait_until(lambda: not any(alive(p) for p in tree))
+        assert root.poll() is None  # the root itself is left alone
+        assert kill_descendants(root.pid, grace_s=1) is False
+    finally:
+        root.kill()
+        root.wait()
 
 
 def test_kill_group_refuses_own_group() -> None:

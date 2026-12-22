@@ -13,6 +13,13 @@ whose ``options`` are :class:`~torca.runners.claude_agent.options.ChildOptions`,
 * ``result.json``: the evidence :func:`~torca.runners.claude_agent.mapping.map_evidence` maps
   (the last ``ResultMessage``, the last assistant error, the last rate-limit event, any exception).
 
+After a successful result the session waits for more messages only :data:`RESULT_QUIET_S` seconds
+(any new message starts the wait again, and an agent that goes on working has no limit until its
+next successful result): a background command the agent left running keeps the
+Claude process, and with it the stream, open. When the wait is over, every process below this one
+is stopped and the run ends with the result it had (a success; ``evidence["stopped_after_result"]``
+says what was stopped, and ``console.log`` gets one ``[stopped]`` line).
+
 The SDK raises ``ResultError`` after every error result, which it yields first: the result is kept
 and the exception recorded but not treated as a crash. The SDK is imported here only, so the job
 flow never imports it.
@@ -25,14 +32,16 @@ Tests replace the SDK's subprocess transport with
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import IO, Any
 
+from torca.host.process import command_line, descendants, kill_descendants
 from torca.plugins import RunnerRequest
 from torca.redact import get_redactor
 from torca.runners.claude_agent.console import ConsoleLog, result_blocks
@@ -44,6 +53,7 @@ __all__ = [
     "EVENTS_FILE",
     "PROGRESS_FILE",
     "RESULT_FILE",
+    "RESULT_QUIET_S",
     "SESSION_ENV",
     "build_options",
     "main",
@@ -62,6 +72,12 @@ _DROP_PREFIXES = ("PREFECT_", "CLAUDECODE", "CLAUDE_CODE_")
 _TEXT_MAX = 2000
 _PROGRESS_TEXT_MAX = 120
 EXIT_NO_SDK = 3
+
+RESULT_QUIET_S = 180.0
+"""Seconds of silence after a successful result before leftover background commands are stopped
+(ticket 3230). Long enough for a background command the agent waits on to finish and wake it."""
+
+_STOP_GRACE_S = 5.0
 
 
 # ----------------------------------------------------------------------------------------- options
@@ -164,6 +180,8 @@ class _Recorder:
         self._progress: IO[str] = self._open(PROGRESS_FILE)
         self._console = ConsoleLog(out, self._redactor)
         self.turn = 0
+        self.background: list[str] = []
+        """Commands of Bash calls the agent started with ``run_in_background``, oldest first."""
         self.evidence: dict[str, Any] = {
             "schema": EVIDENCE_SCHEMA,
             "sdk_version": None,
@@ -180,6 +198,7 @@ class _Recorder:
             "console_bytes_seen": 0,
             "console_bytes_kept": 0,
             "console_error": None,
+            "stopped_after_result": None,
         }
 
     def _open(self, name: str) -> IO[str]:
@@ -249,6 +268,11 @@ class _Recorder:
                 self._console.agent_text(b.text)
             elif kind == "ToolUseBlock":
                 self._console.tool_use(b.id, b.name, b.input)
+                tool_input = b.input if isinstance(b.input, Mapping) else {}
+                if tool_input.get("run_in_background") and isinstance(
+                    tool_input.get("command"), str
+                ):
+                    self.background.append(tool_input["command"])
         tools = [b.name for b in msg.content if type(b).__name__ == "ToolUseBlock"]
         record.update(
             {
@@ -308,6 +332,22 @@ class _Recorder:
                 },
             )
 
+    def on_stopped(self, quiet_s: float, commands: list[str], processes: int) -> None:
+        """Background commands still ran ``quiet_s`` after the final result and were stopped."""
+        named = commands[0] if commands else "(unknown command)"
+        more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
+        self._console.stopped(
+            f"background command still running {quiet_s:g} s after the final result: "
+            f"{_cut(named, 200)}{more}"
+        )
+        info = {
+            "quiet_s": quiet_s,
+            "processes": processes,
+            "commands": [self._redactor.redact(_cut(c, 200)) for c in commands[:5]],
+        }
+        self.evidence["stopped_after_result"] = info
+        self._line(self._events, {"class": "stopped_after_result", **info})
+
     def on_exception(self, exc: BaseException, *, expected: bool) -> None:
         info = {"type": type(exc).__name__, "text": self._redactor.redact(_cut(str(exc), 2000))}
         self.evidence["result_error" if expected else "exception"] = info
@@ -338,12 +378,93 @@ async def _session(req: RunnerRequest, opts: ChildOptions, rec: _Recorder) -> No
     rec.evidence["sdk_version"] = getattr(sdk, "__version__", None)
     options = sdk.ClaudeAgentOptions(**build_options(req, opts))
     transport = _test_transport()
+    quiet_s = float(getattr(transport, "result_quiet_s", None) or RESULT_QUIET_S)
     try:
-        async for msg in sdk.query(prompt=req.prompt, options=options, transport=transport):
-            rec.on_message(msg)
+        await _consume(
+            sdk.query(prompt=req.prompt, options=options, transport=transport), rec, quiet_s
+        )
     except sdk.ResultError as exc:
         # Raised after every error result, which was already yielded and recorded.
         rec.on_exception(exc, expected=rec.evidence["result"] is not None)
+
+
+_DONE = object()
+
+
+async def _consume(messages: AsyncIterator[Any], rec: _Recorder, quiet_s: float) -> None:
+    """Record ``messages`` until they end; after a successful result, until ``quiet_s`` of silence.
+
+    The SDK's generator runs in a task of its own that feeds a queue, so that waiting can time out
+    without cancelling the generator half-way: the processes are found and stopped first, while the
+    Claude process still holds them as children, and only then is the generator closed.
+    """
+    queue: asyncio.Queue[object] = asyncio.Queue()
+
+    async def pump() -> None:
+        try:
+            async for msg in messages:
+                await queue.put(msg)
+        except Exception as exc:  # handed to the reader, which raises it as before
+            await queue.put(exc)
+        else:
+            await queue.put(_DONE)
+
+    task = asyncio.create_task(pump())
+    wait: float | None = None  # no limit until the first successful result
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), wait)
+            except TimeoutError:
+                await asyncio.to_thread(_stop_leftovers, rec, quiet_s)
+                return
+            if item is _DONE:
+                return
+            if isinstance(item, Exception):
+                raise item
+            rec.on_message(item)
+            if _is_success(item):
+                wait = quiet_s
+            elif type(item).__name__ == "AssistantMessage":
+                # A background command woke the agent: it works again, and a long command of this
+                # turn is silent too. No limit until its next successful result.
+                wait = None
+    finally:
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
+
+def _is_success(msg: Any) -> bool:  # noqa: ANN401 - an SDK message
+    return (
+        type(msg).__name__ == "ResultMessage"
+        and getattr(msg, "subtype", None) == "success"
+        and not getattr(msg, "is_error", False)
+    )
+
+
+def _stop_leftovers(rec: _Recorder, quiet_s: float) -> None:
+    """Stop the Claude process and everything below it; name what was still running."""
+    tree = descendants(os.getpid())
+    lines = {pid: command_line(pid) or "" for pid in tree}
+    # The leaves are the commands; the Claude process and the shells around them have children.
+    parents = {_ppid(pid) for pid in tree}
+    leaves = [lines[pid] for pid in sorted(tree) if pid not in parents and lines[pid]]
+    named = [c for c in reversed(rec.background) if any(c in line for line in lines.values())]
+    # A Bash call the agent ran in the background, if one is still running; else what is running
+    # (a command put in the background by the shell, ``cmd &``, is not a background Bash call).
+    rec.on_stopped(quiet_s, named or leaves or list(reversed(rec.background)), len(tree))
+    kill_descendants(os.getpid(), grace_s=_STOP_GRACE_S)
+
+
+def _ppid(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read().decode("ascii", "replace")
+        return int(raw[raw.rfind(")") + 2 :].split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 FAKE_TRANSPORT_ENV = "TORCA_TEST_FAKE_SDK_FIXTURE"
