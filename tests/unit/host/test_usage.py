@@ -372,3 +372,16 @@ def test_expected_uses_the_repository_when_own_records_are_too_few() -> None:
 def test_the_job_records_its_average(tmp_path: Path) -> None:
     UsageStore(tmp_path).record_job("p", peak_bytes=9, cpu_seconds=1.0, duration_s=2.0, avg_bytes=4)
     assert UsageStore(tmp_path).records("p")[0].avg_bytes == 4
+
+
+def test_a_thin_heavy_project_is_not_thinned_out_by_its_repository() -> None:
+    light = [avg_rec(76, 30)] * 10
+    repos = {"light": "r", "heavy": "r"}
+    heavy = [avg_rec(105, 50), avg_rec(85, 40)]
+    assert expected("heavy", {"light": light, "heavy": heavy}, repos) == (105, 50)
+    # Without averages of its own: its real peak, and the repository's typical use.
+    bare = [avg_rec(105, None)]
+    assert expected("heavy", {"light": light, "heavy": bare}, repos) == (105, 30)
+    # A light one still counts like its repository.
+    small = [avg_rec(20, 10)]
+    assert expected("heavy", {"light": light, "heavy": small}, repos) == (76, 30)

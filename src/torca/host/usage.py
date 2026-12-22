@@ -575,8 +575,10 @@ def expected(
 
     From its own records when it has :data:`MIN_JOBS` of them. Otherwise from the records of all
     projects of its repository (``repos``, from :func:`project_repos`; a record without ``repo``
-    counts for the repository of its project), itself included. ``(None, None)`` when these are
-    too few as well, or its repository is unknown: SLOTS-AUTO then counts the default, as before.
+    counts for the repository of its project), itself included, but never less than its own jobs
+    used: one that is heavier than the rest of its repository counts as heavy. ``(None, None)``
+    when these are too few as well, or its repository is unknown: SLOTS-AUTO then counts the
+    default, as before.
     """
     own = records.get(project, [])
     if len(own) >= MIN_JOBS:
@@ -590,4 +592,10 @@ def expected(
         for r in recs
         if (r.repo if r.repo is not None else repos.get(name)) == repo
     ]
-    return expected_peak(pooled), expected_typical(pooled)
+    peak, typical = expected_peak(pooled), expected_typical(pooled)
+    if peak is None or typical is None:
+        return peak, typical
+    # Never below what the project's own few jobs really used: the pool must not thin them out.
+    peak = max([peak, *(r.peak_bytes for r in own)])
+    typical = max([typical, *(r.avg_bytes for r in own if r.avg_bytes is not None)])
+    return peak, min(typical, peak)
