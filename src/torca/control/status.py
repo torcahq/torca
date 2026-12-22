@@ -7,8 +7,11 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
+from pydantic import SerializerFunctionWrapHandler, model_serializer
+
 from torca.budget import reached, resumes_at
 from torca.config.load import load_config
+from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, HostSettings
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
@@ -132,6 +135,16 @@ class StatusView(ViewModel):
     hosts: list[HostView]
     truncated: bool
     """True when a state had more runs than one read returns, so ``jobs`` is incomplete."""
+    merger: list[str] | None = None
+    """One line per merger lane; left out (also of the JSON) when no project has the merger on
+    and the store has no lane."""
+
+    @model_serializer(mode="wrap")
+    def _without_empty_merger(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
+        if self.merger is None:
+            data.pop("merger", None)
+        return data
 
 
 class BudgetView(ViewModel):
@@ -286,8 +299,19 @@ def status(
             jobs=jobs,
             hosts=[_host_view(r, held, now) for r in sorted(reports, key=lambda r: r.host)],
             truncated=truncated,
+            merger=_merger_lines(config, now),
         )
     )
+
+
+def _merger_lines(config: TorcaConfig, now: datetime) -> list[str] | None:
+    """The status line of each merger lane; None (no store read) without the merger."""
+    if not config.merger_projects():
+        return None
+    from torca.control import merger  # the merger's views import the reconcile steps
+
+    store = Store.in_data_dir(config.bridge.data_dir)
+    return [lane.line for lane in merger.status(config, store, now=now).lanes]
 
 
 def budgets(

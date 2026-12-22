@@ -85,6 +85,7 @@ __all__ = [
     "entries",
     "entries_in",
     "entry_by_pr",
+    "entry_counts",
     "find_cause",
     "find_entry",
     "find_lane",
@@ -94,11 +95,16 @@ __all__ = [
     "get_lane",
     "get_run",
     "lanes",
+    "merged_count",
+    "merged_since",
+    "newest_runs",
     "open_cause",
     "recent",
     "run_by_job_key",
+    "run_counts",
     "runs",
     "runs_in",
+    "runs_since",
     "save_cause",
     "save_entry",
     "save_lane",
@@ -627,6 +633,67 @@ def causes_since(db: sqlite3.Connection, project: str, since: datetime | None) -
         (project, stamp(since) if since is not None else ""),
     ).fetchall()
     return [_cause(r) for r in rows]
+
+
+def entry_counts(store: Store, project: str) -> dict[EntryState, int]:
+    """How many entries of ``project`` are in each state (states without one are left out)."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT state, COUNT(*) AS n FROM merger_entries WHERE project = ? GROUP BY state",
+            (project,),
+        ).fetchall()
+    return {EntryState(r["state"]): int(r["n"]) for r in rows}
+
+
+def merged_count(store: Store, project: str) -> int:
+    """How many pull requests of ``project`` were ever merged."""
+    with store.read() as db:
+        row = db.execute(
+            "SELECT COUNT(*) AS n FROM merger_entries WHERE project = ? AND merged_at IS NOT NULL",
+            (project,),
+        ).fetchone()
+    return int(row["n"])
+
+
+def merged_since(store: Store, project: str, since: datetime) -> list[Entry]:
+    """The entries of ``project`` merged at or after ``since``, by pull request number."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT * FROM merger_entries WHERE project = ? AND merged_at >= ? ORDER BY pr_number",
+            (project, stamp(since)),
+        ).fetchall()
+    return [_entry(r) for r in rows]
+
+
+def run_counts(store: Store, project: str) -> dict[tuple[RunKind, RunState], int]:
+    """How many runs of ``project`` there are per kind and state."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT kind, state, COUNT(*) AS n FROM merger_runs WHERE project = ?"
+            " GROUP BY kind, state",
+            (project,),
+        ).fetchall()
+    return {(RunKind(r["kind"]), RunState(r["state"])): int(r["n"]) for r in rows}
+
+
+def runs_since(store: Store, project: str, since: datetime) -> list[Run]:
+    """The runs of ``project`` that finished at or after ``since``, oldest first."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT * FROM merger_runs WHERE project = ? AND finished_at >= ? ORDER BY id",
+            (project, stamp(since)),
+        ).fetchall()
+    return [_run(r) for r in rows]
+
+
+def newest_runs(store: Store, project: str, limit: int) -> list[Run]:
+    """The newest ``limit`` runs of ``project``, newest first."""
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT * FROM merger_runs WHERE project = ? ORDER BY id DESC LIMIT ?",
+            (project, max(limit, 0)),
+        ).fetchall()
+    return [_run(r) for r in rows]
 
 
 FINAL_ENTRY_STATES = frozenset({EntryState.LANDED, EntryState.REVERTED, EntryState.CLOSED})

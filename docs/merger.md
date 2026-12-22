@@ -325,7 +325,8 @@ A pause also stops the merges of a running pass that have not started. One that 
 
 A lane's `paused` flag stops merges, retargets and rebuild requests; its pull requests show
 `waiting · paused`. The pool is not paused: tickets keep being built. A held pull request is
-left alone until it is released. The commands that set them come in a later version.
+left alone until it is released. `torca merger pause`, `resume`, `hold` and `release` set them
+([Commands](#commands)).
 
 ### Dry run
 
@@ -334,3 +335,50 @@ usual and writes a `merger.ready` event with `dry_run` for each pull request it 
 per head commit, with the same `batch_size` and `interval`. A conflict stays `waiting`, and goes to
 the landing actions in the first pass without `dry_run`. The merger calls nothing that writes to the forge and hands nothing to the landing
 actions. This is how to switch the merger on for the first time.
+
+## Commands
+
+Every command reads the Bridge's store, so it runs on the Bridge, or anywhere with `--on`
+([remote-cli.md](remote-cli.md)). Each one prints JSON with `--json`. An unknown project, pull
+request or test run exits with 6; a refusal (holding a pull request that is being merged, testing
+a lane that is off) exits with 1.
+
+```
+torca merger status [PROJECT]              # per lane: state, pause, head and green commit, counts
+torca merger list [PROJECT] --state ready  # pull requests, with why each one waits
+torca merger show app#1482                 # one pull request with its proof and history
+torca merger runs [PROJECT]                # test runs, newest first
+torca merger run 17                        # one run: failing tests and the end of its output
+torca merger pause [PROJECT] --reason "release freeze"
+torca merger resume [PROJECT]
+torca merger hold app#1482
+torca merger release app#1482
+torca merger test app                      # test the head of the base branch now
+torca merger pass --dry-run                # what one pass would do; writes and calls nothing
+```
+
+A pull request is `PROJECT#NUMBER` or its address. Without `PROJECT`, `pause` pauses every
+project with the merger on and `resume` resumes every paused lane. A pause set before the first
+pass holds from the first pass on.
+
+`status` also gives the last day in numbers, each with its period and sample: the median wait
+from `ready` to merged, the time the base was red, the test runs (failed, flaky) and how many
+merges had a test proof. `torca status` shows one line per lane, and `torca doctor` checks that a
+runner of `type = "merge"` exists (a warning) and that the base branch is not a production branch.
+Nothing of this is shown, read or exported while no project has the merger on.
+
+`list` and `show` say why a pull request waits in words, for example `waiting · checks pending`:
+"its checks on GitHub are still running". While its lane is paused it shows `waiting · paused`.
+
+`pass` runs one merger pass now, as the reconcile pass would. Only one runs at a time (a lock file
+`merger.lock` beside the store, freed when its process ends): while the reconcile pass runs the
+merger, `pass` is refused with exit 1; while `pass` runs, the reconcile pass leaves the merger to
+its next pass. `pass --dry-run` runs it on a copy
+of the store, with every lane in a dry run and a forge that refuses every write, and prints what
+it would have done; it reads the forge (the open pull requests) but writes nothing to the store,
+the forge or Prefect, and sends no notice.
+
+Every command also works through `torca --on`: whoever can log in to the Bridge's host can pause,
+hold, test and run a pass.
+
+The metrics are in [metrics.md](metrics.md).

@@ -32,9 +32,12 @@ again (:mod:`torca.core.merger_causes`); reconcile does, from the pull request s
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
+import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Protocol, runtime_checkable
@@ -143,6 +146,27 @@ a person is told."""
 
 class MergerError(Exception):
     """One or more lanes could not be handled in this pass (the others were)."""
+
+
+LOCK_NAME = "merger.lock"
+"""File beside the store that a running merger pass holds an exclusive ``flock`` on."""
+BUSY = "another merger pass is running"
+
+
+@contextlib.contextmanager
+def _pass_lock(store: Store) -> Iterator[None]:
+    """One merger pass at a time on a store: the reconcile pass and ``torca merger pass`` are two
+    processes, and a pass takes an entry in ``merging`` for one a crash left. Never waits: raises
+    :class:`MergerError` (:data:`BUSY`). The OS frees the lock when the process dies."""
+    handle = os.open(store.path.parent / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MergerError(BUSY) from None
+        yield
+    finally:
+        os.close(handle)
 
 
 def _same(a: Entry, b: Entry) -> bool:
@@ -1037,11 +1061,17 @@ class _Lane:
 
 def step(ctx: StepContext) -> None:
     """One merger pass over every project with the merger on; raises :class:`MergerError`
-    naming the projects that failed (the others still ran). Without such a project: nothing."""
-    config = ctx.deps.config
-    projects = config.merger_projects()
+    naming the projects that failed (the others still ran), or when another pass is running.
+    Without such a project: nothing."""
+    projects = ctx.deps.config.merger_projects()
     if not projects:
         return
+    with _pass_lock(ctx.deps.store):
+        _pass(ctx, projects)
+
+
+def _pass(ctx: StepContext, projects: Iterable[str]) -> None:
+    config = ctx.deps.config
     pulls = ctx.pulls
     if pulls is None:
         from torca.core.reconcile import bridge_publisher  # here: reconcile imports the steps
