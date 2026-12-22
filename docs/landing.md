@@ -118,11 +118,11 @@ answer `304 Not Modified` does not count against the limit. Then the base head i
 project, and `mergeable` once per result when the base moved, as before. With 40 tickets in
 review in 2 repositories and nothing changing, a pass makes 2 calls.
 
-torca keeps the `x-ratelimit-remaining` and `x-ratelimit-reset` of the last answer. With fewer
-than 500 calls left it reads the open pull requests only every 5 minutes, and logs that once per
-limit window; with none left it waits for the reset. No ticket changes state and nothing is
-marked failed for it. Each pass logs at debug level the calls each publisher made and what is
-left (`reconcile: forge calls this pass: ...`).
+torca keeps the `x-ratelimit-remaining` and `x-ratelimit-reset` of the last answer. With fewer than
+500 calls left it reads the open pull requests of each repository only every 5 minutes, and logs
+that once per limit window; with none left it waits for the reset. No ticket changes state and
+nothing is marked failed for it. Each pass logs at debug level the calls each publisher made and
+what is left (`reconcile: forge calls this pass: ...`).
 
 Publishers other than `github` (`gitea`, `gitlab`, plug-ins) are asked per ticket as before.
 

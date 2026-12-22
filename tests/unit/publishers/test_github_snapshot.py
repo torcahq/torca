@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from torca.contracts.jobspec import RepoRef
 from torca.plugins import OpenPullsReader, PublisherError, PublisherUnavailable
 from torca.publishers.github import GithubPublisher
-from torca.publishers.github_snapshot import graphql_url, shared_limits
+from torca.publishers.github_snapshot import (
+    LOW_REMAINING,
+    SLOW_INTERVAL_S,
+    graphql_url,
+    shared_limits,
+)
 
 REPO = RepoRef(url="https://github.com/example-org/web.git", base_branch="main")
 NOW = 1_800_000_000.0
@@ -57,6 +64,39 @@ def test_other_graphql_errors_fail_the_snapshot(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(PublisherError, match="boom"):
         _publisher(httpx.MockTransport(handle), monkeypatch).open_pulls(REPO)
+
+
+def test_few_calls_left_reads_every_repository_in_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The slow interval counts per repository: one repository must not use up the turn of the
+    others that share its token."""
+    now = NOW
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["variables"]["name"])
+        page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+        headers = {
+            "x-ratelimit-remaining": str(LOW_REMAINING - 1),
+            "x-ratelimit-reset": str(int(NOW + 3600)),
+            "x-ratelimit-resource": "graphql",
+        }
+        body = {"data": {"repository": {"pullRequests": page}}}
+        return httpx.Response(200, json=body, headers=headers)
+
+    monkeypatch.setenv("GH_TOKEN", "ghp_" + "FAKE" + "x")
+    publisher = GithubPublisher(
+        read_token=REF,
+        client=httpx.Client(transport=httpx.MockTransport(handle)),
+        clock=lambda: now,
+    )
+    api = RepoRef(url="https://github.com/example-org/api.git", base_branch="main")
+    for _ in range(3):
+        for repo in (REPO, api):
+            publisher.open_pulls(repo)
+            with pytest.raises(PublisherUnavailable):  # its next read is 5 minutes away
+                publisher.open_pulls(repo)
+        now += SLOW_INTERVAL_S
+    assert seen == ["web", "api"] * 3
 
 
 def test_limits_are_kept_per_token() -> None:

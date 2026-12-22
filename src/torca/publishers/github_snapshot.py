@@ -25,7 +25,7 @@ remembered for :data:`REFUSED_RETRY_S`.
 
 **The limit.** :class:`Limits` keeps ``x-ratelimit-remaining`` and ``x-ratelimit-reset`` of the
 last answer of each resource, per publisher (process-wide, like :func:`~.github_app.shared_app`),
-and counts calls. With fewer than :data:`LOW_REMAINING` calls left a snapshot is read at most
+and counts calls. With fewer than :data:`LOW_REMAINING` calls left a repository is read at most
 every :data:`SLOW_INTERVAL_S`; at 0 not before the reset. Both raise
 :class:`~torca.plugins.PublisherUnavailable` ("not now"), logged once per limit window.
 """
@@ -109,7 +109,8 @@ class Limits:
     """Resource (``core``, ``graphql``, ...) -> the last answer's remaining calls and reset."""
     calls: int = 0
     """Calls made, ever (a pass reports the difference)."""
-    last_snapshot: float | None = None
+    last_snapshots: dict[str, float] = field(default_factory=dict)
+    """``owner/name`` -> when its last snapshot was read: each repository has its own turn."""
     graphql_refused_until: float = 0.0
     etags: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     """REST fallback: page URL -> (ETag, its body)."""
@@ -137,8 +138,8 @@ class Limits:
         left = self.left(now)
         return ", ".join(f"{r} {n} left" for r, n in sorted(left.items())) or "limit not seen"
 
-    def gate(self, now: float, resources: tuple[str, ...]) -> None:
-        """Raise :class:`PublisherUnavailable` when a snapshot must not be read now."""
+    def gate(self, now: float, resources: tuple[str, ...], repo: str) -> None:
+        """Raise :class:`PublisherUnavailable` when a snapshot of ``repo`` must not be read now."""
         live = [(r, w) for r, w in self.windows.items() if r in resources and w.reset > now]
         if not live:
             return
@@ -148,8 +149,9 @@ class Limits:
             raise PublisherUnavailable(
                 f"GitHub {resource} limit used up until the reset", low.reset - now
             )
-        if low.remaining < LOW_REMAINING and self.last_snapshot is not None:
-            wait = self.last_snapshot + SLOW_INTERVAL_S - now
+        last = self.last_snapshots.get(repo)
+        if low.remaining < LOW_REMAINING and last is not None:
+            wait = last + SLOW_INTERVAL_S - now
             self._warn(
                 resource,
                 low.reset,
@@ -286,7 +288,7 @@ class _Reader:
                             updated_at=node.get("updatedAt"),
                         )
                     )
-            except (KeyError, TypeError, ValueError) as e:
+            except (KeyError, TypeError, ValueError, AttributeError) as e:
                 raise _Refused(f"GraphQL answer of an unexpected shape: {type(e).__name__}") from e
             if not more:
                 return OpenPulls(pulls=pulls, base_heads=bases)
@@ -358,7 +360,8 @@ def read_open_pulls(
     docstring). Raises :class:`PublisherUnavailable` when the limit says "not now", and
     :class:`PublisherError` for a failed or incomplete read; never returns a partial list."""
     use_graphql = limits.graphql_refused_until <= now
-    limits.gate(now, ("graphql", "core") if use_graphql else ("core",))
+    repo = f"{owner}/{name}".lower()
+    limits.gate(now, ("graphql", "core") if use_graphql else ("core",), repo)
     reader = _Reader(client, api_url.rstrip("/"), secret, owner, name, limits, now)
     snapshot: OpenPulls | None = None
     if use_graphql:
@@ -369,5 +372,5 @@ def read_open_pulls(
             limits.graphql_refused_until = now + REFUSED_RETRY_S
     if snapshot is None:
         snapshot = reader.rest()
-    limits.last_snapshot = now
+    limits.last_snapshots[repo] = now
     return snapshot
