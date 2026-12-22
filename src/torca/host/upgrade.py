@@ -28,7 +28,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.host.service import LAUNCHD_LABEL, UNIT_NAME, System
 from torca.redact import redact
@@ -308,6 +308,58 @@ def _git_source(url: str) -> tuple[str, str, str]:
     return base, ref, subdirectory
 
 
+class _ReceiptModel(BaseModel):
+    # uv adds keys over time; what torca does not use is ignored.
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+
+
+class UvRequirement(_ReceiptModel):
+    """One entry of ``tool.requirements`` in a uv receipt."""
+
+    name: str
+    extras: list[str] = Field(default_factory=list)
+    specifier: str = ""
+    git: str | None = None
+    url: str | None = None
+    path: str | None = None
+    directory: str | None = None
+    editable: bool = False
+    index: str | None = None
+
+
+class UvEntryPoint(_ReceiptModel):
+    """One entry of ``tool.entrypoints`` in a uv receipt."""
+
+    name: str
+    install_path: str = Field(alias="install-path")
+
+
+class UvTool(_ReceiptModel):
+    """The ``tool`` table of a uv receipt."""
+
+    requirements: list[UvRequirement] = Field(default_factory=list)
+    entrypoints: list[UvEntryPoint] = Field(default_factory=list)
+    python: str | None = None
+
+
+class UvReceipt(_ReceiptModel):
+    """What torca reads of ``<uv tool dir>/torca/uv-receipt.toml``."""
+
+    tool: UvTool = Field(default_factory=UvTool)
+
+    @classmethod
+    def read(cls, data: Mapping[str, object], where: str = "the uv receipt") -> UvReceipt:
+        """Check ``data``; a layout torca cannot read is an :class:`UpgradeError` that names the
+        fields (never their values) and says to upgrade by hand."""
+        try:
+            return cls.model_validate(data)
+        except ValidationError as exc:
+            fields = sorted({".".join(str(p) for p in e["loc"]) or "(root)" for e in exc.errors()})
+            raise UpgradeError(
+                f"torca cannot read {where} (fields: {', '.join(fields)}); upgrade it by hand"
+            ) from None
+
+
 class UvInstaller:
     """Installs torca with ``uv tool install --force``, from the source of the current install.
 
@@ -319,25 +371,24 @@ class UvInstaller:
 
     def __init__(
         self,
-        receipt: Mapping[str, Any],
+        receipt: UvReceipt | Mapping[str, object],
         *,
         uv: str = "uv",
         run: Command = _run,
     ) -> None:
-        tool = receipt.get("tool", {})
-        requirements = tool.get("requirements", [])
-        own = [r for r in requirements if r.get("name") == "torca"]
+        tool = (receipt if isinstance(receipt, UvReceipt) else UvReceipt.read(receipt)).tool
+        own = [r for r in tool.requirements if r.name == "torca"]
         if not own:
             raise UpgradeError("the uv receipt has no `torca` requirement")
-        self._entry: dict[str, Any] = own[0]
-        self._with = [r for r in requirements if r.get("name") != "torca"]
-        self._python: str | None = tool.get("python")
+        self._entry: UvRequirement = own[0]
+        self._with = [r for r in tool.requirements if r.name != "torca"]
+        self._python: str | None = tool.python
         self._uv = uv
         self._run = run
-        entry_points = [e for e in tool.get("entrypoints", []) if e.get("name") == "torca"]
+        entry_points = [e for e in tool.entrypoints if e.name == "torca"]
         if not entry_points:
             raise UpgradeError("the uv receipt names no `torca` command")
-        self.executable = str(entry_points[0]["install-path"])
+        self.executable = entry_points[0].install_path
         self._original: str | None = None
 
     @classmethod
@@ -357,27 +408,26 @@ class UvInstaller:
                 f"torca was not installed with `uv tool install` ({receipt}: {exc}); "
                 "upgrade it by hand"
             ) from None
-        return cls(data, uv=uv, run=run)
+        return cls(UvReceipt.read(data, str(receipt)), uv=uv, run=run)
 
     # ---------------------------------------------------------------------- requirements
 
     def _name(self) -> str:
-        extras = self._entry.get("extras") or []
+        extras = self._entry.extras
         return f"torca[{','.join(extras)}]" if extras else "torca"
 
     def _same_source(self) -> str:
         """The requirement of the current install, as written in the receipt."""
         entry, name = self._entry, self._name()
-        if "git" in entry:
-            base, ref, subdirectory = _git_source(entry["git"])
+        if entry.git is not None:
+            base, ref, subdirectory = _git_source(entry.git)
             url = f"git+{base}" + (f"@{ref}" if ref else "")
             return f"{name} @ {url}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
-        for key in ("url", "path", "directory"):
-            if key in entry:
-                location = entry[key]
-                if key != "url":
-                    location = Path(location).absolute().as_uri()
-                return f"{name} @ {location}"
+        if entry.url is not None:
+            return f"{name} @ {entry.url}"
+        for folder in (entry.path, entry.directory):
+            if folder is not None:
+                return f"{name} @ {Path(folder).absolute().as_uri()}"
         # From an index: the receipt may hold no pin (or a range), so pin the recorded version.
         return f"{name}=={self._original}" if self._original else name
 
@@ -388,14 +438,14 @@ class UvInstaller:
         a git repository without ``--version``.
         """
         entry, name = self._entry, self._name()
-        if "directory" in entry or entry.get("editable"):
+        if entry.directory is not None or entry.editable:
             raise UpgradeError(
-                f"torca was installed from the folder {entry.get('directory')}; upgrade it by hand"
+                f"torca was installed from the folder {entry.directory}; upgrade it by hand"
             )
-        if "git" in entry:
+        if entry.git is not None:
             if not version:
                 raise UpgradeError("torca was installed from git: pass --version")
-            base, _ref, subdirectory = _git_source(entry["git"])
+            base, _ref, subdirectory = _git_source(entry.git)
             url = f"git+{base}@v{version}"
             return f"{name} @ {url}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
         # An index, a wheel file or a wheel URL: the new version comes from the package index.
@@ -406,9 +456,9 @@ class UvInstaller:
         if self._python:
             argv += ["--python", self._python]
         for extra in self._with:
-            argv += ["--with", f"{extra['name']}{extra.get('specifier', '')}"]
-        if "index" in self._entry and "git" not in self._entry:
-            argv += ["--index", str(self._entry["index"])]
+            argv += ["--with", f"{extra.name}{extra.specifier}"]
+        if self._entry.index is not None and self._entry.git is None:
+            argv += ["--index", self._entry.index]
         if editable:
             argv.append("--editable")
         return [*argv, requirement]
@@ -429,7 +479,7 @@ class UvInstaller:
     def install(self, spec: str) -> None:
         """``uv tool install --force`` version ``spec`` (``""``: the newest)."""
         if self._original is not None and spec == self._original:
-            argv = self._command(self._same_source(), editable=bool(self._entry.get("editable")))
+            argv = self._command(self._same_source(), editable=self._entry.editable)
         else:
             argv = self._command(self.requirement(spec))
             if not spec:
