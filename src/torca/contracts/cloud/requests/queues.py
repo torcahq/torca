@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from torca.contracts.cloud.requests import RequestArgs
 from torca.contracts.cloud.requests.tickets import TicketId
@@ -128,16 +128,19 @@ class AssignQueueArgs(RequestArgs):
 
 
 class PauseQueueArgs(RequestArgs):
-    """``queue.pause``: the same as ``torca pause queue:<q>``."""
+    """``queue.pause``: the same as ``torca pause queue:<q>``, but a queue that is paused already
+    keeps its pause. ``until`` null pauses until someone resumes it."""
 
     NAME: ClassVar[str] = "queue.pause"
     SCOPE: ClassVar[str] = "tickets"
 
     queue: QueueId
+    until: AwareDatetime | None = None
 
 
 class ResumeQueueArgs(RequestArgs):
-    """``queue.resume``: the same as ``torca resume queue:<q>``."""
+    """``queue.resume``: the same as ``torca resume queue:<q>``; a queue that is not paused is
+    no error."""
 
     NAME: ClassVar[str] = "queue.resume"
     SCOPE: ClassVar[str] = "tickets"

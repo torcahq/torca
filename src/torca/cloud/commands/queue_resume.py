@@ -8,7 +8,7 @@ from torca.cloud.commands._queue_pause import live_queue
 from torca.cloud.commands._queues import QUEUE_SETTING, queue_refusals, record
 from torca.cloud.registry import RequestContext, RequestHandler
 from torca.contracts.cloud.requests.queues import ResumeQueueArgs
-from torca.control import pauses
+from torca.control import NotFound, pauses
 from torca.model import PauseScope
 
 
@@ -23,12 +23,19 @@ class ResumeQueue(RequestHandler[ResumeQueueArgs]):
     ) -> dict[str, object]:
         with queue_refusals():
             queue = live_queue(ctx.config_path, args.queue, expect)
-            done = pauses.resume(ctx.config_path, PauseScope("queue", queue.id))
-        record(ctx, "cloud.queue_resumed", queue.id)
-        # Undo: ``queue.pause``.
+            try:
+                removed = pauses.resume(ctx.config_path, PauseScope("queue", queue.id)).removed
+            except NotFound:
+                removed = []
+        # A pause that had run out was only still listed: lifting it changes nothing.
+        lifted = next((p for p in removed if p.active), None)
+        record(ctx, "cloud.queue_resumed", queue.id, lifted is not None)
+        until = None if lifted is None else lifted.until
+        # Undo: ``queue.pause`` with ``until`` when ``changed``, else nothing.
         return {
             "queue": queue.id,
             "name": queue.name,
             "paused": False,
-            "removed": len(done.removed),
+            "changed": lifted is not None,
+            "until": None if until is None else until.isoformat(),
         }

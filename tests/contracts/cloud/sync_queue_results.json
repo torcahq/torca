@@ -85,7 +85,9 @@
         "queue": "q_7fk2mz",
         "name": "brisk-otter",
         "paused": true,
-        "since": "2026-12-16T10:00:08+00:00"
+        "changed": true,
+        "since": "2026-12-16T10:00:08+00:00",
+        "until": null
       },
       "finished_at": "2026-12-16T10:00:09Z"
     },
@@ -97,7 +99,8 @@
         "queue": "q_7fk2mz",
         "name": "brisk-otter",
         "paused": false,
-        "removed": 1
+        "changed": true,
+        "until": null
       },
       "finished_at": "2026-12-16T10:00:09Z"
     },

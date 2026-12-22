@@ -1399,13 +1399,26 @@
     },
     "PauseQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.pause``: the same as ``torca pause queue:<q>``.",
+      "description": "``queue.pause``: the same as ``torca pause queue:<q>``, but a queue that is paused already\nkeeps its pause. ``until`` null pauses until someone resumes it.",
       "properties": {
         "queue": {
           "description": "A queue id (record `tqueue`).",
           "pattern": "^q_[a-z0-9]{1,32}$",
           "title": "Queue",
           "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
         }
       },
       "required": [
@@ -2254,7 +2267,7 @@
     },
     "ResumeQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.resume``: the same as ``torca resume queue:<q>``.",
+      "description": "``queue.resume``: the same as ``torca resume queue:<q>``; a queue that is not paused is\nno error.",
       "properties": {
         "queue": {
           "description": "A queue id (record `tqueue`).",

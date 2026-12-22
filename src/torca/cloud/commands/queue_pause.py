@@ -1,4 +1,8 @@
-"""``queue.pause``: no new ticket of the queue starts; the same as ``torca pause queue:<q>``."""
+"""``queue.pause``: no new ticket of the queue starts; the same as ``torca pause queue:<q>``.
+
+A queue that is paused already keeps that pause, whoever set it (``changed`` false), so that an
+Undo never lifts or changes an earlier pause.
+"""
 
 from __future__ import annotations
 
@@ -30,12 +34,17 @@ class PauseQueue(RequestHandler[PauseQueueArgs]):
                 PauseScope("queue", queue.id),
                 reason=f"from torca Cloud: requested by {who} (request {request.id})",
                 set_by=who,
+                until=args.until,
+                keep_held=True,
             )
-        record(ctx, "cloud.queue_paused", queue.id)
-        # Undo: ``queue.resume``.
+        record(ctx, "cloud.queue_paused", queue.id, not done.kept)
+        until = done.pause.until
+        # Undo: ``queue.resume`` when ``changed``, else nothing.
         return {
             "queue": queue.id,
             "name": queue.name,
             "paused": True,
+            "changed": not done.kept,
             "since": done.pause.since.isoformat(),
+            "until": None if until is None else until.isoformat(),
         }

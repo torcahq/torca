@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -378,11 +379,34 @@ def test_pause_and_resume(env: Env, prefect: FakePrefectIO) -> None:
     assert (held.scope.kind, held.scope.value, held.set_by) == ("queue", queue_id, MEMBER)
 
     result = done(env.do("queue.resume", {"queue": queue_id}))
-    assert (result["paused"], result["removed"]) == (False, 1)
+    assert (result["paused"], result["changed"], result["until"]) == (False, True, None)
     assert prefect.read_pauses().pauses == []
-    again = env.do("queue.resume", {"queue": queue_id})
-    assert again["refusal"]["code"] == "changed"
-    assert [e[0] for e in env.events] == ["cloud.queue_paused", "cloud.queue_resumed"]
+    again = done(env.do("queue.resume", {"queue": queue_id}))  # not paused: no error
+    assert (again["paused"], again["changed"]) == (False, False)
+    assert [(e[0], e[1]["changed"]) for e in env.events] == [
+        ("cloud.queue_paused", True),
+        ("cloud.queue_resumed", True),
+        ("cloud.queue_resumed", False),
+    ]
+
+
+def test_a_pause_that_would_have_ended_is_refused(env: Env, prefect: FakePrefectIO) -> None:
+    queue_id = env.make()
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    refused = env.do("queue.pause", {"queue": queue_id, "until": past})
+    assert refused["refusal"]["code"] == "changed"
+    naive = env.do("queue.pause", {"queue": queue_id, "until": "2099-01-01T00:00:00"})
+    assert naive["state"] == "refused"
+    assert prefect.read_pauses().pauses == []
+
+
+def test_resume_of_a_pause_that_had_run_out(env: Env, prefect: FakePrefectIO) -> None:
+    queue_id = env.make()
+    then = datetime.now(UTC) - timedelta(hours=2)
+    pauses.pause(None, PauseScope("queue", queue_id), duration_s=3600, clock=lambda: then)
+    result = done(env.do("queue.resume", {"queue": queue_id}))
+    assert (result["changed"], result["until"]) == (False, None)
+    assert prefect.read_pauses().pauses == []
 
 
 # Turned on, and nothing else ---------------------------------------------------------------------
@@ -580,9 +604,10 @@ def _undo(env: Env, name: str, result: dict[str, Any]) -> None:
         for ticket, old in result["old_tickets"].items():
             done(env.do("queue.assign", {"queue": old, "ticket_ids": [int(ticket)]}))
     elif name == "queue.pause":
-        done(env.do("queue.resume", {"queue": queue}))
-    elif name == "queue.resume":
-        done(env.do("queue.pause", {"queue": queue}))
+        if result["changed"]:
+            done(env.do("queue.resume", {"queue": queue}))
+    elif name == "queue.resume" and result["changed"]:
+        done(env.do("queue.pause", {"queue": queue, "until": result["until"]}))
 
 
 @pytest.mark.parametrize(
@@ -633,11 +658,27 @@ def test_undo_of_restore(env: Env) -> None:
     assert env.state() == before
 
 
-def test_undo_of_resume(env: Env, prefect: FakePrefectIO) -> None:
+@pytest.mark.parametrize("duration_s", [None, 3600])
+def test_undo_of_a_pause_keeps_an_earlier_one(
+    env: Env, prefect: FakePrefectIO, duration_s: int | None
+) -> None:
     queue_id = env.make()
-    pauses.pause(None, PauseScope("queue", queue_id))
+    pauses.pause(None, PauseScope("queue", queue_id), duration_s=duration_s, set_by="cli:me@here")
+    before = prefect.read_pauses().pauses
+    result = done(env.do("queue.pause", {"queue": queue_id}))
+    assert (result["paused"], result["changed"]) == (True, False)
+    assert prefect.read_pauses().pauses == before
+    _undo(env, "queue.pause", result)
+    assert prefect.read_pauses().pauses == before
+
+
+@pytest.mark.parametrize("duration_s", [None, 3600])
+def test_undo_of_resume(env: Env, prefect: FakePrefectIO, duration_s: int | None) -> None:
+    queue_id = env.make()
+    pauses.pause(None, PauseScope("queue", queue_id), duration_s=duration_s)
+    [earlier] = prefect.read_pauses().pauses
     result = done(env.do("queue.resume", {"queue": queue_id}))
     assert prefect.read_pauses().pauses == []
     _undo(env, "queue.resume", result)
     [held] = prefect.read_pauses().pauses
-    assert held.scope.value == queue_id
+    assert (held.scope, held.until) == (earlier.scope, earlier.until)

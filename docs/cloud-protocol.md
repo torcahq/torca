@@ -343,7 +343,8 @@ letters and digits), never by its name: a name, an old name, or anything else th
 | `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
 | `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
-| `queue.pause`, `queue.resume` | `{"queue"}` | `torca pause queue:<q>`, `resume queue:<q>` |
+| `queue.pause` | `{"queue", "until": null}`; `until` null: until resumed | `torca pause queue:<q>`; a queue that is paused already keeps its pause |
+| `queue.resume` | `{"queue"}` | `torca resume queue:<q>`; a queue that is not paused is no error |
 
 In `queue.set` a member that is left out keeps its setting; `"max_running": null` removes the
 limit. `queue.add` with projects is one transaction: an unknown project, or a name that is taken,
@@ -352,8 +353,8 @@ leaves nothing behind.
 **`expect.changed_at`**, when given, is compared with the queue's `changed_at` (record `tqueue`)
 inside the transaction of the change (for `queue.pause` and `queue.resume`, just before it). No
 match: `refused`, code `changed`, nothing changed. A name that is taken, reserved or not valid,
-deleting the default queue, an unknown or deleted queue, an unknown project and a ticket that has
-started are `refused` with code `changed` and the command's sentence. `failed` is kept for real
+deleting the default queue, an unknown or deleted queue, an unknown project, a ticket that has
+started and an `until` that has passed are `refused` with code `changed` and the command's sentence. `failed` is kept for real
 errors.
 
 **Results** carry the queue's `queue` (id) and `name`, and what an Undo needs:
@@ -366,8 +367,8 @@ errors.
 | `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (how many moved), `moved_to`, `restore_until` | `queue.restore` |
 | `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
 | `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue |
-| `queue.pause` | `paused: true`, `since` | `queue.resume` |
-| `queue.resume` | `paused: false`, `removed` | `queue.pause` |
+| `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until` | `queue.resume` when `changed`, else nothing |
+| `queue.resume` | `paused: false`, `changed` (false: it was not paused), `until` of the lifted pause | `queue.pause` with that `until` when `changed`, else nothing; the pause is then set by who undid it |
 
 The queue's history names who asked as `cloud:<member>` (the pause's `set_by` for `queue.pause`).
 Each request that ran writes one Bridge event with `queue_id`, `changed`, the request id and
