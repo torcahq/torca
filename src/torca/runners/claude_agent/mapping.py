@@ -288,12 +288,11 @@ def map_evidence(
             **common,
         )
     denials = result.permission_denials or []
-    if denials:
-        tools = sorted({str(d.tool_name) for d in denials})
+    tools = ", ".join(sorted({str(d.tool_name) for d in denials}))
+    if denials and not _never_prompts(ev):
         return RunnerResult(
             outcome=Outcome.TASK_FAILED,
-            detail=f"{len(denials)} tool call(s) refused by the permission mode: "
-            + ", ".join(tools),
+            detail=f"{len(denials)} tool call(s) refused by the permission mode: {tools}",
             error_kind="permission_denied",
             summary_md=_summary(result),
             **common,
@@ -301,7 +300,12 @@ def map_evidence(
     if subtype == "success" and not result.is_error:
         return RunnerResult(
             outcome=Outcome.SUCCESS,
-            detail="agent finished",
+            detail="agent finished"
+            + (
+                f"; {len(denials)} tool call(s) refused by a rule or hook: {tools}"
+                if denials
+                else ""
+            ),
             summary_md=_summary(result),
             **common,
         )
@@ -421,6 +425,14 @@ def _epoch(value: float | None) -> datetime | None:
         seconds = value / 1000 if value > 10**11 else value
         return datetime.fromtimestamp(seconds, tz=UTC)
     return None
+
+
+def _never_prompts(ev: ClaudeEvidence) -> bool:
+    """Whether the session ran with ``bypassPermissions``. A refused call is then the work of a
+    deny rule or a hook, for example the repository's own guard: the agent was told why and went
+    on, so its result counts and verify, review and the merge gate judge the work. In every other
+    mode a refusal is a prompt that nobody could answer."""
+    return (ev.init or {}).get("permissionMode") == "bypassPermissions"
 
 
 def _summary(result: ClaudeResult) -> str:
