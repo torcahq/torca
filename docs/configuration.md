@@ -325,7 +325,7 @@ See [queues.md](queues.md) and [Fair share](#fair-share).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `poll_interval_s` | duration | `30` | time between dispatcher passes |
-| `lookahead` | integer | `2` | jobs queued ahead of free slots |
+| `lookahead` | integer | `2` | jobs queued ahead of free slots, shared by routes on the same hosts ([queues.md](queues.md#how-many-runs-intake-submits)) |
 | `max_claims_per_pass` | integer | `10` | most tickets claimed in one pass |
 | `max_body_bytes` | integer | `49152` | longer ticket texts are cut |
 | `max_running_total` | integer | unset (no cap) | most jobs queued or running at once over all projects |
