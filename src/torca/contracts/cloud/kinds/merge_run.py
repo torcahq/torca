@@ -16,7 +16,7 @@ class MergeRunData(KindData):
     ``kind`` is ``head``, ``retest``, ``bisect``, ``confirm``, ``candidate`` or ``proof``;
     ``state`` is ``queued``, ``running``, ``passed``, ``failed``, ``flaky``, ``lost`` or
     ``cancelled``. The run tests ``green_sha..sha``, which holds ``covers`` merged pull requests.
-    ``signature`` (the failure's) only with ``tickets``; ``failing`` (up to 50 test names) and
+    ``signature`` (the failure's, made from the output), ``failing`` (up to 50 test names) and
     ``output_tail`` (redacted, at most 8 kB) only with ``logs``. A finished run is sent for 7
     days, then as removed.
     """

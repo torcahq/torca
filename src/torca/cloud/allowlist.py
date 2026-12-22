@@ -167,8 +167,9 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         ("runner", "window", "used_pct", "status", "resets_at", "observed_at"), STATE
     ),
     # The merger: ids, counts, states, times and commit ids are state; titles, branch names,
-    # pull request links, logins, reasons and failure signatures are tickets; test output and
-    # failing test names are logs. A proof's host is never sent (the collector leaves it out).
+    # pull request links, logins and reasons are tickets; test output, failing test names and
+    # failure signatures (made from the output) are logs. A proof's host is never
+    # sent (the collector leaves it out).
     "merge_lane": {
         **dict.fromkeys(
             (
@@ -241,7 +242,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             ),
             STATE,
         ),
-        "signature": TICKETS,
+        "signature": LOGS,
         "failing": LOGS,
         "output_tail": LOGS,
     },
@@ -265,7 +266,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             ),
             STATE,
         ),
-        "signature": TICKETS,
+        "signature": LOGS,
         "needs_you_reason": TICKETS,
     },
     # Reason texts in ``tickets`` are cut down without the ``tickets`` section by the collector.
@@ -329,7 +330,8 @@ _MERGER: Mapping[str, str] = {
         ),
         STATE,
     ),
-    **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason", "signature"), TICKETS),
+    **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason"), TICKETS),
+    "signature": LOGS,  # the failing command and a line of its output
 }
 # The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
 # branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),

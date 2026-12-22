@@ -17,7 +17,8 @@ class MergeCauseData(KindData):
     ``closed_as`` (``fixed``, ``reverted``, ``flaky``, ``passed_on_retest``, ``by_person``) is set
     once it is closed, and a closed cause is sent for 7 days, then as removed. The base was green
     at ``green_sha`` and red at ``red_sha``. ``culprit_sha`` without ``culprit_entry_id`` is a
-    commit the merger did not merge. ``signature`` and ``needs_you_reason`` only with ``tickets``.
+    commit the merger did not merge. ``needs_you_reason`` only with ``tickets``;
+    ``signature`` (made from the test output) only with ``logs``.
     """
 
     KIND: ClassVar[str] = "merge_cause"

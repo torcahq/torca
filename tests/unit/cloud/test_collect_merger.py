@@ -18,6 +18,7 @@ from torca.cloud.collect.merge_lane import lane_numbers
 from torca.cloud.registry import collectors
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds import all_kinds, parse_record
+from torca.contracts.cloud.kinds.merge_cause import MergeCauseData
 from torca.contracts.cloud.kinds.merge_entry import MergeEntryData
 from torca.contracts.cloud.kinds.merge_lane import MergeLaneData
 from torca.contracts.cloud.kinds.merge_run import MergeRunData
@@ -252,10 +253,27 @@ def test_texts_need_tickets_and_output_needs_logs(home: Path, store: Store) -> N
 
     assert first(MergeEntryData, "tickets").title == "Add CSV export"
     assert first(MergeEntryData, "tickets").head_branch == "torca/1-Add CSV export"
-    assert first(MergeRunData, "tickets").output_tail is None
+    run = first(MergeRunData, "tickets")
+    assert (run.output_tail, run.failing, run.signature) == (None, None, None)
+    cause = first(MergeCauseData, "tickets")
+    assert (cause.signature, cause.needs_you_reason) == (None, "Add CSV export")
 
     assert first(MergeRunData, "logs").output_tail == "FAILED\nAdd CSV export\n"
+    assert first(MergeRunData, "logs").signature == "Add CSV export"
+    cause = first(MergeCauseData, "logs")
+    assert (cause.signature, cause.needs_you_reason) == ("Add CSV export", None)
     assert first(MergeEntryData, "logs").title is None
+
+
+def test_the_signature_of_a_merger_event_needs_logs() -> None:
+    from torca.store import Event
+
+    event = Event(
+        id=1, ts=T0, type="merger.red", ticket_id=None, job_key=None,
+        dedup_key="k", data={"project": "api", "signature": "$ secret-check\n[torca] exit 1"},
+    )  # fmt: skip
+    assert "signature" not in event_row(event, {"state", "tickets"}).data
+    assert "signature" in event_row(event, {"state", "logs"}).data
 
 
 def test_merger_event_never_sends_the_local_user() -> None:

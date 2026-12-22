@@ -112,8 +112,8 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
 | `merge_lane` | project name | state (`pause_reason` only with `tickets`) |
 | `merge_entry` | `<project>#<pull request number>` | state (`pr_url`, `title`, `author`, `head_branch`, `base` and `reason` only with `tickets`) |
-| `merge_run` | run id | state (`signature` only with `tickets`; `failing` and `output_tail` only with `logs`) |
-| `merge_cause` | cause id | state (`signature` and `needs_you_reason` only with `tickets`) |
+| `merge_run` | run id | state (`signature`, `failing` and `output_tail` only with `logs`) |
+| `merge_cause` | cause id | state (`needs_you_reason` only with `tickets`, `signature` only with `logs`) |
 
 `plan` is the forecast of what starts next ([work queues](queues.md#what-starts-next-and-where)): `at` (the pass
 whose picture it is), `horizon_s`, `lookahead`, `placed`, `cut`, `old`, and `tickets`, each with `ticket_id`,

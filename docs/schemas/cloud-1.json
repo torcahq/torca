@@ -1223,7 +1223,7 @@
       "type": "object"
     },
     "MergeCauseData": {
-      "description": "A cause. Key: the cause id as a decimal string.\n\n``state`` is ``open``, ``bisecting``, ``fixing``, ``reverting``, ``closed`` or ``needs_you``;\n``closed_as`` (``fixed``, ``reverted``, ``flaky``, ``passed_on_retest``, ``by_person``) is set\nonce it is closed, and a closed cause is sent for 7 days, then as removed. The base was green\nat ``green_sha`` and red at ``red_sha``. ``culprit_sha`` without ``culprit_entry_id`` is a\ncommit the merger did not merge. ``signature`` and ``needs_you_reason`` only with ``tickets``.",
+      "description": "A cause. Key: the cause id as a decimal string.\n\n``state`` is ``open``, ``bisecting``, ``fixing``, ``reverting``, ``closed`` or ``needs_you``;\n``closed_as`` (``fixed``, ``reverted``, ``flaky``, ``passed_on_retest``, ``by_person``) is set\nonce it is closed, and a closed cause is sent for 7 days, then as removed. The base was green\nat ``green_sha`` and red at ``red_sha``. ``culprit_sha`` without ``culprit_entry_id`` is a\ncommit the merger did not merge. ``needs_you_reason`` only with ``tickets``;\n``signature`` (made from the test output) only with ``logs``.",
       "properties": {
         "id": {
           "minimum": 1,
@@ -2000,7 +2000,7 @@
       "type": "object"
     },
     "MergeRunData": {
-      "description": "A test run of one commit of a lane. Key: the run id as a decimal string.\n\n``kind`` is ``head``, ``retest``, ``bisect``, ``confirm``, ``candidate`` or ``proof``;\n``state`` is ``queued``, ``running``, ``passed``, ``failed``, ``flaky``, ``lost`` or\n``cancelled``. The run tests ``green_sha..sha``, which holds ``covers`` merged pull requests.\n``signature`` (the failure's) only with ``tickets``; ``failing`` (up to 50 test names) and\n``output_tail`` (redacted, at most 8 kB) only with ``logs``. A finished run is sent for 7\ndays, then as removed.",
+      "description": "A test run of one commit of a lane. Key: the run id as a decimal string.\n\n``kind`` is ``head``, ``retest``, ``bisect``, ``confirm``, ``candidate`` or ``proof``;\n``state`` is ``queued``, ``running``, ``passed``, ``failed``, ``flaky``, ``lost`` or\n``cancelled``. The run tests ``green_sha..sha``, which holds ``covers`` merged pull requests.\n``signature`` (the failure's, made from the output), ``failing`` (up to 50 test names) and\n``output_tail`` (redacted, at most 8 kB) only with ``logs``. A finished run is sent for 7\ndays, then as removed.",
       "properties": {
         "id": {
           "minimum": 1,
