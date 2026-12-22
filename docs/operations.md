@@ -789,9 +789,11 @@ Keep the same order: the Bridge first, because its `min_worker_version` must dro
 `torca_install`). It follows from the features the configuration uses: a project with a `type = "repos"` publisher
 needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
 
-A worker checks it at `worker join`, at `worker check` and, from the Release 2 Watchkeeper on, once a minute while it
-runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and reports the failed host
-check `version` with the reason in its host report. Jobs already running carry on. Upgrade the worker as above; it
+A worker checks it at `worker join`, at `worker check` (the row `version`) and, from the Release 2 Watchkeeper on,
+once a minute while it runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and
+reports the failed host check `version` with the reason in its host report: `torca status` on the Bridge shows the
+host as ``too old: <its version> < <minimum>; run `torca worker upgrade` ``, and `torca worker check` on it fails with
+the same command. Jobs already running carry on. Upgrade the worker as above; it
 starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers
 older than this check never stop by themselves; drain and upgrade them by hand.
 

@@ -42,6 +42,7 @@
   "tests/integration/test_spread.py": 100.0,
   "tests/integration/test_train.py": 10.6,
   "tests/integration/test_up_down.py": 72.5,
+  "tests/integration/test_version_compat.py": 150.0,
   "tests/integration/test_watchkeeper.py": 31.3,
   "tests/integration/test_worker_join.py": 9.7,
   "tests/integration/test_worker_upgrade.py": 0.2

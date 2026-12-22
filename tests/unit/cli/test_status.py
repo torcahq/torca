@@ -293,6 +293,49 @@ def test_broken_host(fake: FakePrefectIO) -> None:
     assert _host_json("broken-1")["state"] == "broken"
 
 
+@pytest.mark.parametrize(
+    "detail",
+    [
+        # This release's refusal, and the one of releases before it (no command in it).
+        "version skew: the Bridge needs torca 1.6.0 or newer, this is 1.5.1; "
+        "run `torca worker upgrade` on this machine",
+        "version skew: the Bridge needs torca 1.6.0 or newer, this is 1.5.1; upgrade this machine",
+    ],
+)
+def test_too_old_worker_says_why_and_the_fix(fake: FakePrefectIO, detail: str) -> None:
+    fake.publish_host_report(
+        _report(
+            "old-1",
+            **_NEW,
+            version="1.5.1",
+            accepting=False,
+            guards=[
+                GuardStatus(name="disk", ok=False, detail="2.0 GB free, need 10"),
+                GuardStatus(name="version", ok=False, detail=detail),
+            ],
+        )
+    )
+    reason = "too old: 1.5.1 < 1.6.0; run `torca worker upgrade`"
+    row = _host_row(_run("status").stdout, "old-1")
+    assert row.split()[1] == "no"
+    assert row.rstrip().endswith(reason)
+    assert _host_json("old-1")["state"] == "broken"
+    assert _host_json("old-1")["reason"] == reason
+
+
+def test_contract_skew_is_shown_as_reported(fake: FakePrefectIO) -> None:
+    detail = "version skew: the Bridge speaks contract major 2, this torca 1.0 speaks 1"
+    fake.publish_host_report(
+        _report(
+            "skew-1",
+            **_NEW,
+            accepting=False,
+            guards=[GuardStatus(name="version", ok=False, detail=detail)],
+        )
+    )
+    assert str(_host_json("skew-1")["reason"]).startswith("broken: version: version skew: the")
+
+
 def test_older_worker_shows_dashes(fake: FakePrefectIO) -> None:
     # An older worker reports none of the load facts and no maximum of slots.
     fake.publish_host_report(_report("old-1"))
