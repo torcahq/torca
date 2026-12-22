@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import config_of, open_store
@@ -11,7 +11,21 @@ from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.ticket import TicketData
 from torca.model import ItemState, TicketSource
-from torca.store import Ticket
+from torca.plan import REASON_CODES
+from torca.store import Ticket, WaitReasonRow
+
+_PLAIN_CODES = frozenset(REASON_CODES) - {"overlap", "other"}
+"""Codes whose text holds only what the ``state`` section shares (names, limits, times)."""
+
+
+def waiting_text(row: WaitReasonRow, shared: Collection[str]) -> str:
+    """The text of ``row`` for the service. Without the ``tickets`` section an overlap goes
+    without its path and an error text (or a code this does not know) without its details."""
+    if "tickets" in shared or row.code in _PLAIN_CODES:
+        return row.text
+    if row.code == "overlap":
+        return f"overlaps ticket {row.args.get('ticket')}"
+    return "not started"
 
 
 def ticket_data(ticket: Ticket, key: bytes, waiting: str | None = None) -> TicketData:
@@ -56,7 +70,7 @@ class TicketCollector(Collector):
         config = config_of(ctx)
         store = open_store(config)
         key = digest_key(config)
-        waiting = {i: row.text for i, row in store.wait_reasons().items()}
+        waiting = {i: waiting_text(row, ctx.shared) for i, row in store.wait_reasons().items()}
         return [
             restrict(ticket_data(t, key, waiting.get(t.id)), ctx.shared)
             for t in store.list_tickets()

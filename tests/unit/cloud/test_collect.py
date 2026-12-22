@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -516,6 +517,40 @@ def test_runs_carry_their_start_time(home: Path, prefect: FakePrefectIO, store: 
     assert runs[new_key].model_dump()["started_at"] == new_start
     assert runs[old_key].model_dump()["started_at"] == started
     assert runs[waiting_key].model_dump()["started_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "args", "text", "plain"),
+    [
+        (
+            "overlap",
+            {"ticket": "7", "path": "src/secret_plan.py"},
+            "overlaps ticket 7: src/secret_plan.py",
+            "overlaps ticket 7",
+        ),
+        ("other", {}, "cannot resolve: src/secret_plan.py", "not started"),
+        ("made_later", {}, "src/secret_plan.py", "not started"),
+        ("cap", {"limit": 2}, "pool at max_running_total 2", "pool at max_running_total 2"),
+    ],
+)
+def test_waiting_reason_without_shared_tickets_has_no_path_or_error(
+    home: Path,
+    prefect: FakePrefectIO,
+    store: Store,
+    code: str,
+    args: dict[str, Any],
+    text: str,
+    plain: str,
+) -> None:
+    ticket, _ = store.add_ticket(project="api", title="t", created_by="cli:x")
+    store.replace_wait_reasons({ticket.id: (code, args, text)}, NOW)
+
+    def sent(*shared: str) -> object:
+        (record,) = [r for r in collect_all(ctx(home, *shared)).records if r.KIND == "ticket"]
+        return record.model_dump()["waiting_reason"]
+
+    assert sent() == plain
+    assert sent("tickets") == text
 
 
 def test_waiting_reason_is_sent_again_only_when_it_changes(

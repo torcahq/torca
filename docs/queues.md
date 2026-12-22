@@ -146,7 +146,8 @@ waiting: look-ahead full (since 2026-06-01T12:00:00+00:00)
 
 `ticket show --json` has the same text in `waiting`, and `waiting_code`, `waiting_args`, `waiting_since` and
 `waiting_checked_at` (the time of the pass). The cloud ticket record carries the text in `waiting_reason`; it is
-sent again only when the text changes, not at every pass. Texts are redacted like the other text fields.
+sent again only when the text changes, not at every pass. Texts are redacted like the other text fields. Unless the
+`tickets` section is shared, an overlap is sent without the path and an `other` reason only as `not started`.
 
 Each reason has a code with arguments, set where the reason is found, next to the text (which is the one
 `intake --dry-run` prints):
