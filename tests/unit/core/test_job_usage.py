@@ -217,6 +217,9 @@ def test_agent_and_verify_are_measured(
     [rec] = records(tmp_path)
     # The verify command holds 120 MB, the agent 40 MB, one after the other.
     assert 115 * MB < rec.peak_bytes < 250 * MB
+    # SLOTS-TYPICAL: the average over the job is recorded too, never above the peak.
+    assert rec.avg_bytes is not None
+    assert 0 < rec.avg_bytes <= rec.peak_bytes
     assert rec.cpu_seconds > 0
     assert rec.duration_s >= 1.5
 

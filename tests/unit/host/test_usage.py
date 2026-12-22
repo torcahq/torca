@@ -18,6 +18,7 @@ from torca.host.usage import (
     UsageRecord,
     UsageStore,
     expected_peak,
+    expected_typical,
 )
 
 MB = 1024 * 1024
@@ -230,3 +231,95 @@ def test_memory_without_pss_is_the_resident_set() -> None:
     assert s(1) == (10 * MB, {1: 0.5})
     empty = TreeSampler(pids=lambda root, groups: [], linux=True)
     assert empty(1) == (0, {})
+
+
+# ---------------------------------------------------------------------- average (SLOTS-TYPICAL)
+
+
+def test_average_is_weighted_by_time() -> None:
+    """Samples 10 s apart, then one 30 s later: the stretches count for their length."""
+    times = iter([0.0, 10.0, 20.0, 50.0])
+    mems = iter([100, 100, 300, 300])
+    m = UsageMeter(1, sampler=lambda _root: (next(mems), {}), clock=lambda: next(times))
+    assert m.avg_bytes is None
+    m.sample_once()
+    assert m.avg_bytes == 100  # one sample, no time yet
+    for _ in range(3):
+        m.sample_once()
+    # 0-10 s: 100; 10-20 s: rising 100 -> 300, mean 200; 20-50 s: 300. (1000+2000+9000)/50.
+    assert m.avg_bytes == 240
+    assert m.peak_bytes == 300
+
+
+def test_a_failed_sample_does_not_count_for_the_average() -> None:
+    times = iter([0.0, 10.0, 20.0])
+    mems = iter([100, None, 300])
+
+    def sampler(_root: int) -> tuple[int, dict[int, float]]:
+        mem = next(mems)
+        if mem is None:
+            raise OSError("gone")
+        return mem, {}
+
+    m = UsageMeter(1, sampler=sampler, clock=lambda: next(times))
+    for _ in range(3):
+        m.sample_once()
+    assert m.avg_bytes == 200  # 0 and 20 s only (the clock is read after a sample succeeds)
+
+
+def avg_rec(peak: int, avg: int | None) -> UsageRecord:
+    return UsageRecord(peak, 1.0, 2.0, 0.0, avg)
+
+
+def test_expected_typical() -> None:
+    # Too few averages: half the expected peak; nothing without history (the whole default).
+    assert expected_typical([]) is None
+    assert expected_typical([avg_rec(10, 2)] * 2) is None
+    assert expected_typical([avg_rec(10, None)] * 3) == 5
+    assert expected_typical([avg_rec(10, 2), avg_rec(10, 2), avg_rec(10, None)]) == 5
+    # Enough: the 80th percentile of the averages (nearest rank), even among old records.
+    recs = [avg_rec(100, a) for a in range(1, 11)] + [avg_rec(100, None)] * 5
+    assert expected_typical(recs) == 8
+    # Never above the expected peak.
+    assert expected_typical([avg_rec(10, 50)] * 3) == 10
+
+
+def test_old_records_load_and_mix_with_new_ones(tmp_path: Path) -> None:
+    """A usage.json from before SLOTS-TYPICAL (no ``avg_bytes``) loads; new records are added."""
+    s = UsageStore(tmp_path)
+    old = {"peak_bytes": 7, "cpu_seconds": 1.0, "duration_s": 2.0, "ended_at": 3.0}
+    s.path.write_text(json.dumps({"web": [old, old], "api": [old]}))
+    assert s.records("web") == [UsageRecord(7, 1.0, 2.0, 3.0)] * 2
+    s.add("web", UsageRecord(9, 1.0, 2.0, 4.0, 5))
+    assert [r.avg_bytes for r in s.records("web")] == [None, None, 5]
+    assert len(s.records("api")) == 1
+    raw = json.loads(s.path.read_text())
+    assert "avg_bytes" not in raw["web"][0]  # an old record is written as it was
+    assert raw["web"][2]["avg_bytes"] == 5
+    # A bad average makes the record unreadable, as any bad field does.
+    s.path.write_text(json.dumps({"web": [{**old, "avg_bytes": "x"}, old]}))
+    assert s.records("web") == [UsageRecord(7, 1.0, 2.0, 3.0)]
+
+
+def _old_valid(raw: dict[str, object]) -> UsageRecord:
+    """What torca before SLOTS-TYPICAL read from one record (``_valid`` of 1.3-1.5)."""
+    return UsageRecord(
+        peak_bytes=int(raw["peak_bytes"]),  # type: ignore[call-overload]
+        cpu_seconds=float(raw["cpu_seconds"]),  # type: ignore[arg-type]
+        duration_s=float(raw["duration_s"]),  # type: ignore[arg-type]
+        ended_at=float(raw["ended_at"]),  # type: ignore[arg-type]
+    )
+
+
+def test_an_older_torca_reads_the_new_file(tmp_path: Path) -> None:
+    """Rollback: the new key is only added, so the old reader takes every record."""
+    s = UsageStore(tmp_path)
+    s.add("web", UsageRecord(9, 1.0, 2.0, 4.0, 5))
+    s.add("web", UsageRecord(8, 1.0, 2.0, 5.0))
+    raw = json.loads(s.path.read_text())
+    assert [_old_valid(r).peak_bytes for r in raw["web"]] == [9, 8]
+
+
+def test_the_job_records_its_average(tmp_path: Path) -> None:
+    UsageStore(tmp_path).record_job("p", peak_bytes=9, cpu_seconds=1.0, duration_s=2.0, avg_bytes=4)
+    assert UsageStore(tmp_path).records("p")[0].avg_bytes == 4
