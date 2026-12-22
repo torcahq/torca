@@ -223,6 +223,25 @@ def test_resume_host_with_the_mark_it_saw(env: Env) -> None:
     assert env.held() == {}
 
 
+@pytest.mark.parametrize("step", [timedelta(0), timedelta(minutes=-5)])
+@pytest.mark.parametrize("hours", [None, 1])  # the first pause still holds, or has run out
+def test_a_new_pause_has_a_new_mark_also_when_the_clock_does_not_move_on(
+    env: Env, step: timedelta, hours: int | None
+) -> None:
+    now = datetime.now(UTC)
+    scope = PauseScope("host", "host-a")
+    first = Pause(
+        scope=scope,
+        reason=PauseReason.MANUAL,
+        since=now,
+        until=None if hours is None else now - timedelta(hours=hours),
+        set_by="cloud:mem_1",
+    )
+    env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [first]}))
+    control.pause(None, scope, duration_s=60, set_by="cli:me@here", clock=lambda: now + step)
+    assert env.held()["host:host-a"].mark > first.mark
+
+
 def test_resume_host_with_a_mark_and_no_pause_is_refused(env: Env) -> None:
     request = env.ask("resume_host", expect={"pause_changed_at": "2026-12-16T10:00:00Z"})
     env.run(rounds=3)

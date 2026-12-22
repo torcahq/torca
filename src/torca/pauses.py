@@ -31,34 +31,31 @@ def merge(old: Pause, new: Pause) -> Pause:
     turned into one that expires. ``reason``, ``set_by`` and ``note`` come from the pause that lasts
     longer; on a tie the newer one (it carries the latest explanation).
 
-    ``changed_at`` moves on with every merge, also when ``new`` changes nothing else (a later pause
-    that ends sooner), so that a resume which names the mark it saw (:attr:`Pause.mark`) never
+    ``changed_at`` moves on with every newer pause, also when ``new`` changes nothing else (a later
+    pause that ends sooner), so that a resume which names the mark it saw (:attr:`Pause.mark`) never
     lifts a pause added after: it is ``new``'s mark, or just after ``old``'s when that is not later.
-    A ``new`` equal to ``old`` (a replay of the same pause) changes nothing, the mark included.
+    A ``new`` that changes nothing and began no later than ``old``'s mark was merged in before (a
+    worker's result read twice): ``old`` stays as it is, the mark included.
     """
     if old.scope != new.scope:
         raise ValueError(f"cannot merge pauses of scopes {old.scope} and {new.scope}")
-    if _same(old, new):
-        return old
     lead = old if _ends_later(old, new) else new
     until = None if old.until is None or new.until is None else max(old.until, new.until)
-    return lead.model_copy(
+    merged = lead.model_copy(
         update={
             "since": min(old.since, new.since),
             "until": until,
             "auto_resume": old.auto_resume and new.auto_resume,
-            "changed_at": max(new.mark, old.mark + _TICK),
+            "changed_at": old.changed_at,
         }
     )
+    if merged == old and new.since <= old.mark:
+        return old
+    return merged.model_copy(update={"changed_at": max(new.mark, old.mark + TICK)})
 
 
-_TICK = timedelta(microseconds=1)
-"""The least step of a mark: a merge always gives a mark later than the one before."""
-
-
-def _same(a: Pause, b: Pause) -> bool:
-    """The same pause, apart from its mark."""
-    return a.model_copy(update={"changed_at": None}) == b.model_copy(update={"changed_at": None})
+TICK = timedelta(microseconds=1)
+"""The least step of a mark: a newer pause always gives a mark later than the one before."""
 
 
 def add_pause(pauses: Iterable[Pause], new: Pause) -> list[Pause]:

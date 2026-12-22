@@ -139,9 +139,11 @@ def test_a_shorter_later_pause_changes_the_mark() -> None:
     assert first.mark == NOW
     assert merged.changed_at == later.since
     assert merged.mark != first.mark
-    # Another merge moves it on again, also with a pause that is older than the mark.
-    again = merge(merged, _pause("host:w1", since=NOW, until=NOW + H1, auto_resume=False))
-    assert again.mark > merged.mark
+    # Another newer pause moves it on again, though it ends sooner and changes nothing else.
+    newest = _pause("host:w1", since=NOW + 2 * H1, until=NOW + 3 * H1, auto_resume=False)
+    again = merge(merged, newest)
+    assert again.mark == newest.since
+    assert again.model_copy(update={"changed_at": merged.changed_at}) == merged
 
 
 def test_a_replayed_pause_keeps_the_mark() -> None:
@@ -149,6 +151,16 @@ def test_a_replayed_pause_keeps_the_mark() -> None:
     assert merge(pause, pause) == pause
     merged = merge(pause, _pause("runner:claude", since=NOW + H1, until=NOW + 2 * H1))
     assert merge(merged, merged.model_copy(update={"changed_at": None})) == merged
+
+
+@pytest.mark.parametrize("hours", [1, 3])  # it ends before, or after, the pause it is merged into
+def test_a_pause_merged_in_before_changes_nothing_when_it_comes_again(hours: int) -> None:
+    """A worker's result can be read twice: a resume with the mark from between must still pass."""
+    held = _pause("runner:claude", until=NOW + 2 * H1)
+    new = _pause("runner:claude", since=NOW + H1 / 2, until=NOW + hours * H1)
+    merged = merge(held, new)
+    assert merged.mark != held.mark
+    assert merge(merged, new) == merged
 
 
 def test_an_envelope_of_the_version_before_reads_merges_and_is_written_back() -> None:
