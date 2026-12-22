@@ -25,8 +25,10 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, ControlError, PrefectUnavailable, ViewModel, pauses
 from torca.core.intake import HOST_REPORT_INTERVAL_S
+from torca.merger_model import protected_branch
 from torca.plan import FRESH_INTERVALS
 from torca.plugins import CheckResult, PublisherError
+from torca.policy import MERGE_RUNNER_TYPE
 from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
 from torca.publishers.github_app import AppNotInstalled, GithubApp, app_kwargs, web_url
 from torca.redact import redact
@@ -246,10 +248,37 @@ def check_merge_right(
     return CheckResult(ok=result.ok, detail=redact(result.detail))
 
 
+def check_merge_runner(config: TorcaConfig) -> CheckResult:
+    """A ``[runners.<name>]`` with ``type = "merge"`` exists: the merger's test runs need it."""
+    names = sorted(n for n, r in config.runners.items() if r.type == MERGE_RUNNER_TYPE)
+    if not names:
+        return CheckResult(
+            ok=False,
+            detail=f'no [runners.<name>] with type = "{MERGE_RUNNER_TYPE}": the base is not tested',
+        )
+    return CheckResult(ok=True, detail=f"runner {names[0]}")
+
+
+def check_merger_base(config: TorcaConfig, name: str) -> CheckResult:
+    """The merger of ``name`` does not merge into a production branch (``main``, ``master``,
+    ``production``, ``release/*`` or one of its ``never_merge_into``). The config refuses it
+    already; this says so again where a person looks."""
+    base = config.projects[name].base_branch
+    pattern = protected_branch(base, config.merger_of(name).never_merge_into)
+    if pattern is not None:
+        return CheckResult(
+            ok=False, detail=f"base branch {base!r} matches {pattern!r}: the merger never merges it"
+        )
+    return CheckResult(ok=True, detail=f"merges into {base!r}, not a production branch")
+
+
 def _merger_rows(config: TorcaConfig) -> list[DoctorRow]:
-    """One row per project with the merger on; none (and no call) when no project has it."""
+    """Rows per project with the merger on; none (and no call) when no project has it."""
     rows = []
+    if config.merger_projects():
+        rows.append(_row("merger:runner", check_merge_runner(config), hard=False))
     for name in config.merger_projects():
+        rows.append(_row(f"merger:{name}:base", check_merger_base(config, name)))
         project = config.projects[name]
         via = config.merger_publisher(project)
         publisher = config.publishers.get(via)

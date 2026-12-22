@@ -207,7 +207,9 @@ def test_metric_names_documented(store: Store, prefect: FakePrefectIO) -> None:
     doc = (Path(__file__).resolve().parents[2] / "docs" / "metrics.md").read_text("utf-8")
     families = metrics.collect(CONFIG, store, prefect, clock=lambda: NOW)
     documented = set(re.findall(r"^\| `(torca_\w+)` \|", doc, re.MULTILINE))
-    assert documented == {f.name for f in families}
+    # The merger's families exist only with the merger on (tests/unit/test_merger_observability.py).
+    merger = {name for name in documented if name.startswith("torca_merger_")}
+    assert documented - merger == {f.name for f in families}
     for family in families:
         row = next(line for line in doc.splitlines() if line.startswith(f"| `{family.name}` |"))
         assert f"| {family.type} |" in row
