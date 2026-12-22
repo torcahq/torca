@@ -360,6 +360,31 @@ def test_superseded_and_closed_is_settled_until_reopened(env: Env) -> None:
     assert env.state(tid) is ItemState.IN_REVIEW
 
 
+def test_a_settled_pull_request_is_asked_about_once_a_day(env: Env) -> None:
+    """Reopened and merged between two passes: it is never in the open list, so only this shows
+    the merge."""
+    env.in_review("a", 9)
+    tid = env.in_review("a", 1)
+    pr_url = _supersede(env, tid, 1)
+    env.gh.pull(f"{OWNER}/a", 1).state = "closed"
+    asked = ["POST /graphql", f"GET /repos/{OWNER}/a/pulls"]
+    assert _pass_calls(env) == asked
+
+    env.advance(pull_snapshots.SETTLED_FOR.total_seconds() - 60)
+    assert _pass_calls(env) == ["POST /graphql"]
+    env.advance(60)
+    assert _pass_calls(env) == asked  # still closed: settled for another day
+    assert pull_snapshots.settled(env.store, pr_url)
+    assert _pass_calls(env) == ["POST /graphql"]
+
+    env.gh.pull(f"{OWNER}/a", 1).merged = True
+    env.reconcile()
+    assert env.state(tid) is ItemState.IN_REVIEW
+    env.advance(pull_snapshots.SETTLED_FOR.total_seconds())
+    env.reconcile()
+    assert env.state(tid) is ItemState.DONE
+
+
 def test_a_new_pull_request_after_a_rebuild_is_open(env: Env) -> None:
     tid = env.in_review("a", 1)
     _supersede(env, tid, 1)

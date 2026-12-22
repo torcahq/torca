@@ -60,6 +60,7 @@ __all__ = [
     "clear_shared",
     "read_open_pulls",
     "shared_limits",
+    "usage",
 ]
 
 _log = logging.getLogger(__name__)
@@ -172,19 +173,31 @@ class Limits:
         _log.warning("github: %s (reset at %s)", text, datetime.fromtimestamp(reset).isoformat())
 
 
-_SHARED: dict[tuple[str, str], Limits] = {}
+_SHARED: dict[tuple[str, str, str], Limits] = {}
 _SHARED_LOCK = threading.Lock()
 
 
-def shared_limits(api_url: str, identity: str) -> Limits:
+def shared_limits(api_url: str, identity: str, owner: str = "") -> Limits:
     """The process-wide :class:`Limits` of the publisher with ``api_url`` and the token named by
-    ``identity`` (a secret reference or app id, never a token), so it outlives one pass."""
-    key = (api_url.rstrip("/"), identity)
+    ``identity`` (a secret reference or app id, never a token), so it outlives one pass. GitHub
+    counts an app's limit per installation, so an app also gives the ``owner`` it is installed
+    on."""
+    key = (api_url.rstrip("/"), identity, owner.lower())
     with _SHARED_LOCK:
         found = _SHARED.get(key)
         if found is None:
             found = _SHARED[key] = Limits()
         return found
+
+
+def usage(api_url: str, identity: str, now: float) -> tuple[int, str]:
+    """Calls made so far with ``identity``, over all its owners, and what is left for each."""
+    with _SHARED_LOCK:
+        mine = {
+            o: v for (u, i, o), v in _SHARED.items() if (u, i) == (api_url.rstrip("/"), identity)
+        }
+    left = [f"{o}: {v.summary(now)}" if o else v.summary(now) for o, v in sorted(mine.items())]
+    return sum(v.calls for v in mine.values()), "; ".join(left) or "limit not seen"
 
 
 def clear_shared() -> None:
@@ -264,6 +277,10 @@ class _Reader:
                 raise PublisherError(
                     f"GitHub GraphQL failed for {self.owner}/{self.name}: {text[:200]}"
                 )
+            data = body.get("data") if isinstance(body, dict) else None
+            if isinstance(data, dict) and "repository" in data and data["repository"] is None:
+                # One repository this token cannot see: no reason to give up GraphQL for the others.
+                raise PublisherError(f"GitHub shows no repository {self.owner}/{self.name}")
             try:
                 conn = body["data"]["repository"]["pullRequests"]
                 nodes = conn["nodes"]

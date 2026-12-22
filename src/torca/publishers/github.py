@@ -54,7 +54,7 @@ from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
 from torca.publishers.github_limits import message as _message
 from torca.publishers.github_limits import unavailable
-from torca.publishers.github_snapshot import read_open_pulls, shared_limits
+from torca.publishers.github_snapshot import Limits, read_open_pulls, shared_limits, usage
 
 if TYPE_CHECKING:
     from torca.config.schema import PublisherConfig
@@ -77,6 +77,7 @@ _WORKFLOW_REFUSED = re.compile(
 )
 _WORKFLOW_PATH = re.compile(r"\.github/workflows/[^\s`'\")]+")
 WORKFLOW_DIR = ".github/workflows/"
+_REPOS_PATH = re.compile(r"/repos/([^/]+)/")
 _SLUG = re.compile(r"/?([^/\s]+)/([^/\s]+?)(?:\.git)?/?")
 LANDED_MAX_FILES = 30
 _PULL_NUMBER = re.compile(r"/pull/(\d+)/?$")
@@ -166,8 +167,8 @@ class GithubPublisher:
         self._lease = lease
         self._required_checks = (config or GithubPublisher.Config()).required_checks
         self._clock = clock
-        who = "lease" if lease else f"app:{app.app_id}" if app else self._read_ref
-        self._limits = shared_limits(self._api_url, who)
+        self._who = "lease" if lease else f"app:{app.app_id}" if app else self._read_ref
+        """Whose limit the calls count against (never a token)."""
         self._pushed: dict[str, str] = {}
         """Ref -> commit this instance pushed, so that a publish tried again does not push it
         again."""
@@ -220,6 +221,11 @@ class GithubPublisher:
             raise PublisherError(f"cannot find owner and repository in {repo.url!r}")
         return m.group(1), m.group(2)
 
+    def _limits(self, owner: str) -> Limits:
+        """What is known of the limit; an app (or a lease of one) has a limit per owner."""
+        per_owner = self._app is not None or self._lease is not None
+        return shared_limits(self._api_url, self._who, owner if per_owner else "")
+
     def _request(
         self,
         method: str,
@@ -242,7 +248,8 @@ class GithubPublisher:
             )
         except httpx.HTTPError as e:
             raise PublisherUnavailable(f"GitHub is unreachable: {type(e).__name__}") from e
-        self._limits.seen(resp)
+        found = _REPOS_PATH.match(path)
+        self._limits(found.group(1) if found else "").seen(resp)
         status = resp.status_code
         if status < 300:
             return resp
@@ -415,12 +422,13 @@ class GithubPublisher:
 
     def open_pulls(self, repo: RepoRef) -> OpenPulls:
         """Every open pull request of ``repo`` in one read (:mod:`.github_snapshot`)."""
-        args = (self._client, self._api_url, self._read_secret(repo), *self._owner_repo(repo))
-        return read_open_pulls(*args, self._limits, self._clock())
+        owner, name = self._owner_repo(repo)
+        args = (self._client, self._api_url, self._read_secret(repo), owner, name)
+        return read_open_pulls(*args, self._limits(owner), self._clock())
 
     def calls_made(self) -> tuple[int, str]:
         """Calls this publisher's token made so far in this process, and what is left."""
-        return self._limits.calls, self._limits.summary(self._clock())
+        return usage(self._api_url, self._who, self._clock())
 
     # ----------------------------------------------------------------------------------- checks
 

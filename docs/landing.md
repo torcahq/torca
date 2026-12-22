@@ -107,7 +107,8 @@ from it:
 - one that is not was merged or closed: that one pull request is read once, and the ticket moves
   as before (`done`, or `blocked` with a comment);
 - a closed pull request that a rebuild superseded is remembered (event `pr.settled`) and costs no
-  call until the ticket gets another pull request or the pull request is open again;
+  call until the ticket gets another pull request or the pull request is open again; it is read
+  once more after a day, in case it was reopened and merged between two passes;
 - a read that failed or is incomplete changes no ticket; the next pass reads again.
 
 The read is one GraphQL query per 100 open pull requests. It costs 1 point a page of the GraphQL

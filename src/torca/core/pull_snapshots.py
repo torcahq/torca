@@ -9,13 +9,15 @@ it as "closed" or "merged".
 
 It also settles closed pull requests that a rebuild superseded (:func:`settled`): once the
 answer is known it costs no call until the ticket gets another pull request, or the pull request
-is in the open list again.
+is in the open list again. After :data:`SETTLED_FOR` it is asked about once more, so that a pull
+request opened (or reopened) and merged between two passes is noticed within a day.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 from torca.contracts.jobspec import RepoRef
@@ -31,7 +33,7 @@ from torca.plugins import (
 from torca.redact import redact
 from torca.store import Store
 
-__all__ = ["REOPENED", "SETTLED", "PassPulls", "reopen", "settle", "settled"]
+__all__ = ["REOPENED", "SETTLED", "SETTLED_FOR", "PassPulls", "reopen", "settle", "settled"]
 
 _log = logging.getLogger(__name__)
 
@@ -39,6 +41,8 @@ SETTLED = "pr.settled"
 """A closed, superseded pull request: nothing more to ask about it (data ``pr_url``)."""
 REOPENED = "pr.reopened"
 """A settled pull request was in the open list again: ask about it again once it leaves it."""
+SETTLED_FOR = timedelta(days=1)
+"""How long a settled pull request is not asked about."""
 
 
 @runtime_checkable
@@ -113,27 +117,30 @@ class PassPulls:
 # ----------------------------------------------------------------------- settled pull requests
 
 
-def _last(store: Store, pr_url: str) -> tuple[int, str] | None:
+def _last(store: Store, pr_url: str) -> tuple[int, str, datetime] | None:
     with store.read() as db:
         row = db.execute(
-            "SELECT id, type FROM events WHERE type IN (?, ?)"
+            "SELECT id, type, ts FROM events WHERE type IN (?, ?)"
             " AND json_extract(data_json, '$.pr_url') = ? ORDER BY id DESC LIMIT 1",
             (SETTLED, REOPENED, pr_url),
         ).fetchone()
-    return (int(row[0]), str(row[1])) if row is not None else None
+    if row is None:
+        return None
+    return int(row[0]), str(row[1]), datetime.fromisoformat(str(row[2]))
 
 
 def settled(store: Store, pr_url: str) -> bool:
-    """Whether ``pr_url`` was settled and has not been open again since."""
+    """Whether ``pr_url`` was settled less than :data:`SETTLED_FOR` ago and has not been open
+    again since."""
     last = _last(store, pr_url)
-    return last is not None and last[1] == SETTLED
+    return last is not None and last[1] == SETTLED and store.clock() - last[2] < SETTLED_FOR
 
 
 def settle(store: Store, pr_url: str, ticket_id: int | None, why: str) -> None:
-    """Remember that ``pr_url`` needs no more reads (until :func:`reopen`)."""
-    last = _last(store, pr_url)
-    if last is not None and last[1] == SETTLED:
+    """Remember that ``pr_url`` needs no more reads for now (or until :func:`reopen`)."""
+    if settled(store, pr_url):
         return
+    last = _last(store, pr_url)
     since = last[0] if last is not None else 0
     store.append_event(
         SETTLED,
