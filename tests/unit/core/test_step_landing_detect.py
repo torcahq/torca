@@ -19,10 +19,11 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import landing_detect
-from torca.model import ItemState, WorkItem, job_key
-from torca.plugins import ItemRef, Landed, MergeCheck, Notification
+from torca.model import ItemState, WorkItem, check_item_transition, job_key
+from torca.plugins import ItemRef, Landed, MergeCheck, Notification, PublisherError
 from torca.publishers.github import GithubPublisher
 from torca.store import Store
+from torca.trackers.tickets import TicketsTracker
 
 GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -88,6 +89,10 @@ class Tracker:
         return next((i for i in self.items if i.ref == ref), None)
 
     def set_state(self, ref: ItemRef, state: ItemState, note: str = "") -> None:
+        """Refuses what ITEM_TRANSITIONS does not allow, as the real tracker does."""
+        current = self.get(ref)
+        if current is not None and current.state is not state:
+            check_item_transition(current.state, state)
         self.states.append((ref.id, state, note))
 
 
@@ -818,3 +823,171 @@ def test_other_outcome_is_settled(tmp_path: Path, repos: Repos) -> None:
     assert [e["skipped"] for e in run.events("landing.landed_checked")] == [
         "the rebuild did not end with no_changes"
     ]
+
+
+# ------------------------------------ the real tracker: a blocked ticket whose work landed
+
+
+class CannotClose(MergedPulls):
+    """A forge without a write token: closing a pull request fails."""
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        self.closed.append(pr_url)
+        raise PublisherError("no token is configured for this publisher")
+
+
+class RealPass(Pass):
+    """The step with the real :class:`TicketsTracker` over the same store, not the stub."""
+
+    def __init__(self, tmp_path: Path, repos: Repos, forge: MergedPulls) -> None:
+        super().__init__(
+            tmp_path, _with_promote_via(repos), [], code_store=repos.code, publisher=forge
+        )
+        self.real = TicketsTracker(store=self.store)
+        self.deps.tracker = self.real
+        ticket, _ = self.store.add_ticket(project="app", title="fix it", created_by="test")
+        self.tid = ticket.id
+        self.ref = ItemRef(tracker="tickets", id=str(ticket.id))
+        waiting, _ = self.store.add_ticket(
+            project="app", title="after it", created_by="test", after=[ticket.id]
+        )
+        self.waiting = waiting.id
+
+    def item(self) -> WorkItem:
+        found = self.real.get(self.ref)
+        assert found is not None
+        return found
+
+    def _claim(self, run: int) -> str:
+        claim = f"claim-{run}"
+        assert self.real.claim(self.item(), claim, run).ok
+        self.real.set_state(self.ref, ItemState.RUNNING, f"run r{run} accepted")
+        return claim
+
+    def rebuild_ended_no_changes(self) -> None:
+        """Run 1 left ``BRANCH`` in review with PR_URL; run 2 rebuilt it and found nothing."""
+        claim = self._claim(1)
+        self.real.set_state(self.ref, ItemState.IN_REVIEW, "run r1: success")
+        self.real.release(self.ref, claim, "ready", "run r1: success", "attempt")
+        self.real.link_pr(self.ref, PR_URL)
+        self.real.set_state(self.ref, ItemState.BLOCKED, "rebuild")
+        self.real.requeue(self.ref)
+        self.store.append_event(
+            "landing.rebuild",
+            dedup_key=f"landing.rebuild:{self.tid}:2",
+            ticket_id=self.tid,
+            data={
+                "run": 2,
+                "pr_url": PR_URL,
+                "previous_attempt": {"branch": BRANCH, "base": "x"},
+            },
+        )
+        claim = self._claim(2)
+        self.store.append_event(
+            "job.finished",
+            dedup_key=f"finished:test:tickets:{self.tid}:2",
+            ticket_id=self.tid,
+            job_key=job_key("test", "tickets", str(self.tid), 2),
+            data={"outcome": "no_changes"},
+        )
+        self.real.release(self.ref, claim, "blocked", "run r2: no_changes", "attempt")
+        assert (self.item().state, self.item().runs) == (ItemState.BLOCKED, 2)
+
+    def history(self) -> list[tuple[str, str, Any]]:
+        return [(e.kind, e.body, e.data.get("to")) for e in self.store.ticket_events(self.tid)]
+
+    def ready_ids(self) -> list[str]:
+        return [i.ref.id for i in self.real.list_ready(10)]
+
+
+def _landed_base(repos: Repos) -> str:
+    """The result's work reached the base by another commit; returns that commit."""
+    repos.result({"a.txt": "mine\n"})
+    return repos.move_base({"a.txt": "mine\n", "c.txt": "later\n"})
+
+
+def _assert_done_once(run: RealPass, commit: str) -> None:
+    item = run.item()
+    assert item.state is ItemState.DONE
+    states = [(body, to) for kind, body, to in run.history() if kind == "state" and to]
+    assert states[-1] == (f"landed elsewhere: {commit}", "done")
+    assert [c for k, c, _ in run.history() if k == "comment" and commit in c]
+    assert len(run.events("landing.landed_checked")) == 1
+    assert [e["ref"] for e in run.events("landing.landed")] == [commit]
+    assert str(run.waiting) in run.ready_ids()  # `after` it: free now
+
+
+def test_real_tracker_blocked_rebuild_of_landed_work_is_done(tmp_path: Path, repos: Repos) -> None:
+    squash = _landed_base(repos)
+    forge = MergedPulls({})
+    run = RealPass(tmp_path, repos, forge)
+    run.rebuild_ended_no_changes()
+    assert str(run.waiting) not in run.ready_ids()
+
+    run.run()  # does not raise
+
+    _assert_done_once(run, squash)
+    assert forge.closed == [PR_URL]
+    before, asked = run.history(), list(forge.asked)
+    run.run()  # settled: nothing changes, the forge is not asked again
+    assert run.history() == before
+    assert (forge.asked, forge.closed) == (asked, [PR_URL])
+
+
+def test_real_tracker_stuck_ticket_repairs_itself(tmp_path: Path, repos: Repos) -> None:
+    """The state before the fix: ``landing.landed`` recorded, the ticket still blocked, the
+    rebuild not settled. The first pass makes it done."""
+    squash = _landed_base(repos)
+    forge = MergedPulls({})
+    run = RealPass(tmp_path, repos, forge)
+    run.rebuild_ended_no_changes()
+    run.store.append_event(
+        "landing.landed",
+        dedup_key=f"landing.landed:{run.tid}:{BRANCH}",
+        ticket_id=run.tid,
+        data={"branch": BRANCH, "base": squash, "ref": squash, "how": "files", "pr_url": PR_URL},
+    )
+    assert run.events("landing.landed_checked") == []
+
+    run.run()
+
+    _assert_done_once(run, squash)
+    assert forge.closed == [PR_URL]
+    before = run.history()
+    run.run()
+    assert run.history() == before
+    assert forge.closed == [PR_URL]
+
+
+def test_real_tracker_pull_request_that_cannot_be_closed_is_still_done(
+    tmp_path: Path, repos: Repos
+) -> None:
+    squash = _landed_base(repos)
+    forge = CannotClose({})
+    run = RealPass(tmp_path, repos, forge)
+    run.rebuild_ended_no_changes()
+
+    run.run()
+
+    _assert_done_once(run, squash)
+    run.run()
+    assert forge.closed == [PR_URL]  # tried once, never again
+
+
+def test_real_tracker_not_proven_stays_blocked(tmp_path: Path, repos: Repos) -> None:
+    repos.result({"a.txt": "mine\n"})
+    repos.move_base({"b.txt": "other\n"})
+    forge = MergedPulls({})
+    run = RealPass(tmp_path, repos, forge)
+    run.rebuild_ended_no_changes()
+
+    run.run()
+    run.run()
+
+    assert run.item().state is ItemState.BLOCKED
+    notes = [c for k, c, _ in run.history() if k == "comment" and "may already be in the base" in c]
+    assert len(notes) == 1
+    assert len(run.events("landing.landed_checked")) == 1
+    assert run.events("landing.landed") == []
+    assert forge.closed == []
+    assert str(run.waiting) not in run.ready_ids()

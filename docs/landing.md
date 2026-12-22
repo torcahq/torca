@@ -134,6 +134,8 @@ in between is repaired by the next pass.
 A rebuild whose run ends with `no_changes` blocks the ticket. The pass then repeats the check
 against the old result's branch, with the same three proofs: proven, the ticket becomes done as
 above; not proven, it stays blocked and gets a comment that the work may already be in the base.
+`blocked → done` (T17) is allowed for this proof only: a late job report or a command never makes
+a blocked ticket done. Tickets that come `after` it are free once it is done.
 This check runs once per rebuild: the event `landing.landed_checked` settles the rebuild, also
 when its run ended otherwise or the ticket moved on, and a settled rebuild is not read again. A
 rebuild whose run has not finished yet costs no tracker call.

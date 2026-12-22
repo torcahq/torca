@@ -1,0 +1,1 @@
+A blocked ticket whose rebuild found nothing to change now becomes `done` when its work is proven in the base branch, instead of staying blocked and failing the `landing_detect` step on every pass; tickets already stuck repair themselves on the first pass. (LANDED-BLOCKED-DONE)
