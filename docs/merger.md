@@ -202,7 +202,11 @@ For each project with the merger on, the reconcile step `merger`:
    without one from GitHub: one GraphQL query of 1 point per pull request that passes every
    earlier requirement, once per head commit. A pull request waits with
    `commit authors not known` when they cannot be told: no entry and a forge that cannot list
-   them, a token that may not read them, more than 100 commits, or an empty e-mail. The e-mails
+   them, a token that may not read them, more than 100 commits, or an empty e-mail. A commit made
+   on GitHub itself (the "Update branch" button, an edit or a suggestion in the browser) has the
+   committer `noreply@github.com`: it waits too, unless `allowed_emails` names that address, which
+   then accepts such commits of every allowed author. `Co-authored-by` lines are not
+   checked. The e-mails
    are never written to an event, a log line or a reason), `base is red`, `waits for the next round` (`interval`),
    and last `changes held paths` or `changed files not known` (`hold_paths`);
 4. merges the `ready` ones, oldest first, at most `batch_size` in a pass. The merge names the

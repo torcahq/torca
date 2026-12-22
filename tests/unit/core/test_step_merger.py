@@ -321,6 +321,20 @@ def test_identity_guard_reads_the_commits_from_github(
     assert not [t for t in shown if "@" in t]
 
 
+@pytest.mark.parametrize("named", [False, True])
+def test_a_commit_made_on_github_waits_unless_its_committer_is_allowed(
+    tmp_path: Path, named: bool
+) -> None:
+    web = "noreply@github.com"  # the committer of "Update branch" and of edits in the browser
+    allowed = ["*@example.org", web] if named else ["*@example.org"]
+    env, forge = commits_env(tmp_path, git={"allowed_emails": allowed})
+    number = env.pr(1)
+    forge.emails[number] = ("a@example.org", web)
+    env.run()
+    assert forge.merged() == ([number] if named else [])
+    assert env.entry(number).reason == ("" if named else "commit by an unknown author")
+
+
 def test_a_head_that_moves_is_read_again(tmp_path: Path) -> None:
     env, forge = commits_env(tmp_path, git=GUARDED)
     number = env.pr(1)

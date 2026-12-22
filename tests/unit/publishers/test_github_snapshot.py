@@ -342,15 +342,22 @@ def _read_commits(
 
 def test_commit_emails_are_read_in_one_query(monkeypatch: pytest.MonkeyPatch) -> None:
     got, sent = _read_commits(
-        monkeypatch, _commits(("a@example.org", "b@example.org"), ("c@example.org", "d@x.org"))
+        monkeypatch,
+        _commits(("a@example.org", "b@example.org"), ("c@example.org", "d@example.org")),
     )
     assert isinstance(GithubPublisher(read_token=REF), PullCommitsReader)
     assert (got.head_sha, got.base) == (HEAD, "main")
-    assert got.emails == ("a@example.org", "b@example.org", "c@example.org", "d@x.org")
+    assert got.emails == ("a@example.org", "b@example.org", "c@example.org", "d@example.org")
     assert len(sent) == 1
     assert sent[0]["query"] == COMMITS_QUERY
     assert sent[0]["variables"] == {"owner": "example-org", "name": "web", "number": 7}
     assert "example.org" not in repr(got)
+
+
+def test_commit_emails_of_exactly_100_commits_are_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, _ = _read_commits(monkeypatch, _commits(*[("a@example.org", "b@example.org")] * 100))
+    assert got.emails is not None
+    assert len(got.emails) == 200
 
 
 @pytest.mark.parametrize(
