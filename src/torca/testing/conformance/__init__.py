@@ -4,6 +4,8 @@ Import from this package::
 
     from torca.testing.conformance import ForgeConformance, NotifierConformance
 
+A forge with the optional merger methods also passes :class:`MergerForgeConformance`.
+
 The names in ``__all__``, and the public names of :mod:`torca.testing.feeder`, are stable while
 :data:`SUITE_VERSION` stays the same: none is removed or renamed, and no suite gains a required hook
 or changes the signature of one. A suite may gain tests that check what its Protocol already
@@ -14,6 +16,7 @@ change in any release.
 """
 
 from torca.testing.conformance.forge import ForgeConformance
+from torca.testing.conformance.merger import MergerForgeConformance
 from torca.testing.conformance.notifier import FAILURES, MAX_SEND_S, NotifierConformance
 
 SUITE_VERSION = "1"
@@ -24,5 +27,6 @@ __all__ = [
     "MAX_SEND_S",
     "SUITE_VERSION",
     "ForgeConformance",
+    "MergerForgeConformance",
     "NotifierConformance",
 ]

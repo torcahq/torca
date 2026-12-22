@@ -337,6 +337,19 @@ class LandingConfig(_Table):
     auto_resolve: bool = True
 
 
+class ProjectMergerConfig(_Table):
+    """``[projects.<p>.merger]``: torca merges the project's pull requests into its
+    ``base_branch`` (an integration branch), tests the result and repairs what broke
+    (``docs/merger.md``). Off by default.
+
+    Refused for a ``base_branch`` that matches :data:`torca.forges.NEVER_MERGE_INTO` (``main``,
+    ``master``, ``production``, ``release/*``); there is no key to allow it. Needs a forge
+    publisher (``promote_via``, else ``publisher``) with the merger methods.
+    """
+
+    enabled: bool = False
+
+
 def _time_zone(value: str) -> str:
     try:
         ZoneInfo(value)
@@ -409,6 +422,7 @@ class ProjectConfig(_Table):
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     landing: LandingConfig = Field(default_factory=LandingConfig)
+    merger: ProjectMergerConfig = Field(default_factory=ProjectMergerConfig)
     #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
     #: Most jobs of the project running (or queued) at once; unset means no cap.
@@ -824,7 +838,8 @@ class CloudConfig(_Table):
     #: work on the workers. Off unless the owner turns it on.
     ticket_actions: bool = False
     #: Run the ``queue.*`` requests from the service (needs ``tickets`` in ``accept``): web
-    #: accounts can then make, change, delete and pause ticket queues. Only administrators should;
+    #: accounts can then make, change, delete and pause ticket queues, and set a project's queue,
+    #: share and limit (``project.set``). Only administrators should;
     #: the Bridge cannot see a member's role and trusts the service to check it. Off unless the
     #: owner turns it on.
     queue_actions: bool = False
@@ -893,7 +908,10 @@ class TorcaConfig(_Table):
                 input=None,
             )
             for name, project in self.projects.items()
-            for key, message in self._promote_problems(project)
+            for key, message in [
+                *self._promote_problems(project),
+                *self._merger_problems(project),
+            ]
         ]
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)
@@ -935,6 +953,43 @@ class TorcaConfig(_Table):
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)
         return self
+
+    def merger_publisher(self, project: ProjectConfig) -> str:
+        """The publisher the merger of ``project`` works through: ``promote_via``, else the
+        project's own."""
+        return project.promote_via or project.publisher
+
+    def _merger_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
+        """``(key, message)`` for each problem of one project's ``[merger]``; none when off."""
+        if not project.merger.enabled:
+            return []
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+        from torca.forges import NEVER_MERGE_INTO, merger_support, never_merge_into
+
+        problems = []
+        if never_merge_into(project.base_branch):
+            problems.append(
+                (
+                    "merger",
+                    f'torca never merges into "{project.base_branch}" by itself (nor into any of '
+                    f"{', '.join(NEVER_MERGE_INTO)}): give the merger an integration branch as "
+                    "base_branch; to gate a production branch use [gate]",
+                )
+            )
+        name = self.merger_publisher(project)
+        target = self.publishers.get(name)
+        if target is None:
+            return problems  # an unknown publisher is reported by the loader or promote_via
+        try:
+            cls = plugins.load("publisher", target.type)
+        except (plugins.UnknownPluginError, plugins.PluginLoadError):
+            return problems  # reported for the publisher's own table
+        lacks = merger_support(cls)
+        if lacks is not None:
+            problems.append(
+                ("merger", f'publisher "{name}" (type = "{target.type}") cannot merge: {lacks}')
+            )
+        return problems
 
     def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
         """``(key, message)`` for each problem of one project's ``promote``/``promote_via``."""

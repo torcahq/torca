@@ -31,6 +31,7 @@ TOKEN = "torca_c_" + "FAKE" * 10 + "tkt"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"
 ALL_REQUESTS = [
     "pause_host",
+    "project.set",
     "queue.add",
     "queue.assign",
     "queue.delete",
