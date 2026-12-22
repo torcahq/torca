@@ -22,7 +22,7 @@ from torca.core.github_feeder import (
     sync_pass,
 )
 from torca.model import ItemState
-from torca.plugins import ItemRef
+from torca.plugins import ItemRef, TrackerNotFound
 from torca.store import Store
 from torca.trackers.github_api import GithubIssuesApi
 from torca.trackers.tickets import TicketsTracker
@@ -207,3 +207,53 @@ def test_second_pass_no_duplicate_comments(bridge: Bridge) -> None:
         db.execute("DELETE FROM events WHERE type = ?", (SYNC_EVENT,))
     assert bridge.run().synced == [f"{REPO}#1"]
     assert len(bridge.comments()) == 1
+
+
+def test_deleted_issue_is_gone_whatever_the_wording(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client's type decides, not how its message starts."""
+    bridge.store.add_ticket(
+        project="app", title="Gone", created_by="test", external_ref=f"gh:{REPO}#99"
+    )
+
+    def deleted(*_: object, **__: object) -> None:
+        raise TrackerNotFound("the issue went away, in new words")
+
+    monkeypatch.setattr(bridge.api, "add_labels", deleted)
+    monkeypatch.setattr(bridge.api, "remove_label", deleted)
+    done = sync_pass(bridge.config, bridge.store, bridge.api)
+    assert done.gone == [f"{REPO}#99"]
+    assert done.failed == {}
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_404_and_410_are_gone(bridge: Bridge, status: int) -> None:
+    first, second = bridge.issue(), bridge.issue()
+    bridge.move(first, ItemState.CLAIMED, ItemState.RUNNING, ItemState.BLOCKED)
+    bridge.move(second, ItemState.CANCELLED)
+    bridge.gh.fail_next(f"/repos/{REPO}/issues/1/labels", status)  # the label to add
+    done = sync_pass(bridge.config, bridge.store, bridge.api)
+    assert done.gone == [f"{REPO}#1"]
+    assert done.synced == [f"{REPO}#2"]
+
+
+def test_odd_answer_fails_one_ticket_and_the_pass_goes_on(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = bridge.issue(), bridge.issue()
+    bridge.move(first, ItemState.CLAIMED, ItemState.RUNNING, ItemState.BLOCKED)
+    bridge.move(second, ItemState.CANCELLED)
+    real = bridge.api._paginate
+
+    def odd(path: str, params: dict[str, str] | None = None) -> list[object]:
+        if path.endswith("/issues/1/comments"):
+            return [{"body": "a comment without id or date"}]
+        return real(path, params)
+
+    monkeypatch.setattr(bridge.api, "_paginate", odd)
+    done = sync_pass(bridge.config, bridge.store, bridge.api)
+    assert list(done.failed) == [f"{REPO}#1"]
+    assert "GET /repos/example-org/app/issues/1/comments" in done.failed[f"{REPO}#1"]
+    assert "created_at" in done.failed[f"{REPO}#1"]
+    assert done.synced == [f"{REPO}#2"]

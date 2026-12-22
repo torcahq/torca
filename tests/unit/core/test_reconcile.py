@@ -35,6 +35,7 @@ from torca.plugins import (
     Publisher,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PullRequestState,
     TrackerUnavailable,
 )
@@ -981,15 +982,25 @@ def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool
 # ------------------------------------------------------------------------- forge outages
 
 
-def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("forge", "publisher"),
+    [
+        ("GitHub", {"type": "github"}),
+        ("Gitea", {"type": "gitea", "api_url": "http://g/api/v1"}),
+        ("GitLab", {"type": "gitlab"}),
+    ],
+)
+def test_promote_failure_recorded(
+    env: Env, monkeypatch: pytest.MonkeyPatch, forge: str, publisher: dict[str, str]
+) -> None:
     env.config = _config(
-        publishers={"repos": {"type": "repos"}, "github": {"type": "github"}},
+        publishers={"repos": {"type": "repos"}, "forge": publisher},
         projects={
             "api": {
                 "repo": "https://example.com/example-org/api.git",
                 "publisher": "repos",
                 "promote": "on_pass",
-                "promote_via": "github",
+                "promote_via": "forge",
             }
         },
     )
@@ -999,7 +1010,7 @@ def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
             "UPDATE tickets SET state = ?, branch = ? WHERE id = ?",
             (ItemState.IN_REVIEW.value, "torca/1-fix-login/r1", ticket),
         )
-    error: list[Exception] = [PublisherError("GitHub answered 502 for POST /pulls: ")]
+    error: list[Exception] = [PublisherUnavailable(f"{forge} answered 502 for POST /pulls")]
 
     def promote(item: Ticket, *args: object, **kwargs: object) -> PromoteResult:
         if error:
@@ -1013,15 +1024,16 @@ def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
     for _ in range(4):
         reconcile_pass(deps)
     assert [n.kind for n in env.notifier.sent()] == ["forge_down"]
+    assert env.notifier.sent()[0].title == f"{forge} unreachable (forge:forge)"
 
-    error[:] = [PublisherAuthError("GitHub answered 401 for POST /pulls")]
+    error[:] = [PublisherAuthError(f"{forge} answered 401 for POST /pulls")]
     reconcile_pass(deps)  # neither a failure nor a success
     assert len(env.notifier.sent()) == 1
 
     error.clear()
     reconcile_pass(deps)
     assert [n.kind for n in env.notifier.sent()] == ["forge_down", "resumed"]
-    assert env.notifier.sent()[1].body_md == "GitHub reachable again; 4 passes failed."
+    assert env.notifier.sent()[1].body_md == f"{forge} reachable again; 4 passes failed."
 
 
 def test_superseded_pr_close_not_blocked(env: Env) -> None:

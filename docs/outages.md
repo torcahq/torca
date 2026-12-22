@@ -11,11 +11,13 @@ an outage loses nothing. torca tells you about it once. It pauses nothing.
 
 - After **3 failed passes in a row** you get one notice. Each outage gets one, however long it lasts.
 - On the first successful pass after that you get one `resumed` notice: `GitHub reachable again; N passes failed.`
+  A `forge:<publisher>` of type `gitea` or `gitlab` is named `Gitea` or `GitLab` in both notices instead.
 - A successful pass before the third failure resets the count, with no notice.
 
 ## What counts as a failure
 
-GitHub is unreachable, answers with a server error (5xx), or says the rate limit is used up. One such error makes the
+GitHub is unreachable, answers with a server error (5xx), or says the rate limit is used up. For Gitea and GitLab:
+the server is unreachable, answers 5xx, or answers 429. One such error makes the
 whole pass a failed one, even if other requests in it succeeded.
 
 A rejected token (401, or 403 that is not a rate limit) is not an outage and is not counted. Neither is a request
