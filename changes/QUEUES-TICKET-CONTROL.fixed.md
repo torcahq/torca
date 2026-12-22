@@ -1,1 +1,0 @@
-Fair share: when two projects are equally far behind, the one with the larger `weight` goes first. Before, the project with the older tickets won every tie, so on few slots a 2:1 weight could come out as 1:1. (QUEUES-TICKET-CONTROL)

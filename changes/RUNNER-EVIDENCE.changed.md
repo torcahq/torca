@@ -1,1 +1,0 @@
-For authors of stream runner plug-ins: a `StreamRunner` now names its `evidence_model` (a `StreamEvidence` model), and `map_events` gets that model instead of a dict. See `docs/runners-stream.md`. (RUNNER-EVIDENCE)
