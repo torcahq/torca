@@ -298,11 +298,13 @@ nothing new is made. With `on_red = "fix"`:
 - **Done without a merged fix** (a person closed the ticket) while the head is still red: the cause
   needs a person.
 - **Its merge is taken out of the base branch again** and the head is red: the attempt failed.
-- **Not merged two hours after its run ended** (checks, approval, an unknown commit author): one
+- **Failed checks or a conflict two hours after its run ended**: the attempt failed, and its pull
+  request is closed as superseded by the next attempt.
+- **Not merged for another reason by then** (approval, pending checks, an unknown commit author): one
   notice `merger_needs_you` with the reason. The cause stays `fixing`, so the merger still merges
   the fix by itself once nothing holds it back.
 
-Only the current fix ticket of an open cause counts as a fix. One that still runs after its cause
+Only the current fix ticket of a cause in `fixing` counts as a fix. One that still runs after its cause
 closed or after a later attempt began is ordinary work, and its pull request waits like any other.
 
 After `max_fix_attempts` failed attempts (`0`: at once; the attempts of all causes since the head
