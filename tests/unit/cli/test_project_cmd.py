@@ -1,6 +1,7 @@
 """``torca project`` (docs/ticket-queues.md, QUEUES-PROJECT-SET)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -96,7 +97,9 @@ def test_queue_is_queue_assign() -> None:
 def test_bad_values(args: list[str], words: str) -> None:
     result = run("set", "api", *args)
     assert result.exit_code == 2
-    assert words in " ".join(result.output.split())
+    # CI draws the error in colour and in a box, so words of a long line can be apart.
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).replace("│", " ").split())
+    assert words in plain
 
 
 def test_unknown_project_and_queue() -> None:
