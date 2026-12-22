@@ -48,6 +48,7 @@ from torca.plugins import (
     PluginLoadError,
     Publisher,
     PublisherError,
+    PublisherUnavailable,
     TrackerError,
     TrackerUnavailable,
     UnknownPluginError,
@@ -341,7 +342,10 @@ class _Detect:
     def _prove(
         self, item: WorkItem, project: str, state: _Project, branch: str, pr_url: object
     ) -> Landed | None:
-        """Proof that the work of ``branch`` is in the base, else ``None`` (never a guess)."""
+        """Proof that the work of ``branch`` is in the base, else ``None`` (never a guess).
+
+        Raises :class:`PublisherUnavailable` when the forge cannot answer now: nothing is recorded
+        for the ticket and the next pass asks again."""
         proj = self.deps.config.projects[project]
         try:
             if state.store is not None:
@@ -355,6 +359,8 @@ class _Detect:
                 found = checker.landed(
                     state.repo, branch, proj.base_branch, pr_url=str(pr_url) if pr_url else None
                 )
+        except PublisherUnavailable:
+            raise
         except (CodeStoreError, PublisherError) as exc:
             _log.warning("landing: ticket %s: landed check failed: %s", item.ref, redact(str(exc)))
             return None

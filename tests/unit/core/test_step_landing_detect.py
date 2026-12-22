@@ -29,6 +29,7 @@ from torca.plugins import (
     OpenPull,
     OpenPulls,
     PublisherError,
+    PublisherUnavailable,
     TrackerError,
 )
 from torca.publishers.github import GithubPublisher
@@ -1184,6 +1185,7 @@ class Forge:
     def __init__(self) -> None:
         self.open = [PR_URL]
         self.merged: dict[str, str] = {}  # branch -> merge commit
+        self.down = False  # GitHub's limit is used up, or it is unreachable
         self.calls: list[str] = []
 
     def open_pulls(self, repo: RepoRef) -> OpenPulls:
@@ -1203,6 +1205,8 @@ class Forge:
 
     def landed(self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None) -> Landed:
         self.calls.append(f"landed {head}")
+        if self.down:
+            raise PublisherUnavailable("rate limited")
         if head in self.merged:
             return Landed.yes(self.merged[head], "merged")
         return Landed.no("not in the base")
@@ -1250,6 +1254,52 @@ def test_merged_later_is_checked_again_once_the_pull_request_left(tmp_path: Path
     assert len(run.tracker.comments) == 2  # the note once, then "Already in the base branch"
     _set(run, ItemState.DONE, 2)
     _quiet(run, forge)
+
+
+def test_forge_down_at_the_recheck_is_asked_again(tmp_path: Path) -> None:
+    """No answer is not "no proof": the one check after the merge must not be lost."""
+    run, forge = _github_blocked(tmp_path)
+    run.run()
+    forge.open, forge.merged, forge.down = [], {BRANCH: "c" * 40}, True
+    with pytest.raises(RuntimeError, match="rate limited"):
+        run.run()
+    assert run.tracker.states == []
+    assert len(run.events("landing.landed_checked")) == 1
+
+    forge.down = False
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {'c' * 40}")]
+
+
+def test_forge_down_during_a_conflict_check_starts_no_rebuild(tmp_path: Path) -> None:
+    forge = Forge()
+    forge.down = True
+    run = Pass(tmp_path, GITHUB_CONFIG, [item("web", pr_url=PR_URL)], publisher=forge)
+    with pytest.raises(RuntimeError, match="rate limited"):
+        run.run()
+    assert run.events("landing.conflict") == []
+    forge.down = False
+    run.run()
+    assert len(run.events("landing.conflict")) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"side_effect": httpx.ConnectError("down")},
+        {"return_value": httpx.Response(429, json={"message": "rate limit"})},
+    ],
+    ids=["unreachable", "rate-limit"],
+)
+def test_github_that_cannot_answer_now_is_raised(tmp_path: Path, answer: dict[str, Any]) -> None:
+    pub = _github(tmp_path)
+    repo = RepoRef(url="https://github.com/example-org/web.git", base_branch="main")
+    with respx.mock() as router:
+        router.get(url__startswith=API).mock(**answer)
+        with pytest.raises(PublisherUnavailable):
+            pub.landed(repo, BRANCH, "main", pr_url=PR_URL)
+        with pytest.raises(PublisherUnavailable):
+            pub.landed_commit(repo, "d" * 40, "main")
 
 
 def test_closed_without_merge_is_settled_for_good(tmp_path: Path) -> None:
