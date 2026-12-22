@@ -19,7 +19,7 @@ from torca.core.report import FINISHED_EVENT
 from torca.core.steps import merger
 from torca.core.steps.landing_act import REBUILD_WANTED
 from torca.core.steps.landing_detect import CONFLICT
-from torca.forges import GuardedMerge
+from torca.forges import GuardedMerge, PullCommits
 from torca.merger_model import EntryState, LaneState, MergerEventType
 from torca.model import ItemState
 from torca.plugins import OpenPulls, PublishRequest
@@ -255,6 +255,114 @@ def test_identity_guard_waits_when_authors_cannot_be_read(tmp_path: Path) -> Non
     env.run()
     assert env.entry(number).reason == "commit authors not known"
     assert env.forge.merged() == []
+
+
+class CommitsForge(Forge):
+    """A forge that lists the commit e-mails of each pull request (``pull_commits``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.emails: dict[int, tuple[str, ...] | None] = {}
+        self.moved: set[int] = set()
+        """Pull requests whose read gives another head (it moved after the snapshot)."""
+
+    def pull_commits(self, repo: RepoRef, pr_url: str) -> PullCommits:
+        self.calls.append(("pull_commits", (repo, pr_url)))
+        pr = self._by_url(pr_url)
+        head = self.head_of(repo, pr.head)
+        if pr.number in self.moved:
+            head = "f" * 40
+        return PullCommits(head_sha=head, base=pr.base, emails=self.emails.get(pr.number))
+
+
+GUARDED = {"allowed_emails": ["*@example.org"]}
+OTHER_MAIL = "someone@elsewhere.test"
+
+
+def commits_env(tmp_path: Path, **project: Any) -> tuple[Env, CommitsForge]:
+    env = Env(tmp_path, make_config(**project))
+    forge = CommitsForge()
+    forge.seed_branch(REPO, "develop")
+    env.forge = forge
+    return env, forge
+
+
+def reads(forge: FakeForge) -> int:
+    return forge.names().count("pull_commits")
+
+
+@pytest.mark.parametrize(
+    ("emails", "reason"),
+    [
+        pytest.param(("a@example.org", "torca@example.org"), None, id="all-allowed"),
+        pytest.param((OTHER_MAIL, "a@example.org"), "commit by an unknown author", id="author"),
+        pytest.param(("a@example.org", OTHER_MAIL), "commit by an unknown author", id="committer"),
+        pytest.param(None, "commit authors not known", id="not-known"),
+    ],
+)
+def test_identity_guard_reads_the_commits_from_github(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, emails: tuple[str, ...] | None, reason: str
+) -> None:
+    env, forge = commits_env(tmp_path, git=GUARDED)
+    number = env.pr(1)
+    forge.emails[number] = emails
+    caplog.set_level("DEBUG")
+    env.run()
+    env.run()
+    if reason is None:
+        assert forge.merged() == [number]
+    else:
+        assert env.entry(number).reason == reason
+        assert forge.merged() == []
+    assert reads(forge) == 1  # once per head
+    entry = env.entry(number)
+    shown = [repr(e.data) + e.type for e in env.store.list_events()]
+    shown += [caplog.text, entry.reason, entry.detail or "", repr(entry)]
+    assert not [t for t in shown if "@" in t]
+
+
+def test_a_head_that_moves_is_read_again(tmp_path: Path) -> None:
+    env, forge = commits_env(tmp_path, git=GUARDED)
+    number = env.pr(1)
+    forge.emails[number] = (OTHER_MAIL, OTHER_MAIL)
+    env.run()
+    assert env.entry(number).reason == "commit by an unknown author"
+    head = forge.push(REPO, "torca/1-fix/r1")
+    t = env.entry(number).ticket_id
+    assert t is not None
+    env.finished(t, "torca/1-fix/r1", head)
+    forge.emails[number] = ("a@example.org", "a@example.org")
+    env.run()
+    assert reads(forge) == 2
+    assert forge.merged() == [number]
+
+
+def test_a_read_of_another_head_is_not_used(tmp_path: Path) -> None:
+    env, forge = commits_env(tmp_path, git=GUARDED)
+    number = env.pr(1)
+    forge.emails[number] = ("a@example.org", "a@example.org")
+    forge.moved.add(number)
+    env.run()
+    assert env.entry(number).reason == "commit authors not known"
+    forge.moved.clear()
+    env.run()
+    assert forge.merged() == [number]
+
+
+def test_without_allowed_emails_no_commits_are_read(tmp_path: Path) -> None:
+    env, forge = commits_env(tmp_path)
+    number = env.pr(1)
+    env.run()
+    assert forge.merged() == [number]
+    assert reads(forge) == 0
+
+
+def test_only_pull_requests_that_pass_the_earlier_requirements_are_read(tmp_path: Path) -> None:
+    env, forge = commits_env(tmp_path, git=GUARDED)
+    env.pr(1, passed=False)
+    env.pr(2, ticket=False)
+    env.run()
+    assert reads(forge) == 0
 
 
 # ------------------------------------------------------------------------------ what can happen
@@ -703,3 +811,88 @@ def test_dry_run_sends_no_writing_request_to_github(
     assert all(method == "GET" or (method, path) == ("POST", "/graphql") for method, path in seen)
     assert env.entry(1).state is EntryState.READY
     assert [e for e in env.store.list_events() if e.data.get("dry_run")]
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+def test_github_queries_with_and_without_allowed_emails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    guarded: bool,
+) -> None:
+    """Without ``allowed_emails`` the snapshot query is all that is sent; with it, one query of
+    the commits of the one pull request, whose e-mails show nowhere."""
+    import json
+
+    import httpx
+
+    from torca.publishers.github import GithubPublisher
+    from torca.publishers.github_snapshot import COMMITS_QUERY, QUERY
+
+    monkeypatch.setenv("GH_TOKEN", "ghp_" + "FAKE" + "x")
+    head = "a" * 40
+    branch = "torca/1-fix/r1"
+    queries: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/graphql":
+            return httpx.Response(404, json={"message": "Not Found"})
+        sent = json.loads(request.content)
+        queries.append(sent["query"])
+        if sent["query"] == COMMITS_QUERY:
+            commit = {"author": {"email": "a@example.org"}, "committer": {"email": "b@example.org"}}
+            commits = {"totalCount": 1, "nodes": [{"commit": commit}]}
+            pull = {"headRefOid": head, "baseRefName": "develop", "commits": commits}
+            return httpx.Response(200, json={"data": {"repository": {"pullRequest": pull}}})
+        node = {
+            "number": 1,
+            "url": "https://github.com/example-org/app/pull/1",
+            "title": "Fix 1",
+            "headRefName": branch,
+            "headRefOid": head,
+            "baseRefName": "develop",
+            "isDraft": False,
+            "isCrossRepository": False,
+            "mergeable": "MERGEABLE",
+            "updatedAt": "2026-12-01T00:00:00Z",
+            "reviewDecision": None,
+            "author": {"login": "torca-bot"},
+            "labels": {"nodes": []},
+            "statusCheckRollup": {"state": "SUCCESS"},
+            "baseRef": {"target": {"oid": "b" * 40}},
+        }
+        conn = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [node]}
+        return httpx.Response(200, json={"data": {"repository": {"pullRequests": conn}}})
+
+    publisher = GithubPublisher(
+        token=GH_REF,
+        read_token=GH_REF,
+        client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    project = {"git": GUARDED} if guarded else {}
+    env = Env(tmp_path, make_config({"dry_run": True}, **project))
+    t, _ = env.store.add_ticket(project="app", title="Fix 1", created_by="cli:t")
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ?, branch = ?, pr_url = ? WHERE id = ?",
+            (ItemState.IN_REVIEW.value, branch, "https://github.com/example-org/app/pull/1", t.id),
+        )
+    env.finished(t.id, branch, head)
+    deps = SimpleNamespace(config=env.config, store=env.store, code_store=None)
+    caplog.set_level("DEBUG")
+    for _ in range(2):
+        ctx = StepContext(
+            deps=deps,  # type: ignore[arg-type]
+            now=env.clock[0],
+            notice=lambda n: None,
+            repair=lambda *a: None,
+            pulls=PassPulls(lambda name: publisher),
+        )
+        merger.step(ctx)
+        env.clock[0] += timedelta(minutes=1)
+    assert env.entry(1).state is EntryState.READY
+    assert queries.count(QUERY) == 2
+    assert queries.count(COMMITS_QUERY) == (1 if guarded else 0)
+    assert len(queries) == 2 + (1 if guarded else 0)
+    shown = [repr(e.data) for e in env.store.list_events()] + [caplog.text, repr(env.entry(1))]
+    assert not [text for text in shown if "example.org" in text]

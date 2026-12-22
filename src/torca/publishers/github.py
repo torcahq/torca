@@ -40,6 +40,7 @@ from torca.forges import (
     MergeMethod,
     MergeReason,
     MergeResult,
+    PullCommits,
     PullFiles,
     Retarget,
     in_prefix,
@@ -96,6 +97,7 @@ from torca.publishers.github_snapshot import (
     WRITE_GAP_S,
     Limits,
     read_open_pulls,
+    read_pull_commits,
     shared_limits,
     usage,
 )
@@ -791,6 +793,16 @@ class GithubPublisher:
             paths=list(dict.fromkeys(paths)),
             complete=listed >= pr.changed_files,
         )
+
+    def pull_commits(self, repo: RepoRef, pr_url: str) -> PullCommits:
+        """The author and committer e-mails of an open pull request's commits (read token): one
+        GraphQL query of 1 point, at most 100 commits (:func:`.github_snapshot.read_pull_commits`).
+        Asked only for a merger project with ``allowed_emails`` and no torca repos entry."""
+        owner, path = self._pull_path(repo, pr_url)
+        _owner, name = self._owner_repo(repo)
+        number = int(path.rsplit("/", 1)[1])
+        args = (self._client, self._api_url, self._read_secret(repo), owner, name, number)
+        return read_pull_commits(*args, self._limits(owner), self._clock())
 
     def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
         """``GET /compare/<sha>...<commit>``: ``behind`` or ``identical`` means that ``sha`` has

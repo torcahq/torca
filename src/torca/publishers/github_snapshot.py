@@ -34,6 +34,25 @@ permission gets the data with an error for each ``statusCheckRollup`` (or ``revi
 null in its place. That is no refusal: such a field is ``unknown`` for that pull request, never
 ``none``, and the rest is used. Any other error fails the read.
 
+**Commit e-mails (the merger's ``allowed_emails``).** A project that publishes straight to
+GitHub has no torca repos entry to read its commits from, so :func:`read_pull_commits` asks GitHub
+for one pull request::
+
+    repository(owner, name) { pullRequest(number) { headRefOid baseRefName commits(last: 100) {
+      totalCount nodes { commit { author { email } committer { email } } } } } }
+
+It is one connection of at most 100 nodes: 1 request, below 100, so **1 point** (the least a query
+costs), and 100 nodes of the 500,000 a call may ask for ("Node limit"; ``first``/``last`` take 1 to
+100). The same connection in the snapshot would be one more request for each of its 100 pull
+requests: 201 requests, **2 points a page instead of 1**, and 10,100 more nodes, paid on every pass
+for every open pull request, whether or not a project wants it. So the snapshot stays as it is, and
+only a merger project with ``allowed_emails`` reads the commits, of only the pull requests that pass
+every earlier requirement, once per head commit (:mod:`torca.core.steps.merger`). An answer whose
+``headRefOid`` is not the head that was judged is not used. Not known (None, the pull request
+waits): ``commits`` hidden by a permission error (an error with a path under ``commits`` does not
+fail the read, like :data:`OPTIONAL_FIELDS` in the snapshot), more commits than were read
+(``totalCount`` above 100), or an e-mail that is missing or empty. The e-mails are never logged.
+
 **The limit.** :class:`Limits` keeps ``x-ratelimit-remaining`` and ``x-ratelimit-reset`` of the
 last answer of each resource, per publisher (process-wide, like :func:`~.github_app.shared_app`),
 and counts calls. With fewer than :data:`LOW_REMAINING` calls left a repository is read at most
@@ -52,7 +71,7 @@ from datetime import datetime
 import httpx
 
 from torca.config.secrets import SecretValue
-from torca.forges import LABEL_MAX, LOGIN_MAX, outside_text
+from torca.forges import LABEL_MAX, LOGIN_MAX, PullCommits, outside_text
 from torca.plugins import (
     OpenPull,
     OpenPulls,
@@ -72,6 +91,7 @@ __all__ = [
     "Limits",
     "clear_shared",
     "read_open_pulls",
+    "read_pull_commits",
     "shared_limits",
     "usage",
 ]
@@ -100,6 +120,16 @@ QUERY = """query($owner: String!, $name: String!, $after: String) {
         updatedAt reviewDecision author { login } labels(first: 20) { nodes { name } }
         statusCheckRollup { state } baseRef { target { oid } }
       }
+    }
+  }
+}"""
+COMMITS_READ = 100
+"""Commits read per pull request for their e-mails (``commits(last: 100)``, GitHub's most)."""
+COMMITS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid baseRefName
+      commits(last: 100) { totalCount nodes { commit { author { email } committer { email } } } }
     }
   }
 }"""
@@ -393,6 +423,59 @@ class _Reader:
                 raise PublisherError("GitHub GraphQL gave no cursor for the next page")
         raise PublisherError(f"more than {MAX_PAGES * PAGE_SIZE} open pull requests")
 
+    def pull_commits(self, number: int) -> PullCommits:
+        """The commit e-mails of pull request ``number`` (see the module docstring)."""
+        url = graphql_url(self.api_url)
+        variables = {"owner": self.owner, "name": self.name, "number": number}
+        resp = self._send("POST", url, json={"query": COMMITS_QUERY, "variables": variables})
+        where = f"{self.owner}/{self.name}#{number}"
+        if resp.status_code in (401, 403):
+            raise PublisherAuthError(
+                f"{PUBLISHER_AUTH_DETAIL} GitHub answered {resp.status_code} for {url}"
+            )
+        if resp.status_code >= 300:
+            raise PublisherError(f"GitHub GraphQL answered {resp.status_code} for {where}")
+        try:
+            body = resp.json()
+        except ValueError as e:
+            raise PublisherError(f"GitHub GraphQL gave no JSON for {where}") from e
+        errors = body.get("errors") if isinstance(body, dict) else None
+        hidden = False
+        others: list[object] = []
+        for error in errors if isinstance(errors, list) else [errors] if errors else []:
+            path = error.get("path") if isinstance(error, dict) else None
+            if isinstance(path, list) and path[:3] == ["repository", "pullRequest", "commits"]:
+                hidden = True
+            else:
+                others.append(error)
+        if others:
+            types = {str(e.get("type", "")) for e in others if isinstance(e, dict)}
+            if "RATE_LIMITED" in types:
+                raise PublisherUnavailable("GitHub GraphQL: rate limited", None)
+            # The message is GitHub's, about the query; it names no e-mail.
+            text = "; ".join(str(e.get("message", "")) for e in others if isinstance(e, dict))
+            raise PublisherError(f"GitHub GraphQL failed for {where}: {text[:200]}")
+        try:
+            pull = body["data"]["repository"]["pullRequest"]
+            if pull is None:
+                raise PublisherError(f"GitHub shows no pull request {where}")
+            head = str(pull.get("headRefOid") or "")
+            base = str(pull.get("baseRefName") or "")
+            if not head or not base:
+                raise PublisherError(f"GitHub gave no head or base for {where}")
+            commits = pull.get("commits")
+            emails: tuple[str, ...] | None = None
+            if not hidden and isinstance(commits, dict):
+                nodes = commits.get("nodes")
+                total = commits.get("totalCount")
+                if isinstance(nodes, list) and isinstance(total, int) and total <= len(nodes):
+                    emails = _emails(nodes)
+        except (KeyError, TypeError, AttributeError) as e:
+            raise PublisherError(
+                f"GitHub GraphQL answer of an unexpected shape for {where}: {type(e).__name__}"
+            ) from e
+        return PullCommits(head_sha=head, base=base, emails=emails)
+
     # ----------------------------------------------------------------------------------- REST
 
     def rest(self) -> OpenPulls:
@@ -448,6 +531,39 @@ class _Reader:
             if len(items) < PAGE_SIZE:
                 return OpenPulls(pulls=pulls, mergeable_known=False)
         raise PublisherError(f"more than {MAX_PAGES * PAGE_SIZE} open pull requests")
+
+
+def _emails(nodes: list[object]) -> tuple[str, ...] | None:
+    """The author and committer e-mail of every commit node; None if any is missing or empty."""
+    found: list[str] = []
+    for node in nodes:
+        commit = node.get("commit") if isinstance(node, dict) else None
+        if not isinstance(commit, dict):
+            return None
+        for role in ("author", "committer"):
+            actor = commit.get(role)
+            email = actor.get("email") if isinstance(actor, dict) else None
+            if not isinstance(email, str) or not email.strip():
+                return None
+            found.append(email.strip())
+    return tuple(found)
+
+
+def read_pull_commits(
+    client: httpx.Client,
+    api_url: str,
+    secret: SecretValue,
+    owner: str,
+    name: str,
+    number: int,
+    limits: Limits,
+    now: float,
+) -> PullCommits:
+    """The commit e-mails of pull request ``number`` of ``owner/name``: one GraphQL query of 1
+    point (see the module docstring). Raises :class:`PublisherUnavailable` when the limit says "not
+    now" and :class:`PublisherError` when the answer does not fit."""
+    reader = _Reader(client, api_url.rstrip("/"), secret, owner, name, limits, now)
+    return reader.pull_commits(number)
 
 
 def _login(actor: object) -> str:

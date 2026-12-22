@@ -9,9 +9,11 @@ import pytest
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
+from torca.forges import PullCommits, PullCommitsReader
 from torca.plugins import OpenPullsReader, PublisherError, PublisherUnavailable
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_snapshot import (
+    COMMITS_QUERY,
     LOW_REMAINING,
     SLOW_INTERVAL_S,
     graphql_url,
@@ -308,3 +310,78 @@ def test_the_rest_fallback_gives_titles_and_labels(
     assert len(first.title) == 200
     assert first.checks == "unknown"
     assert first.review_decision == "unknown"
+
+
+# ----------------------------------------------------------------- commit e-mails (MERGER-AUTHORS)
+
+PR_URL = "https://github.com/example-org/web/pull/7"
+HEAD = "c" * 40
+
+
+def _commits(*pairs: tuple[str | None, str | None], total: int | None = None) -> dict[str, object]:
+    nodes = [{"commit": {"author": {"email": a}, "committer": {"email": c}}} for a, c in pairs]
+    return {"totalCount": len(nodes) if total is None else total, "nodes": nodes}
+
+
+def _read_commits(
+    monkeypatch: pytest.MonkeyPatch, commits: object, errors: list[object] | None = None
+) -> tuple[PullCommits, list[dict[str, object]]]:
+    sent: list[dict[str, object]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        pull = {"headRefOid": HEAD, "baseRefName": "main", "commits": commits}
+        body: dict[str, object] = {"data": {"repository": {"pullRequest": pull}}}
+        if errors:
+            body["errors"] = errors
+        return httpx.Response(200, json=body)
+
+    got = _publisher(httpx.MockTransport(handle), monkeypatch).pull_commits(REPO, PR_URL)
+    return got, sent
+
+
+def test_commit_emails_are_read_in_one_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    got, sent = _read_commits(
+        monkeypatch, _commits(("a@example.org", "b@example.org"), ("c@example.org", "d@x.org"))
+    )
+    assert isinstance(GithubPublisher(read_token=REF), PullCommitsReader)
+    assert (got.head_sha, got.base) == (HEAD, "main")
+    assert got.emails == ("a@example.org", "b@example.org", "c@example.org", "d@x.org")
+    assert len(sent) == 1
+    assert sent[0]["query"] == COMMITS_QUERY
+    assert sent[0]["variables"] == {"owner": "example-org", "name": "web", "number": 7}
+    assert "example.org" not in repr(got)
+
+
+@pytest.mark.parametrize(
+    "commits",
+    [
+        pytest.param(_commits(("a@example.org", "a@example.org"), total=101), id="too-many"),
+        pytest.param(_commits(("a@example.org", "")), id="empty-committer"),
+        pytest.param(_commits((" ", "a@example.org")), id="blank-author"),
+        pytest.param(_commits((None, "a@example.org")), id="null-author"),
+        pytest.param({"totalCount": 1, "nodes": [{"commit": {"author": None}}]}, id="no-actor"),
+        pytest.param(None, id="missing"),
+    ],
+)
+def test_commit_emails_not_all_known(monkeypatch: pytest.MonkeyPatch, commits: object) -> None:
+    got, _ = _read_commits(monkeypatch, commits)
+    assert got.head_sha == HEAD
+    assert got.emails is None
+
+
+def test_commit_emails_hidden_by_a_permission_error_are_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = {
+        "type": "FORBIDDEN",
+        "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "author"],
+        "message": "Resource not accessible by integration",
+    }
+    got, _ = _read_commits(monkeypatch, None, [error])
+    assert got.emails is None
+
+
+def test_another_error_fails_the_commit_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(PublisherError, match="boom"):
+        _read_commits(monkeypatch, None, [{"message": "boom", "path": ["repository"]}])
