@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -20,7 +20,7 @@ from torca.host.process import ProcessHost
 from torca.model import Outcome
 from torca.plugins import CredentialPlan, HomeBind, RunContext, RunnerRequest, RunnerResult
 from torca.runners.claude_agent.runner import ClaudeAgentRunner
-from torca.runners.stream import StreamEnd, StreamRunner, no_result
+from torca.runners.stream import StreamEnd, StreamEvidence, StreamRunner, no_result
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups"),
@@ -32,10 +32,15 @@ FIXTURES = ROOT / "tests" / "fixtures" / "runner_output" / "stream"
 STUB = FIXTURES / "stub_agent.py"
 
 
-class StubRunner(StreamRunner):
+class StubEvidence(StreamEvidence):
+    ok: bool = False
+
+
+class StubRunner(StreamRunner[StubEvidence]):
     """A stream runner over the stub agent; its mapping table has two rows."""
 
     provider: ClassVar[str] = "example"
+    evidence_model = StubEvidence
     TESTED_VERSIONS: ClassVar[str] = ">=1.2,<2"
 
     def __init__(self, fixture: str) -> None:
@@ -48,10 +53,10 @@ class StubRunner(StreamRunner):
     def env(self, req: RunnerRequest) -> dict[str, str]:
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
 
-    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+    def map_events(self, events: StubEvidence | None, end: StreamEnd) -> RunnerResult:
         if events is None:
             return no_result(end, runner_version="stub 1.2")
-        if events.get("ok"):
+        if events.ok:
             return RunnerResult(outcome=Outcome.SUCCESS, detail="agent finished")
         return RunnerResult(outcome=Outcome.TASK_FAILED, detail="agent failed")
 

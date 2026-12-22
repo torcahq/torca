@@ -22,7 +22,9 @@ from taking work.
 
 While the host drains (``torca worker drain``: the file :data:`torca.paths.DRAIN_FILE`, checked at
 every poll) no new run starts, whatever the gate and the slots say, so that a busy pool cannot keep
-the host from becoming empty.
+the host from becoming empty. The same holds while a hard host check fails (the Watchkeeper's file
+:data:`torca.paths.HOLD_FILE`): the child takes nothing new and is stopped once nothing it took is
+still starting.
 
 With ``slots = "auto"`` (SLOTS-AUTO, :mod:`torca.host.slots`) the child also works out at every poll
 how many jobs fit on this machine now, with the same rule as the Watchkeeper's host report.
@@ -73,9 +75,11 @@ _monotonic = time.monotonic
 
 
 def _draining() -> bool:
-    """Whether ``torca worker drain`` is on; ``False`` when that cannot be read."""
+    """Whether ``torca worker drain`` is on or the Watchkeeper holds new work (a hard host check
+    fails); ``False`` when that cannot be read."""
     try:
-        return (paths.state_dir() / paths.DRAIN_FILE).exists()
+        state = paths.state_dir()
+        return (state / paths.DRAIN_FILE).exists() or (state / paths.HOLD_FILE).exists()
     except OSError as exc:
         log.warning("cannot check whether this host drains, taking work: %s", exc)
         return False
@@ -162,9 +166,9 @@ with warnings.catch_warnings():
             if draining != self._torca_was_draining:
                 self._torca_was_draining = draining
                 log.info(
-                    "this host drains: taking no new run"
+                    "this host drains or fails a check: taking no new run"
                     if draining
-                    else "this host no longer drains: taking new runs again"
+                    else "this host takes new runs again"
                 )
             if draining:
                 return 0

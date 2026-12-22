@@ -33,6 +33,8 @@ Steps:
    branch, or a fast-forward onto ``publish.push_to`` with no new pull request, R31 F4). A failed
    fencing check ends the job with **no report**: the workspace is kept and :class:`JobFenced` is
    raised after step 8. A rejected forge token is ``auth_expired`` (detail ``publisher auth: …``).
+   A forge that cannot serve now (rate limit, 5xx, unreachable) is waited out and the publish
+   tried again, with no new agent run or verify, for up to :data:`PUBLISH_WAIT_MAX_S`.
 7. Build the redacted :class:`JobResult` and ``ports.report(result)``, retried for up to
    ``api_grace_s`` (SPEC §9.3); if it never goes through, the workspace is kept and
    :class:`ReportUndelivered` is raised after step 8.
@@ -63,6 +65,7 @@ import inspect
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import time
@@ -70,9 +73,9 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from pydantic import ValidationError
 
@@ -112,6 +115,7 @@ from torca.plugins import (
     Publisher,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PublishRequest,
     PublishResult,
     RunContext,
@@ -137,6 +141,7 @@ __all__ = [
     "JobFenced",
     "JobPorts",
     "PublishOutcome",
+    "PublishWait",
     "PublisherFactory",
     "ReportUndelivered",
     "RunnerSetup",
@@ -179,6 +184,19 @@ USAGE_INTERVAL_S = DEFAULT_INTERVAL_S
 """How often the job's process tree is sampled for its usage record (JOB-USAGE)."""
 AFTER_PUSH_FAULT = "job.after_push"
 """Fault point right after the push, before the pull request (SPEC §12.2)."""
+PUBLISH_WAIT_MAX_S = 65 * 60.0
+"""The longest a job waits in total, from the first "not now", for the forge to serve its publish
+again (PUBLISH-RATE-LIMIT): one full window of GitHub's hourly limit and a little. After it the
+job is ``infra_failure`` as before."""
+PUBLISH_BACKOFF_S = 30.0
+"""The first pause when the forge names no time (5xx, unreachable); doubled after each try."""
+PUBLISH_BACKOFF_MAX_S = 600.0
+"""The longest single pause when the forge names no time."""
+PUBLISH_JITTER_S = (1.0, 30.0)
+"""Random seconds added to a time the forge named, so that the workers do not all come back in
+the same second."""
+PUBLISH_WAIT_STEP_S = 15.0
+"""How often a waiting publish checks for a cancel and refreshes ``meta.json``."""
 
 
 # ------------------------------------------------------------------------------------------ ports
@@ -452,6 +470,39 @@ PublisherFactory = Callable[[JobSpec], Publisher]
 """Builds the job's publisher from its spec (``publish.publisher`` names it)."""
 
 
+def _jitter() -> float:
+    return random.uniform(*PUBLISH_JITTER_S)  # noqa: S311 - spreads retries, not a secret
+
+
+@dataclass
+class PublishWait:
+    """How :func:`publish` waits when the forge cannot serve it now (PUBLISH-RATE-LIMIT).
+
+    ``check_cancel`` raises to end the wait (a cancel); ``alive`` refreshes the job's liveness
+    (``meta.json``); ``say`` writes a line to the job's log. ``sleep`` and ``clock`` are the job's,
+    so a test's fake clock never really waits.
+    """
+
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+    check_cancel: Callable[[], None] = lambda: None
+    alive: Callable[[], None] = lambda: None
+    say: Callable[[str], None] = lambda _text: None
+    max_wait_s: float = PUBLISH_WAIT_MAX_S
+    jitter: Callable[[], float] = _jitter
+
+    def pause(self, seconds: float) -> None:
+        """Wait ``seconds`` in steps of :data:`PUBLISH_WAIT_STEP_S`; a cancel ends it at once."""
+        end = self.clock() + seconds
+        while True:
+            self.check_cancel()
+            self.alive()
+            left = end - self.clock()
+            if left <= 0:
+                return
+            self.sleep(min(left, PUBLISH_WAIT_STEP_S))
+
+
 @dataclass(frozen=True)
 class PublishOutcome:
     """What the publish step decided: the job's outcome and where the result went."""
@@ -605,6 +656,7 @@ def publish(
     pass_env: Sequence[str] = (),
     process_host: ProcessHost | None = None,
     verify_turns: VerifyTurns | None = None,
+    wait: PublishWait | None = None,
 ) -> PublishOutcome:
     """Publish a successful job (SPEC §4.5, §9.1 verify rows, §9.2, §10.2, §5.3; R31 F4).
 
@@ -617,6 +669,12 @@ def publish(
        branch, or a fast-forward onto ``publish.push_to``, which opens no pull request), the
        ``job.after_push`` fault point, ``ports.fence()`` again and the pull request call. A failed
        fencing check raises :class:`_Fenced` (the caller sends no report).
+    4. With ``wait``, a :class:`PublisherUnavailable` (a used-up rate limit, 5xx, unreachable)
+       is waited out and the publishing is tried again, without a new verify: until the time the
+       forge named plus a few random seconds, else after a pause that doubles from
+       :data:`PUBLISH_BACKOFF_S`. A push that went through is not tried again; the fencing check
+       runs again before each call. A cancel during the wait raises at once. After
+       ``wait.max_wait_s`` in total it is ``infra_failure``.
 
     A push refused for workflow files is ``task_failed`` with detail ``workflow_push_refused: …``.
     A rejected forge token is ``auth_expired`` with detail ``publisher auth: …``; any other
@@ -675,33 +733,67 @@ def publish(
             return False
 
     prefix = _branch_prefix(spec)
-    try:
-        if not fence():
-            raise _Fenced("push")
-        result = _call_publisher(publisher, req, ws, fence, prefix)
-        log.info("job %s: pushed %s at %s", spec.job_key, result.branch, result.commit)
-        faults.hit(AFTER_PUSH_FAULT)
-        if want_pr:
-            if not fence():
-                raise _Fenced("pull request")
-            result = _call_publisher(
-                publisher, req.model_copy(update={"open_pr": True}), ws, fence, prefix
+    pushed: PublishResult | None = None
+    first_miss: float | None = None
+    backoff = PUBLISH_BACKOFF_S
+    tries = 1
+    while True:
+        try:
+            if pushed is None:
+                if not fence():
+                    raise _Fenced("push")
+                pushed = _call_publisher(publisher, req, ws, fence, prefix)
+                log.info("job %s: pushed %s at %s", spec.job_key, pushed.branch, pushed.commit)
+                faults.hit(AFTER_PUSH_FAULT)
+            result = pushed
+            if want_pr:
+                if not fence():
+                    raise _Fenced("pull request")
+                result = _call_publisher(
+                    publisher, req.model_copy(update={"open_pr": True}), ws, fence, prefix
+                )
+                log.info("job %s: pull request %s", spec.job_key, result.pr_url)
+            break
+        except PublisherUnavailable as exc:
+            text = redact(str(exc))
+            if wait is None:
+                return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {text}", verify)
+            now = wait.clock()
+            first_miss = now if first_miss is None else first_miss
+            left = wait.max_wait_s - (now - first_miss)
+            if left <= 0:
+                waited = (now - first_miss) / 60
+                return PublishOutcome(
+                    Outcome.INFRA_FAILURE,
+                    f"publish failed: {text} (gave up after {tries} tries in {waited:.0f} min)",
+                    verify,
+                )
+            if exc.retry_after_s is not None:
+                delay = exc.retry_after_s + wait.jitter()
+            else:
+                delay, backoff = backoff, min(backoff * 2, PUBLISH_BACKOFF_MAX_S)
+            delay = min(delay, left)
+            at = (_now() + timedelta(seconds=delay)).isoformat(timespec="seconds")
+            stage = "pull request" if pushed is not None else "push"
+            wait.say(f"publish ({stage}) waits {delay:.0f} s, next try at {at}: {text}")
+            wait.pause(delay)
+            tries += 1
+        except Fenced as exc:
+            raise _Fenced("push") from exc
+        except PublisherAuthError as exc:
+            text = redact(str(exc))
+            if not text.startswith(PUBLISHER_AUTH_DETAIL):
+                text = f"{PUBLISHER_AUTH_DETAIL} {text}"
+            return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
+        except (DeniedFile, IdentityRefused) as exc:
+            return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
+        except WorkflowPushRefused as exc:
+            text = f"{WORKFLOW_PUSH_DETAIL} {redact(', '.join(exc.paths))}"
+            return PublishOutcome(Outcome.TASK_FAILED, text, verify)
+        except (PushRefused, WorkspaceError, PublisherError) as exc:
+            return PublishOutcome(
+                Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify
             )
-            log.info("job %s: pull request %s", spec.job_key, result.pr_url)
-    except Fenced as exc:
-        raise _Fenced("push") from exc
-    except PublisherAuthError as exc:
-        text = redact(str(exc))
-        if not text.startswith(PUBLISHER_AUTH_DETAIL):
-            text = f"{PUBLISHER_AUTH_DETAIL} {text}"
-        return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
-    except (DeniedFile, IdentityRefused) as exc:
-        return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
-    except WorkflowPushRefused as exc:
-        text = f"{WORKFLOW_PUSH_DETAIL} {redact(', '.join(exc.paths))}"
-        return PublishOutcome(Outcome.TASK_FAILED, text, verify)
-    except (PushRefused, WorkspaceError, PublisherError) as exc:
-        return PublishOutcome(Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify)
     return PublishOutcome(Outcome.SUCCESS, detail, verify, result)
 
 
@@ -1041,12 +1133,39 @@ class _Job:
                 pass_env=self.host_cfg.pass_env,
                 process_host=ProcessHost(wrap=sandbox),
                 verify_turns=self._verify_turns(ws, spec),
+                wait=self._publish_wait(ws, spec),
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
             if self.published is not None and self.published.commit:
                 self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
+
+    def _publish_wait(self, ws: Workspace, spec: JobSpec) -> PublishWait:
+        """How this job waits for a forge that cannot serve it now (PUBLISH-RATE-LIMIT): the
+        phase stays ``publishing``, ``meta.json`` stays fresh, a cancel ends the wait, and each
+        wait goes to the job's log (and the flow run's log)."""
+
+        def alive() -> None:
+            try:
+                ws.update_meta()  # refreshes updated_at
+            except OSError as exc:
+                log.warning("could not refresh meta.json while waiting: %s", exc)
+
+        def say(text: str) -> None:
+            log.warning("job %s: %s", spec.job_key, text)
+            sink = getattr(self.ports, "run_log", None)
+            if callable(sink):
+                with contextlib.suppress(Exception):
+                    sink(f"[torca] {text}")
+
+        return PublishWait(
+            sleep=self.sleep,
+            clock=self.clock,
+            check_cancel=self._check_cancel,
+            alive=alive,
+            say=say,
+        )
 
     def _verify_turns(self, ws: Workspace, spec: JobSpec) -> VerifyTurns:
         """The verify turns of this host for this job (VERIFY-TURNS): a waiting command still

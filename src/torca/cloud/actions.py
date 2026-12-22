@@ -1,15 +1,15 @@
-"""Host actions: the only requests this torca runs (``pause_host`` and ``resume_host``).
+"""Signed requests from the service: the checks, and running one handler found by name.
 
-The service may put signed requests in ``sync_answer.requests``. The connector runs them only when
-the owner set ``[cloud] host_actions = true`` and accepts the ``tickets`` scope, and only these two
-names. This module holds the checks that need no connector state, in the order of SPEC-R3-UI §7.2,
-and the two actions themselves, which call the same code as ``torca pause host:H`` and
-``torca resume host:H``. :class:`torca.cloud.loop.Connector` keeps the ledger (a request id runs at
-most once, also after a restart) and sends the results.
+The service may put signed requests in ``sync_answer.requests``. The connector runs a request
+only when its handler (:mod:`torca.cloud.commands`, found by :func:`torca.cloud.registry.handlers`)
+is turned on by its ``[cloud]`` setting (``host_actions`` for ``pause_host`` and ``resume_host``,
+``ticket_actions`` for the ``ticket.*`` requests) and its scope is both granted and accepted. This
+module holds the checks that need no connector state, in the order of SPEC-R3-UI §7.2, and
+:func:`perform`, which runs the handler. :class:`torca.cloud.loop.Connector` keeps the ledger (a
+request id runs at most once, also after a restart) and sends the results.
 
-Nothing from a request reaches a shell, a path or a query: the only argument is a host name that
-must match a strict pattern, and the scope is built here as ``host:<name>``, never parsed from the
-request.
+Nothing from a request reaches a shell, a path or a query: every argument model is strict, and a
+handler calls the same ``torca.control`` function as the command it stands for.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,35 +25,24 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import ValidationError
 
+from torca.cloud import registry
 from torca.contracts.cloud.messages import ULID_PATTERN, RefusalCode, Request
 from torca.contracts.cloud.requests import RequestArgs
-from torca.contracts.cloud.requests.host_actions import PauseHostArgs, ResumeHostArgs
 from torca.contracts.cloud.signing import CanonicalJsonError, from_b64url, signed_bytes
-from torca.control import ControlError, NotFound, pauses
-from torca.model import PauseScope
-from torca.prefect_io import PrefectError
-from torca.redact import redact
 
 __all__ = [
-    "ACTIONS",
     "MAX_LIFETIME",
     "MAX_SKEW",
     "Refused",
     "check",
+    "enabled",
     "is_request_id",
     "perform",
 ]
 
 log = logging.getLogger(__name__)
 
-SCOPE = "tickets"
-"""The scope a host action needs: granted to the token and in ``[cloud] accept``."""
-
-ACTIONS: dict[str, type[RequestArgs]] = {
-    PauseHostArgs.NAME: PauseHostArgs,
-    ResumeHostArgs.NAME: ResumeHostArgs,
-}
-"""The request names this torca runs. Any other name is refused."""
+Handlers = Mapping[str, type[registry.RequestHandler[Any]]]
 
 MAX_LIFETIME = timedelta(hours=1)
 """Longest ``expires_at - created_at`` accepted, so a ledger entry can be dropped soon after."""
@@ -65,14 +55,40 @@ _ID = re.compile(ULID_PATTERN)
 
 
 class Refused(Exception):
-    """A check failed; nothing ran. ``code`` is a ``RefusalCode`` value."""
+    """A check failed (nothing ran), or the handler refused or failed. ``code`` is a
+    ``RefusalCode`` value; ``state`` the result's state; ``result`` what the handler found."""
 
-    def __init__(self, code: str, reason: str, request: Request | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        reason: str,
+        request: Request | None = None,
+        *,
+        state: str = "refused",
+        result: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(f"{code}: {reason}")
         self.code = code
         self.reason = reason
         self.request = request
         """Set once the signature verified: the refusal is then about a real request."""
+        self.state = state
+        self.result = result or {}
+
+
+def enabled(settings: Mapping[str, bool], accept: Iterable[str]) -> Handlers:
+    """The handlers this Bridge runs now: their setting is on and their scope accepted.
+
+    ``settings`` maps each ``[cloud]`` switch (``host_actions``, ``ticket_actions``) to its value.
+    """
+    accepted = set(accept)
+    if not accepted or not any(settings.values()):
+        return {}  # nothing is on: no handler is even looked up
+    return {
+        name: cls
+        for name, cls in sorted(registry.handlers().items())
+        if cls.SETTING is not None and settings.get(cls.SETTING) and cls.SCOPE in accepted
+    }
 
 
 def is_request_id(value: object) -> bool:
@@ -116,8 +132,11 @@ def check(
     epoch: str,
     token_scopes: Iterable[str],
     accept: Iterable[str],
+    handlers: Handlers,
 ) -> tuple[Request, RequestArgs]:
     """The request and its arguments, or :class:`Refused` for the first check that fails.
+
+    ``handlers`` are the ones turned on (:func:`enabled`); any other name is ``unknown_request``.
 
     ``now`` is the Bridge's time corrected by the service's clock, ``local`` its own clock. A
     request is expired when either says so, so a service (or a man in the middle) that sets its
@@ -131,7 +150,7 @@ def check(
     _verify(raw, keys, now)
     try:
         return request, _after_signature(
-            request, now, local, bridge_id, epoch, token_scopes, accept
+            request, now, local, bridge_id, epoch, token_scopes, accept, handlers
         )
     except Refused as refused:
         refused.request = request
@@ -146,6 +165,7 @@ def _after_signature(
     epoch: str,
     token_scopes: Iterable[str],
     accept: Iterable[str],
+    handlers: Handlers,
 ) -> RequestArgs:
     if bridge_id is None or request.bridge_id != bridge_id or request.epoch != epoch:
         raise Refused(RefusalCode.WRONG_BRIDGE, "the request is for another Bridge or epoch")
@@ -161,69 +181,92 @@ def _after_signature(
         request.not_before.tzinfo is None or now < request.not_before
     ):
         raise Refused(RefusalCode.EXPIRED, "the request is not valid yet")
-    model = ACTIONS.get(request.name)
-    if model is None:
+    handler = handlers.get(request.name)
+    if handler is None:
         raise Refused(RefusalCode.UNKNOWN_REQUEST, "this torca does not know that request")
-    if request.scope != SCOPE or SCOPE not in set(token_scopes) or SCOPE not in set(accept):
+    scope = handler.SCOPE
+    if request.scope != scope or scope not in set(token_scopes) or scope not in set(accept):
         raise Refused(
-            RefusalCode.SCOPE_NOT_ACCEPTED, f"the {SCOPE!r} scope is not granted and accepted"
+            RefusalCode.SCOPE_NOT_ACCEPTED, f"the {scope!r} scope is not granted and accepted"
         )
     if _REQUESTER.fullmatch(request.created_by) is None:
         raise Refused(RefusalCode.BAD_REQUEST, "created_by must be cloud:<id>")
     try:
-        return model.model_validate(request.args)
+        return handler.Args.model_validate(request.args)
     except ValidationError:
         raise Refused(RefusalCode.UNKNOWN_REQUEST, "the arguments do not fit the request") from None
 
 
+@dataclass
+class _RequestContext:
+    """:class:`torca.cloud.registry.RequestContext` for one request."""
+
+    config_path: str | None
+    installation: str
+    epoch: str
+    shared: frozenset[str]
+    accepted: frozenset[str]
+    clock: Callable[[], datetime]
+    request: Request
+    writer: Callable[[str, dict[str, Any], str], None]
+    event_failed: bool = field(default=False)
+
+    def now(self) -> datetime:
+        return self.clock()
+
+    def record_event(self, type_: str, data: dict[str, Any]) -> None:
+        try:
+            self.writer(type_, data, f"cloud-request:{self.request.id}")
+        except Exception:
+            log.exception("could not write the event of request %s", self.request.id)
+            self.event_failed = True
+
+
 def perform(
-    config_path: str | None,
+    ctx: registry.Context,
     request: Request,
     args: RequestArgs,
     *,
+    handlers: Handlers,
     record_event: Callable[[str, dict[str, Any], str], None],
 ) -> dict[str, Any]:
-    """Run the action; returns the small result or raises :class:`Refused` (``failed``).
+    """Run the request's handler; returns its small result or raises :class:`Refused`.
 
     ``record_event(type, data, dedup_key)`` writes the Bridge event; a failure to write it is
-    logged and reported in the result, because the pause itself is already in force.
+    logged and reported in the result (``"event": false``), because the change is already made.
     """
-    host = getattr(args, "host", None)
-    if not isinstance(host, str):  # pragma: no cover - ACTIONS holds only host actions
-        raise Refused(RefusalCode.UNKNOWN_REQUEST, "no host")
-    scope = PauseScope("host", host)
-    who = request.created_by
+    handler = handlers.get(request.name)
+    if handler is None:  # pragma: no cover - check() refused it already
+        raise Refused(RefusalCode.UNKNOWN_REQUEST, "this torca does not know that request")
+    rctx = _RequestContext(
+        config_path=ctx.config_path,
+        installation=ctx.installation,
+        epoch=ctx.epoch,
+        shared=ctx.shared,
+        accepted=ctx.accepted,
+        clock=ctx.now,
+        request=request,
+        writer=record_event,
+    )
+    expect = request.expect.model_dump(mode="python", exclude_none=True)
     try:
-        if isinstance(args, PauseHostArgs):
-            done = pauses.pause(
-                config_path,
-                scope,
-                reason=f"from torca Cloud: requested by {who} (request {request.id})",
-                set_by=who,
-                known_host_only=True,
-            )
-            result: dict[str, Any] = {"host": host, "paused": True, "since": done.pause.since}
-            event = "cloud.host_paused"
-        else:
-            try:
-                lifted = pauses.resume_host(config_path, host).removed
-            except NotFound:
-                lifted = []
-            result = {"host": host, "lifted": bool(lifted)}
-            event = "cloud.host_resumed"
-    except (ControlError, PrefectError) as error:
-        raise Refused(RefusalCode.FAILED, redact(str(error))[:300]) from None
+        result = dict(handler().run(rctx, args, expect))
+    except registry.HandlerError as error:
+        raise Refused(
+            error.refusal.code,
+            error.refusal.reason,
+            request,
+            state=error.state,
+            result=error.result,
+        ) from None
     except Exception:
-        log.exception("host action %s (%s) failed", request.id, request.name)
-        raise Refused(RefusalCode.FAILED, "the action failed on the Bridge; see its log") from None
-    result = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in result.items()}
-    try:
-        record_event(
-            event,
-            {"host": host, "request_id": request.id, "requested_by": who},
-            f"cloud-request:{request.id}",
-        )
-    except Exception:
-        log.exception("could not write the event of request %s", request.id)
+        log.exception("request %s (%s) failed", request.id, request.name)
+        raise Refused(
+            RefusalCode.FAILED,
+            "the action failed on the Bridge; see its log",
+            request,
+            state="failed",
+        ) from None
+    if rctx.event_failed:
         result["event"] = False
     return result

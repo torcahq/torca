@@ -8,12 +8,13 @@ from __future__ import annotations
 import getpass
 import os
 import socket
-from collections.abc import Callable
+import sqlite3
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Protocol
 
-from torca import paths, prefect_io
+from torca import paths, prefect_io, queue_store
 from torca import pauses as pause_ops
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
@@ -23,6 +24,7 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import NotFound, ViewModel
 from torca.model import Pause, PauseReason, PauseScope
 from torca.redact import redact, redact_model
+from torca.store import Store, StoreError
 
 __all__ = [
     "MAX_REASON_CHARS",
@@ -33,6 +35,7 @@ __all__ = [
     "connect",
     "pause",
     "pause_view",
+    "queue_names",
     "resume",
     "resume_host",
 ]
@@ -94,9 +97,27 @@ def connect(config: TorcaConfig) -> ModuleType:
     return prefect_io
 
 
-def pause_view(pause: Pause, now: datetime) -> PauseView:
+def queue_names(config: TorcaConfig) -> dict[str, str]:
+    """The present name of every ticket queue by id, deleted ones too; empty when the store
+    cannot be read (a pause is then shown with its queue id)."""
+    try:
+        store = Store.in_data_dir(config.bridge.data_dir)
+        return {q.id: q.name for q in queue_store.list_queues(store, deleted=True)}
+    except (OSError, StoreError, sqlite3.Error):
+        return {}
+
+
+def shown_scope(scope: PauseScope, names: Mapping[str, str] | None = None) -> str:
+    """A scope as people read it: a queue pause with the queue's present name."""
+    if scope.kind == "queue" and names and scope.value is not None and scope.value in names:
+        return f"queue:{names[scope.value]}"
+    return str(scope)
+
+
+def pause_view(pause: Pause, now: datetime, names: Mapping[str, str] | None = None) -> PauseView:
+    """One pause; ``names`` (:func:`queue_names`) shows a queue pause with the queue's name."""
     return PauseView(
-        scope=str(pause.scope),
+        scope=shown_scope(pause.scope, names),
         reason=pause.reason.value,
         since=pause.since,
         until=pause.until,
@@ -123,6 +144,21 @@ def _check_named(scope: PauseScope, config: TorcaConfig) -> None:
         raise NotFound(f'no runner "{scope.value}" in the configuration')
 
 
+def _queue_scope(config: TorcaConfig, scope: PauseScope, *, deleted: bool) -> PauseScope:
+    """A queue scope as stored: with the queue's id, so the pause survives a rename. A person may
+    give the queue's name, an old name or its id."""
+    if scope.kind != "queue" or scope.value is None:
+        return scope
+    store = Store.in_data_dir(config.bridge.data_dir)
+    try:
+        queue, _ = queue_store.find_queue(store, scope.value, deleted=deleted)
+    except queue_store.QueueNotFound as error:
+        if deleted:
+            return scope  # resume: a pause of a queue that is gone, given by its id
+        raise NotFound(str(error)) from error
+    return PauseScope("queue", queue.id)
+
+
 def pause(
     config_path: str | os.PathLike[str] | None,
     scope: PauseScope,
@@ -143,6 +179,7 @@ def pause(
     """
     config = load_config(config_path)
     _check_named(scope, config)
+    scope = _queue_scope(config, scope, deleted=False)
     prefect: PausesPort = connect(config)
     now = clock()
     new = Pause(
@@ -167,7 +204,8 @@ def pause(
         warning = f'no host report from "{scope.value}": check the name'
     written = prefect.update_pauses(add)
     result = next(p for p in written.pauses if p.scope == scope)
-    return redact_model(PauseResult(pause=pause_view(result, now), warning=warning))
+    names = queue_names(config) if scope.kind == "queue" else None
+    return redact_model(PauseResult(pause=pause_view(result, now, names), warning=warning))
 
 
 def resume(
@@ -181,7 +219,10 @@ def resume(
     Raises :class:`~torca.control.NotFound` when there is no pause of that scope. ``all`` is a
     scope of its own: resuming it leaves project, host and runner pauses in place.
     """
-    prefect: PausesPort = connect(load_config(config_path))
+    config = load_config(config_path)
+    if scope is not None:
+        scope = _queue_scope(config, scope, deleted=True)
+    prefect: PausesPort = connect(config)
     removed: list[Pause] = []
 
     def remove(envelope: PausesEnvelope) -> PausesEnvelope:
@@ -195,10 +236,12 @@ def resume(
 
     written = prefect.update_pauses(remove)
     now = clock()
+    queued = any(p.scope.kind == "queue" for p in [*removed, *written.pauses])
+    names = queue_names(config) if queued else None
     return redact_model(
         ResumeResult(
-            removed=[pause_view(p, now) for p in removed],
-            remaining=[pause_view(p, now) for p in written.pauses],
+            removed=[pause_view(p, now, names) for p in removed],
+            remaining=[pause_view(p, now, names) for p in written.pauses],
         )
     )
 

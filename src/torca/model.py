@@ -176,12 +176,26 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T13", _I.HELD, _I.CANCELLED, "torca ticket cancel"),
     _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
     _IT("T15", _I.HELD, _I.READY, "torca ticket approve"),
+    _IT("T16", _I.READY, _I.HELD, "torca ticket hold"),
+    _IT(
+        "T17",
+        _I.BLOCKED,
+        _I.DONE,
+        "landing: proof that the work is already in the base branch (docs/landing.md)",
+    ),
 )
-"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T15), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T17), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
+``torca ticket hold`` holds a ``ready`` ticket again (T16), before anything claimed it.
+A ``blocked`` ticket becomes ``done`` (T17) only by the landing step, with proof that its work is
+already in the base branch (a rebuild that ended ``no_changes``). No job report or command uses
+T17: they only finish a ticket from ``claimed``, ``running`` or ``in_review``.
 """
+
+LANDED_TRANSITION = "T17"
+"""The id of ``blocked → done``: the landing proof only (see :data:`ITEM_TRANSITIONS`)."""
 
 _J = JobPhase
 _JT = Transition[JobPhase]
@@ -327,6 +341,19 @@ class TicketSource(BaseModel):
         return any(value is not None for value in self.__dict__.values())
 
 
+def queue_key(
+    priority: int, place: int, created_at: datetime, item_id: str | int
+) -> tuple[int, int, datetime, tuple[int, int | str]]:
+    """The order of the line of items: priority (highest first), place, age, then id.
+
+    The same as :data:`torca.store.TICKET_ORDER`. An id of digits sorts as a number, as the
+    store does.
+    """
+    text = str(item_id)
+    number: tuple[int, int | str] = (0, int(text)) if text.isdigit() else (1, text)
+    return (-priority, place, created_at, number)
+
+
 class WorkItem(BaseModel):
     """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
 
@@ -351,6 +378,8 @@ class WorkItem(BaseModel):
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)
     source: TicketSource | None = None
+    #: The place among items of the same priority (``torca ticket move``); lowest goes first.
+    place: int = 0
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -382,8 +411,8 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner", "account"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account")
+PauseKind = Literal["all", "project", "host", "runner", "account", "queue"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account", "queue")
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
 _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
@@ -392,8 +421,12 @@ _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 class PauseScope:
     """What a pause covers.
 
-    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>`` and
-    ``account:<provider>/<label>`` (a quota account shared by the runners that name it).
+    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>``,
+    ``account:<provider>/<label>`` (a quota account shared by the runners that name it) and
+    ``queue:<id>`` (a ticket queue, ``docs/ticket-queues.md``; a person may name the queue, the
+    pause commands store its id). Queue pauses are kept apart from the others in the envelope
+    (:class:`torca.contracts.pauses.PausesEnvelope`), so workers that do not know them never see
+    them.
     """
 
     kind: PauseKind
@@ -424,7 +457,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h>, runner:<r> or account:<provider>/<label>"
+    return "all, project:<p>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
 
 
 def _parse_scope(value: object) -> PauseScope:

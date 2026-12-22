@@ -5,13 +5,17 @@ from torca repos and opens the merge request. Workers hold no forge token, so :m
 always refuses. ``token`` and ``read_token`` are secret references, resolved at the moment of use.
 
 Credential failures (HTTP 401/403) raise :class:`~torca.plugins.PublisherAuthError` whose message
-starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`.
+starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`. No connection, 5xx and 429 raise
+:class:`~torca.plugins.PublisherUnavailable`. Answers are read into the small models below; one
+that does not fit is a :class:`~torca.plugins.PublisherError` naming the request and the field.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -24,12 +28,15 @@ from torca.plugins import (
     CheckResult,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PublishRequest,
     PublishResult,
     PullRequest,
     PullRequestState,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.publishers.answers import Answer, parse, parse_list
+from torca.publishers.github_limits import retry_after_s
 
 __all__ = ["GitlabPublisher"]
 
@@ -57,6 +64,55 @@ def _auth_error(what: str) -> PublisherAuthError:
     return PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} {what}")
 
 
+# ---------------------------------------------------------------------------- GitLab's answers
+
+
+class _Pipeline(Answer):
+    id: int
+    web_url: str | None = None
+    ref: str | None = None
+    sha: str | None = None
+    status: str | None = None
+
+
+class _MergeRequest(Answer):
+    iid: int | None = None
+    web_url: str
+    state: str | None = None
+    source_branch: str | None = None
+    source_project_id: int | None = None
+    target_project_id: int | None = None
+    updated_at: datetime | None = None
+    sha: str | None = None
+    head_pipeline: _Pipeline | None = None
+    detailed_merge_status: str | None = None
+    has_conflicts: bool | None = None
+    merge_commit_sha: str | None = None
+    squash_commit_sha: str | None = None
+
+
+class _Job(Answer):
+    name: str
+    allow_failure: bool | None = None
+
+
+class _Token(Answer):
+    scopes: list[str] | None = None
+
+
+class _Access(Answer):
+    access_level: int | None = None
+
+
+class _Permissions(Answer):
+    project_access: _Access | None = None
+    group_access: _Access | None = None
+
+
+class _Project(Answer):
+    permissions: _Permissions | None = None
+
+
 class GitlabPublisher:
     """Opens, reads and merges merge requests on GitLab.
 
@@ -75,8 +131,10 @@ class GitlabPublisher:
         resolver: SecretResolver | None = None,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.type = "gitlab"
+        self._clock = clock
         self._token_ref = token
         self._read_ref = read_token or token
         self._api_url = api_url.rstrip("/")
@@ -139,9 +197,17 @@ class GitlabPublisher:
                 method, self._api_url + path, headers=headers, params=params, json=json
             )
         except httpx.HTTPError as e:
-            raise PublisherError(f"GitLab is unreachable: {type(e).__name__}") from e
+            raise PublisherUnavailable(f"GitLab is unreachable: {type(e).__name__}") from e
         status = resp.status_code
-        if status < 300 or status in ok_statuses:
+        if status < 300:
+            return resp
+        # Before ok_statuses: "not now" is never a refusal the caller reads as an answer.
+        if status >= 500 or status == 429:
+            raise PublisherUnavailable(
+                f"GitLab answered {status} for {method} {path}: {_message(resp)}".rstrip(": "),
+                retry_after_s(resp, self._clock()),
+            )
+        if status in ok_statuses:
             return resp
         if status in (401, 403):
             raise _auth_error(f"GitLab answered {status} for {method} {path}")
@@ -178,32 +244,32 @@ class GitlabPublisher:
             if existing is None:
                 raise PublisherError(f"GitLab refused the merge request: {_message(resp)}")
             return existing
-        return str(resp.json()["web_url"])
+        return _parse(_MergeRequest, _json(resp), f"POST {path}").web_url
 
     # ----------------------------------------------------------------------------------- lookups
 
-    def _list(self, repo: RepoRef, head: str, secret: SecretValue) -> list[dict[str, Any]]:
+    def _list(self, repo: RepoRef, head: str, secret: SecretValue) -> list[_MergeRequest]:
         """The merge requests of the branch ``head``, newest first; those of forks left out."""
+        path = f"{self._project(repo)}/merge_requests"
         resp = self._request(
             "GET",
-            f"{self._project(repo)}/merge_requests",
+            path,
             secret,
             params={"source_branch": head, "state": "all", "per_page": "100"},
         )
         return [
             item
-            for item in resp.json()
-            if item.get("source_branch") == head
-            and item.get("source_project_id") == item.get("target_project_id")
+            for item in parse_list(_MergeRequest, _json(resp), f"GitLab GET {path}", PublisherError)
+            if item.source_branch == head and item.source_project_id == item.target_project_id
         ]
 
     def _open_mr(self, repo: RepoRef, head: str, secret: SecretValue) -> str | None:
         for item in self._list(repo, head, secret):
             if _state(item) == "open":
-                return str(item["web_url"])
+                return item.web_url
         return None
 
-    def _best(self, repo: RepoRef, head: str, secret: SecretValue) -> dict[str, Any] | None:
+    def _best(self, repo: RepoRef, head: str, secret: SecretValue) -> _MergeRequest | None:
         """The open merge request of ``head``, else a merged one, else the latest closed."""
         found = self._list(repo, head, secret)
         return min(found, key=lambda i: _RANK[_state(i)]) if found else None
@@ -214,11 +280,11 @@ class GitlabPublisher:
         if item is None:
             return None
         return PullRequest(
-            url=str(item["web_url"]),
-            number=item.get("iid"),
+            url=item.web_url,
+            number=item.iid,
             head=head,
             state=_state(item),
-            updated_at=item.get("updated_at"),
+            updated_at=item.updated_at,
         )
 
     def pr_state(self, repo: RepoRef, head: str) -> PullRequestState:
@@ -235,31 +301,34 @@ class GitlabPublisher:
         if found is None:
             return CheckStatus(state="none")
         project = self._project(repo)
-        mr = self._request("GET", f"{project}/merge_requests/{found['iid']}", secret).json()
-        pipeline = mr.get("head_pipeline")
+        path = f"{project}/merge_requests/{found.iid}"
+        mr = _parse(_MergeRequest, _json(self._request("GET", path, secret)), f"GET {path}")
+        pipeline = mr.head_pipeline
         if not pipeline:
             return CheckStatus(state="none")
-        url = pipeline.get("web_url")
+        url = pipeline.web_url
         # Just after a push the head pipeline can still be the previous commit's. Merged-result and
         # merge-train pipelines run on a temporary commit, so their sha never matches.
-        temporary = str(pipeline.get("ref", "")).endswith(("/merge", "/train"))
-        if not temporary and pipeline.get("sha") != mr.get("sha"):
+        temporary = (pipeline.ref or "").endswith(("/merge", "/train"))
+        if not temporary and pipeline.sha != mr.sha:
             return CheckStatus(state="pending", url=url)
-        state = _CHECK_STATES.get(str(pipeline.get("status")), "pending")
-        failing = self._failed_jobs(project, pipeline["id"], secret) if state == "red" else []
+        state = _CHECK_STATES.get(str(pipeline.status), "pending")
+        failing = self._failed_jobs(project, pipeline.id, secret) if state == "red" else []
         return CheckStatus(state=state, failing=failing, url=url)
 
     def _failed_jobs(self, project: str, pipeline_id: int, secret: SecretValue) -> list[str]:
         """Names of the failed or canceled jobs that fail the pipeline, trigger jobs included."""
         names: list[str] = []
         for kind in ("jobs", "bridges"):
+            path = f"{project}/pipelines/{pipeline_id}/{kind}"
             resp = self._request(
                 "GET",
-                f"{project}/pipelines/{pipeline_id}/{kind}",
+                path,
                 secret,
                 params={"scope[]": ["failed", "canceled"], "per_page": "100"},
             )
-            names += [str(j["name"]) for j in resp.json() if not j.get("allow_failure")]
+            jobs = parse_list(_Job, _json(resp), f"GitLab GET {path}", PublisherError)
+            names += [j.name for j in jobs if not j.allow_failure]
         # A red pipeline without a failed job (a bad CI file, say) still names what failed.
         return list(dict.fromkeys(names)) or [f"pipeline {pipeline_id}"]
 
@@ -279,7 +348,7 @@ class GitlabPublisher:
             return MergeResult(merged=False, reason="not_mergeable")
         secret = self._write()
         path = f"{self._project(repo)}/merge_requests/{m['iid']}"
-        mr = self._request("GET", path, secret).json()
+        mr = _parse(_MergeRequest, _json(self._request("GET", path, secret)), f"GET {path}")
         if _state(mr) != "open":
             return MergeResult(merged=False, reason="not_mergeable")
         resp = self._request(
@@ -287,7 +356,7 @@ class GitlabPublisher:
             f"{path}/merge",
             secret,
             # ``sha``: GitLab refuses if the branch moved since the line above.
-            json={"squash": method == "squash", "sha": mr.get("sha")},
+            json={"squash": method == "squash", "sha": mr.sha},
             ok_statuses=(401, 403, 405, 406, 409, 422),
         )
         status = resp.status_code
@@ -295,12 +364,14 @@ class GitlabPublisher:
             # The token just read the merge request, so it is valid but may not merge.
             return MergeResult(merged=False, reason="denied")
         if status >= 300:
-            now = self._request("GET", path, secret).json()
+            now = _parse(_MergeRequest, _json(self._request("GET", path, secret)), f"GET {path}")
             return MergeResult(merged=False, reason=_refusal(status, now))
-        data = resp.json()
-        if data.get("state") != "merged":
+        data = _parse(_MergeRequest, _json(resp), f"PUT {path}/merge")
+        if data.state != "merged":
             return MergeResult(merged=False, reason="not_mergeable")
-        sha = data.get("merge_commit_sha") or data.get("squash_commit_sha") or data.get("sha")
+        sha = data.merge_commit_sha or data.squash_commit_sha or data.sha
+        if not sha:
+            raise PublisherError(f"GitLab merged {pr_url} but PUT {path}/merge names no commit")
         return MergeResult(merged=True, sha=sha, reason="ok")
 
     # ------------------------------------------------------------------------------- healthcheck
@@ -311,8 +382,9 @@ class GitlabPublisher:
         try:
             secret = self._write()
             self._request("GET", "/user", secret)
-            token = self._request("GET", "/personal_access_tokens/self", secret).json()
-            scopes = token.get("scopes") or []
+            what = "/personal_access_tokens/self"
+            token = _parse(_Token, _json(self._request("GET", what, secret)), f"GET {what}")
+            scopes = token.scopes or []
             if "api" not in scopes:
                 return CheckResult(
                     ok=False,
@@ -321,13 +393,14 @@ class GitlabPublisher:
             if repo is None:
                 return CheckResult(ok=True, detail="token is valid")
             path = self._project_path(repo)
-            project = self._request("GET", self._project(repo), secret).json()
+            api = self._project(repo)
+            project = _parse(_Project, _json(self._request("GET", api, secret)), f"GET {api}")
         except PublisherError as e:
             return CheckResult(ok=False, detail=str(e))
-        permissions = project.get("permissions") or {}
+        permissions = project.permissions or _Permissions()
         level = max(
-            (permissions.get(key) or {}).get("access_level", 0)
-            for key in ("project_access", "group_access")
+            (access.access_level if access else 0) or 0
+            for access in (permissions.project_access, permissions.group_access)
         )
         if level < DEVELOPER:
             return CheckResult(ok=False, detail=f"the token cannot push to {path}")
@@ -340,25 +413,40 @@ class GitlabPublisher:
         return CheckResult(ok=True, detail=f"token can push to {path}")
 
 
-def _state(item: dict[str, Any]) -> PullRequestState:
+def _state(item: _MergeRequest) -> PullRequestState:
     """GitLab's ``opened``, ``locked`` (being merged), ``merged`` or ``closed``."""
-    state = item.get("state")
+    state = item.state
     if state == "merged":
         return "merged"
     return "closed" if state == "closed" else "open"
 
 
-def _refusal(status: int, mr: dict[str, Any]) -> MergeReason:
+def _refusal(status: int, mr: _MergeRequest) -> MergeReason:
     """Why GitLab refused a merge (405, 406, 409 or 422), from the merge request read after it."""
-    detailed = mr.get("detailed_merge_status")
+    detailed = mr.detailed_merge_status
     if _state(mr) != "open":
         return "not_mergeable"
-    if mr.get("has_conflicts") or detailed == "conflict":
+    if mr.has_conflicts or detailed == "conflict":
         return "conflict"
     if detailed in _CHECK_MERGE_STATUSES:
         return "checks"
     # 406 is "branch cannot be merged"; 409 is a head that moved; 405 is draft, unapproved, …
     return "conflict" if status == 406 else "not_mergeable"
+
+
+def _parse[A: Answer](model: type[A], data: object, what: str) -> A:
+    return parse(model, data, f"GitLab {what}", PublisherError)
+
+
+def _json(resp: httpx.Response) -> object:
+    try:
+        data: object = resp.json()
+    except ValueError:
+        # A proxy or maintenance page; the body is not quoted, it may be long.
+        raise PublisherError(
+            f"GitLab answered {resp.status_code} without JSON; check that api_url ends in /api/v4"
+        ) from None
+    return data
 
 
 def _message(resp: httpx.Response) -> str:

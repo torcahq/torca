@@ -16,7 +16,16 @@
       "tickets",
       "logs"
     ],
-    "host_actions": true
+    "host_actions": true,
+    "ticket_actions": true,
+    "requests": [
+      "pause_host",
+      "resume_host",
+      "ticket.approve",
+      "ticket.hold",
+      "ticket.move",
+      "ticket.set_priority"
+    ]
   },
   "clock": "2026-12-16T10:00:00Z"
 }

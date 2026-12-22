@@ -161,6 +161,7 @@ torca_pauses_active{scope_kind="account"} 0
 torca_pauses_active{scope_kind="all"} 0
 torca_pauses_active{scope_kind="host"} 0
 torca_pauses_active{scope_kind="project"} 1
+torca_pauses_active{scope_kind="queue"} 0
 torca_pauses_active{scope_kind="runner"} 0
 """
 

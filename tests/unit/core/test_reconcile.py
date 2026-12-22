@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
@@ -34,6 +35,7 @@ from torca.plugins import (
     Publisher,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PullRequestState,
     TrackerUnavailable,
 )
@@ -369,6 +371,17 @@ def test_pending_too_often_gives_up_as_infra_failure(env: Env) -> None:
     assert result is not None
     assert result.outcome is Outcome.INFRA_FAILURE
     assert "3 times" in result.detail
+
+
+def test_resubmitted_orphan_has_the_tag_of_its_tickets_queue(env: Env) -> None:
+    queue_store.ensure_route_queues(env.store, env.config)
+    nightly = queue_store.add_queue(env.store, "nightly", actor="cli:octo").queue.id
+    queue_store.assign_queue(env.store, "nightly", projects=["api"], actor="cli:octo")
+    _orphan(env)
+    assert env.reconcile().kinds() == [RepairKind.ORPHAN_CLAIM]
+    run = env.io.run_by_key(_key())
+    assert run is not None
+    assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
 def test_orphan_of_a_requeue_is_resubmitted_as_the_next_run(env: Env) -> None:
@@ -969,15 +982,25 @@ def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool
 # ------------------------------------------------------------------------- forge outages
 
 
-def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("forge", "publisher"),
+    [
+        ("GitHub", {"type": "github"}),
+        ("Gitea", {"type": "gitea", "api_url": "http://g/api/v1"}),
+        ("GitLab", {"type": "gitlab"}),
+    ],
+)
+def test_promote_failure_recorded(
+    env: Env, monkeypatch: pytest.MonkeyPatch, forge: str, publisher: dict[str, str]
+) -> None:
     env.config = _config(
-        publishers={"repos": {"type": "repos"}, "github": {"type": "github"}},
+        publishers={"repos": {"type": "repos"}, "forge": publisher},
         projects={
             "api": {
                 "repo": "https://example.com/example-org/api.git",
                 "publisher": "repos",
                 "promote": "on_pass",
-                "promote_via": "github",
+                "promote_via": "forge",
             }
         },
     )
@@ -987,7 +1010,7 @@ def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
             "UPDATE tickets SET state = ?, branch = ? WHERE id = ?",
             (ItemState.IN_REVIEW.value, "torca/1-fix-login/r1", ticket),
         )
-    error: list[Exception] = [PublisherError("GitHub answered 502 for POST /pulls: ")]
+    error: list[Exception] = [PublisherUnavailable(f"{forge} answered 502 for POST /pulls")]
 
     def promote(item: Ticket, *args: object, **kwargs: object) -> PromoteResult:
         if error:
@@ -1001,15 +1024,16 @@ def test_promote_failure_recorded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
     for _ in range(4):
         reconcile_pass(deps)
     assert [n.kind for n in env.notifier.sent()] == ["forge_down"]
+    assert env.notifier.sent()[0].title == f"{forge} unreachable (forge:forge)"
 
-    error[:] = [PublisherAuthError("GitHub answered 401 for POST /pulls")]
+    error[:] = [PublisherAuthError(f"{forge} answered 401 for POST /pulls")]
     reconcile_pass(deps)  # neither a failure nor a success
     assert len(env.notifier.sent()) == 1
 
     error.clear()
     reconcile_pass(deps)
     assert [n.kind for n in env.notifier.sent()] == ["forge_down", "resumed"]
-    assert env.notifier.sent()[1].body_md == "GitHub reachable again; 4 passes failed."
+    assert env.notifier.sent()[1].body_md == f"{forge} reachable again; 4 passes failed."
 
 
 def test_superseded_pr_close_not_blocked(env: Env) -> None:

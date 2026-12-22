@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from pydantic import BaseModel
 
@@ -124,6 +124,9 @@ def test_stream_redactor_finds_value_split_across_pieces(redactor: Redactor) -> 
     ),
     cuts=st.lists(st.integers(min_value=1, max_value=50), max_size=40),
 )
+# Ticket 3226: the context kept after the first piece began at the `Bearer` glued to the value
+# before it, so the stream took it for the start of a word and redacted a token from there.
+@example(parts=[VALUE, "Bearer xyz12345", VALUE, GHP, GHP, "Bearer xyz12345", "\n", "\n"], cuts=[])
 def test_stream_redactor_equals_whole_text(parts: list[str], cuts: list[int]) -> None:
     r = Redactor()
     r.register(VALUE)

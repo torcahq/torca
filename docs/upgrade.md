@@ -23,6 +23,42 @@ If a step fails, the later ones do not run. The backup path is printed as soon a
 fixing the cause, run the command again. To go back, install the previous `<ref>` and use
 [`torca restore`](operations.md#restore) with that path.
 
+## Version compatibility
+
+An installation is upgraded without a pause: the Bridge first, while jobs run, then the workers one at a time
+([Upgrade](operations.md#upgrade)). Until the last worker is done, a new Bridge works with older workers. What
+torca promises for that time:
+
+- **The Bridge is upgraded first.** A Bridge works with workers of the previous minor release and of every patch
+  release since; for example a `1.6.x` Bridge with `1.5.0` to `1.6.x` workers. Older workers are not covered, and a
+  worker newer than its Bridge is not either.
+- **A job that is running while the Bridge is upgraded finishes**, and its result is recorded once, by the new
+  Bridge. Jobs that the old Bridge submitted and no worker has started yet run as submitted.
+- **Older workers report as usual:** `torca status` on the new Bridge shows them, accepting.
+- **A worker that is too old takes no job and says why.** When the Bridge needs a newer worker than the previous
+  minor release (its [`min_worker_version`](operations.md#minimum-worker-version)), such a worker stops taking jobs;
+  `torca status` shows it as ``too old: 1.5.1 < 1.6.0; run `torca worker upgrade` `` (its version and the
+  minimum), and `torca worker check` on it fails with the same advice.
+
+A release that breaks any of this says so in its release notes (its `CHANGELOG.md` entry and the GitHub release),
+with what to do instead.
+
+The integration test `tests/integration/test_version_compat.py` holds each change to the promise: it installs the
+newest release tag in its own virtual environment, runs a job across a Bridge upgrade with that release's worker
+and the Bridge of the change, and then a new ticket. It runs in the CI job `load`.
+
+### What can be rolled back without a backup
+
+- **Workers**, to any version the Bridge still accepts: they keep no state that an upgrade changes. `torca worker
+  upgrade --version <version>` installs the older one (it also rolls back by itself when the new version fails its
+  checks, see [worker-upgrade.md](worker-upgrade.md)).
+- **The Bridge**, only when the newer release did not migrate `torca.db`: compare the schema version that
+  `torca bridge upgrade` printed with the old release's. An older Bridge refuses a store with a newer schema, so
+  otherwise go back with [`torca restore`](operations.md#restore) and the backup the upgrade printed, which loses what
+  happened since (read [R5](operations.md#r5-restore-the-bridge)). Then run `torca bridge apply` with the old
+  version, so that `min_worker_version` drops again.
+- The Prefect server and its data are not touched by a torca upgrade, so they need no rollback.
+
 ## Exporting the history
 
 `torca events export` prints the `events` and `ticket_events` tables as JSON lines, merged and ordered by time.

@@ -2,8 +2,8 @@
 
 Pure functions over :class:`torca.model.Pause` lists; the Bridge reads and writes the
 ``torca.pauses/1`` envelope under a file lock elsewhere. Scopes are ``all``, ``project:<p>``,
-``host:<h>``, ``runner:<r>`` and ``account:<provider>/<label>``; there is no doubling of repeated
-quota pauses (R31) and no ``budget:`` scope.
+``host:<h>``, ``runner:<r>``, ``account:<provider>/<label>`` and ``queue:<id>``; there is no
+doubling of repeated quota pauses (R31) and no ``budget:`` scope.
 """
 
 from __future__ import annotations
@@ -109,5 +109,9 @@ def covers(pause: Pause, spec: JobSpec, host: str) -> bool:
             return spec.runner.name == scope.value
         case "account":
             return spec.runner.account_key == scope.value
-        case _:  # pragma: no cover - PauseScope.parse admits only the five kinds
+        case "queue":
+            # A job spec does not know its ticket queue: the Bridge's planner holds such tickets
+            # back (``torca.plan``); nothing that runs is stopped.
+            return False
+        case _:  # pragma: no cover - PauseScope.parse admits only the six kinds
             assert_never(scope.kind)

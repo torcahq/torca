@@ -3,16 +3,20 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
+from pydantic import Field
 from typer.testing import CliRunner, Result
 
-from torca import prefect_io
+from torca import model, prefect_io, queue_store
 from torca.cli.main import app
 from torca.config.load import load_config
+from torca.contracts.base import Contract
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import pauses as control
 from torca.model import Pause, PauseReason, PauseScope
+from torca.store import Store
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 CONFIG = """
@@ -148,7 +152,7 @@ def test_unknown_host_is_paused_with_a_warning(fake: FakePrefectIO) -> None:
 @pytest.mark.parametrize(
     ("arguments", "code"),
     [
-        (["pause", "queue:x"], 2),
+        (["pause", "queue:x"], 6),  # no such ticket queue
         (["pause", "project:nope"], 6),
         (["pause", "runner:nope"], 6),
         (["pause", "--for", "soon"], 2),
@@ -201,3 +205,82 @@ def test_connect_uses_the_bridge_settings(
     assert isinstance(options, dict)
     assert options["state_dir"] == tmp_path / "state"
     assert options["installation"]
+
+
+# ---------------------------------------------------------------------------- queue pauses
+
+
+@pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Bridge store of these tests is their own, never the machine's."""
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
+
+
+def _queues() -> tuple[Store, str]:
+    """The Bridge's queues of the config; the id of the default queue."""
+    config = load_config()
+    store = Store.in_data_dir(config.bridge.data_dir)
+    queue_store.ensure_route_queues(store, config)
+    return store, queue_store.find_queue(store, "default")[0].id
+
+
+def test_queue_pause_is_stored_with_the_id_and_survives_a_rename(fake: FakePrefectIO) -> None:
+    store, queue_id = _queues()
+    result = _run("pause", "queue:default", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["pause"]["scope"] == "queue:default"
+    assert set(_held(fake)) == {f"queue:{queue_id}"}
+
+    queue_store.rename_queue(store, "default", "main", actor="test")
+    shown = control.resume(None, None)  # resume everything, see the name it shows
+    assert [v.scope for v in shown.removed] == ["queue:main"]
+
+    assert _run("pause", f"queue:{queue_id}").exit_code == 0
+    assert set(_held(fake)) == {f"queue:{queue_id}"}
+    # The old name still works for 30 days, and so does the new one.
+    assert _run("resume", "queue:main").exit_code == 0
+    assert _held(fake) == {}
+
+
+def test_queue_pause_of_an_unknown_queue_is_refused(fake: FakePrefectIO) -> None:
+    _queues()
+    result = _run("pause", "queue:nightly")
+    assert result.exit_code == 6
+    assert _held(fake) == {}
+
+
+def test_queue_pauses_are_kept_apart_for_older_workers(
+    fake: FakePrefectIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that does not know ``queue:`` reads the envelope without failing and keeps
+    every other pause (unknown fields are ignored, SPEC §4 rule 2)."""
+    _, queue_id = _queues()
+    assert _run("pause", "queue:default").exit_code == 0
+    assert _run("pause", "host:host-a").exit_code == 0
+    wire = json.loads(fake.read_pauses().to_json())
+    assert [p["scope"] for p in wire["pauses"]] == ["host:host-a"]
+    assert [p["scope"] for p in wire["queue_pauses"]] == [f"queue:{queue_id}"]
+
+    # A parser of the five kinds before queues, as in an older worker.
+    old_kinds = ("all", "project", "host", "runner", "account")
+    monkeypatch.setattr(model, "_PAUSE_KINDS", old_kinds)
+    with pytest.raises(ValueError, match="unknown pause scope"):
+        PauseScope.parse(f"queue:{queue_id}")
+    old = OldEnvelope.model_validate(wire)
+    assert [str(p.scope) for p in old.pauses] == ["host:host-a"]
+    # And the Bridge reads both back.
+    monkeypatch.undo()
+    assert {str(p.scope) for p in PausesEnvelope.model_validate(wire).pauses} == {
+        "host:host-a",
+        f"queue:{queue_id}",
+    }
+
+
+class OldEnvelope(Contract):
+    """``PausesEnvelope`` as an older worker has it: no ``queue_pauses``."""
+
+    contract_name: ClassVar[str] = "pauses"
+
+    schema_: str = Field(default="torca.pauses/1", alias="schema")
+    installation: str = Field(min_length=1)
+    pauses: list[Pause] = Field(default_factory=list)

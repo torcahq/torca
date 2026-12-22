@@ -51,9 +51,11 @@ A request from the service runs only if the token has the scope **and** `[cloud]
 | `author` | add held tickets and story files written in the UI, and approve those |
 | `config` | propose config changes; guarded keys still need approval on this Bridge |
 
-Of the `tickets` requests this torca runs exactly two, and only with `host_actions = true` in `[cloud]`
-(default `false`, set by hand in `torca.toml`; the service cannot change it): `pause_host` and
-`resume_host`, for one named worker. See [Host actions](#host-actions).
+Of the `tickets` requests this torca runs two kinds, each only with its own switch in `[cloud]`
+(default `false`, set by hand in `torca.toml`; the service cannot change it): with
+`host_actions = true`, `pause_host` and `resume_host` for one named worker (see
+[Host actions](#host-actions)); with `ticket_actions = true`, approve, hold, reprioritise and move
+tickets (see [Ticket actions](#ticket-actions)). With one on, the requests of the other are refused.
 
 Whoever may write and approve tickets (`author`) can make an agent run any instruction on your
 workers.
@@ -243,3 +245,39 @@ runs (it only reads it otherwise). The result of each request (`done`, `refused`
 
 **Keys.** Only the keys pinned at connect are trusted. After the service rotates its signing key,
 run `torca cloud connect` again before host actions work.
+
+## Ticket actions
+
+The web app can approve, hold, reprioritise and move tickets, the same as `torca ticket approve`,
+`torca ticket hold`, `torca ticket set --priority` and `torca ticket move --top | --bottom | --before`.
+Nothing else: no cancel, requeue or new tickets, no queues or projects.
+
+```toml
+[cloud]
+accept = ["tickets"]
+ticket_actions = true    # default false
+```
+
+**This lets web accounts start work on your workers.** An approval makes a held ticket ready, and
+the next intake pass gives it to an agent that runs on a worker with the ticket's text as its
+instructions. Turn it on only if everyone who can act on this Bridge in the web app may do that.
+
+The checks are those of [host actions](#host-actions) (both settings are independent: `ticket_actions`
+alone does not run `pause_host`). Then:
+
+- `ticket.approve` names, for each ticket, the digest of the text the person saw. The Bridge compares
+  it with the text it holds, in the same transaction that makes the ticket ready; a ticket whose text
+  is not the one shown is skipped, never approved. A ticket already ready is reported unchanged.
+- `ticket.hold` holds ready tickets again; started tickets are skipped with a reason.
+- `ticket.set_priority` takes a band word or a number from 0 to 100, like the command; `urgent` is
+  refused without `[intake] urgent_priority`. `ticket.move` moves to the top, the bottom (after the
+  other tickets of the same priority, which does not change) or right before another ticket of the
+  same project. Both are refused, and change nothing, when the ticket is no longer in the state or
+  version the person saw, or was started meanwhile.
+- The ticket's history says who asked (`cloud:<member>`) and the request id, and each request writes
+  one Bridge event (`cloud.tickets_approved`, `cloud.tickets_held`, `cloud.ticket_priority_set`,
+  `cloud.ticket_moved`) with ids only. The next intake pass (every 30 s) acts on the change.
+
+To do this, `torca cloud run` opens the Bridge's store for writing while a ticket request runs. The
+protocol, results and what the service must do are in
+[cloud-protocol.md](cloud-protocol.md#ticket-requests).

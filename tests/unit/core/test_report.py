@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, JobResult, VerifyResult
@@ -236,6 +237,24 @@ def test_result_of_cancelled_ticket_changes_no_state(tmp_path: Path) -> None:
     assert env.job_runs() == [_key(1)]
 
 
+@pytest.mark.parametrize("first", [Outcome.NO_CHANGES, Outcome.TASK_FAILED])
+@pytest.mark.parametrize("host", ["worker-1", "worker-2"])
+def test_late_success_of_a_blocked_ticket_does_not_make_it_done(
+    tmp_path: Path, first: Outcome, host: str
+) -> None:
+    """``blocked → done`` (T17) is the landing proof's edge only, never a job report's."""
+    env = _env(tmp_path)
+    assert env.report(_result(first)).state is ItemState.BLOCKED
+
+    out = env.report(_result(Outcome.SUCCESS, host=host, branch="torca/1-fix-login/r1"))
+
+    assert out.state is ItemState.BLOCKED
+    assert env.item().state is ItemState.BLOCKED
+    assert ItemState.DONE.value not in [
+        e.data.get("to") for e in env.store.ticket_events(1) if e.data
+    ]
+
+
 def test_missing_ticket_does_nothing(tmp_path: Path) -> None:
     env = _env(tmp_path)
     result = JobResult(job_key=_key(1, ticket_id=99), outcome=Outcome.SUCCESS)
@@ -414,6 +433,18 @@ def test_infra_requeue_next_run_with_backoff(tmp_path: Path) -> None:
     # The ticket never passed through `ready` (T7).
     moves = [e.data.get("to") for e in env.store.ticket_events(1) if "to" in e.data]
     assert "ready" not in moves[1:]
+
+
+def test_requeued_run_has_the_tag_of_its_tickets_queue(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    config = env.deps.config
+    queue_store.ensure_route_queues(env.store, config)
+    nightly = queue_store.add_queue(env.store, "nightly", actor="cli:octo").queue.id
+    queue_store.assign_queue(env.store, "nightly", projects=["api"], actor="cli:octo")
+    env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
 def test_second_infra_failure_uses_second_backoff(tmp_path: Path) -> None:

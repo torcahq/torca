@@ -7,7 +7,8 @@ show the same verdict. The states, in the order they are checked (the first that
 - ``draining``: the host finishes its jobs and takes no new one (``torca worker drain``).
 - ``paused``: a pause covers the host (``all`` or ``host:<name>``), or its pause guard failed.
 - ``broken``: the host is not accepting for another reason, such as a failed guard or a worker
-  child that is not running.
+  child that is not running. A worker too old for the Bridge (its ``version`` check failed) says
+  so first, with the command that fixes it: ``too old: 1.5.1 < 1.6.0; run `torca worker upgrade```.
 - ``busy``: CPU or memory use is above ``busy_above_pct`` (LOAD-GATE); the reason names which,
   such as ``busy: CPU 72 %``. A busy host with no job still takes one.
 - ``full``: every effective slot is used (SLOTS-AUTO).
@@ -18,12 +19,14 @@ A report of an older worker has no load facts (``busy`` is ``None``), so it is n
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from torca.contracts.hostreport import HostReport
+from torca.compat import UPGRADE_COMMAND
+from torca.contracts.hostreport import GuardStatus, HostReport
 from torca.model import Pause
 
 __all__ = ["STATES", "HostState", "host_state"]
@@ -34,6 +37,7 @@ STATES: tuple[StateName, ...] = ("free", "full", "busy", "paused", "draining", "
 """Every state, for metrics that list each one."""
 
 _REASON_MAX = 80
+_NEEDS = re.compile(r"needs torca (\S+) or newer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +52,19 @@ class HostState:
 def _cut(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= _REASON_MAX else text[: _REASON_MAX - 1] + "…"
+
+
+def _too_old(report: HostReport, guard: GuardStatus) -> str | None:
+    """The reason of a host below the Bridge's minimum version, short enough to keep the command;
+    ``None`` for any other failed check.
+
+    The detail is the worker's own (:func:`torca.control.worker.check_compatibility`), of any
+    release since 0.2, which names the minimum."""
+    needs = _NEEDS.search(guard.detail) if guard.name == "version" else None
+    if needs is None:  # another refusal, such as a contract major the Bridge does not speak
+        return None
+    have = report.version or "?"
+    return f"too old: {have} < {needs.group(1).rstrip(';,')}; run `{UPGRADE_COMMAND}`"
 
 
 def _pause(report: HostReport, pauses: Iterable[Pause], now: datetime) -> str | None:
@@ -73,6 +90,10 @@ def host_state(report: HostReport, pauses: Iterable[Pause] = (), *, now: datetim
         return HostState("paused", _cut(paused))
     if not report.accepting:
         failed = [g for g in report.guards if not g.ok]
+        # The version check first: no other fix helps while the worker is too old.
+        failed.sort(key=lambda g: g.name != "version")
+        if failed and (too_old := _too_old(report, failed[0])) is not None:
+            return HostState("broken", _cut(too_old))
         why = f"{failed[0].name}: {failed[0].detail}" if failed else "not accepting"
         return HostState("broken", _cut(f"broken: {why}"))
     if report.busy:

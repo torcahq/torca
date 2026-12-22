@@ -44,6 +44,8 @@ def intake(
         emit_json(view)
         return
     for item in view.tickets:
-        typer.echo(f"{item.ticket}  {'would start' if item.would_start else item.reason}")
+        # Named only when the tickets are in more than one queue (``control.dry_run``).
+        queue = f"  [queue {item.queue}]" if item.queue else ""
+        typer.echo(f"{item.ticket}  {'would start' if item.would_start else item.reason}{queue}")
     if not view.tickets:
         typer.echo("no ready tickets")

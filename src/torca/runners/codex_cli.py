@@ -49,7 +49,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost, scrub_env
@@ -71,12 +71,14 @@ from torca.redact import get_redactor
 from torca.runners.stream import (
     PROGRESS_INTERVAL_S,
     SetupFailed,
+    Side,
     StreamEnd,
+    StreamEvidence,
     StreamRunner,
     no_result,
 )
 
-__all__ = ["CodexCliRunner", "Collector", "main"]
+__all__ = ["CodexCliRunner", "CodexEvidence", "Collector", "main"]
 
 RepoSettings = Literal["ignore", "instructions_only", "allow"]
 
@@ -149,7 +151,57 @@ class CodexCliJobOptions(BaseModel):
     codex_path: str = "codex"
 
 
-class CodexCliRunner(StreamRunner):
+class _Open(BaseModel):
+    """Codex's own objects: every field is kept, so ``RunnerResult.raw`` shows what was written."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class CodexUsage(_Open):
+    """``usage`` of Codex's ``turn.completed``."""
+
+    input_tokens: Side[int] = None
+    cached_input_tokens: Side[int] = None
+    output_tokens: Side[int] = None
+    cache_write_input_tokens: Side[int] = None
+
+
+class CodexWindow(_Open):
+    """One window of the rollout file's ``rate_limits``."""
+
+    used_percent: Side[float] = None
+    window_minutes: Side[int] = None
+    resets_at: Side[int | float] = None
+
+
+class CodexRateLimits(_Open):
+    """The rollout file's last ``rate_limits``."""
+
+    primary: Side[CodexWindow] = None
+    secondary: Side[CodexWindow] = None
+
+
+class CodexEvidence(StreamEvidence):
+    """``result.json`` of the ``codex_cli`` child: written by :func:`main`, read by the runner."""
+
+    thread_id: Side[str] = None
+    completed: bool = False
+    failed: str | None = None
+    errors: list[str] = Field(default_factory=list)
+    usage: Side[CodexUsage] = None
+    turns: int = 0
+    summary: str = ""
+    declined: int = 0
+    codex_version: Side[str] = None
+    spawn_error: str | None = None
+    rate_limits: Side[CodexRateLimits] = None
+
+    def raw(self) -> dict[str, JsonValue]:
+        """The evidence as written (only the keys the file had)."""
+        return self.model_dump(mode="json", exclude_unset=True)
+
+
+class CodexCliRunner(StreamRunner[CodexEvidence]):
     """Runs one ``codex exec`` session per job.
 
     The arguments are those of :class:`~torca.runners.claude_agent.runner.ClaudeAgentRunner`.
@@ -161,6 +213,7 @@ class CodexCliRunner(StreamRunner):
 
     ConfigModel: ClassVar[type[BaseModel]] = CodexCliConfig
     OptionsModel: ClassVar[type[BaseModel]] = CodexCliJobOptions
+    evidence_model = CodexEvidence
 
     def __init__(
         self,
@@ -384,34 +437,34 @@ class CodexCliRunner(StreamRunner):
                 )
             ) from exc
 
-    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+    def map_events(self, events: CodexEvidence | None, end: StreamEnd) -> RunnerResult:
         """The table in the module docstring."""
         if events is None:
             return no_result(end)
-        completed = bool(events.get("completed"))
-        failed = events.get("failed")
-        rate_limits = events.get("rate_limits")
+        completed = events.completed
+        failed = events.failed
+        rate_limits = events.rate_limits
         common: dict[str, Any] = {
             "usage": _usage(events),
             "windows": _windows(rate_limits),
-            "session_ref": events.get("thread_id"),
-            "runner_version": events.get("codex_version"),
-            "summary_md": str(events.get("summary") or "")[:_SUMMARY_MAX_CHARS],
-            "raw": dict(events),
+            "session_ref": events.thread_id,
+            "runner_version": events.codex_version,
+            "summary_md": events.summary[:_SUMMARY_MAX_CHARS],
+            "raw": events.raw(),
         }
         if end.timed_out or end.cancelled:
             return no_result(end, **common)
-        if events.get("spawn_error"):
+        if events.spawn_error:
             return RunnerResult(
                 outcome=Outcome.INFRA_FAILURE,
-                detail=f"could not start codex: {events['spawn_error']}",
+                detail=f"could not start codex: {events.spawn_error}",
                 error_kind="spawn_failed",
                 **common,
             )
 
         message = failed
         if failed is None and not completed:
-            errors = events.get("errors") or []
+            errors = events.errors
             message = errors[-1] if errors else (end.stderr_tail if end.exit_code else None)
         if message is not None:
             text = str(message).strip()[-_MESSAGE_MAX_CHARS:]
@@ -437,10 +490,10 @@ class CodexCliRunner(StreamRunner):
                 )
         if not completed:
             return no_result(end, **common)
-        if events.get("declined"):
+        if events.declined:
             return RunnerResult(
                 outcome=Outcome.TASK_FAILED,
-                detail=f"{events['declined']} command(s) declined by the approval policy",
+                detail=f"{events.declined} command(s) declined by the approval policy",
                 error_kind="permission_denied",
                 **common,
             )
@@ -450,44 +503,43 @@ class CodexCliRunner(StreamRunner):
 # ----------------------------------------------------------------------------------------- mapping
 
 
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+def _count(value: int | None) -> int | None:
+    return value if value is not None and value >= 0 else None
 
 
-def _usage(evidence: Mapping[str, Any]) -> Usage:
-    raw = evidence.get("usage")
-    if not isinstance(raw, Mapping):
+def _usage(evidence: CodexEvidence) -> Usage:
+    raw = evidence.usage
+    if raw is None:
         return Usage()
-    total, cached = _count(raw.get("input_tokens")), _count(raw.get("cached_input_tokens"))
+    total, cached = _count(raw.input_tokens), _count(raw.cached_input_tokens)
     return Usage(
         # Codex counts cached tokens inside input_tokens; torca keeps them apart.
         tokens_in=None if total is None else max(total - (cached or 0), 0),
-        tokens_out=_count(raw.get("output_tokens")),
+        tokens_out=_count(raw.output_tokens),
         cache_read=cached,
-        cache_write=_count(raw.get("cache_write_input_tokens")),
-        turns=_count(evidence.get("turns")),
+        cache_write=_count(raw.cache_write_input_tokens),
+        turns=_count(evidence.turns),
     )
 
 
-def _windows(rate_limits: object) -> list[QuotaWindow]:
-    if not isinstance(rate_limits, Mapping):
+def _windows(rate_limits: CodexRateLimits | None) -> list[QuotaWindow]:
+    if rate_limits is None:
         return []
     found = []
-    for key in ("primary", "secondary"):
-        window = rate_limits.get(key)
-        if not isinstance(window, Mapping):
+    for key, window in (("primary", rate_limits.primary), ("secondary", rate_limits.secondary)):
+        if window is None:
             continue
-        used, resets = window.get("used_percent"), window.get("resets_at")
-        if not isinstance(used, int | float) or used < 0:
+        used, resets = window.used_percent, window.resets_at
+        if used is None or used < 0:
             continue
-        minutes = window.get("window_minutes")
+        minutes = window.window_minutes
         name = {300: "five_hour", 10080: "seven_day"}.get(minutes, key) if minutes else key
-        when = datetime.fromtimestamp(resets, tz=UTC) if isinstance(resets, int | float) else None
+        when = datetime.fromtimestamp(resets, tz=UTC) if resets is not None else None
         found.append(QuotaWindow(window=name, utilization=used / 100, resets_at=when))
     return found
 
 
-def _quota(kind: QuotaKind, rate_limits: object, message: str) -> QuotaSignal:
+def _quota(kind: QuotaKind, rate_limits: CodexRateLimits | None, message: str) -> QuotaSignal:
     if kind is not QuotaKind.USAGE_WINDOW:
         return QuotaSignal(kind=kind, scope="api" if kind is QuotaKind.OVERLOADED else "")
     full = [w for w in _windows(rate_limits) if w.utilization >= 1]
@@ -531,16 +583,17 @@ class Collector:
     """Turns Codex's JSONL events into the evidence of ``result.json``."""
 
     def __init__(self) -> None:
-        self.evidence: dict[str, Any] = {
-            "thread_id": None,
-            "completed": False,
-            "failed": None,
-            "errors": [],
-            "usage": None,
-            "turns": 0,
-            "summary": "",
-            "declined": 0,
-        }
+        # Every field below is set, so the file names them all; the rest only once they are known.
+        self.evidence = CodexEvidence(
+            thread_id=None,
+            completed=False,
+            failed=None,
+            errors=[],
+            usage=None,
+            turns=0,
+            summary="",
+            declined=0,
+        )
 
     def add(self, event: Mapping[str, Any]) -> dict[str, Any] | None:
         """Take one event; returns the progress line it is worth, if any."""
@@ -550,33 +603,42 @@ class Collector:
         item = item if isinstance(item, Mapping) else {}
         error = event.get("error")
         if kind == "thread.started":
-            ev["thread_id"] = event.get("thread_id")
+            thread_id = event.get("thread_id")
+            ev.thread_id = thread_id if isinstance(thread_id, str) else None
         elif kind == "turn.started":
-            ev["completed"], ev["failed"] = False, None
-            return {"kind": "progress", "turns": ev["turns"] + 1}
+            ev.completed, ev.failed = False, None
+            return {"kind": "progress", "turns": ev.turns + 1}
         elif kind == "turn.completed":
-            ev["completed"] = True
-            ev["usage"] = event.get("usage")
-            ev["turns"] += 1
+            ev.completed = True
+            ev.usage = _parse(CodexUsage, event.get("usage"))
+            ev.turns += 1
         elif kind == "turn.failed":
             message = error.get("message") if isinstance(error, Mapping) else None
-            ev["failed"] = str(message or "turn failed")
+            ev.failed = str(message or "turn failed")
         elif kind == "error":
-            ev["errors"] = [*ev["errors"], str(event.get("message", ""))][-5:]
+            ev.errors = [*ev.errors, str(event.get("message", ""))][-5:]
         elif kind == "item.completed":
             if item.get("type") == "agent_message":
-                ev["summary"] = str(item.get("text", ""))[:_SUMMARY_MAX_CHARS]
+                ev.summary = str(item.get("text", ""))[:_SUMMARY_MAX_CHARS]
             if item.get("status") == "declined":
-                ev["declined"] += 1
+                ev.declined += 1
             # Only the item's type: commands and messages may hold anything.
-            return {"kind": "progress", "turns": ev["turns"] + 1, "item": item.get("type")}
+            return {"kind": "progress", "turns": ev.turns + 1, "item": item.get("type")}
         return None
 
 
-def _rate_limits(codex_home: Path, thread_id: object) -> dict[str, Any] | None:
+def _parse[M: BaseModel](model: type[M], value: object) -> M | None:
+    """``value`` as ``model``, or ``None`` when it does not fit (Codex's data enters here)."""
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return None
+
+
+def _rate_limits(codex_home: Path, thread_id: str | None) -> CodexRateLimits | None:
     """The last ``rate_limits`` of the session's rollout file; ``exec --json`` does not print
     them."""
-    if not isinstance(thread_id, str) or not re.fullmatch(r"[A-Za-z0-9-]+", thread_id):
+    if thread_id is None or not re.fullmatch(r"[A-Za-z0-9-]+", thread_id):
         return None
     last = None
     for path in (codex_home / "sessions").rglob(f"rollout-*{thread_id}.jsonl"):
@@ -586,7 +648,7 @@ def _rate_limits(codex_home: Path, thread_id: object) -> dict[str, Any] | None:
                     found = json.loads(line).get("payload", {}).get("rate_limits")
                     if isinstance(found, dict):
                         last = found
-    return last
+    return _parse(CodexRateLimits, last) if last is not None else None
 
 
 def _cli_version(cli: str, env: Mapping[str, str]) -> str | None:
@@ -619,7 +681,7 @@ def main(args: Sequence[str]) -> int:
             redactor.register(os.environ[name])
     collector = Collector()
     evidence = collector.evidence
-    evidence["codex_version"] = _cli_version(command[0], os.environ)
+    evidence.codex_version = _cli_version(command[0], os.environ)
     code = 1
     with (
         _create(log_dir / CodexCliRunner.EVENTS_FILE) as events,
@@ -644,7 +706,7 @@ def main(args: Sequence[str]) -> int:
                 command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
             )
         except OSError as exc:
-            evidence["spawn_error"] = exc.strerror or str(exc)
+            evidence.spawn_error = exc.strerror or str(exc)
         else:
             assert proc.stdout is not None  # noqa: S101 - stdout=PIPE
             reader = threading.Thread(target=read, args=(proc.stdout,), daemon=True)
@@ -653,9 +715,9 @@ def main(args: Sequence[str]) -> int:
             reader.join(timeout=_DRAIN_S)  # a leftover grandchild may keep the pipe open
     home = os.environ.get("CODEX_HOME")
     if home:
-        evidence["rate_limits"] = _rate_limits(Path(home), evidence["thread_id"])
+        evidence.rate_limits = _rate_limits(Path(home), evidence.thread_id)
     with _create(log_dir / CodexCliRunner.RESULT_FILE) as result:
-        result.write(redactor.redact(json.dumps(evidence, ensure_ascii=False)))
+        result.write(redactor.redact(json.dumps(evidence.raw(), ensure_ascii=False)))
     return code if code >= 0 else 128 - code
 
 

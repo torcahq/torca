@@ -26,6 +26,7 @@ from torca.contracts.cloud.base import PROTOCOL, KindData, Record
 from torca.contracts.cloud.kinds import all_kinds, parse_record
 from torca.contracts.cloud.messages import (
     MESSAGES,
+    Hello,
     RefusalAnswer,
     RefusalCode,
     Request,
@@ -33,7 +34,7 @@ from torca.contracts.cloud.messages import (
     SyncAnswer,
     parse_message,
 )
-from torca.contracts.cloud.requests import RequestArgs
+from torca.contracts.cloud.requests import RequestArgs, all_requests
 from torca.contracts.cloud.schema import json_schema, render
 from torca.contracts.cloud.signing import (
     CanonicalJsonError,
@@ -63,6 +64,7 @@ R30_KINDS = {
     "project",
     "notice",
     "sample",
+    "plan",
 }
 
 # Golden examples that round-trip exactly; the *_forward ones carry fields from the future.
@@ -74,6 +76,8 @@ GOLDEN = [
     "sync_answer",
     "sync_answer_host",
     "sync_host_results",
+    "sync_answer_tickets",
+    "sync_ticket_results",
     "logs",
     "logs_answer",
     "rotate",
@@ -82,7 +86,7 @@ GOLDEN = [
     "bye_answer",
     "refusal",
 ]
-FORWARD = ["sync_forward", "sync_answer_forward"]
+FORWARD = ["sync_forward", "sync_answer_forward", "hello_1_5"]
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -212,6 +216,24 @@ def _verify(signature: str, data: bytes) -> None:
     ed25519.Ed25519PublicKey.from_public_bytes(public).verify(from_b64url(signature), data)
 
 
+def test_ticket_request_examples_verify_and_fit_their_arguments() -> None:
+    for raw in _load("sync_answer_tickets")["requests"]:
+        _verify(raw["signature"], signed_bytes(raw))
+        model = all_requests()[raw["name"]]
+        assert model.SCOPE == raw["scope"] == "tickets"
+        model.model_validate(raw["args"])
+    results = Sync.model_validate(_load("sync_ticket_results")).results
+    assert [r.state for r in results] == ["done", "refused", "done", "refused"]
+
+
+def test_a_hello_of_an_older_bridge_still_parses() -> None:
+    hello = parse_message(_load("hello_1_5"))
+    assert isinstance(hello, Hello)
+    assert hello.policy.host_actions is True
+    assert hello.policy.ticket_actions is False
+    assert hello.policy.requests == []
+
+
 def test_signed_bytes_match_example() -> None:
     fixture = _load("signing")
 
@@ -327,11 +349,14 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
         assert model.__module__ == f"torca.contracts.cloud.kinds.{kind}"
 
     # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
-    # ``log:<run key>`` (R3-LOGS); no request handlers (this torca runs no requests).
+    # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
-        "budget", "host", "pause", "project", "quota", "run", "ticket", "ticket_text",
+        "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
     }  # fmt: skip
-    assert registry.handlers() == {}
+    assert set(registry.handlers()) == set(all_requests()) == {
+        "pause_host", "resume_host",
+        "ticket.approve", "ticket.hold", "ticket.set_priority", "ticket.move",
+    }  # fmt: skip
     assert set(registry.topic_sources()) == {"log"}
     # A package that does not exist (yet) is an empty seam, not an error.
     assert registry.collectors("torca.cloud.no_such_package") == {}

@@ -11,11 +11,14 @@ It is a full :class:`~torca.forges.Forge`: :meth:`check_status` and :meth:`merge
 Credential failures (HTTP 401/403, or git refusing the token) raise
 :class:`~torca.plugins.PublisherAuthError` whose message starts with
 :data:`torca.policy.PUBLISHER_AUTH_DETAIL`, so the job flow can copy it into ``JobResult.detail``.
+"Not now" (a used-up or secondary rate limit, 5xx, no connection; :mod:`.github_limits`) raises
+:class:`~torca.plugins.PublisherUnavailable` with the time GitHub named, whatever the call.
 """
 
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, urlsplit
@@ -26,13 +29,20 @@ from pydantic import BaseModel, ConfigDict
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.forges import CheckState, CheckStatus, MergeMethod, MergeReason, MergeResult
-from torca.host.workspace import DEFAULT_DENY_GLOBS, GitError, PushRefused, WorkspaceError
+from torca.host.workspace import (
+    DEFAULT_DENY_GLOBS,
+    GitError,
+    PushRefused,
+    TransientGitError,
+    WorkspaceError,
+)
 from torca.plugins import (
     CheckResult,
     Landed,
     MergeCheck,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PublishRequest,
     PublishResult,
     PullRequest,
@@ -41,6 +51,8 @@ from torca.plugins import (
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
+from torca.publishers.github_limits import message as _message
+from torca.publishers.github_limits import unavailable
 
 if TYPE_CHECKING:
     from torca.config.schema import PublisherConfig
@@ -137,6 +149,7 @@ class GithubPublisher:
         app: GithubApp | None = None,
         config: Config | None = None,
         lease: BridgeTokens | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.type = "github"
         self._token_ref = token
@@ -150,6 +163,10 @@ class GithubPublisher:
         self._app = app
         self._lease = lease
         self._required_checks = (config or GithubPublisher.Config()).required_checks
+        self._clock = clock
+        self._pushed: dict[str, str] = {}
+        """Ref -> commit this instance pushed, so that a publish tried again does not push it
+        again."""
         self.context_auth: Callable[[str], SecretValue | None] | None = (
             self._lent_context_token if lease is not None else None
         )
@@ -220,11 +237,17 @@ class GithubPublisher:
                 method, self._api_url + path, headers=headers, params=params, json=json
             )
         except httpx.HTTPError as e:
-            raise PublisherError(f"GitHub is unreachable: {type(e).__name__}") from e
+            raise PublisherUnavailable(f"GitHub is unreachable: {type(e).__name__}") from e
         status = resp.status_code
-        if status < 300 or status in ok_statuses:
+        if status < 300:
             return resp
-        if status == 401 or (status == 403 and not _rate_limited(resp)):
+        # Before ok_statuses: a used-up limit is never a refusal the caller reads as an answer.
+        not_now = unavailable(resp, f"{method} {path}", self._clock())
+        if not_now is not None:
+            raise not_now
+        if status in ok_statuses:
+            return resp
+        if status in (401, 403):
             raise _auth_error(f"GitHub answered {status} for {method} {path}")
         raise PublisherError(f"GitHub answered {status} for {method} {path}: {_message(resp)}")
 
@@ -243,8 +266,11 @@ class GithubPublisher:
 
         With ``req.push_to`` the result is fast-forwarded onto that branch and no pull request is
         opened; the existing one, if any, is reported. The push rules (F19) are checked before
-        any HTTP call. A result that changes workflow files raises :class:`WorkflowPushRefused`:
-        before the push without ``workflow_push``, else when GitHub refuses it.
+        any HTTP call. A commit this instance already pushed to the ref is not pushed again (a
+        publish tried again after :class:`PublisherUnavailable`); a network error of the push is
+        :class:`PublisherUnavailable` too. A result that changes workflow files raises
+        :class:`WorkflowPushRefused`: before the push without ``workflow_push``, else when GitHub
+        refuses it.
         """
         if workspace is None:
             raise PublisherError("publish() needs the job's workspace")
@@ -256,16 +282,23 @@ class GithubPublisher:
         if workflows and not self._workflow_push:
             raise WorkflowPushRefused(workflows)
         secret = self._write_secret(req.repo)
+        head = workspace.head()
         try:
-            commit = workspace.push(
-                ref,
-                secret,
-                fence=fence,
-                branch_prefix=branch_prefix,
-                push_to=req.push_to,
-                base_branch=req.base,
-                deny_globs=deny_globs,
-            )
+            if self._pushed.get(ref) == head:
+                commit = head  # pushed by an earlier try of this publish: not again
+            else:
+                commit = workspace.push(
+                    ref,
+                    secret,
+                    fence=fence,
+                    branch_prefix=branch_prefix,
+                    push_to=req.push_to,
+                    base_branch=req.base,
+                    deny_globs=deny_globs,
+                )
+                self._pushed[ref] = commit
+        except TransientGitError as e:
+            raise PublisherUnavailable(f"GitHub is unreachable for git: {e}") from e
         except PushRefused as e:
             _check_workflow_refusal(e, workflows)
             if _AUTH_GIT.search(str(e)):
@@ -417,9 +450,7 @@ class GithubPublisher:
         base = repo.base_branch
         path = f"{root}/branches/{quote(base, safe='')}/protection/required_status_checks"
         resp = self._request("GET", path, secret, ok_statuses=(403, 404))
-        if resp.status_code in (403, 404):
-            if _rate_limited(resp):
-                raise PublisherError(f"GitHub rate limit while reading the protection of {base}")
+        if resp.status_code in (403, 404):  # a rate limit raised PublisherUnavailable already
             return [], (
                 f"cannot read the branch protection of {base} (HTTP {resp.status_code}): "
                 "all checks count"
@@ -480,9 +511,7 @@ class GithubPublisher:
         if status < 300:
             return MergeResult(merged=True, sha=str(resp.json()["sha"]), reason="ok")
         reason: MergeReason
-        if status == 403:
-            if _rate_limited(resp):
-                raise PublisherError(f"GitHub rate limit while merging {pr_url}")
+        if status == 403:  # a rate limit raised PublisherUnavailable already: never "denied"
             reason = "denied"
         elif status == 409:
             reason = "conflict"
@@ -793,19 +822,3 @@ def _check_workflow_refusal(error: WorkspaceError, changed: list[str]) -> None:
     if _WORKFLOW_REFUSED.search(text):
         paths = changed or sorted(set(_WORKFLOW_PATH.findall(text)))
         raise WorkflowPushRefused(paths) from error
-
-
-def _rate_limited(resp: httpx.Response) -> bool:
-    return resp.headers.get("x-ratelimit-remaining") == "0" or "rate limit" in resp.text.lower()
-
-
-def _message(resp: httpx.Response) -> str:
-    try:
-        data = resp.json()
-    except ValueError:
-        return resp.text[:200]
-    if isinstance(data, dict):
-        msg = str(data.get("message", ""))[:200]
-        errs = data.get("errors")
-        return f"{msg} {errs}"[:300] if errs else msg
-    return str(data)[:200]

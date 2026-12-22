@@ -1,5 +1,8 @@
 """Root test configuration. Story-specific fixtures belong in a sub-directory ``conftest.py``."""
 
+import logging
+import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -27,11 +30,38 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             )
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers() -> int | None:
+    """``-n auto`` inside a torca job is 4 processes, not one per CPU: a worker runs several jobs
+    at once, and three such test runs took a whole 24-thread machine."""
+    return 4 if os.environ.get("TORCA_JOB_ID") else None
+
+
 @pytest.fixture(autouse=True)
 def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     """A developer's ``TORCA_BRIDGE`` would send the commands under test to a live Bridge."""
     monkeypatch.delenv("TORCA_BRIDGE", raising=False)
     monkeypatch.delenv("TORCA_REMOTE_CMD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_state_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """``prefect_io.configure`` leaves ``TORCA_STATE_DIR`` in the process, and it wins over a
+    test's own ``XDG_STATE_HOME``: a later test then marked the login of the machine it ran on as
+    failed. No test starts with it, and the default folder is a temporary one."""
+    monkeypatch.delenv("TORCA_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.getbasetemp() / "xdg-state"))
+
+
+@pytest.fixture(autouse=True)
+def _log_level_again() -> Iterator[None]:
+    """The CLI sets the level of the ``torca`` logger; ``-q`` would hide later tests' warnings."""
+    logger = logging.getLogger("torca")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

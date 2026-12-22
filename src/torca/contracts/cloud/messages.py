@@ -49,6 +49,17 @@ class Policy(CloudModel):
     host_actions: bool = Field(
         default=False, description="The Bridge runs `pause_host` and `resume_host` requests."
     )
+    ticket_actions: bool = Field(
+        default=False,
+        description="The Bridge runs `ticket.approve`, `ticket.hold`, `ticket.set_priority` and "
+        "`ticket.move` requests.",
+    )
+    requests: list[str] = Field(
+        default_factory=list,
+        description="Sorted names of the requests the Bridge runs now. The service must not send "
+        "a request that is not listed (a Bridge of 1.5 and older does not send it: there, "
+        "`host_actions` true means `pause_host` and `resume_host`).",
+    )
 
 
 class EventPosition(CloudModel):

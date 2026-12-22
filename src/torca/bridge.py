@@ -14,7 +14,7 @@ import os
 from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import paths, prefect_io
 from torca.config.schema import TorcaConfig

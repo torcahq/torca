@@ -7,8 +7,9 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from torca import paths
+from torca import paths, prefect_io
 from torca.cli.main import app
+from torca.contracts.base import CONTRACT_MAJOR
 from torca.control import worker as control
 from torca.host.checks import HostCheck
 from torca.host.watchkeeper import auth_flag_at, set_auth_flag
@@ -107,3 +108,41 @@ def test_check_inconclusive_probe_keeps_auth_flag(runner: type[_Runner]) -> None
     set_auth_flag(state, "claude")
     assert _run("--probe").exit_code == 4
     assert auth_flag_at(state, "claude") is not None
+
+
+def _bridge(monkeypatch: pytest.MonkeyPatch, minimum: str) -> None:
+    fake = FakePrefectIO()
+    fake.variables[prefect_io.INSTALL_VARIABLE] = {
+        "contract_major": CONTRACT_MAJOR,
+        "min_worker_version": minimum,
+    }
+    monkeypatch.setattr(control, "connect", lambda _url: fake)
+
+
+def test_check_refuses_a_torca_below_the_bridge_minimum(
+    runner: type[_Runner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control, "__version__", "1.5.1")
+    _bridge(monkeypatch, "999.0.0")
+    result = _run()
+    assert result.exit_code == 4, result.output
+    assert "not accepting" in result.output
+    assert "the Bridge needs torca 999.0.0 or newer" in result.output
+    assert "`torca worker upgrade`" in result.output
+
+
+def test_check_shows_the_version_it_passed(
+    runner: type[_Runner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(control, "__version__", "1.5.1")
+    _bridge(monkeypatch, "0.2.0")
+    result = CliRunner().invoke(app, ["--json", "worker", "check"])
+    assert result.exit_code == 0, result.output
+    rows = {r["name"]: r for r in json.loads(result.stdout)["checks"]}
+    assert rows["version"]["ok"] is True
+    assert "the Bridge needs 0.2.0 or newer" in rows["version"]["detail"]
+
+
+def test_check_without_a_published_install_has_no_version_row(runner: type[_Runner]) -> None:
+    result = CliRunner().invoke(app, ["--json", "worker", "check"])
+    assert "version" not in {r["name"] for r in json.loads(result.stdout)["checks"]}

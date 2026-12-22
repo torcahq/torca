@@ -64,8 +64,9 @@ def test_release_candidates_and_branch_builds_pass(own: str) -> None:
 
 
 def test_0_2_0_worker_is_refused() -> None:
-    with pytest.raises(PolicyRefused, match="version skew"):
+    with pytest.raises(PolicyRefused, match="version skew") as refused:
         check_compatibility(published(), own_version="0.2.0")
+    assert "run `torca worker upgrade` on this machine" in str(refused.value)
 
 
 def test_repos_project_uses_repos_publisher() -> None:

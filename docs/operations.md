@@ -522,6 +522,8 @@ torca status
 torca pause --reason "maintenance"
 torca pause host:host-a --for 2h
 torca resume host:host-a
+torca pause queue:nightly
+torca resume queue:nightly
 torca resume all
 torca intake --dry-run
 ```
@@ -709,6 +711,11 @@ torca ticket approve 1 2 --yes  # required when not on a terminal
 held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
 Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
 
+`torca ticket hold <id>...` holds `ready` tickets again; `approve` undoes it. A `claimed`, `running` or `in_review`
+ticket was already started and is skipped: stop it with `torca ticket cancel <id>`. A ticket that is held already is
+listed as `unchanged` and nothing is recorded. To change a ticket's priority or its place in the line instead, see
+[Priority and place in line](queues.md#priority-and-place-in-line).
+
 ## Changed files
 
 `torca ticket show <id> --json` has `changed_files`: the files that the latest reported run's pushed commit changed
@@ -784,9 +791,11 @@ Keep the same order: the Bridge first, because its `min_worker_version` must dro
 `torca_install`). It follows from the features the configuration uses: a project with a `type = "repos"` publisher
 needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
 
-A worker checks it at `worker join`, at `worker check` and, from the Release 2 Watchkeeper on, once a minute while it
-runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and reports the failed host
-check `version` with the reason in its host report. Jobs already running carry on. Upgrade the worker as above; it
+A worker checks it at `worker join`, at `worker check` (the row `version`) and, from the Release 2 Watchkeeper on,
+once a minute while it runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and
+reports the failed host check `version` with the reason in its host report: `torca status` on the Bridge shows the
+host as ``too old: <its version> < <minimum>; run `torca worker upgrade` ``, and `torca worker check` on it fails with
+the same command. Jobs already running carry on. Upgrade the worker as above; it
 starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers
 older than this check never stop by themselves; drain and upgrade them by hand.
 

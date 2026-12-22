@@ -30,7 +30,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from pydantic import ValidationError
 
@@ -43,6 +43,7 @@ from torca.core import verify_pause
 from torca.core.train import TRAIN_TRACKER, record_report
 from torca.model import (
     ITEM_TRANSITIONS,
+    LANDED_TRANSITION,
     Counted,
     ItemState,
     Outcome,
@@ -61,6 +62,7 @@ from torca.policy import (
     decide,
 )
 from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
+from torca.queue_store import queue_id_of_item
 from torca.redact import redact
 from torca.store import Event, Store
 
@@ -105,7 +107,9 @@ _utc_now: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731 - a d
 class PrefectPort(Protocol):
     """What the report needs from :mod:`torca.prefect_io` (or its double)."""
 
-    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo: ...
+    def submit_job(
+        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+    ) -> RunInfo: ...
 
     def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
 
@@ -213,7 +217,10 @@ def _digest(text: str) -> str:
 
 
 def _edge_allowed(src: ItemState, dst: ItemState) -> bool:
-    return any(t.src == src and t.dst == dst for t in ITEM_TRANSITIONS)
+    """Whether a job result may take ``src → dst``; never the landing edge (T17)."""
+    return any(
+        t.src == src and t.dst == dst and t.id != LANDED_TRANSITION for t in ITEM_TRANSITIONS
+    )
 
 
 def _ticket_id(ref: ItemRef) -> int | None:
@@ -352,7 +359,15 @@ def _current_spec(
         if isinstance(raw, Mapping):
             try:
                 spec = JobSpec.model_validate(raw)
-            except ValidationError:
+            except ValidationError as exc:
+                # A Bridge of an older release submitted it and this JobSpec contract cannot read
+                # it: a break of docs/upgrade.md, "Version compatibility".
+                _log.warning(
+                    "cannot read the JobSpec of %s, resolving it again: %s",
+                    result.job_key,
+                    # Not the exception itself: its text repeats the spec, prompt included.
+                    exc.errors(include_input=False, include_url=False, include_context=False),
+                )
                 continue
             if spec.job_key == result.job_key:
                 return spec
@@ -624,7 +639,8 @@ def _requeue(
     else:
         index = first_step(events, len(specs))
     spec = specs[index]
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at)
+    queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
+    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at, queue=queue)
     _event(
         deps,
         ticket_id,

@@ -455,3 +455,12 @@ def test_draining_is_the_file_that_torca_worker_drain_writes(
     assert not worker_child._draining()
     (tmp_path / watchkeeper.DRAIN_FILE).write_text("by a at b")
     assert worker_child._draining()
+
+
+def test_the_watchkeepers_hold_file_also_stops_taking_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(paths, "state_dir", lambda: tmp_path)
+    assert not worker_child._draining()
+    (tmp_path / paths.HOLD_FILE).write_text("a hard host check fails\n")
+    assert worker_child._draining()

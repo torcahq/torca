@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from torca import prefect_io
+from torca import prefect_io, queue_store
 from torca.flows.intake import intake
 from torca.prefect_io import StateType
 from torca.store import Store
@@ -110,6 +110,7 @@ def test_intake_flow_submits_job_run(bridge: Store) -> None:
     assert run.state is not None
     assert run.state.type is StateType.SCHEDULED
     assert run.name == f"api:{ticket.id}:r1"
+    (queue,) = [q for q in queue_store.list_queues(bridge) if q.route == ROUTE]
     assert set(run.tags) == {
         "torca",
         "torca-project:api",
@@ -117,6 +118,7 @@ def test_intake_flow_submits_job_run(bridge: Store) -> None:
         f"torca-key:{key}",
         "torca-runner:claude",
         f"torca-route:{ROUTE}",
+        f"torca-queue:{queue.id}",
     }
     assert run.parameters["spec"]["job_key"] == key
     claimed = bridge.get_ticket(ticket.id)

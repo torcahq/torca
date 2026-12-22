@@ -11,7 +11,7 @@ import pytest
 import respx
 
 from torca.config.secrets import SecretResolver
-from torca.plugins import TrackerError, TrackerUnavailable
+from torca.plugins import TrackerError, TrackerNotFound, TrackerUnavailable
 from torca.trackers.github_api import GithubIssuesApi
 
 TOKEN = "ghp_" + "FAKE" + "0123456789abcdefghijklmnopqrstuv"
@@ -255,3 +255,47 @@ def test_missing_token_is_tracker_error() -> None:
     with pytest.raises(TrackerError, match="GH_TOKEN"):
         api.repo_private(REPO)
     assert api.request_count == 0
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [404, 410])
+def test_404_and_410_are_not_found(status: int) -> None:
+    respx.patch(f"{BASE}/issues/7").respond(status, json={"message": "whatever it says"})
+    with pytest.raises(TrackerNotFound):
+        make_api().close_issue(REPO, 7)
+
+
+@respx.mock
+def test_odd_issue_names_request_and_field_not_value() -> None:
+    odd = "FAKE" + "value-that-must-not-show"
+    respx.get(f"{BASE}/issues").respond(200, json=[issue(1), issue(2, labels=[{"x": odd}])])
+    with pytest.raises(TrackerError) as caught:
+        make_api().list_issues(REPO, "torca")
+    message = str(caught.value)
+    assert not isinstance(caught.value, TrackerNotFound)
+    assert f"GitHub GET /repos/{REPO}/issues" in message
+    assert "labels.0.name" in message
+    assert odd not in message
+
+
+@respx.mock
+def test_odd_answers_are_tracker_errors() -> None:
+    respx.get(f"{BASE}").respond(200, json={"name": "app"})
+    respx.post(f"{BASE}/issues/1/comments").respond(201, json={"id": "not a number"})
+    respx.get(f"{BASE}/issues/1/comments").respond(200, json={"not": "a list"})
+    api = make_api()
+    with pytest.raises(TrackerError, match="private"):
+        api.repo_private(REPO)
+    with pytest.raises(TrackerError, match=r"POST .*: id"):
+        api.create_comment(REPO, 1, "hi")
+    with pytest.raises(TrackerError, match="not a list"):
+        api.list_comments(REPO, 1)
+
+
+@respx.mock
+def test_issue_state() -> None:
+    respx.get(f"{BASE}/issues/3").respond(200, json=issue(3, state="closed"))
+    respx.get(f"{BASE}/issues/4").respond(200, json={"number": 4})
+    assert make_api().issue_state(REPO, 3) == "closed"
+    with pytest.raises(TrackerError, match="state"):
+        make_api().issue_state(REPO, 4)

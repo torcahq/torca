@@ -33,8 +33,9 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
-from torca.plugins import PublisherAuthError, PublisherError
+from torca.plugins import PublisherAuthError, PublisherError, PublisherUnavailable
 from torca.policy import PUBLISHER_AUTH_DETAIL
+from torca.publishers.github_limits import unavailable
 from torca.redact import Redactor, get_redactor
 
 __all__ = [
@@ -215,8 +216,13 @@ class GithubApp:
                 method, self._api_url + path, headers=headers, json=json_body
             )
         except httpx.HTTPError as e:
-            raise PublisherError(f"GitHub is unreachable: {type(e).__name__}") from None
-        if resp.status_code < 300 or resp.status_code in ok:
+            raise PublisherUnavailable(f"GitHub is unreachable: {type(e).__name__}") from None
+        if resp.status_code < 300:
+            return resp
+        not_now = unavailable(resp, f"{method} {path}", self._clock())
+        if not_now is not None:
+            raise not_now
+        if resp.status_code in ok:
             return resp
         if resp.status_code == 401:
             raise _auth_error(

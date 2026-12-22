@@ -6,6 +6,38 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.4 (2026-12-21)
+
+## Added
+
+- The web app may approve, hold, reprioritise and move tickets as signed requests (`ticket.approve`, `ticket.hold`, `ticket.set_priority`, `ticket.move`) when the owner sets `[cloud] ticket_actions = true`; an approval names the digest of the text the person saw and is never applied to changed text, and `torca ticket move --bottom` is new ([cloud](docs/cloud.md#ticket-actions)). (QUEUES-CONTROL-REQUESTS)
+- After every intake pass the Bridge forecasts what starts next and on which host by running the planner forward on a copy of its state; `torca plan` shows the line with positions, likely hosts and times, and the cloud gets one `plan` record when the picture changes ([work queues](docs/queues.md#what-starts-next-and-where)). (QUEUES-FORECAST)
+- After every intake pass torca keeps why each ready ticket waits, as a code with arguments, the text and since when; `torca ticket show` prints it as `waiting: <text> (since ...)` and the cloud ticket record sends it in `waiting_reason` ([work queues](docs/queues.md#why-a-ready-ticket-waits)). (QUEUES-PLAN-REASONS)
+- Ticket queues decide which ticket starts: urgent tickets first, then by queue priority, queue share and project share inside the queue, with a limit per queue and a new pause scope `queue:<name>`; runs get the tag `torca-queue:<id>`, and `intake --dry-run`, `ticket show` and `queue list` show the queue. After an upgrade the order is unchanged until a person makes a queue or changes its priority, weight or limit ([ticket queues](docs/ticket-queues.md)). (QUEUES-PLANNER)
+- Ticket queues: `torca queue list | show | add | set | rename | rm | restore | assign` make, name and change named lines of ready tickets, kept in the Bridge store; each configured route gets its queue on upgrade ([ticket queues](docs/ticket-queues.md)). (QUEUES-STORE)
+- `torca ticket hold`, `torca ticket set --priority urgent|high|normal|low|N` and `torca ticket move --top|--before` change a held or ready ticket's place in its project's line without cancelling it; each change is recorded with who made it, and `ticket show` prints the priority band and who set it. (QUEUES-TICKET-CONTROL)
+- A Bridge works with workers of the previous minor release and every patch release since, upgraded first while jobs run; docs/upgrade.md says what can be rolled back without a backup, and a CI test runs the newest release's worker against each change. A worker below the Bridge's minimum version now says so in `torca worker check` (row `version`) and in `torca status` (``too old: 1.5.1 < 1.6.0; run `torca worker upgrade` ``). (VERSION-COMPAT)
+
+## Changed
+
+- For authors of stream runner plug-ins: a `StreamRunner` now names its `evidence_model` (a `StreamEvidence` model), and `map_events` gets that model instead of a dict. See `docs/runners-stream.md`. (RUNNER-EVIDENCE)
+- torca's own tests use at most 4 processes with `-n auto` inside a torca job, so that one job no longer takes a whole worker's CPU. (TEST-WORKERS-CAP)
+- For contributors: new code may not use an explicit `Any` or `typing.cast`; `mypy` and `ruff` fail on them. The modules that still do are listed in `pyproject.toml`, and that list may only shrink. (TYPING-GATE)
+
+## Fixed
+
+- When the agent's `console.log` shrank while console lines were still held back for the second redaction pass, those lines reached the run log after `[console forwarding stopped] console file shrank`, so the reason was no longer the last line. The held-back lines now go out first and the reason always comes last. (CONSOLE-SHRINK-RACE)
+- An outage of a Gitea or GitLab forge (no connection, 5xx, 429) is now noticed like one of GitHub, and its `forge_down` and `resumed` notices name Gitea or GitLab instead of GitHub ([GitHub outages](docs/outages.md)). A deleted GitHub issue is recognised by the client's error type rather than by its wording. An answer from GitHub Issues, Gitea or GitLab that lacks a field torca reads now fails only that ticket (the error names the request and the field) instead of ending the whole pass, and a merge the forge reports without a commit id is an error rather than a merge with no commit. A busy ticket store is recognised by SQLite's error code. (FORGE-ERRORS)
+- A blocked ticket whose rebuild found nothing to change now becomes `done` when its work is proven in the base branch, instead of staying blocked and failing the `landing_detect` step on every pass; tickets already stuck repair themselves on the first pass. (LANDED-BLOCKED-DONE)
+- A finished agent no longer keeps its slot while a background command it started still hangs: 3 minutes of silence after a successful result, torca stops the leftover commands and the Claude process, ends the run with that result and names the stopped command in `console.log`. A command that wakes the agent within those 3 minutes lets it go on working as before. (LEFTOVER-BACKGROUND)
+- A used-up GitHub rate limit, a secondary limit, a server error or no connection while a job publishes no longer fails the job with `infra_failure`: the job waits until GitHub's reset time (or a growing pause) and publishes again, with no new agent run and no new verify, for at most 65 minutes in all. The phase stays `publishing`, the job's log says why and when the next try is, a cancel ends the wait, and the fencing check runs before each try. A used-up limit no longer reads as a missing right in a merge or in `torca worker check` ([GitHub outages](docs/outages.md#jobs-that-publish)). (PUBLISH-RATE-LIMIT)
+- Fair share: when two projects are equally far behind, the one with the larger `weight` goes first. Before, the project with the older tickets won every tie, so on few slots a 2:1 weight could come out as 1:1. (QUEUES-TICKET-CONTROL)
+- A streamed log is now redacted exactly like the same text redacted at once, also where tokens touch without a space: the stream no longer takes a word glued to the text before it (such as `Bearer` right after a secret value) for the start of a token, which made it redact a long run from there while the part already sent stayed readable. (REDACT-STREAM-ADJACENT)
+- A stream runner's `result.json` is now read into a model its child also writes (`claude_agent`, `codex_cli`, `gemini_cli`). A result file whose `result` is not an object (a list, a string) is treated like a missing result, the runner's `no_result` row, instead of crashing the job after the agent had finished. (RUNNER-EVIDENCE)
+- A test run on a worker no longer marks that machine's Claude login as failed: tests never use the real state folder. (TEST-STATE-LEAK)
+- A run that a worker had just taken when a hard host check failed (a full scratch disk, for example) no longer stays Pending for `pending_timeout_s` (10 minutes): the Watchkeeper now stops its worker child only once no run the child may be starting is left, as a drain does, and until then the child takes no new run. Before, the retry of a job that filled the disk could be killed while it started and the ticket stayed `claimed`. (C5-RETRY-STUCK)
+
+
 # torca 1.5.3 (2026-12-21)
 
 ## Changed

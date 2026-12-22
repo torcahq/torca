@@ -30,6 +30,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import Field
 
 from torca import __version__, bridge, paths, prefect_io
+from torca.compat import UPGRADE_COMMAND
 from torca.config.load import (
     CONFIG_VAR,
     HOST_CONFIG_VAR,
@@ -78,6 +79,7 @@ __all__ = [
     "scratch_candidates",
     "service_install",
     "service_uninstall",
+    "version_check",
 ]
 
 
@@ -318,8 +320,27 @@ def check_compatibility(install: object, *, own_version: str = __version__) -> N
         if have is None or have < wanted:
             raise PolicyRefused(
                 f"version skew: the Bridge needs torca {minimum} or newer, this is {own_version}; "
-                "upgrade this machine"
+                f"run `{UPGRADE_COMMAND}` on this machine"
             )
+
+
+def version_check(io: Any) -> HostCheck | None:  # noqa: ANN401 - a PrefectIO
+    """The ``version`` row of ``worker check``: does the Bridge's ``min_worker_version`` (and
+    contract major) admit this torca? ``None`` when the Bridge cannot be read or has published
+    nothing (the ``prefect`` check reports that), as the Watchkeeper then keeps running too."""
+    try:
+        install = io.read_variable(prefect_io.INSTALL_VARIABLE)
+    except (prefect_io.PrefectError, ValueError):
+        return None
+    if not isinstance(install, dict):
+        return None
+    try:
+        check_compatibility(install, own_version=__version__)
+    except PolicyRefused as exc:
+        return HostCheck(name="version", ok=False, detail=str(exc))
+    minimum = install.get("min_worker_version")
+    needs = f", the Bridge needs {minimum} or newer" if minimum is not None else ""
+    return HostCheck(name="version", ok=True, detail=f"torca {__version__}{needs}")
 
 
 def _checks(
@@ -527,6 +548,8 @@ def check(
             )
 
     results = _checks(host, runners, io, state_dir)
+    if (version := version_check(io)) is not None:
+        results.append(version)
     # Not in host_checks(): the Watchkeeper's guard loop must not call GitHub on every pass.
     results.append(forge_tokens(host))
     if token is not None:
