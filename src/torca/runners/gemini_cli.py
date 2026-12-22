@@ -61,6 +61,7 @@ from torca.redact import get_redactor
 from torca.runners.stream import (
     PROGRESS_INTERVAL_S,
     SetupFailed,
+    Side,
     StreamEnd,
     StreamEvidence,
     StreamRunner,
@@ -165,7 +166,7 @@ class _Event(BaseModel):
 class GeminiInit(_Event):
     """The ``init`` event."""
 
-    session_id: str | None = None
+    session_id: Side[str] = None
 
 
 class GeminiError(_Event):
@@ -178,10 +179,10 @@ class GeminiError(_Event):
 class GeminiStats(_Event):
     """``stats`` of the ``result`` event."""
 
-    input: int | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cached: int | None = None
+    input: Side[int] = None
+    input_tokens: Side[int] = None
+    output_tokens: Side[int] = None
+    cached: Side[int] = None
 
 
 class GeminiResult(_Event):
@@ -189,7 +190,7 @@ class GeminiResult(_Event):
 
     status: str | None = None
     error: GeminiError | None = None
-    stats: GeminiStats | None = None
+    stats: Side[GeminiStats] = None
 
 
 class GeminiEvidence(StreamEvidence):
@@ -199,8 +200,8 @@ class GeminiEvidence(StreamEvidence):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     schema_: str = Field(EVIDENCE_SCHEMA, alias="schema")
-    version: str | None = None
-    init: GeminiInit | None = None
+    version: Side[str] = None
+    init: Side[GeminiInit] = None
     result: GeminiResult | None = None
     errors: list[GeminiError] = Field(default_factory=list)
     summary: str = ""

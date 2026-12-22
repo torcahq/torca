@@ -9,7 +9,8 @@ assistant error is checked before ``subtype``; utilisation per window is only in
 
 :class:`ClaudeEvidence` is the model of ``result.json``: the child builds and writes it, the runner
 reads the file into it (:func:`~torca.runners.stream.read_evidence`). Evidence that does not fit the
-model is no evidence (the no-result row).
+model is no evidence (the no-result row); a :data:`~torca.runners.stream.Side` field that does not
+fit is only dropped.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from torca.contracts.parts import QuotaKind, QuotaWindow
 from torca.plugins import Outcome, QuotaSignal, RunnerResult, Usage
-from torca.runners.stream import StreamEvidence
+from torca.runners.stream import Side, StreamEvidence
 
 __all__ = [
     "EVIDENCE_SCHEMA",
@@ -65,26 +66,26 @@ class _Open(BaseModel):
 class TokenUsage(_Open):
     """``ResultMessage.usage``: the main model's view of the last turn."""
 
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_read_input_tokens: int | None = None
-    cache_creation_input_tokens: int | None = None
+    input_tokens: Side[int] = None
+    output_tokens: Side[int] = None
+    cache_read_input_tokens: Side[int] = None
+    cache_creation_input_tokens: Side[int] = None
 
 
 class ModelUsage(_Open):
     """One entry of ``ResultMessage.model_usage`` (the CLI's ``modelUsage``)."""
 
-    input_tokens: int | None = Field(None, alias="inputTokens")
-    output_tokens: int | None = Field(None, alias="outputTokens")
-    cache_read_input_tokens: int | None = Field(None, alias="cacheReadInputTokens")
-    cache_creation_input_tokens: int | None = Field(None, alias="cacheCreationInputTokens")
-    cost_basis: str | None = Field(None, alias="costBasis")
+    input_tokens: Side[int] = Field(None, alias="inputTokens")
+    output_tokens: Side[int] = Field(None, alias="outputTokens")
+    cache_read_input_tokens: Side[int] = Field(None, alias="cacheReadInputTokens")
+    cache_creation_input_tokens: Side[int] = Field(None, alias="cacheCreationInputTokens")
+    cost_basis: Side[str] = Field(None, alias="costBasis")
 
 
 class PermissionDenial(_Open):
     """One entry of ``ResultMessage.permission_denials``."""
 
-    tool_name: str | None = "?"
+    tool_name: Side[str] = "?"
 
 
 class ClaudeResult(_Open):
@@ -92,17 +93,17 @@ class ClaudeResult(_Open):
 
     subtype: str | None = None
     is_error: bool = False
-    num_turns: int | None = None
-    session_id: str | None = None
+    num_turns: Side[int] = None
+    session_id: Side[str] = None
     stop_reason: str | None = None
-    total_cost_usd: float | None = None
-    usage: TokenUsage | None = None
-    result: str | None = None
-    model_usage: dict[str, ModelUsage] | None = None
-    model_usage_cli: dict[str, ModelUsage] | None = Field(None, alias="modelUsage")
+    total_cost_usd: Side[float] = None
+    usage: Side[TokenUsage] = None
+    result: Side[str] = None
+    model_usage: Side[dict[str, ModelUsage]] = None
+    model_usage_cli: Side[dict[str, ModelUsage]] = Field(None, alias="modelUsage")
     """The same numbers under the CLI's name; read when ``model_usage`` is empty."""
     permission_denials: list[PermissionDenial] | None = None
-    errors: list[str] | None = None
+    errors: Side[list[str]] = None
     api_error_status: int | None = None
 
     def raw(self) -> dict[str, JsonValue]:
@@ -113,15 +114,15 @@ class ClaudeResult(_Open):
 class UsageWindow(_Open):
     """One window of ``rate_limit_info.raw.unifiedWindows``."""
 
-    utilization: float | None = None
-    status: str | None = None
-    resets_at: int | float | None = Field(None, alias="resetsAt")
+    utilization: Side[float] = None
+    status: Side[str] = None
+    resets_at: Side[int | float] = Field(None, alias="resetsAt")
 
 
 class RateLimitRaw(_Open):
     """``rate_limit_info.raw``: the CLI's rate-limit headers."""
 
-    unified_windows: dict[str, UsageWindow] | None = Field(None, alias="unifiedWindows")
+    unified_windows: Side[dict[str, UsageWindow]] = Field(None, alias="unifiedWindows")
 
 
 class ClaudeRateLimit(BaseModel):
@@ -130,10 +131,10 @@ class ClaudeRateLimit(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     status: str | None = None
-    rate_limit_type: str | None = None
-    resets_at: int | float | None = None
-    utilization: float | None = None
-    raw: RateLimitRaw | None = None
+    rate_limit_type: Side[str] = None
+    resets_at: Side[int | float] = None
+    utilization: Side[float] = None
+    raw: Side[RateLimitRaw] = None
 
 
 class ErrorInfo(BaseModel):
@@ -163,11 +164,11 @@ class ClaudeEvidence(StreamEvidence):
     schema_: str = Field(EVIDENCE_SCHEMA, alias="schema")
     sdk_version: str | None = None
     cli_version: str | None = None
-    init: dict[str, JsonValue] | None = None
+    init: Side[dict[str, JsonValue]] = None
     result: ClaudeResult | None = None
     assistant_error: str | None = None
     assistant_error_text: str | None = None
-    rate_limit: ClaudeRateLimit | None = None
+    rate_limit: Side[ClaudeRateLimit] = None
     rate_limit_warning: bool = False
     exception: ErrorInfo | None = None
     result_error: ErrorInfo | None = None
@@ -176,7 +177,7 @@ class ClaudeEvidence(StreamEvidence):
     console_bytes_kept: int = 0
     console_error: str | None = None
     stopped_after_result: StoppedAfterResult | None = None
-    windows: dict[str, UsageWindow] | None = None
+    windows: Side[dict[str, UsageWindow]] = None
     """The latest numbers of every usage window seen; absent in evidence of older children."""
 
 

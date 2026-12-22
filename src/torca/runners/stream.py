@@ -32,11 +32,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult
 from torca.redact import Redactor, get_redactor
@@ -50,6 +56,7 @@ __all__ = [
     "ConsoleForwarder",
     "ProgressForwarder",
     "SetupFailed",
+    "Side",
     "StreamEnd",
     "StreamEvidence",
     "StreamRunner",
@@ -66,6 +73,21 @@ POLL_S = 0.25
 """How often the watcher reads progress and checks for a cancel."""
 CANCEL_GRACE_S = 10.0
 """Seconds between ``SIGTERM`` and ``SIGKILL`` to the child's group after a cancel."""
+
+
+def _none_if_misfit(value: object, handler: ValidatorFunctionWrapHandler) -> object:
+    try:
+        return handler(value)
+    except ValidationError:
+        return None
+
+
+type Side[T] = Annotated[T | None, WrapValidator(_none_if_misfit)]
+"""An evidence field that does not decide the outcome (tokens, cost, usage windows, texts).
+
+A value that does not fit is dropped alone, as ``None``: an agent CLI that changes one number must
+not turn finished work into a run without a result. Fields that decide the outcome are strict.
+"""
 
 
 class ProgressForwarder:

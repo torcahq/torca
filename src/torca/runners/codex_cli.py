@@ -71,6 +71,7 @@ from torca.redact import get_redactor
 from torca.runners.stream import (
     PROGRESS_INTERVAL_S,
     SetupFailed,
+    Side,
     StreamEnd,
     StreamEvidence,
     StreamRunner,
@@ -159,41 +160,41 @@ class _Open(BaseModel):
 class CodexUsage(_Open):
     """``usage`` of Codex's ``turn.completed``."""
 
-    input_tokens: int | None = None
-    cached_input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_write_input_tokens: int | None = None
+    input_tokens: Side[int] = None
+    cached_input_tokens: Side[int] = None
+    output_tokens: Side[int] = None
+    cache_write_input_tokens: Side[int] = None
 
 
 class CodexWindow(_Open):
     """One window of the rollout file's ``rate_limits``."""
 
-    used_percent: float | None = None
-    window_minutes: int | None = None
-    resets_at: int | float | None = None
+    used_percent: Side[float] = None
+    window_minutes: Side[int] = None
+    resets_at: Side[int | float] = None
 
 
 class CodexRateLimits(_Open):
     """The rollout file's last ``rate_limits``."""
 
-    primary: CodexWindow | None = None
-    secondary: CodexWindow | None = None
+    primary: Side[CodexWindow] = None
+    secondary: Side[CodexWindow] = None
 
 
 class CodexEvidence(StreamEvidence):
     """``result.json`` of the ``codex_cli`` child: written by :func:`main`, read by the runner."""
 
-    thread_id: str | None = None
+    thread_id: Side[str] = None
     completed: bool = False
     failed: str | None = None
     errors: list[str] = Field(default_factory=list)
-    usage: CodexUsage | None = None
+    usage: Side[CodexUsage] = None
     turns: int = 0
     summary: str = ""
     declined: int = 0
-    codex_version: str | None = None
+    codex_version: Side[str] = None
     spawn_error: str | None = None
-    rate_limits: CodexRateLimits | None = None
+    rate_limits: Side[CodexRateLimits] = None
 
     def raw(self) -> dict[str, JsonValue]:
         """The evidence as written (only the keys the file had)."""

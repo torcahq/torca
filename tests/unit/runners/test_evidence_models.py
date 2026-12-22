@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from torca.model import Outcome
 from torca.plugins import RunnerResult
 from torca.runners.claude_agent.child import _misfit
-from torca.runners.claude_agent.mapping import ClaudeEvidence, ClaudeResult
+from torca.runners.claude_agent.mapping import ClaudeEvidence, ClaudeResult, map_evidence
 from torca.runners.claude_agent.runner import ClaudeAgentRunner
 from torca.runners.codex_cli import CodexCliRunner
 from torca.runners.gemini_cli import GeminiCliRunner
@@ -103,6 +103,44 @@ def test_a_file_that_is_not_an_object_is_no_evidence(
     assert (res.outcome, res.error_kind) == (Outcome.INFRA_FAILURE, "no_result")
 
 
+@pytest.mark.parametrize("bad", ["odd", 1.5, [], {"x": "y"}], ids=["str", "float", "list", "dict"])
+@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+def test_an_odd_side_field_never_costs_the_result(tmp_path: Path, runner: str, bad: object) -> None:
+    """A CLI that changes a number of its usage report must not fail finished work."""
+    source = next(n for n in PRESENT if n.startswith(runner) and "success" in n)
+    paths = {
+        "claude": [
+            ("result", "usage"),
+            ("result", "usage", "input_tokens"),
+            ("result", "model_usage"),
+            ("result", "num_turns"),
+            ("result", "total_cost_usd"),
+            ("result", "session_id"),
+            ("result", "result"),
+            ("rate_limit",),
+            ("windows",),
+        ],
+        "codex": [("usage",), ("usage", "input_tokens"), ("rate_limits",), ("thread_id",)],
+        "gemini": [("init",), ("result", "stats"), ("result", "stats", "input_tokens")],
+    }
+    for keys in paths[runner]:
+        evidence = json.loads((FIXTURES / source).read_text(encoding="utf-8"))
+        at = evidence
+        for key in keys[:-1]:
+            at = at[key]
+        at[keys[-1]] = bad
+        path = tmp_path / f"{runner}_result.json"
+        path.write_text(json.dumps(evidence), encoding="utf-8")
+        res = _map(path)
+        assert res.outcome is Outcome.SUCCESS, (keys, res.detail)
+
+
+def test_a_rejected_limit_with_an_odd_number_is_still_a_limit() -> None:
+    limit = {"status": "rejected", "rate_limit_type": "five_hour", "utilization": "all"}
+    res = map_evidence(ClaudeEvidence.model_validate({"rate_limit": limit}))
+    assert res.outcome is Outcome.QUOTA_EXHAUSTED
+
+
 def test_unknown_fields_are_ignored_and_missing_ones_get_defaults(tmp_path: Path) -> None:
     path = tmp_path / "result.json"
     path.write_text(json.dumps({"result": {"subtype": "success"}, "new": 1}), encoding="utf-8")
@@ -125,8 +163,8 @@ def test_the_console_error_is_written_back_without_losing_fields(tmp_path: Path)
 
 def test_a_misfit_names_the_field_never_the_value() -> None:
     with pytest.raises(ValidationError) as caught:
-        ClaudeResult.model_validate({"session_id": ["FAKE-secret-value"]})
+        ClaudeResult.model_validate({"subtype": ["FAKE-secret-value"]})
     text = str(_misfit("ResultMessage", caught.value))
-    assert "session_id" in text
+    assert "subtype" in text
     assert "ResultMessage" in text
     assert "FAKE-secret-value" not in text

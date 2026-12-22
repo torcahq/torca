@@ -56,7 +56,8 @@ Either the agent's own binary writes the files, or a small torca-owned wrapper (
   the runner's `evidence_model`, so writer and reader share one type: a field renamed on one side is
   a type error, not a silent `None`. Unknown fields are ignored and missing ones get their defaults,
   so a file of a neighbouring version still reads; a file that does not fit is no evidence (the
-  no-result rule).
+  no-result rule). Give a field that does not decide the outcome (tokens, cost, usage windows, texts)
+  the type `Side[...]`: an odd value there is dropped alone and never costs a finished run its result.
 
 ## The mapping table
 

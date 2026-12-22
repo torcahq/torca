@@ -408,8 +408,10 @@ def test_mapping_windows_empty_when_absent() -> None:
     assert map_evidence(None).windows == []
     bare = {"status": "allowed", "rate_limit_type": "five_hour", "raw": {"status": "allowed"}}
     assert map_evidence(_ev({"rate_limit": bare, "result": RESULT_OK})).windows == []
-    unnamed = {"windows": {"": {"utilization": 0.1}, "five_hour": {"status": "allowed"}}}
-    assert map_evidence(_ev({**unnamed, "result": RESULT_OK})).windows == []
+    junk = {"windows": {"five_hour": {"utilization": "high"}, "": {"utilization": 0.1}}}
+    res = map_evidence(_ev({**junk, "result": RESULT_OK}))
+    assert res.windows == []
+    assert res.outcome is Outcome.SUCCESS
 
 
 def _ev(evidence: dict[str, Any] | None) -> ClaudeEvidence | None:
