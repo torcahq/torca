@@ -443,3 +443,28 @@ def test_fair_share_counts_unfinished_runs_per_project(env: Env) -> None:
 
     assert [c.item.ref for c in done.selected] == [api]
     assert done.waiting[web_new] == "fair share: project web at max_running 1"
+
+
+def test_busy_project_does_not_hide_others_from_the_window(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # More ready api tickets than the window holds, all above web's priority: without a
+    # per-project window web is never read, so its fair share cannot give it a turn.
+    monkeypatch.setattr("torca.core.intake.READY_LIMIT", 10)
+    env.config = TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": INSTALLATION},
+            "publishers": {"github": {"type": "github"}},
+            "projects": {
+                "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
+                "web": {"repo": "https://example.org/acme/web.git", "publisher": "github"},
+            },
+        }
+    )
+    env.host(limit=2)  # with the default lookahead: four starts
+    busy = [env.add(f"api {n}", project="api", priority=60) for n in range(12)]
+    web = [env.add(f"web {n}", project="web", priority=50) for n in range(3)]
+
+    done = intake_pass(env.deps(), dry_run=True)
+
+    assert [c.item.ref for c in done.selected] == [busy[0], web[0], busy[1], web[1]]

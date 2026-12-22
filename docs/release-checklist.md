@@ -5,7 +5,7 @@ Releases are tagged by hand. The version comes from the git tag. Pushing the tag
 
 ## 1. Release candidate
 
-- [ ] CI (`ci-ok`) is green on `main` for the commit to be tagged, on two consecutive runs.
+- [ ] CI (`ci-ok`) is green on the release pull request, and on `main` with **Run workflow** for the commit to be tagged.
 - [ ] Tag it and push the tag:
 
   ```sh
@@ -125,7 +125,7 @@ numbering against PLAN (g) before filling the table.
 - [ ] Decide whether to raise `MIN_WORKER_VERSION` in `src/torca/prefect_io.py` for `1.0.0`. Step 3 of the `v0.1.0`
       checklist above explains the choice. If it is raised, merge that change before tagging.
 - [ ] Update the Releases table in `README.md`: Release 2 is `v1.0.0`, released on the date of the tag.
-- [ ] CI (`ci-ok`) is green on `main` for the commit to be tagged.
+- [ ] CI (`ci-ok`) is green on the release pull request.
 - [ ] Tag and push:
 
   ```sh

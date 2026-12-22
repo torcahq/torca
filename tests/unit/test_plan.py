@@ -239,12 +239,13 @@ def test_capacity_and_claim_caps(
 
 
 def test_capacity_is_per_route() -> None:
+    # h1's one slot serves a or b, not both: 3 slots in all.
     hosts = [host(routes=("a", "b"), limit=1), host("h2", routes=("b",), limit=2)]
     cs = [cand(f"a{i}", route="a") for i in range(3)] + [cand(f"b{i}", route="b") for i in range(5)]
     result = run(cs, hosts=hosts)
     by_route = [c.spec.route for c in result.selected]
     assert by_route.count("a") == 1
-    assert by_route.count("b") == 3
+    assert by_route.count("b") == 2
 
 
 def test_stale_host_report_means_no_capacity() -> None:
