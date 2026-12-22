@@ -246,7 +246,9 @@ runs (it only reads it otherwise). The result of each request (`done`, `refused`
 [cloud-protocol.md](cloud-protocol.md#host-actions).
 
 **Keys.** Only the keys pinned at connect are trusted. After the service rotates its signing key,
-run `torca cloud connect` again before host actions work.
+run `torca cloud connect` again before host actions work. A key in `cloud-keys.json` that does not
+read back (an expiry that is not a time with a zone, a field of the wrong type) is not used, and
+the log names the file and the field; `torca cloud status` lists only the keys in use.
 
 ## Ticket actions
 

@@ -6,12 +6,12 @@ import contextlib
 import hmac
 import logging
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
 from torca.cloud.registry import HandlerError
-from torca.contracts.cloud.messages import RefusalCode
+from torca.contracts.cloud.messages import Expect, RefusalCode
 from torca.control import ControlError, NotFound
 from torca.control import tickets as control
 from torca.redact import redact
@@ -62,15 +62,16 @@ def ticket_refusals() -> Iterator[None]:
         raise HandlerError(RefusalCode.CHANGED, sentence(str(error))) from None
 
 
-def expect_guard(expect: Mapping[str, Any]) -> control.Guard:
+def expect_guard(expect: Expect) -> control.Guard:
     """Checks the members of ``expect`` that are given: ``state`` and ``changed_at``."""
-    state = expect.get("state")
-    changed_at = expect.get("changed_at")
+    state = expect.state
+    changed_at = expect.changed_at
 
     def guard(ticket: Ticket) -> None:
-        if state is not None and ticket.state.value != state:
+        if state is not None and ticket.state is not state:
             raise control.Stale(
-                f"ticket {ticket.id} is {ticket.state.value} now, not {state}; nothing was changed"
+                f"ticket {ticket.id} is {ticket.state.value} now, not {state.value}; "
+                "nothing was changed"
             )
         if changed_at is not None and not same_time(changed_at, ticket.updated_at):
             raise control.Stale(
@@ -80,14 +81,7 @@ def expect_guard(expect: Mapping[str, Any]) -> control.Guard:
     return guard
 
 
-def same_time(given: object, actual: datetime) -> bool:
-    if isinstance(given, str):
-        try:
-            given = datetime.fromisoformat(given)
-        except ValueError:
-            return False
-    if not isinstance(given, datetime):
-        return False
+def same_time(given: datetime, actual: datetime) -> bool:
     try:
         return given == actual
     except TypeError:  # one with a zone, one without
