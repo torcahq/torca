@@ -1,6 +1,7 @@
 """Root test configuration. Story-specific fixtures belong in a sub-directory ``conftest.py``."""
 
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -27,6 +28,13 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 pytest.mark.timeout(limit.args[0] * scale, *limit.args[1:], **limit.kwargs),
                 append=False,
             )
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers() -> int | None:
+    """``-n auto`` inside a torca job is 4 processes, not one per CPU: a worker runs several jobs
+    at once, and three such test runs took a whole 24-thread machine."""
+    return 4 if os.environ.get("TORCA_JOB_ID") else None
 
 
 @pytest.fixture(autouse=True)
