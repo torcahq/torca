@@ -15,6 +15,7 @@ from torca.runners.stream import (
     CONSOLE_IDLE_S,
     CONSOLE_INTERVAL_S,
     ConsoleForwarder,
+    StreamEvidence,
 )
 
 SECRET = "tk-Zq9-4711-secretvalue-ABCDEF"  # noqa: S105 - fake, for these tests
@@ -240,8 +241,8 @@ def test_stream_runner_sends_the_console_while_the_child_runs(tmp_path: Path) ->
     """A line is in the run log long before the child ends (and the whole console after it)."""
     import sys
     import time
-    from collections.abc import Mapping, Sequence
-    from typing import Any, ClassVar
+    from collections.abc import Sequence
+    from typing import ClassVar
 
     from torca.contracts.parts import Limits
     from torca.host.process import ProcessHost
@@ -256,8 +257,9 @@ def test_stream_runner_sends_the_console_while_the_child_runs(tmp_path: Path) ->
         "f.write('[agent] late line\\n')\n"
     )
 
-    class Console(StreamRunner):
+    class Console(StreamRunner[StreamEvidence]):
         provider: ClassVar[str] = "example"
+        evidence_model = StreamEvidence
         CONSOLE_FILE: ClassVar[str | None] = "console.log"
 
         def argv(self, req: RunnerRequest) -> Sequence[str]:
@@ -266,7 +268,7 @@ def test_stream_runner_sends_the_console_while_the_child_runs(tmp_path: Path) ->
         def env(self, req: RunnerRequest) -> dict[str, str]:
             return {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 
-        def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+        def map_events(self, events: StreamEvidence | None, end: StreamEnd) -> RunnerResult:
             return RunnerResult(outcome=Outcome.SUCCESS, detail="ok")
 
     log_dir = tmp_path / "logs"
@@ -378,8 +380,8 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(
 ) -> None:
     import json
     import sys
-    from collections.abc import Mapping, Sequence
-    from typing import Any, ClassVar
+    from collections.abc import Sequence
+    from typing import ClassVar
 
     from torca.contracts.parts import Limits
     from torca.host.process import ProcessHost
@@ -397,10 +399,15 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(
         "open(d + '/console.log', 'w').write('[x]\\n')\n"
         "json.dump({'ok': True}, open(d + '/result.json', 'w'))\n"
     )
-    mapped: list[Mapping[str, Any] | None] = []
 
-    class Console(StreamRunner):
+    class Evidence(StreamEvidence):
+        ok: bool = False
+
+    mapped: list[Evidence | None] = []
+
+    class Console(StreamRunner[Evidence]):
         provider: ClassVar[str] = "example"
+        evidence_model = Evidence
         CONSOLE_FILE: ClassVar[str | None] = "console.log"
 
         def argv(self, req: RunnerRequest) -> Sequence[str]:
@@ -409,7 +416,7 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(
         def env(self, req: RunnerRequest) -> dict[str, str]:
             return {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 
-        def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+        def map_events(self, events: Evidence | None, end: StreamEnd) -> RunnerResult:
             mapped.append(events)
             return RunnerResult(outcome=Outcome.SUCCESS, detail="ok")
 
@@ -451,4 +458,4 @@ def test_stream_runner_records_why_forwarding_stopped_in_result_json(
     ]
     evidence = json.loads((log_dir / "result.json").read_text(encoding="utf-8"))
     assert evidence == {"ok": True, "console_forward_error": "console file shrank"}
-    assert mapped == [evidence]
+    assert mapped == [Evidence.model_validate(evidence)]

@@ -47,7 +47,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
 
 from torca.redact import Redactor, get_redactor
 
@@ -315,8 +315,3 @@ def _result_text(content: object) -> str:
                 parts.append(block)
         return "\n".join(parts)
     return ""
-
-
-def result_blocks(msg: Any) -> list[Any]:  # noqa: ANN401 - an SDK UserMessage
-    blocks = msg.content if isinstance(msg.content, list) else []
-    return [b for b in blocks if type(b).__name__ == "ToolResultBlock"]

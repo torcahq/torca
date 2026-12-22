@@ -18,8 +18,8 @@ set of recorded fixtures. `torca.runners.claude_agent` is the worked example.
    `agent.log`. It emits `agent_started` with the group id and keeps it in `last_pgid`;
 4. while the child runs, forwards `PROGRESS_FILE` through `ctx.emit` (see below) and, once
    `ctx.cancel_requested()` is true, sends `SIGTERM` to the whole group, then `SIGKILL` after 10 s;
-5. when the child has ended, reads `RESULT_FILE` (a JSON object, or `None` if it is missing or
-   broken) and returns `map_events(evidence, end)`. `end` is a `StreamEnd`: `timed_out`,
+5. when the child has ended, reads `RESULT_FILE` into `evidence_model` (`None` if it is missing,
+   broken or does not fit the model) and returns `map_events(evidence, end)`. `end` is a `StreamEnd`: `timed_out`,
    `timeout_s`, `cancelled`, `exit_code`, `signal` and `stderr_tail`.
 
 A child that cannot be started gives `INFRA_FAILURE` with `error_kind="spawn_failed"`.
@@ -30,11 +30,12 @@ A child that cannot be started gives `INFRA_FAILURE` with `error_kind="spawn_fai
 |---|---|
 | `provider` | the quota account family: `anthropic`, `openai`, `google` (R28 (4)) |
 | `TESTED_VERSIONS` | a `packaging` specifier of the agent versions tested, for example `">=0.40,<0.50"` |
+| `evidence_model` | the Pydantic model of `RESULT_FILE`, a subclass of `StreamEvidence`; the child writes it, `run` reads it |
 | `RESULT_FILE`, `PROGRESS_FILE`, `EVENTS_FILE` | file names in `req.log_dir` (defaults `result.json`, `progress.jsonl`, `events.jsonl`) |
 | `argv(req)` | the child's command line |
 | `env(req)` | the child's whole environment; build it with `scrub_env` from the `CredentialPlan` |
 | `stdin(req)` | optional: bytes the child reads (default nothing) |
-| `map_events(evidence, end)` | the mapping table: evidence and `StreamEnd` to a `RunnerResult` |
+| `map_events(evidence, end)` | the mapping table: the evidence model (or `None`) and `StreamEnd` to a `RunnerResult` |
 | `probe()`, `credentials()` | as for every runner (`torca.plugins.Runner`) |
 
 `version_warning(version)` returns a soft warning when `version` lies outside `TESTED_VERSIONS`
@@ -51,7 +52,12 @@ Either the agent's own binary writes the files, or a small torca-owned wrapper (
   `{"kind": "quota.warning", ...}` when a quota window is nearly used. Progress is throttled to one
   line per `progress_interval_s` (5 s); quota warnings are sent at once;
 - writes `RESULT_FILE` once, at the end, with everything the mapping needs: the final result event,
-  the last rate-limit or quota windows seen, the agent's version, an error it reported.
+  the last rate-limit or quota windows seen, the agent's version, an error it reported. It writes
+  the runner's `evidence_model`, so writer and reader share one type: a field renamed on one side is
+  a type error, not a silent `None`. Unknown fields are ignored and missing ones get their defaults,
+  so a file of a neighbouring version still reads; a file that does not fit is no evidence (the
+  no-result rule). Give a field that does not decide the outcome (tokens, cost, usage windows, texts)
+  the type `Side[...]`: an odd value there is dropped alone and never costs a finished run its result.
 
 ## The mapping table
 

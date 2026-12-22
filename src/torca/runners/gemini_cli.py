@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
 from torca.contracts.parts import QuotaKind
 from torca.host.process import scrub_env
@@ -61,12 +61,20 @@ from torca.redact import get_redactor
 from torca.runners.stream import (
     PROGRESS_INTERVAL_S,
     SetupFailed,
+    Side,
     StreamEnd,
+    StreamEvidence,
     StreamRunner,
     no_result,
 )
 
-__all__ = ["GeminiCliConfig", "GeminiCliJobOptions", "GeminiCliRunner", "main"]
+__all__ = [
+    "GeminiCliConfig",
+    "GeminiCliJobOptions",
+    "GeminiCliRunner",
+    "GeminiEvidence",
+    "main",
+]
 
 EVIDENCE_SCHEMA = "torca.gemini_cli.evidence/1"
 SUMMARY_MAX_CHARS = 16 * 1024
@@ -145,7 +153,65 @@ class GeminiCliJobOptions(BaseModel):
         return value
 
 
-class GeminiCliRunner(StreamRunner):
+class _Event(BaseModel):
+    """A ``stream-json`` event of gemini, kept with every field it had."""
+
+    model_config = ConfigDict(extra="allow")
+
+    def raw(self) -> dict[str, JsonValue]:
+        """The event as written (only the keys it had)."""
+        return self.model_dump(mode="json", exclude_unset=True)
+
+
+class GeminiInit(_Event):
+    """The ``init`` event."""
+
+    session_id: Side[str] = None
+
+
+class GeminiError(_Event):
+    """The ``error`` of a ``result`` event, or an ``error`` event."""
+
+    type: str | None = None
+    message: str | None = None
+
+
+class GeminiStats(_Event):
+    """``stats`` of the ``result`` event."""
+
+    input: Side[int] = None
+    input_tokens: Side[int] = None
+    output_tokens: Side[int] = None
+    cached: Side[int] = None
+
+
+class GeminiResult(_Event):
+    """The ``result`` event."""
+
+    status: str | None = None
+    error: GeminiError | None = None
+    stats: Side[GeminiStats] = None
+
+
+class GeminiEvidence(StreamEvidence):
+    """``result.json`` of the wrapper (schema :data:`EVIDENCE_SCHEMA`): written by :func:`main`,
+    read by the runner."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    schema_: str = Field(EVIDENCE_SCHEMA, alias="schema")
+    version: Side[str] = None
+    init: Side[GeminiInit] = None
+    result: GeminiResult | None = None
+    errors: list[GeminiError] = Field(default_factory=list)
+    summary: str = ""
+    denied: int = 0
+    exit_code: int | None = None
+    spawn_error: str | None = None
+    ended_at: float | None = None
+
+
+class GeminiCliRunner(StreamRunner[GeminiEvidence]):
     """Runs one headless Gemini CLI session per job.
 
     The constructor matches ``claude_agent``: ``name`` is the runner's config name, ``config`` its
@@ -161,6 +227,7 @@ class GeminiCliRunner(StreamRunner):
 
     ConfigModel: ClassVar[type[BaseModel]] = GeminiCliConfig
     OptionsModel: ClassVar[type[BaseModel]] = GeminiCliJobOptions
+    evidence_model = GeminiEvidence
 
     def __init__(
         self,
@@ -361,7 +428,7 @@ class GeminiCliRunner(StreamRunner):
         (folder / "policy.toml").write_text(_policy(opts), encoding="utf-8")
         return path
 
-    def map_events(self, events: Mapping[str, Any] | None, end: StreamEnd) -> RunnerResult:
+    def map_events(self, events: GeminiEvidence | None, end: StreamEnd) -> RunnerResult:
         """The table of the module docstring."""
         return _map(events, end, LOGIN_HINT_HOST if self._host_login else LOGIN_HINT_API_KEY)
 
@@ -453,47 +520,46 @@ _UNIT_S = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
 _EXIT_STATUS = {status % 256: status for status in (401, 403, 429, 500, 502, 503, 504)}
 
 
-def _map(events: Mapping[str, Any] | None, end: StreamEnd, login_hint: str) -> RunnerResult:
-    ev: Mapping[str, Any] = events or {}
-    result: Mapping[str, Any] | None = ev.get("result")
-    init = ev.get("init") or {}
+def _map(events: GeminiEvidence | None, end: StreamEnd, login_hint: str) -> RunnerResult:
+    ev = events or GeminiEvidence()
+    result = ev.result
     common: dict[str, Any] = {
         "usage": _usage(result),
-        "session_ref": init.get("session_id"),
-        "runner_version": f"Gemini CLI {ev['version']}" if ev.get("version") else None,
-        "raw": dict(result) if result else None,
+        "session_ref": ev.init.session_id if ev.init else None,
+        "runner_version": f"Gemini CLI {ev.version}" if ev.version else None,
+        "raw": result.raw() if result else None,
     }
     if end.timed_out or end.cancelled or events is None:
         return no_result(end, **common)
-    if ev.get("spawn_error"):
+    if ev.spawn_error:
         return RunnerResult(
             outcome=Outcome.INFRA_FAILURE,
-            detail=f"could not start gemini: {ev['spawn_error']}",
+            detail=f"could not start gemini: {ev.spawn_error}",
             error_kind="spawn_failed",
             **common,
         )
     # At the turn limit gemini may still report a successful result after its error event.
-    turn_limit = any("session turns" in str(e.get("message")) for e in ev.get("errors") or [])
-    if result and result.get("status") == "success" and not turn_limit:
-        denied = ev.get("denied") or 0
+    turn_limit = any("session turns" in str(e.message) for e in ev.errors)
+    if result and result.status == "success" and not turn_limit:
+        denied = ev.denied
         return RunnerResult(
             outcome=Outcome.SUCCESS,
             detail="agent finished"
             + (f"; {denied} tool call(s) refused by the policy" if denied else ""),
-            summary_md=str(ev.get("summary") or "")[:SUMMARY_MAX_CHARS],
+            summary_md=ev.summary[:SUMMARY_MAX_CHARS],
             **common,
         )
 
-    error = (result or {}).get("error") or {}
-    kind = str(error.get("type") or "")
-    messages = [str(error.get("message") or "")]
-    messages += [str(e.get("message") or "") for e in ev.get("errors") or []]
+    error = (result.error if result else None) or GeminiError()
+    kind = error.type or ""
+    messages = [error.message or ""]
+    messages += [e.message or "" for e in ev.errors]
     # stderr may hold retry warnings, so it only counts when gemini gave no result.
     if result is None:
         messages.append(end.stderr_tail[-4000:])
     text = "\n".join(m for m in messages if m)
-    code = ev.get("exit_code")
-    status = _EXIT_STATUS.get(code) if isinstance(code, int) else None
+    code = ev.exit_code
+    status = _EXIT_STATUS.get(code) if code is not None else None
     said = next((m.strip().splitlines()[-1][:500] for m in messages if m.strip()), "")
 
     def done(outcome: Outcome, detail: str, error_kind: str, **extra: Any) -> RunnerResult:  # noqa: ANN401
@@ -508,7 +574,7 @@ def _map(events: Mapping[str, Any] | None, end: StreamEnd, login_hint: str) -> R
     if code == 53 or kind == "FatalTurnLimitedError" or turn_limit:
         return done(Outcome.TASK_FAILED, "turn limit reached", "error_max_turns")
     if status == 429 or kind in _QUOTA_TYPES or (status is None and _QUOTA_TEXT.search(text)):
-        quota = _quota(text, ev.get("ended_at"))
+        quota = _quota(text, ev.ended_at)
         when = f", resets at {quota.resets_at.isoformat()}" if quota.resets_at else ""
         return done(
             Outcome.QUOTA_EXHAUSTED,
@@ -528,11 +594,11 @@ def _map(events: Mapping[str, Any] | None, end: StreamEnd, login_hint: str) -> R
     return done(Outcome.TASK_FAILED, "agent ended with an error", "agent_error")
 
 
-def _quota(text: str, ended_at: object) -> QuotaSignal:
+def _quota(text: str, ended_at: float | None) -> QuotaSignal:
     daily = "daily quota" in text.lower()
     resets_at = None
     match = _RESET.search(text)
-    if match and isinstance(ended_at, int | float):
+    if match and ended_at is not None:
         seconds = sum(
             float(n) * _UNIT_S[unit.lower()] for n, unit in _DURATION.findall(match.group(1))
         )
@@ -544,20 +610,27 @@ def _quota(text: str, ended_at: object) -> QuotaSignal:
     )
 
 
-def _usage(result: Mapping[str, Any] | None) -> Usage:
-    stats = (result or {}).get("stats") or {}
+def _usage(result: GeminiResult | None) -> Usage:
+    stats = (result.stats if result else None) or GeminiStats()
 
-    def count(key: str) -> int | None:
-        value = stats.get(key)
-        return value if isinstance(value, int) and value >= 0 else None
+    def count(value: int | None) -> int | None:
+        return value if value is not None and value >= 0 else None
 
     # `input_tokens` includes the cached ones; `input` does not.
-    tokens_in = count("input")
+    tokens_in = count(stats.input)
     return Usage(
-        tokens_in=count("input_tokens") if tokens_in is None else tokens_in,
-        tokens_out=count("output_tokens"),
-        cache_read=count("cached"),
+        tokens_in=count(stats.input_tokens) if tokens_in is None else tokens_in,
+        tokens_out=count(stats.output_tokens),
+        cache_read=count(stats.cached),
     )
+
+
+def _parse[M: BaseModel](model: type[M], value: object) -> M | None:
+    """``value`` as ``model``, or ``None`` when it does not fit (gemini's data enters here)."""
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return None
 
 
 # ----------------------------------------------------------------------------------------- wrapper
@@ -580,17 +653,18 @@ def main(args: Sequence[str]) -> int:
         f.write(redactor.redact(json.dumps(record, ensure_ascii=False)) + "\n")
         f.flush()
 
-    evidence: dict[str, Any] = {
-        "schema": EVIDENCE_SCHEMA,
-        "version": _version(command[0], os.environ),
-        "init": None,
-        "result": None,
-        "errors": [],
-        "summary": "",
-        "denied": 0,
-        "exit_code": None,
-        "spawn_error": None,
-    }
+    # Every field but ``ended_at`` is set here, so the file names them all.
+    evidence = GeminiEvidence(
+        schema_=EVIDENCE_SCHEMA,
+        version=_version(command[0], os.environ),
+        init=None,
+        result=None,
+        errors=[],
+        summary="",
+        denied=0,
+        exit_code=None,
+        spawn_error=None,
+    )
     summary: list[str] = []
     turn = 0
     code = 1
@@ -607,7 +681,7 @@ def main(args: Sequence[str]) -> int:
                 errors="replace",
             )
         except OSError as exc:
-            evidence["spawn_error"] = exc.strerror or str(exc)
+            evidence.spawn_error = exc.strerror or str(exc)
         else:
             assert proc.stdout is not None  # noqa: S101 - PIPE above
             for raw in proc.stdout:
@@ -619,7 +693,7 @@ def main(args: Sequence[str]) -> int:
                     continue
                 line(events, event)
                 if kind == "init":
-                    evidence["init"] = event
+                    evidence.init = _parse(GeminiInit, event)
                 elif kind == "message" and event.get("role") == "assistant":
                     summary.append(str(event.get("content") or ""))
                 elif kind == "tool_use":
@@ -638,22 +712,23 @@ def main(args: Sequence[str]) -> int:
                     summary = []
                 elif kind == "tool_result":
                     error = event.get("error") or {}
-                    evidence["denied"] += error.get("type") == "policy_violation"
+                    evidence.denied += error.get("type") == "policy_violation"
                 elif kind == "error":
-                    evidence["errors"].append(event)
+                    if (found := _parse(GeminiError, event)) is not None:
+                        evidence.errors.append(found)
                 elif kind == "result":
-                    evidence["result"] = event
+                    evidence.result = _parse(GeminiResult, event)
             code = proc.wait()
             code = 128 - code if code < 0 else code
-            evidence["exit_code"] = code
+            evidence.exit_code = code
 
-    evidence["summary"] = "".join(summary)[:SUMMARY_MAX_CHARS]
-    evidence["ended_at"] = datetime.now(tz=UTC).timestamp()
+    evidence.summary = "".join(summary)[:SUMMARY_MAX_CHARS]
+    evidence.ended_at = datetime.now(tz=UTC).timestamp()
     path = out / GeminiCliRunner.RESULT_FILE
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     with _open(tmp) as f:
-        line(f, evidence)
+        line(f, evidence.model_dump(mode="json", by_alias=True, exclude_unset=True))
     os.replace(tmp, path)
     return code
 

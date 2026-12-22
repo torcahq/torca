@@ -1,0 +1,238 @@
+{
+ "claude_agent_crashed": {
+  "detail": "agent stream ended without a result; CLIConnectionError: Claude Code not found",
+  "error_kind": "no_result",
+  "outcome": "infra_failure",
+  "quota": null,
+  "runner_version": "claude-agent-sdk 0.2.195",
+  "session_ref": null,
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "claude_agent_denied": {
+  "detail": "2 tool call(s) refused by the permission mode: Bash, WebFetch",
+  "error_kind": "permission_denied",
+  "outcome": "task_failed",
+  "quota": null,
+  "runner_version": "claude-agent-sdk 0.2.195, Claude Code 2.1.0",
+  "session_ref": "s-3",
+  "summary_md": "Could not run it.",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": 0.01,
+   "tokens_in": 5,
+   "tokens_out": 6,
+   "turns": 3
+  },
+  "windows": []
+ },
+ "claude_agent_rate_limited": {
+  "detail": "Claude usage limit reached (seven_day); resets at 2025-12-28T05:33:20+00:00",
+  "error_kind": "rate_limit",
+  "outcome": "quota_exhausted",
+  "quota": {
+   "kind": "usage_window",
+   "resets_at": "2025-12-28T05:33:20Z",
+   "scope": "seven_day"
+  },
+  "runner_version": "claude-agent-sdk 0.2.195, Claude Code 2.1.0",
+  "session_ref": "s-2",
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": 0.0,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": 1
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-28T05:33:20Z",
+    "utilization": 1.0,
+    "window": "seven_day"
+   }
+  ]
+ },
+ "claude_agent_success": {
+  "detail": "agent finished",
+  "error_kind": null,
+  "outcome": "success",
+  "quota": null,
+  "runner_version": "claude-agent-sdk 0.2.195, Claude Code 2.1.0",
+  "session_ref": "6f1c2a7e-1111-4222-8333-444455556666",
+  "summary_md": "Done: added the evidence models.",
+  "usage": {
+   "cache_read": 90000,
+   "cache_write": 8000,
+   "cost_is_estimate": true,
+   "cost_usd": 0.4213,
+   "tokens_in": 12,
+   "tokens_out": 3400,
+   "turns": 7
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-22T10:40:00Z",
+    "utilization": 0.82,
+    "window": "five_hour"
+   },
+   {
+    "resets_at": "2025-12-28T05:33:20Z",
+    "utilization": 0.4,
+    "window": "seven_day"
+   }
+  ]
+ },
+ "codex_cli_spawn_failed": {
+  "detail": "could not start codex: No such file or directory",
+  "error_kind": "spawn_failed",
+  "outcome": "infra_failure",
+  "quota": null,
+  "runner_version": null,
+  "session_ref": null,
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "codex_cli_success": {
+  "detail": "agent finished",
+  "error_kind": null,
+  "outcome": "success",
+  "quota": null,
+  "runner_version": "0.46.0",
+  "session_ref": "0199a213-81c0-7800-8aa1-bbab2a035a53",
+  "summary_md": "Repo contains docs, sdk, and examples directories.",
+  "usage": {
+   "cache_read": 24448,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 315,
+   "tokens_out": 122,
+   "turns": 1
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-22T10:40:00Z",
+    "utilization": 0.12,
+    "window": "five_hour"
+   },
+   {
+    "resets_at": "2025-12-28T05:33:20Z",
+    "utilization": 0.405,
+    "window": "seven_day"
+   }
+  ]
+ },
+ "codex_cli_usage_limit": {
+  "detail": "Codex: You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.",
+  "error_kind": "usage_limit",
+  "outcome": "quota_exhausted",
+  "quota": {
+   "kind": "usage_window",
+   "resets_at": "2025-12-22T10:40:00Z",
+   "scope": "five_hour"
+  },
+  "runner_version": "0.46.0",
+  "session_ref": "t-2",
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-22T10:40:00Z",
+    "utilization": 1.0,
+    "window": "five_hour"
+   }
+  ]
+ },
+ "gemini_cli_no_result": {
+  "detail": "Gemini login failed; log in to Gemini CLI again as the service user on this host (run `gemini` and use `/auth`), then run `torca worker check --probe`",
+  "error_kind": "auth_expired",
+  "outcome": "auth_expired",
+  "quota": null,
+  "runner_version": null,
+  "session_ref": null,
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "gemini_cli_quota": {
+  "detail": "Gemini usage limit reached, resets at 2025-12-22T12:35:00.500000+00:00: You have exhausted your daily quota. Please retry in 2h30m.",
+  "error_kind": "rate_limit",
+  "outcome": "quota_exhausted",
+  "quota": {
+   "kind": "usage_window",
+   "resets_at": "2025-12-22T12:35:00.500000Z",
+   "scope": "daily"
+  },
+  "runner_version": "Gemini CLI 0.9.0",
+  "session_ref": "g-2",
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 10,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "gemini_cli_success": {
+  "detail": "agent finished; 1 tool call(s) refused by the policy",
+  "error_kind": null,
+  "outcome": "success",
+  "quota": null,
+  "runner_version": "Gemini CLI 0.9.0",
+  "session_ref": "g-1",
+  "summary_md": "All done.",
+  "usage": {
+   "cache_read": 300,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 400,
+   "tokens_out": 200,
+   "turns": null
+  },
+  "windows": []
+ }
+}
