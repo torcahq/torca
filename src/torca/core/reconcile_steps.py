@@ -40,6 +40,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from torca.core.pull_snapshots import PassPulls
     from torca.core.reconcile import ReconcileDeps
     from torca.plugins import Notification
 
@@ -60,6 +61,9 @@ class StepContext:
     repair: Callable[[str, str, str], None]
     """``repair(kind, ref, detail)``: record a repair in the outcome, the log and as the event
     ``reconcile.<kind>`` with dedup key ``<kind>:<ref>``."""
+    pulls: PassPulls | None = None
+    """The pass's publishers and open pull request snapshots (one read per repository and
+    pass, :mod:`torca.core.pull_snapshots`); None outside a pass."""
 
 
 def step_modules(package: str | None = None) -> list[str]:

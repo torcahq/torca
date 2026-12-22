@@ -315,10 +315,17 @@ def test_apply_keeps_bare_queue_with_runs(server: PrefectServer) -> None:
     gpu = prefect_io.route_description(["gpu", "cuda"])
 
     def release_1(client: SyncPrefectClient) -> None:
-        """The queues Release 1 wrote: bare `<route>` names; one run waits in `gpu`."""
+        """The queues Release 1 wrote: bare `<route>` names; one run waits in `gpu`.
+
+        `_call` runs this again from the start after a transient failure (the test server's
+        SQLite answers 503 while it is locked), so each step checks what an earlier attempt
+        already did."""
         default = client.read_work_queue_by_name("default", work_pool_name=POOL)
         client.update_work_queue(default.id, description=prefect_io.route_description([]))
-        client.create_work_queue(name="gpu", description=gpu, priority=1, work_pool_name=POOL)
+        if "gpu" not in {q.name for q in client.read_work_queues(work_pool_name=POOL)}:
+            client.create_work_queue(name="gpu", description=gpu, priority=1, work_pool_name=POOL)
+        if prefect_io._count_waiting(client, POOL, "gpu"):
+            return  # an earlier attempt created the run; only its answer was lost
         dep = client.read_deployment_by_name(prefect_io.JOB_DEPLOYMENT)
         # A Scheduled run whose parameters are not checked: only its queue matters here.
         client.request(

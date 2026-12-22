@@ -43,6 +43,12 @@ _SHAPES: tuple[str, ...] = (
     r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}",
     # GitHub classic, OAuth, user-to-server, server-to-server and refresh tokens.
     r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}",
+    # The same tokens glued to the text before them (`...42ghp_…`): the prefixes are distinctive
+    # enough to be looked for after any character, but only with a body of the real length (36
+    # characters, or 22 + `_` + 59 for a fine-grained token) that ends there, so that an identifier
+    # or a base64url run (`-`, `_`) that merely contains `ghp_` is kept.
+    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}(?![A-Za-z0-9_-])",
+    r"gh[pousr]_[A-Za-z0-9]{36}(?![A-Za-z0-9_-])",
     # Anthropic API keys and OAuth tokens.
     r"(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{10,}",
     # Other `sk-` API keys (OpenAI style, including `sk-proj-…`).

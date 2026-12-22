@@ -1,0 +1,85 @@
+"""Pause, resume, hold and release for the merger (``docs/merger.md``).
+
+These set the rows the reconcile step reads: a lane's ``paused`` flag, an entry's ``held`` state.
+Each change is a row and an event in one transaction (:mod:`torca.merger_store`). The commands
+that call them come later; until then they are the only way to set them.
+
+A pause is not a pause of the pool: tickets keep being built, only the merger stops merging,
+retargeting and asking for rebuilds.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from torca import merger_store
+from torca.control import ControlError, NotFound
+from torca.merger_model import EntryState, LaneState, MergerEventType
+from torca.merger_store import Entry, Lane, MergerEvent
+from torca.store import Store
+
+__all__ = ["hold", "pause", "release", "resume"]
+
+_HOLDABLE = frozenset({EntryState.WAITING, EntryState.READY, EntryState.CONFLICT})
+
+
+def _stamp(store: Store) -> str:
+    return store.clock().isoformat()
+
+
+def pause(store: Store, project: str, *, by: str, reason: str = "") -> Lane:
+    """Pause the merger of ``project``. A lane not seen yet is made, so a pause set before the
+    first pass holds from the first pass on. Pausing a paused lane changes nothing."""
+    lane = merger_store.get_lane(store, project)
+    if lane is not None and lane.paused:
+        return lane
+    now = store.clock()
+    base = lane or Lane(project=project, state=LaneState.UNTESTED)
+    changed = replace(base, paused=True, paused_by=by, paused_at=now, pause_reason=reason or None)
+    event = MergerEvent(
+        MergerEventType.PAUSED, _stamp(store), {"by": by, "reason": reason}, subject="lane"
+    )
+    return merger_store.save_lane(store, changed, event).row
+
+
+def resume(store: Store, project: str, *, by: str) -> Lane:
+    """Resume the merger of ``project``; the next pass carries on from the rows."""
+    lane = merger_store.get_lane(store, project)
+    if lane is None:
+        raise NotFound(f"the merger of {project!r} has no lane yet")
+    if not lane.paused:
+        return lane
+    changed = replace(lane, paused=False, paused_by=None, paused_at=None, pause_reason=None)
+    event = MergerEvent(MergerEventType.RESUMED, _stamp(store), {"by": by}, subject="lane")
+    return merger_store.save_lane(store, changed, event).row
+
+
+def _entry(store: Store, project: str, pr_number: int) -> Entry:
+    entry = merger_store.entry_by_pr(store, project, pr_number)
+    if entry is None:
+        raise NotFound(f"the merger of {project!r} has no pull request #{pr_number}")
+    return entry
+
+
+def hold(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
+    """Keep pull request ``pr_number`` out of the merges without stopping the lane."""
+    entry = _entry(store, project, pr_number)
+    if entry.state is EntryState.HELD:
+        return entry
+    if entry.state not in _HOLDABLE:
+        raise ControlError(f"pull request #{pr_number} is {entry.state.value}: it cannot be held")
+    changed = replace(
+        entry, state=EntryState.HELD, reason="held by a person", held_by=by, held_at=store.clock()
+    )
+    event = MergerEvent(MergerEventType.HELD, _stamp(store), {"by": by})
+    return merger_store.save_entry(store, changed, event).row
+
+
+def release(store: Store, project: str, pr_number: int, *, by: str) -> Entry:
+    """Let a held pull request be merged again (it waits; the next pass judges it)."""
+    entry = _entry(store, project, pr_number)
+    if entry.state is not EntryState.HELD:
+        return entry
+    changed = replace(entry, state=EntryState.WAITING, reason="", held_by=None, held_at=None)
+    event = MergerEvent(MergerEventType.RELEASED, _stamp(store), {"by": by})
+    return merger_store.save_entry(store, changed, event).row

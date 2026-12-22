@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,6 +31,15 @@ TOKEN = "torca_c_" + "FAKE" * 10 + "tkt"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"
 ALL_REQUESTS = [
     "pause_host",
+    "project.set",
+    "queue.add",
+    "queue.assign",
+    "queue.delete",
+    "queue.pause",
+    "queue.rename",
+    "queue.restore",
+    "queue.resume",
+    "queue.set",
     "resume_host",
     "ticket.approve",
     "ticket.hold",
@@ -350,7 +359,10 @@ def test_every_combination_runs_only_what_hello_lists(
         name
         for name in ALL_REQUESTS
         if "tickets" in accept
-        and ((host_actions and name.endswith("_host")) or (ticket_actions and "." in name))
+        and (
+            (host_actions and name.endswith("_host"))
+            or (ticket_actions and name.startswith("ticket."))
+        )
     ]
     assert listed == expected
     assert env.policy()["ticket_actions"] is (ticket_actions and "tickets" in accept)
@@ -510,6 +522,96 @@ def test_a_stale_expect_is_refused(
     assert env.events == []
 
 
+def test_an_expect_state_torca_does_not_know_is_a_bad_request_for_that_request_only(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A newer service may send a state this torca's schema does not list.
+    monkeypatch.setattr(env.fake, "validate", lambda _message: None)
+    ticket_id = env.add(held=False)
+    args = {"ticket_id": ticket_id}
+    bad = env.ask("ticket.set_priority", {**args, "priority": "high"}, expect={"state": "x"})
+    good = env.ask("ticket.set_priority", {**args, "priority": "low"}, expect={"state": "ready"})
+    env.run()
+
+    assert env.result(bad)["state"] == "refused"
+    assert env.result(bad)["refusal"]["code"] == "bad_request"
+    assert env.result(good)["state"] == "done"
+    assert env.ticket(ticket_id).priority == 20
+
+
+def test_a_ledger_entry_that_does_not_load_is_unknown_and_not_run(env: Env) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id))
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"][request["id"]] = {"state": "half-done", "expires_at": 5}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    env.run(rounds=4)
+
+    assert env.ticket(ticket_id).state is ItemState.HELD
+    assert env.result(request)["state"] == "unknown"
+    state = load_state(path)
+    assert state is not None
+    assert state.epoch == data["epoch"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"state": "weird", "expires_at": 3},
+        {"state": "started", "expires_at": "2026-12-22T10:04:00+00:00"},
+    ],
+)
+def test_an_entry_under_a_bad_id_does_not_stop_the_connector(
+    env: Env, entry: dict[str, Any]
+) -> None:
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"]["bad-id"] = entry
+    path.write_text(json.dumps(data), encoding="utf-8")
+    connector = env.run(rounds=2)
+
+    assert connector.state.actions == {}
+    assert connector.state.epoch == data["epoch"]
+
+
+@pytest.mark.parametrize("expires_at", [5, "5", "2026-12-22T10:04:00"])  # the last: no zone
+def test_an_entry_with_no_usable_expiry_outlives_its_request(env: Env, expires_at: object) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id), ttl=timedelta(minutes=50))
+    env.run(rounds=1)
+    path = env.tmp / "state" / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["actions"][request["id"]] = {"state": "started", "expires_at": expires_at}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    connector = env.run(rounds=4)
+    entry = connector.state.actions[request["id"]]
+    assert (entry.state, entry.reported) == ("unknown", True)
+
+    # The signed request may be sent again for as long as any request can be valid.
+    now = datetime.now(UTC)
+    limit = now + actions.MAX_SKEW + actions.MAX_LIFETIME
+    connector.clock = lambda: limit
+    connector._prune_actions(limit)
+    assert request["id"] in connector.state.actions
+    connector.clock = lambda: limit + loop.ACTION_KEEP + timedelta(minutes=1)
+    connector._prune_actions(limit)
+    assert request["id"] not in connector.state.actions  # not kept for good
+
+
+def test_the_services_clock_cannot_make_the_bridge_forget_a_request(env: Env) -> None:
+    ticket_id = env.add()
+    request = env.ask("ticket.approve", approve_args(env, ticket_id), ttl=timedelta(minutes=50))
+    connector = env.run()
+    assert connector.state.actions[request["id"]].reported
+
+    connector._prune_actions(datetime.now(UTC) + timedelta(hours=5))  # the service says so
+    assert request["id"] in connector.state.actions
+    assert loop.ACTION_KEEP > actions.MAX_SKEW  # so check() refuses what was dropped
+
+
 def test_a_ticket_claimed_at_the_same_moment_is_refused(env: Env) -> None:
     ticket_id = env.add(held=False)
     request = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "priority": "high"})
@@ -663,7 +765,7 @@ def test_unchanged_host_handlers_are_found_by_name() -> None:
     from torca.cloud import registry
 
     found = registry.handlers()
-    assert sorted(found) == ALL_REQUESTS
+    assert sorted(found) == sorted(ALL_REQUESTS)
     assert {n for n, h in found.items() if h.SETTING == "host_actions"} == {
         "pause_host",
         "resume_host",

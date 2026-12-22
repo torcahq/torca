@@ -42,10 +42,16 @@ def spread(gate: str) -> str:
 
 
 @flow(name="torca-it-burst")
-def burst(marks: str, seconds: float) -> str:
+def burst(marks: str, seconds: float, fill: int = 0, fill_wait_s: float = 60.0) -> str:
     """Stand-in for a job run of a burst (LOAD-SHOW): tags itself with its host, holds a marker
     file in ``<marks>/running/<host>/`` while it runs (the test turns the markers into the
-    host's load reading) and leaves its start and end time in ``<marks>/done/<run id>.json``."""
+    host's load reading) and leaves its start and end time in ``<marks>/done/<run id>.json``.
+
+    With ``fill``, a run keeps its slot after ``seconds`` until its host has had ``fill`` runs
+    going at once (``<marks>/full/<host>`` then exists), so the peak shows how many runs the
+    worker took, not how fast the runs it took started: a run that ends before the host's last
+    slot is filled would free that slot again. After ``fill_wait_s`` it ends anyway, and the
+    test sees the lower peak."""
     import json
 
     from prefect.runtime import flow_run
@@ -63,6 +69,13 @@ def burst(marks: str, seconds: float) -> str:
     mark.write_text(str(started))
     try:
         time.sleep(seconds)
+        full = root / "full" / host
+        deadline = time.monotonic() + fill_wait_s
+        while fill and not full.exists() and time.monotonic() < deadline:
+            if sum(1 for _ in running.iterdir()) >= fill:
+                full.parent.mkdir(exist_ok=True)
+                full.touch()
+            time.sleep(0.2)
     finally:
         ended = time.time()
         mark.unlink(missing_ok=True)

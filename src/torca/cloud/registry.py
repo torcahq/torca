@@ -25,12 +25,19 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Iterable, Mapping
 from datetime import datetime
 from functools import cache
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Literal, Protocol
 
 from torca.contracts.cloud.base import SCOPES, SHARE_SECTIONS, KindData, Topic
 from torca.contracts.cloud.discover import classes_in, index_by
 from torca.contracts.cloud.kinds import all_kinds
-from torca.contracts.cloud.messages import Message, Refusal, RefusalCode, Request, RequestResult
+from torca.contracts.cloud.messages import (
+    Expect,
+    Message,
+    Refusal,
+    RefusalCode,
+    Request,
+    RequestResult,
+)
 from torca.contracts.cloud.requests import RequestArgs
 
 COLLECT_PACKAGE = "torca.cloud.collect"
@@ -119,7 +126,7 @@ class HandlerError(Exception):
         super().__init__(f"{code}: {reason}")
 
     @property
-    def state(self) -> str:
+    def state(self) -> Literal["refused", "failed"]:
         return "failed" if self.refusal.code == RefusalCode.FAILED else "refused"
 
 
@@ -142,11 +149,11 @@ class RequestHandler[A: RequestArgs](ABC):
 
     SETTING: ClassVar[str | None] = None
     """The boolean of ``[cloud]`` that turns this request on (``host_actions``,
-    ``ticket_actions``); ``None``: no setting does, it never runs."""
+    ``ticket_actions``, ``queue_actions``); ``None``: no setting does, it never runs."""
 
     @abstractmethod
-    def run(self, ctx: RequestContext, args: A, expect: Mapping[str, Any]) -> dict[str, Any]:
-        """Do it. ``expect`` is the request's ``expect`` object as received."""
+    def run(self, ctx: RequestContext, args: A, expect: Expect) -> dict[str, Any]:
+        """Do it. ``expect`` is the request's ``expect``; only the members given are set."""
 
 
 TopicStream = Generator[Message, Message, None]

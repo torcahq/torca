@@ -74,11 +74,12 @@ whether the result still merges:
 | Publisher | How | Paths |
 |---|---|---|
 | `repos` | `git merge-tree --write-tree` in the torca repos entry, after the base branch is fetched | the conflicted files |
-| `github` | one `GET /repos/{owner}/{repo}/pulls/{n}` with the `read_token` | none (GitHub does not name them) |
+| `github` | `mergeable` from the pass's one read of the open pull requests (below) | none (GitHub does not name them) |
 | others | not checked | |
 
-On GitHub, `mergeable: false` or `mergeable_state: "dirty"` is a conflict. `mergeable: null` means
-GitHub has not computed it yet; the next pass asks again. The `repos` check needs git 2.38 or newer:
+On GitHub, `mergeable` `CONFLICTING` is a conflict. `UNKNOWN` means GitHub has not computed it
+yet; the next pass's read tells, never a call of its own. A result whose pull request is not open
+is not checked. The `repos` check needs git 2.38 or newer:
 with an older git the check is skipped, with one warning per pass.
 
 What a check leaves behind:
@@ -93,6 +94,38 @@ What a check leaves behind:
 A check that fails (the forge or git cannot be reached) skips that ticket for the pass; the step
 is listed in the pass's `skipped`. What follows a conflict is described in
 [Acting on a conflict](#acting-on-a-conflict).
+
+## How often torca asks GitHub
+
+GitHub allows one account about 5,000 calls an hour, and workers need some of them to publish.
+So the Bridge does not ask about each waiting ticket. In each reconcile pass it reads **all open
+pull requests of a repository once** (per repository and read token; projects on the same
+repository share the read), and both the pull request check and the conflict check above answer
+from it:
+
+- a ticket whose pull request is in the list is open: no call;
+- one that is not was merged or closed: that one pull request is read once, and the ticket moves
+  as before (`done`, or `blocked` with a comment);
+- a closed pull request that a rebuild superseded is remembered (event `pr.settled`) and costs no
+  call until the ticket gets another pull request or the pull request is open again; it is read
+  once more after a day, in case it was reopened and merged between two passes;
+- a read that failed or is incomplete changes no ticket; the next pass reads again.
+
+The read is one GraphQL query per 100 open pull requests. It costs 1 point a page of the GraphQL
+limit, which GitHub counts apart from the REST limit, and it also gives each base branch's
+commit and each pull request's `mergeable`. Where GraphQL is refused (some GitHub Enterprise
+servers, a token without the right) torca uses `GET /pulls?state=open` with `If-None-Match`; an
+answer `304 Not Modified` does not count against the limit. Then the base head is read once per
+project, and `mergeable` once per result when the base moved, as before. With 40 tickets in
+review in 2 repositories and nothing changing, a pass makes 2 calls.
+
+torca keeps the `x-ratelimit-remaining` and `x-ratelimit-reset` of the last answer. With fewer than
+500 calls left it reads the open pull requests of each repository only every 5 minutes, and logs
+that once per limit window; with none left it waits for the reset. No ticket changes state and
+nothing is marked failed for it. Each pass logs at debug level the calls each publisher made and
+what is left (`reconcile: forge calls this pass: ...`).
+
+Publishers other than `github` (`gitea`, `gitlab`, plug-ins) are asked per ticket as before.
 
 ## Work that already landed another way
 
@@ -136,9 +169,40 @@ against the old result's branch, with the same three proofs: proven, the ticket 
 above; not proven, it stays blocked and gets a comment that the work may already be in the base.
 `blocked → done` (T17) is allowed for this proof only: a late job report or a command never makes
 a blocked ticket done, and a ticket that was requeued or cancelled while the proof was read is left alone. Tickets that come `after` it are free once it is done.
-This check runs once per rebuild: the event `landing.landed_checked` settles the rebuild, also
-when its run ended otherwise or the ticket moved on, and a settled rebuild is not read again. A
-rebuild whose run has not finished yet costs no tracker call.
+The check tries the branches of all earlier runs of the ticket, newest first (the rebuilt one,
+then those of the earlier runs' reports), and stops at the first proof; the comment names the
+newest branch and is written once per ticket and branch.
+
+The outcome that counts is that of the last run that continues the rebuild. A run torca queued by
+itself (an `infra_failure` or a decline retried as the next run number) continues it: its report
+decided `requeue` and claimed the next run with the claim id `requeue:<job key>` of the run
+before. A run started for another reason (a person's `torca ticket requeue`, which intake claims
+with a random id) does not; the rebuild is then settled and the ticket left alone.
+
+The event `landing.landed_checked` settles the rebuild, also when its last run ended otherwise
+or the ticket moved on. A settled rebuild is not read again, with one exception: settled without
+proof while an old pull request was open, it lists those pull requests (`watch`) and is checked
+again once one of them is no longer in the pass's open-pull snapshot (no call per ticket). A
+merge then proves it; a pull request closed without a merge leaves no proof and settles it for
+good. A rebuild whose run has not finished yet costs no tracker call.
+
+A conflict sends a ticket back to `ready` for its rebuild, and a person may still resolve the
+conflict and merge the old pull request before the rebuild starts. While the ticket waits (its
+last run-changing event is the `landing.rebuild` that names the old pull request, and the rebuild
+run is not claimed), the pass watches that pull request in its open-pull snapshot: no call while
+it is open, and a snapshot that failed or was cut short never counts as closed. Once it has left
+the snapshot, the same proofs are asked once. Proven, the ticket becomes done as above
+(`landing.landed`, the comment, `ready → done`, also T17) without the run, and tickets that come
+`after` it are free. The change is made in one transaction that compares the ticket with what the
+pass read: if intake claimed it meanwhile, the claimed run goes on. Not proven (closed without a
+merge), the rebuild goes on as before. Either way the event `landing.ready_checked` settles it
+and the pull request is not asked about again. A ticket that a person changed after the rebuild
+was queued (cancelled and requeued, requeued with `--reset`, held) is wanted: it is settled and
+left alone. Only the torca tickets tracker and publishers with an open-pull snapshot (`github`,
+or `repos` with a `github` `promote_via`) are watched.
+
+Rebuilds that a version before LANDED-RECHECK settled (their event has no `v`) and did not prove
+are checked once more with these rules after the upgrade, at most 5 per pass.
 
 ## Merging the base into a result
 

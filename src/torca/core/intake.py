@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from torca import paths, queue_store
+from torca import paths, project_store, queue_store
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -909,6 +909,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     started_runs = deps.prefect.find_runs(["torca"], _STARTED)
     running = _running_by_project([*unstarted_runs, *started_runs])
     candidates, queues = _with_queues(deps, candidates, [*unstarted_runs, *started_runs])
+    # A value set with `torca project set` wins over the file; read again at every pass.
+    values = project_store.projects_in_effect(deps.store, cfg)
     accounts = {name: account_key(cfg, name) for name in cfg.runners}
     caps: dict[str, int] = {}
     for name, runner_cfg in cfg.runners.items():
@@ -931,8 +933,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
         landing={name: proj.landing for name, proj in cfg.projects.items()},
         running_by_project=running,
-        weights={name: proj.weight for name, proj in cfg.projects.items()},
-        max_running={name: proj.max_running for name, proj in cfg.projects.items()},
+        weights={name: v.weight for name, v in values.items()},
+        max_running={name: v.max_running for name, v in values.items()},
         max_running_total=cfg.intake.max_running_total,
         urgent_priority=cfg.intake.urgent_priority,
         accounts=accounts,

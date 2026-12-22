@@ -7,7 +7,6 @@ makes the ticket ready; a ticket whose text changed is skipped, never approved.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from torca.cloud.collect._tickets import digest, digest_key
@@ -20,7 +19,7 @@ from torca.cloud.commands._common import (
 )
 from torca.cloud.registry import HandlerError, RequestContext, RequestHandler
 from torca.config.load import load_config
-from torca.contracts.cloud.messages import RefusalCode
+from torca.contracts.cloud.messages import Expect, RefusalCode
 from torca.contracts.cloud.requests.tickets import ApproveTicketsArgs
 from torca.control import tickets as control
 from torca.store import Ticket
@@ -32,9 +31,7 @@ class ApproveTickets(RequestHandler[ApproveTicketsArgs]):
     SETTING = TICKET_SETTING
     Args = ApproveTicketsArgs
 
-    def run(
-        self, ctx: RequestContext, args: ApproveTicketsArgs, expect: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: ApproveTicketsArgs, expect: Expect) -> dict[str, Any]:
         request = ctx.request
         seen = {t.id: t.digest for t in args.tickets}
         with ticket_refusals():

@@ -1,0 +1,47 @@
+"""Record kind ``tqueue``: one ticket queue that people make and change (``docs/ticket-queues.md``).
+
+The older kind ``queue`` is a route with two counts and stays as it is, so an older web app keeps
+working; a service that does not know ``tqueue`` ignores it.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import ClassVar
+
+from pydantic import Field
+
+from torca.contracts.cloud.base import KindData
+
+
+class TicketQueueData(KindData):
+    """A ticket queue, as ``torca queue list`` shows it. Key: the queue id (``q_...``).
+
+    ``share_pct`` is the queue's weight over the weights of the live queues of the same priority,
+    as the planner shares. A deleted queue is sent with ``deleted_at`` while it can be restored
+    (7 days), then removed. ``old_names`` maps each old name that still finds the queue to the
+    time it stops doing so. ``paused`` is true while a pause of ``queue:<id>`` holds.
+    """
+
+    KIND: ClassVar[str] = "tqueue"
+
+    id: str = Field(pattern=r"^q_[a-z0-9]+$")
+    name: str = Field(min_length=1)
+    priority: str = Field(min_length=1, description="`high`, `normal` or `low`.")
+    weight: int = Field(default=1, ge=1)
+    share_pct: float = Field(default=0.0, ge=0, le=100)
+    max_running: int | None = Field(default=None, ge=0, description="`null`: no limit.")
+    route: str | None = Field(default=None, description="The route the queue was made for.")
+    default: bool = False
+    paused: bool = False
+    projects: list[str] = Field(default_factory=list)
+    running: int = Field(default=0, ge=0)
+    ready: int = Field(default=0, ge=0)
+    held: int = Field(default=0, ge=0)
+    changed_at: datetime | None = None
+    changed_by: str | None = None
+    deleted_at: datetime | None = None
+    old_names: dict[str, datetime] = Field(default_factory=dict)
+
+    def record_key(self) -> str:
+        return self.id

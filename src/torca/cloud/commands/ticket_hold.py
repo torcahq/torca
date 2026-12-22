@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from torca.cloud.commands._common import (
@@ -12,7 +11,7 @@ from torca.cloud.commands._common import (
     writable_store,
 )
 from torca.cloud.registry import HandlerError, RequestContext, RequestHandler
-from torca.contracts.cloud.messages import RefusalCode
+from torca.contracts.cloud.messages import Expect, RefusalCode
 from torca.contracts.cloud.requests.tickets import HoldTicketsArgs
 from torca.control import tickets as control
 
@@ -23,9 +22,7 @@ class HoldTickets(RequestHandler[HoldTicketsArgs]):
     SETTING = TICKET_SETTING
     Args = HoldTicketsArgs
 
-    def run(
-        self, ctx: RequestContext, args: HoldTicketsArgs, expect: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def run(self, ctx: RequestContext, args: HoldTicketsArgs, expect: Expect) -> dict[str, Any]:
         request = ctx.request
         with ticket_refusals(), writable_store():
             view = control.hold(

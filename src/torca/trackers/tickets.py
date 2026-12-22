@@ -116,6 +116,15 @@ class NextRun:
 def previous_attempt_text(prev: Mapping[str, Any]) -> str:
     """The paragraph a rebuild adds to the task: reuse the old branch's work, do not push."""
     branch, base = str(prev.get("branch") or ""), str(prev.get("base") or "")
+    if prev.get("why") == "verify_failed":
+        return (
+            "## Previous attempt\n\n"
+            f"An earlier run of this ticket produced the branch `{branch}`, whose verify "
+            "commands failed, so its pull request stayed a draft and was not merged. This run "
+            "starts from the current base. Look at what failed in the earlier pull request, "
+            "reuse the earlier work where it is right, and make the verify commands pass. "
+            "Do not push: torca publishes the result."
+        )
     paths = [str(p) for p in prev.get("paths") or []]
     named = ", ".join(f"`{p}`" for p in paths[:20]) or "not known"
     if len(paths) > 20:
@@ -315,17 +324,26 @@ class TicketsTracker:
             ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
             self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
 
-    def finish_landed(self, seen: WorkItem, note: str, body_md: str, dedup_key: str) -> bool:
+    def finish_landed(
+        self, seen: WorkItem, note: str, body_md: str, dedup_key: str, *, exact: bool = False
+    ) -> bool:
         """Make the ticket ``done`` because its work is proven in the base branch, with the comment
         ``body_md``, in one transaction.
 
         ``False``, with nothing changed, if the ticket is no longer in the state and run of
-        ``seen``: a person requeued or cancelled it while the proof was read. This is the only way
-        to take ``blocked → done`` (T17).
+        ``seen``: a person requeued or cancelled it while the proof was read, or intake claimed
+        it. With ``exact`` the ticket must also be unchanged since ``seen`` was read (no claim, no
+        new ticket event): a ``ready`` ticket that was cancelled and requeued in between is left
+        alone. This is the only way to take ``blocked → done`` and ``ready → done`` (T17).
         """
         with _errors(), self.store.transaction() as db:
             ticket = self._require(db, seen.ref)
             if ticket.state != seen.state or ticket.runs != seen.runs:
+                return False
+            if exact and (
+                ticket.claim_id != seen.extra.get("claim_id")
+                or ticket.updated_at != seen.updated_at
+            ):
                 return False
             self.store.move(db, ticket, ItemState.DONE, body=note, landed=True)
             key = f"comment:{ticket.id}:{dedup_key}"

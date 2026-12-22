@@ -6,6 +6,32 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.5 (2026-12-22)
+
+## Added
+
+- The merger merges the ready pull requests of a project that turns it on, oldest first, with the test proof in the merge message; `dry_run = true` only records what it would merge ([merger](docs/merger.md)). (MERGER-CORE)
+- Forges gain optional merger methods: a merge guarded by the checked head commit, with a commit title and message; retargeting a pull request; deleting a branch. Also `[projects.<p>.merger] enabled` (refused on `main`, `master`, `production` and `release/*`) and a `torca doctor` check that the credential may merge. (MERGER-FORGE)
+- The merger records a pull request that a person merged by hand on the forge as `merged`, so it is tested like the others ([merger](docs/merger.md)). (MERGER-STORE)
+- The merger keeps its state in the store (pull requests, test runs, what broke the base branch) and reads `[merger]` and `[projects.<name>.merger]`; it does nothing until a project turns it on ([merger](docs/merger.md)). (MERGER-STORE)
+- The web app shows ticket queues (record `tqueue`, and each ticket's and project's queue and band) and, with `[cloud] queue_actions = true`, may add, set, rename, delete, restore, assign, pause and resume them as signed `queue.*` requests; a queue's share now counts only the queues of its own priority, as the planner does ([cloud](docs/cloud.md#queue-actions)). (QUEUES-CLOUD)
+- Set a project's queue, share (`weight`) and limit (`max_running`) without editing `torca.toml`: `torca project list | show | set`, and from the web app with the signed `project.set` request (`[cloud] queue_actions`); a value set so wins over the file from the next intake pass until it is reset, and the `project` record sends the values in effect ([ticket queues](docs/ticket-queues.md#a-projects-queue-share-and-limit)). (QUEUES-PROJECT-SET)
+
+## Changed
+
+- The GitHub publisher reads GitHub's answers (pull requests, check runs, commit statuses, merge answers, installation tokens) through small Pydantic models. An answer that does not fit now raises a `PublisherError` that names the request and the field, never the body. Requests and messages are unchanged. (GITHUB-MODELS)
+
+## Fixed
+
+- The Bridge reads the open pull requests of a GitHub repository once per reconcile pass instead of asking about every ticket in review (about 2,600 calls an hour for 22 tickets before), slows down below 500 calls left, and no longer asks about closed, superseded pull requests in every pass. (BRIDGE-GITHUB-READS)
+- Two integration tests no longer fail at random: `test_apply_keeps_bare_queue_with_runs` sets up its Release 1 queue and run again safely when a busy test server answers 503, and the light-burst test waits until a host has had all its slots going at once instead of counting on runs starting within 20 s, and creates its runs again safely after a 503. (CI-FLAKY-APPLY)
+- A pinned signing key whose expiry cannot be read, such as a number in `not_after`, no longer verifies requests without its expiry being checked; it verifies nothing, and the log names the file and the field. An `expect.state` torca does not know is refused as `bad_request` for that request only, and one entry of `cloud-state.json` that does not load is reported `unknown` instead of starting a new epoch. A signed request can no longer run a second time because its entry was forgotten too early: an entry with no usable expiry is kept as long as any request can be valid, and only the Bridge's own clock lets one go. (CLOUD-INPUTS)
+- A blocked ticket whose work was merged no longer stays blocked when its rebuild was retried by torca (the last run of the retry counts), when the old pull request was merged after the check (it is checked again once the pull request leaves the open list; closed without a merge settles it), or when the work landed through an older run's branch (all earlier branches are checked, newest first). Tickets an older version settled this way are checked again once after the upgrade, a few per pass. (LANDED-RECHECK)
+- A ticket waiting `ready` for its rebuild after a conflict is now done, without the run, when a person merges its old pull request first; tickets that wait for it may start. No GitHub call is made while the pull request is open, a pull request closed without a merge lets the rebuild go on, and a ticket that intake claimed or a person requeued meanwhile is left alone. (LANDED-WHILE-READY)
+- A GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) glued to the text before it, such as `count=42ghp_…`, is now redacted in the live and the final log when it has the real token length; shorter or longer runs, identifiers, commit ids and base64 stay readable. (REDACT-GLUED-TOKEN)
+- The integration test of two workers sharing a batch no longer fails when the busy test server answers 503 to a new run: it asks again with an idempotency key. (CI-SPREAD-503)
+
+
 # torca 1.5.4 (2026-12-21)
 
 ## Added

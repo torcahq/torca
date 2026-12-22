@@ -14,6 +14,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from torca.contracts.cloud.base import EventRow, KindData
+from torca.merger_model import MergerEventType
 from torca.redact import redact_model
 
 __all__ = [
@@ -61,8 +62,16 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "repo": CONFIG,
         "publisher": CONFIG,
         "base_branch": CONFIG,
-        "weight": CONFIG,
+        "weight": STATE,
+        "max_running": STATE,
         "limits": CONFIG,
+        "queue": STATE,
+        "running": STATE,
+        "ready": STATE,
+        "held": STATE,
+        "set_by": STATE,
+        "set_at": STATE,
+        "digest": STATE,
     },
     "ticket": {
         **dict.fromkeys(
@@ -83,6 +92,10 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
                 "updated_at",
                 "source_system",
                 "source_type",
+                "queue",
+                "band",
+                "priority_set_by",
+                "priority_set_at",
             ),
             STATE,
         ),
@@ -118,6 +131,28 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "cost_usd",
             "cost_estimated",
             "verify",
+        ),
+        STATE,
+    ),
+    "tqueue": dict.fromkeys(
+        (
+            "id",
+            "name",
+            "priority",
+            "weight",
+            "share_pct",
+            "max_running",
+            "route",
+            "default",
+            "paused",
+            "projects",
+            "running",
+            "ready",
+            "held",
+            "changed_at",
+            "changed_by",
+            "deleted_at",
+            "old_names",
         ),
         STATE,
     ),
@@ -160,6 +195,88 @@ _JOB_FINISHED: Mapping[str, str] = {
     "summary_md": TICKETS,
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
+# The merger's events: ids, counts, states and commit ids are state; titles, branch names, pull
+# request links and reasons are tickets. A run's output is never sent.
+_MERGER: Mapping[str, str] = {
+    **dict.fromkeys(
+        (
+            "project",
+            "from",
+            "state",
+            "by",
+            "kind",
+            "paused",
+            "entry_id",
+            "pr_number",
+            "head_sha",
+            "merge_sha",
+            "run_id",
+            "sha",
+            "green_sha",
+            "red_sha",
+            "covers",
+            "tries",
+            "job_key",
+            "cause_id",
+            "closed_as",
+            "culprit_entry_id",
+            "culprit_sha",
+            "fix_attempts",
+            "fix_ticket_id",
+        ),
+        STATE,
+    ),
+    **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason", "signature"), TICKETS),
+}
+# The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
+# branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),
+# repository addresses and a rebuild's ``previous_attempt`` are never sent.
+_BATCH: Mapping[str, str] = {
+    **dict.fromkeys(
+        ("project", "tickets", "base", "key", "commit", "run", "passed", "head"), STATE
+    ),
+    **dict.fromkeys(("branch", "reason"), TICKETS),
+}
+_LANDING: Mapping[str, str] = {
+    **dict.fromkeys(("base", "run", "runner", "result", "rebuilds"), STATE),
+    **dict.fromkeys(
+        ("branch", "paths", "pr_url", "superseded_by", "ref", "how", "landed", "skipped"), TICKETS
+    ),
+}
+_GATE_LANDING: Mapping[str, Mapping[str, str]] = {
+    "gate.merged": {"pr_url": TICKETS, "sha": STATE, "method": STATE},
+    "gate.blocked": {"pr_url": TICKETS, "reason": TICKETS, "failing": TICKETS},
+    "gate.denied": {"pr_url": TICKETS},
+    "gate.waiting": {"pr_url": TICKETS, "since": STATE},
+    **dict.fromkeys(
+        (
+            "gate.batch_started",
+            "gate.batch_landed",
+            "gate.batch_failed",
+            "gate.batch_red",
+            "gate.batch_submitted",
+            "gate.batch_tested",
+            "gate.batch_test_lost",
+        ),
+        _BATCH,
+    ),
+    **dict.fromkeys(
+        (
+            "landing.checked",
+            "landing.conflict",
+            "landing.landed",
+            "landing.landed_checked",
+            "landing.merge_queued",
+            "landing.ready_checked",
+            "landing.rebuild",
+            "landing.rebuild_wanted",
+            "landing.blocked",
+            "landing.superseded",
+            "landing.superseded_closed",
+        ),
+        _LANDING,
+    ),
+}
 
 EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "job.finished"): _JOB_FINISHED,
@@ -178,6 +295,8 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "watch.route_unserved"): _WATCH,
     ("events", "watch.route_starved"): _WATCH,
     ("events", "reconcile.host_offline"): {"host": STATE, "last_seen": STATE},
+    **{("events", type_): fields for type_, fields in _GATE_LANDING.items()},
+    **{("events", what.type): _MERGER for what in MergerEventType},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,
     # PR link, reset note) and so belongs to ``tickets``.
     ("ticket_events", "state"): {"to": STATE},
