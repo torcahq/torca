@@ -206,6 +206,11 @@ class TicketDetailView(TicketView):
     resolved: dict[str, Any]
     #: Every promote of the ticket's result branches, oldest first.
     promotions: list[PromotionView]
+    #: ``urgent``, ``high``, ``normal`` or ``low`` (see :func:`band`).
+    band: str
+    #: Who last set the priority or place (``ticket set``, ``ticket move``), and when.
+    priority_set_by: str | None
+    priority_set_at: datetime | None
 
 
 class CancelView(ViewModel):
@@ -603,6 +608,9 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             changed_files=changed,
             resolved=resolved,
             promotions=promotions,
+            band=band(ticket.priority, _urgent_priority(ctx.config)),
+            priority_set_by=ticket.priority_set_by,
+            priority_set_at=ticket.priority_set_at,
         )
     )
 
@@ -695,3 +703,343 @@ def requeue(config_path: str | None, ticket_id: int, *, reset: bool) -> RequeueV
         ticket = _require(ctx, ticket_id)
         ctx.tracker.requeue(_ref(ctx, ticket.id), reset=reset)
     return RequeueView(id=ticket.id, state=ItemState.READY)
+
+
+# ------------------------------------------------------------------- hold, priority and place
+#
+# A web request will call these too: they take ``by`` (who does it) and return a view. Each
+# change is one transaction that reads the ticket again, so a claim by the Bridge between the
+# caller's look and the write is seen and refused.
+
+#: The states in which priority and place still matter; later ones already started a run.
+_IN_LINE = (ItemState.HELD, ItemState.READY)
+_STARTED = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW, ItemState.RETRY)
+
+#: The number each word stores, inside its band. ``urgent`` stores :data:`URGENT_VALUE`.
+PRIORITY_WORDS: dict[str, int] = {"high": 80, "normal": 50, "low": 20}
+URGENT_VALUE = 100
+#: The lowest priority of each band below Urgent, highest band first.
+BAND_FLOORS: tuple[tuple[str, int], ...] = (("high", 70), ("normal", 40), ("low", 0))
+
+
+def band(priority: int, urgent_priority: int) -> str:
+    """The band of ``priority``: ``urgent`` at or above ``urgent_priority``, else ``high`` (70
+    and more), ``normal`` (40 and more) or ``low``."""
+    if priority >= urgent_priority:
+        return "urgent"
+    return next(name for name, floor in BAND_FLOORS if priority >= floor)
+
+
+def _urgent_priority(config: TorcaConfig) -> int:
+    return config.intake.urgent_priority
+
+
+def priority_value(config: TorcaConfig, value: str) -> int:
+    """The number to store for ``value``: a word (see :data:`PRIORITY_WORDS`) or 0-100.
+
+    A word other than ``urgent`` never gives an urgent number: when ``[intake] urgent_priority``
+    reaches into its band the word stores the highest number below it, and is refused when the
+    whole band is urgent. ``urgent`` needs ``urgent_priority`` set in the configuration.
+    """
+    word = value.strip().lower()
+    urgent = _urgent_priority(config)
+    if word == "urgent":
+        if "urgent_priority" not in config.intake.model_fields_set:
+            raise TicketError(
+                '"urgent" is refused: [intake] urgent_priority is not set in the configuration, '
+                "so this installation has not chosen which priority skips the fair share; set it "
+                "(for example 90) or give a number from 0 to 100"
+            )
+        return URGENT_VALUE  # urgent_priority is at most 100
+    if word in PRIORITY_WORDS:
+        floor = dict(BAND_FLOORS)[word]
+        number = min(PRIORITY_WORDS[word], urgent - 1)
+        if number < floor:
+            raise TicketError(
+                f'"{word}" is refused: [intake] urgent_priority = {urgent} makes every priority '
+                f"from {urgent} up urgent, which covers the whole {word.capitalize()} band "
+                f'({floor} and more); give a number or "urgent"'
+            )
+        return number
+    if word.isdigit() and 0 <= int(word) <= 100:
+        return int(word)
+    raise UnknownChoice(
+        f"priority must be urgent, high, normal, low or a number from 0 to 100, not {value!r}"
+    )
+
+
+class HoldView(ViewModel):
+    """The result of ``ticket hold``: held now, held already, and refused with a reason."""
+
+    held: list[int]
+    unchanged: list[int]
+    skipped: list[SkippedView]
+
+
+class LineChangeView(ViewModel):
+    """The result of ``ticket set`` and ``ticket move``. ``changed`` is False when nothing was."""
+
+    id: int
+    project: str
+    changed: bool
+    old_priority: int
+    priority: int
+    old_band: str
+    band: str
+    #: The ticket's place in its project's line of held and ready tickets, from 1.
+    old_position: int
+    position: int
+    #: The ticket it now goes right before (``move`` only).
+    before: int | None = None
+    #: What a person should know, such as a band that changed with the move.
+    notes: list[str] = Field(default_factory=list)
+
+
+def _not_in_line(ticket: Ticket) -> TicketError:
+    if ticket.state in _STARTED:
+        return TicketError(
+            f"ticket {ticket.id} is {ticket.state.value}: it was already started, and its "
+            "priority and place have no effect on a started run"
+        )
+    return TicketError(
+        f"ticket {ticket.id} is {ticket.state.value}: priority and place can only be changed "
+        "while a ticket is held or ready"
+    )
+
+
+def _hold_refusal(ticket_id: int, ticket: Ticket | None) -> SkippedView | None:
+    if ticket is None:
+        return SkippedView(id=ticket_id, reason=f"no ticket {ticket_id}")
+    if ticket.state in (ItemState.READY, ItemState.HELD):
+        return None
+    if ticket.state in _STARTED:
+        reason = (
+            f"it is {ticket.state.value}: it was already started; "
+            f"use 'torca ticket cancel {ticket_id}' to stop it"
+        )
+    else:
+        reason = f"it is {ticket.state.value}: only a ready ticket can be held"
+    return SkippedView(id=ticket_id, reason=reason)
+
+
+def hold(config_path: str | None, ticket_ids: Sequence[int], *, by: str | None = None) -> HoldView:
+    """Hold ``ready`` tickets again (T16) until ``ticket approve``; others are skipped.
+
+    A ticket that is ``held`` already is left as it is and records nothing.
+    """
+    ctx = _open(config_path)
+    who = by or _creator()
+    held: list[int] = []
+    unchanged: list[int] = []
+    skipped: list[SkippedView] = []
+    for ticket_id in dict.fromkeys(ticket_ids):
+        with _errors(), ctx.store.transaction() as db:
+            ticket = _find(ctx.store, db, ticket_id)
+            if reason := _hold_refusal(ticket_id, ticket):
+                skipped.append(reason)
+            elif ticket is not None and ticket.state is ItemState.HELD:
+                unchanged.append(ticket_id)
+            elif ticket is not None:
+                ctx.store.move(db, ticket, ItemState.HELD, body=f"held by {who}", data={"by": who})
+                held.append(ticket_id)
+    return HoldView(held=held, unchanged=unchanged, skipped=skipped)
+
+
+def _line_ticket(ctx: _Context, db: sqlite3.Connection, ticket_id: int) -> Ticket:
+    ticket = _find(ctx.store, db, ticket_id)
+    if ticket is None:
+        raise NotFound(f"no ticket {ticket_id}")
+    if ticket.state not in _IN_LINE:
+        raise _not_in_line(ticket)
+    return ticket
+
+
+def _position(line: Sequence[Ticket], ticket_id: int) -> int:
+    return next(i for i, t in enumerate(line, start=1) if t.id == ticket_id)
+
+
+def _record_change(
+    ctx: _Context, db: sqlite3.Connection, view: LineChangeView, change: str, who: str
+) -> None:
+    """The ticket event of a priority or place change: who, and the old and new values.
+
+    No ``to`` key: that marks a change of state (see ``tickets_needing_attention``).
+    """
+    old = f"{view.old_priority} ({view.old_band})"
+    new = f"{view.priority} ({view.band})"
+    if change == "priority":
+        body = f"priority {old} -> {new}, set by {who}"
+    else:
+        body = (
+            f"moved from place {view.old_position} to {view.position} in the line of "
+            f"{view.project}, priority {old} -> {new}, by {who}"
+        )
+    data: dict[str, Any] = {
+        "change": change,
+        "by": who,
+        "old_priority": view.old_priority,
+        "new_priority": view.priority,
+        "old_band": view.old_band,
+        "new_band": view.band,
+        "old_position": view.old_position,
+        "new_position": view.position,
+    }
+    if view.before is not None:
+        data["before"] = view.before
+    ctx.store.record(db, view.id, "comment", body=body, data=data)
+
+
+def _change_view(
+    ticket: Ticket,
+    urgent: int,
+    old_position: int,
+    **changes: Any,  # noqa: ANN401
+) -> LineChangeView:
+    values: dict[str, Any] = {
+        "id": ticket.id,
+        "project": ticket.project,
+        "changed": False,
+        "old_priority": ticket.priority,
+        "priority": ticket.priority,
+        "old_position": old_position,
+        "position": old_position,
+    } | changes
+    return LineChangeView(
+        **values,
+        old_band=band(ticket.priority, urgent),
+        band=band(values["priority"], urgent),
+    )
+
+
+def set_priority(
+    config_path: str | None, ticket_id: int, value: str, *, by: str | None = None
+) -> LineChangeView:
+    """Set a ``held`` or ``ready`` ticket's priority to a word or a number (see
+    :func:`priority_value`). Its place starts afresh, at its age among that priority.
+
+    The same priority again changes and records nothing.
+    """
+    ctx = _open(config_path)
+    who = by or _creator()
+    number = priority_value(ctx.config, value)
+    urgent = _urgent_priority(ctx.config)
+    with _errors(), ctx.store.transaction() as db:
+        ticket = _line_ticket(ctx, db, ticket_id)
+        old_position = _position(ctx.store.line(db, ticket.project), ticket.id)
+        if number == ticket.priority:
+            return _change_view(ticket, urgent, old_position)
+        ctx.store.set_priority(db, ticket.id, number, place=0, by=who, at=ctx.store.clock())
+        view = _change_view(
+            ticket,
+            urgent,
+            old_position,
+            changed=True,
+            priority=number,
+            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+        )
+        _record_change(ctx, db, view, "priority", who)
+    return view
+
+
+def _move_target(
+    ctx: _Context, db: sqlite3.Connection, ticket: Ticket, others: list[Ticket], before: int | None
+) -> Ticket | None:
+    """The ticket to go right before: ``before``, or the first of the line for ``--top``."""
+    if before is None:
+        return others[0] if others else None
+    target = _find(ctx.store, db, before)
+    if target is None:
+        raise NotFound(f"no ticket {before}")
+    if target.id == ticket.id:
+        raise TicketError("a ticket cannot be moved before itself")
+    if target.project != ticket.project:
+        raise TicketError(
+            f"ticket {target.id} is in project {target.project}, ticket {ticket.id} in "
+            f"{ticket.project}: a move only changes the order inside a project; between "
+            "projects the fair share decides"
+        )
+    if target.state not in _IN_LINE:
+        raise TicketError(
+            f"ticket {target.id} is {target.state.value}: it is not waiting in the line"
+        )
+    return target
+
+
+def move(
+    config_path: str | None,
+    ticket_id: int,
+    *,
+    before: int | None = None,
+    by: str | None = None,
+) -> LineChangeView:
+    """Move a ``held`` or ``ready`` ticket to the top of its project's line, or right before
+    ``before`` (a held or ready ticket of the same project).
+
+    The ticket takes the priority of the one it goes before, so going above a higher band raises
+    its band. A move never makes a ticket urgent: before an urgent ticket it goes to the top of
+    the tickets that are not. The order between projects stays the fair share's. A ticket that
+    is in that place already changes and records nothing.
+    """
+    ctx = _open(config_path)
+    who = by or _creator()
+    urgent = _urgent_priority(ctx.config)
+    with _errors(), ctx.store.transaction() as db:
+        ticket = _line_ticket(ctx, db, ticket_id)
+        line = ctx.store.line(db, ticket.project)
+        others = [t for t in line if t.id != ticket.id]
+        target = _move_target(ctx, db, ticket, others, before)
+        notes: list[str] = []
+        if target is not None and target.priority >= urgent > ticket.priority:
+            notes.append(
+                f"ticket {target.id} is urgent and a move never makes a ticket urgent: "
+                f"ticket {ticket.id} goes to the top of the tickets that are not"
+            )
+            target = next((t for t in others if t.priority < urgent), None)
+        old_position = _position(line, ticket.id)
+        already = target is None or (
+            old_position < len(line) and line[old_position].id == target.id
+        )
+        if target is None or already:
+            return _change_view(
+                ticket,
+                urgent,
+                old_position,
+                before=None if target is None else target.id,
+                notes=notes,
+            )
+        priority = target.priority
+        group = [t for t in others if t.priority == priority]
+        group.insert(group.index(target), ticket)
+        now = ctx.store.clock()
+        # The end of the group that is in order of age keeps place 0, as every new ticket has, and
+        # what comes before it counts up to -1: a ticket added later goes last, not ahead of these.
+        tail = len(group) - 1
+        while tail > 0 and (group[tail - 1].created_at, group[tail - 1].id) < (
+            group[tail].created_at,
+            group[tail].id,
+        ):
+            tail -= 1
+        for i, t in enumerate(group):
+            place = min(0, i - tail)
+            if t.id == ticket.id:
+                ctx.store.set_priority(db, t.id, priority, place=place, by=who, at=now)
+            elif t.place != place:
+                ctx.store.set_place(db, t.id, place)
+        old_band, new_band = band(ticket.priority, urgent), band(priority, urgent)
+        if new_band != old_band:
+            verb = "raised" if priority > ticket.priority else "lowered"
+            notes.append(
+                f"{verb} from {old_band} to {new_band}: ticket {target.id} has priority {priority}"
+            )
+        view = _change_view(
+            ticket,
+            urgent,
+            old_position,
+            changed=True,
+            priority=priority,
+            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            before=target.id,
+            notes=notes,
+        )
+        _record_change(ctx, db, view, "place", who)
+    return view

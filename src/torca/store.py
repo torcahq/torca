@@ -48,6 +48,8 @@ __all__ = [
 ]
 
 DB_NAME = "torca.db"
+#: The order of the line of tickets, the same as :func:`torca.model.queue_key`.
+TICKET_ORDER = "t.priority DESC, t.place, t.created_at, t.id"
 BUSY_TIMEOUT_MS = 5000
 RUN_CLAIM_KEEP = timedelta(days=7)
 """How long a ``run_claims`` row is kept: jobs run for hours, never for days."""
@@ -154,6 +156,11 @@ class Ticket:
     #: The named set the ticket belongs to, such as a story; a set exists while a ticket names it.
     group: str | None = None
     release: str | None = None
+    #: Who last set the priority with ``ticket set`` or ``ticket move``, and when; ``None`` before.
+    priority_set_by: str | None = None
+    priority_set_at: datetime | None = None
+    #: The place among tickets of the same priority, lowest first; 0 unless ``ticket move`` set it.
+    place: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +257,8 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["state"] = ItemState(values["state"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
+    if values["priority_set_at"] is not None:
+        values["priority_set_at"] = datetime.fromisoformat(values["priority_set_at"])
     return Ticket(**values)
 
 
@@ -579,7 +588,8 @@ class Store:
         unblocked: bool = False,
         per_project: bool = False,
     ) -> list[Ticket]:
-        """Tickets in ``states`` (default: all), highest priority first, then oldest first.
+        """Tickets in ``states`` (default: all) in line order: highest priority first, then by
+        ``place`` (which ``ticket move`` sets), then oldest first, then by id.
 
         ``unblocked`` leaves out tickets with a prerequisite that is not ``done``.
 
@@ -600,16 +610,16 @@ class Store:
                 " LEFT JOIN tickets p ON p.id = a.value WHERE p.state IS NOT ?)"
             )
             params.append(ItemState.DONE.value)
-        order = "t.priority DESC, t.created_at, t.id"
+        order = TICKET_ORDER
         tail = f"ORDER BY {order}"
         if limit is not None and per_project:
             # Rank tickets within their project, take whole rounds of ranks, keep today's order.
             # Only constants of this module go into the text; values go through `params`.
             where = (
-                "t.id IN (SELECT r.id FROM (SELECT t.id, t.priority, t.created_at,"  # noqa: S608
-                f" ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY {order}) AS rnk"
+                "t.id IN (SELECT r.id FROM (SELECT t.id, t.priority, t.place,"  # noqa: S608
+                f" t.created_at, ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY {order}) AS rnk"
                 f" FROM tickets t WHERE {where}) r"
-                " ORDER BY r.rnk, r.priority DESC, r.created_at, r.id LIMIT ?)"
+                f" ORDER BY r.rnk, {order.replace('t.', 'r.')} LIMIT ?)"
             )
             params.append(max(limit, 0))
         elif limit is not None:
@@ -630,9 +640,7 @@ class Store:
                 SELECT MAX(s.id) FROM ticket_events s
                 WHERE s.ticket_id = t.id AND json_extract(s.data_json, '$.to') IS NOT NULL
             ), 0))"""
-        return self._select(
-            where, [ItemState.BLOCKED.value], "ORDER BY t.priority DESC, t.created_at, t.id"
-        )
+        return self._select(where, [ItemState.BLOCKED.value], f"ORDER BY {TICKET_ORDER}")
 
     def move(
         self,
@@ -661,6 +669,44 @@ class Store:
             (to.value, claim_id, ticket.id),
         )
         self.record(db, ticket.id, kind, body=body, data=extra)
+
+    @staticmethod
+    def set_priority(
+        db: sqlite3.Connection,
+        ticket_id: int,
+        priority: int,
+        *,
+        place: int,
+        by: str,
+        at: datetime,
+    ) -> None:
+        """Store a ticket's priority, place and who set them, inside a transaction.
+
+        Records no event: the caller does, with the old and the new value.
+        """
+        if not 0 <= priority <= 100:
+            raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        db.execute(
+            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?"
+            " WHERE id = ?",
+            (priority, place, by, _stamp(at), ticket_id),
+        )
+
+    @staticmethod
+    def set_place(db: sqlite3.Connection, ticket_id: int, place: int) -> None:
+        """Only renumber a ticket's place; callers keep its order among the others."""
+        db.execute("UPDATE tickets SET place = ? WHERE id = ?", (place, ticket_id))
+
+    @staticmethod
+    def line(db: sqlite3.Connection, project: str) -> list[Ticket]:
+        """The ``held`` and ``ready`` tickets of ``project`` in line order."""
+        # Only the module's constant goes into the text; values go through the parameters.
+        query = (
+            "SELECT * FROM tickets t WHERE t.project = ? AND t.state IN (?, ?)"  # noqa: S608
+            f" ORDER BY {TICKET_ORDER}"
+        )
+        params = (project, ItemState.HELD.value, ItemState.READY.value)
+        return [_ticket(row) for row in db.execute(query, params)]
 
     def record(
         self,

@@ -709,6 +709,11 @@ torca ticket approve 1 2 --yes  # required when not on a terminal
 held ticket, use `torca ticket cancel <id>`. A cancelled ticket that is requeued becomes `ready` without approval.
 Adding a ticket with an `external_ref` that already exists changes nothing, so `--held` does not hold it.
 
+`torca ticket hold <id>...` holds `ready` tickets again; `approve` undoes it. A `claimed`, `running` or `in_review`
+ticket was already started and is skipped: stop it with `torca ticket cancel <id>`. A ticket that is held already is
+listed as `unchanged` and nothing is recorded. To change a ticket's priority or its place in the line instead, see
+[Priority and place in line](queues.md#priority-and-place-in-line).
+
 ## Changed files
 
 `torca ticket show <id> --json` has `changed_files`: the files that the latest reported run's pushed commit changed

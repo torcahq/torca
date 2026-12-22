@@ -176,11 +176,13 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T13", _I.HELD, _I.CANCELLED, "torca ticket cancel"),
     _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
     _IT("T15", _I.HELD, _I.READY, "torca ticket approve"),
+    _IT("T16", _I.READY, _I.HELD, "torca ticket hold"),
 )
-"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T15), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T16), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
+``torca ticket hold`` holds a ``ready`` ticket again (T16), before anything claimed it.
 """
 
 _J = JobPhase
@@ -327,6 +329,19 @@ class TicketSource(BaseModel):
         return any(value is not None for value in self.__dict__.values())
 
 
+def queue_key(
+    priority: int, place: int, created_at: datetime, item_id: str | int
+) -> tuple[int, int, datetime, tuple[int, int | str]]:
+    """The order of the line of items: priority (highest first), place, age, then id.
+
+    The same as :data:`torca.store.TICKET_ORDER`. An id of digits sorts as a number, as the
+    store does.
+    """
+    text = str(item_id)
+    number: tuple[int, int | str] = (0, int(text)) if text.isdigit() else (1, text)
+    return (-priority, place, created_at, number)
+
+
 class WorkItem(BaseModel):
     """One item as a tracker reports it (SPEC §4.1, with the Release 1 additions of R31)."""
 
@@ -351,6 +366,8 @@ class WorkItem(BaseModel):
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)
     source: TicketSource | None = None
+    #: The place among items of the same priority (``torca ticket move``); lowest goes first.
+    place: int = 0
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

@@ -94,6 +94,44 @@ Prefect's own `prefect worker start` with torca's subclass of the process worker
 host reports and, if another worker counts, the Pending and Running job runs: two more Prefect calls per such poll.
 Nothing is configured for the sharing itself; how many runs a worker may start depends on its machine (below).
 
+## Priority and place in line
+
+Intake reads the `ready` tickets in one order, the line: highest `priority` first, then the place a person gave
+with `ticket move`, then the oldest, then the lowest id. `ticket list`, the window intake reads each pass and the
+plan that picks tickets all use it. Between projects the [fair share](configuration.md#torcatoml-intake) decides whose turn it
+is; inside a project the line does. A ticket at or above `[intake] urgent_priority` goes before the fair share.
+
+`priority` is a number from 0 to 100 (50 unless the ticket says otherwise). It falls into a band:
+
+| Band | Priority | `--priority` word stores |
+|---|---|---|
+| Urgent | `[intake] urgent_priority` and more | 100 |
+| High | 70 and more | 80 |
+| Normal | 40 and more | 50 |
+| Low | below 40 | 20 |
+
+```sh
+torca ticket set 12 --priority high      # or urgent, normal, low, or a number such as 65
+torca ticket move 12 --top               # first in its project's line
+torca ticket move 12 --before 9          # right before ticket 9 of the same project
+torca ticket hold 12                     # take it out of the line until 'ticket approve'
+```
+
+- **`set`** stores the number. `urgent` is refused while `urgent_priority` is not set in the configuration. A word
+  other than `urgent` never makes a ticket urgent: if `urgent_priority` reaches into its band, the word stores the
+  highest number below `urgent_priority`, and if it covers the whole band the word is refused (give a number).
+- **`move`** places a ticket inside its own project's line; `--before` a ticket of another project is refused. The
+  ticket takes the priority of the ticket it goes before, so going above a higher band raises its band, and the
+  answer says so. A move never makes a ticket urgent: before an urgent ticket (or with `--top` when the line starts
+  with urgent ones) it goes to the top of the tickets that are not.
+- Both work only on a `held` or `ready` ticket; for a started ticket they are refused, since they would have no effect
+  on its run. A value the ticket already has changes and records nothing.
+
+Each change reads the ticket again inside one store transaction, so a ticket that intake claims at the same moment
+is refused rather than changed. It is recorded in the ticket's history (`torca events export --ticket <id>`) with
+who made it and the old and the new value; `ticket show` prints the band and who set the priority last and when.
+All of them take `--json` and run on the Bridge through the [remote CLI](remote-cli.md) like any other.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a

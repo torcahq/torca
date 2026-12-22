@@ -573,24 +573,40 @@ def _intake(store: Store, config: TorcaConfig) -> list[str]:
 def test_previous_store_migrates_and_intake_selects_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
+    from torca.store_migrations import m0011_queues
+
     config = _config()
     path = tmp_path / DB_NAME
+    previous = MIGRATIONS.index(m0011_queues.STATEMENTS)
+    rows = [("api", 10), ("web", 90), ("api", 50), ("web", 50), ("api", 0)]
+    # What intake selects with the same tickets and no queues at all.
+    plain = Store(tmp_path / "plain" / DB_NAME, clock=clock)
+    for project, priority in rows:
+        plain.add_ticket(project=project, title="t", created_by=ME, priority=priority)
+    expected = _intake(plain, config)
+    assert len(expected) == 5
+    stamp = plain.list_tickets()[0].created_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
     with monkeypatch.context() as patch:
-        patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:-1])
-        old = Store(path, clock=clock)
-        for project, priority in [("api", 10), ("web", 90), ("api", 50), ("web", 50), ("api", 0)]:
-            old.add_ticket(project=project, title="t", created_by=ME, priority=priority)
-        before = _intake(old, config)
-    assert len(before) == 5
+        patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
+        # Plain SQL: today's code reads columns that later migrations add.
+        with Store(path, clock=clock).transaction() as db:
+            for project, priority in rows:
+                db.execute(
+                    "INSERT INTO tickets (project, title, body, labels_json, priority, state,"
+                    " created_by, created_at, updated_at, after_json, overrides_json)"
+                    " VALUES (?, 't', '', '[]', ?, 'ready', ?, ?, ?, '[]', '{}')",
+                    (project, priority, ME, stamp, stamp),
+                )
 
     new = Store(path, clock=clock)
-    assert path.with_name(f"{DB_NAME}.bak-{len(MIGRATIONS) - 1}").is_file()
+    assert path.with_name(f"{DB_NAME}.bak-{previous}").is_file()
     with new.read() as db:
         assert Store._version(db) == len(MIGRATIONS)
         assert db.execute("SELECT count(*) FROM queues").fetchone()[0] == 0
     queue_store.ensure_route_queues(new, config)
     assert names(new) == ["default", "gpu"]
-    assert _intake(new, config) == before
+    assert _intake(new, config) == expected
 
 
 def test_bridge_makes_the_route_queues_when_it_reads_its_config(tmp_path: Path) -> None:

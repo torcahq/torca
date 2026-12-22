@@ -1,0 +1,1 @@
+`torca ticket hold`, `torca ticket set --priority urgent|high|normal|low|N` and `torca ticket move --top|--before` change a held or ready ticket's place in its project's line without cancelling it; each change is recorded with who made it, and `ticket show` prints the priority band and who set it. (QUEUES-TICKET-CONTROL)

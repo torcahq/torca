@@ -18,7 +18,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.landing import InflightItem, paths_overlap
-from torca.model import Pause, WorkItem
+from torca.model import Pause, WorkItem, queue_key
 from torca.pauses import covers
 from torca.store import QuotaWindowRow
 
@@ -117,9 +117,10 @@ class Plan:
     waiting: dict[ItemRef, str] = field(default_factory=dict)
 
 
-def _order(c: Candidate) -> tuple[int, datetime, str, str]:
+def _order(c: Candidate) -> tuple[object, ...]:
+    """The line order of :func:`torca.model.queue_key` (as the store and ``ticket list``)."""
     item = c.item
-    return (-item.priority, item.created_at, item.ref.id, item.ref.tracker)
+    return (*queue_key(item.priority, item.place, item.created_at, item.ref.id), item.ref.tracker)
 
 
 def _fresh_hosts(inputs: PlanInputs) -> list[HostReport]:
@@ -235,7 +236,16 @@ class _Picker:
             return self.urgent.popleft(), True
         if not self.queues:
             return None
-        key = min(self.queues, key=lambda p: (self._load(p), self.rank[id(self.queues[p][0])]))
+        # Between projects that are equally far behind, the heavier one goes first: by age alone, a
+        # lighter project with older tickets would win every tie, and few slots are mostly ties.
+        key = min(
+            self.queues,
+            key=lambda p: (
+                self._load(p),
+                -self.inputs.weights.get(p, 1),
+                self.rank[id(self.queues[p][0])],
+            ),
+        )
         queue = self.queues[key]
         c = queue.popleft()
         if not queue:
