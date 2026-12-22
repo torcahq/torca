@@ -62,7 +62,7 @@ def _duration(text: str) -> int:
 def pause(
     ctx: typer.Context,
     scope: Annotated[
-        str, typer.Argument(metavar="SCOPE", help="all, project:P, host:H or runner:R.")
+        str, typer.Argument(metavar="SCOPE", help="all, project:P, host:H, runner:R or queue:Q.")
     ] = "all",
     duration: Annotated[
         str | None,

@@ -43,6 +43,7 @@ ticket.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sqlite3
 import uuid
@@ -71,7 +72,7 @@ from torca.landing import InflightItem
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.notify import notify
 from torca.pauses import add_pause
-from torca.plan import Candidate, Plan, PlanInputs, plan
+from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, plan
 from torca.plugins import (
     Notification,
     Notifier,
@@ -131,12 +132,17 @@ running jobs for the fair share."""
 _ROUTE_TAG = "torca-route:"
 _PROJECT_TAG = "torca-project:"
 _RUNNER_TAG = "torca-runner:"
+_TICKET_TAG = "torca-ticket:"
+_QUEUE_TAG = "torca-queue:"
 
 
 class PrefectPort(Protocol):
     """What intake uses of :mod:`torca.prefect_io` (the module itself, or its double)."""
 
-    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo: ...
+    def submit_job(self, spec: JobSpec, scheduled_time: datetime | None = None) -> RunInfo:
+        """Also takes ``queue=<id>`` (the ``torca-queue:<id>`` tag) when the pass knows the
+        ticket queues; a double without queues is never given it."""
+        ...
 
     def find_runs(
         self,
@@ -251,6 +257,77 @@ def _unstarted_by_queue(runs: Sequence[RunInfo]) -> dict[tuple[str, str], int]:
         if route and runner:
             counts[route, runner] = counts.get((route, runner), 0) + 1
     return counts
+
+
+@dataclass(frozen=True, slots=True)
+class _Queues:
+    """The ticket queues of one pass (``docs/ticket-queues.md``)."""
+
+    queues: dict[str, PlanQueue]
+    running: dict[str, int]
+    running_in_queue: dict[tuple[str, str], int]
+    shares: bool
+
+
+def _queue_of(
+    deps: IntakeDeps, lookup: queue_store.QueueMap, project: str, ref: ItemRef, route: str
+) -> str:
+    """The queue id of a ticket: see :meth:`torca.queue_store.QueueMap.of`. A ticket of another
+    tracker goes by its project, then its route."""
+    ticket_id = _ticket_id(deps, ref)
+    ticket = deps.store.get_ticket(ticket_id) if ticket_id is not None else None
+    if ticket is not None:
+        return lookup.of(ticket).id
+    project_queue = lookup.projects.get(project)
+    return project_queue or lookup.by_route.get(route) or lookup.default.id
+
+
+def _with_queues(
+    deps: IntakeDeps, candidates: list[Candidate], runs: Sequence[RunInfo]
+) -> tuple[list[Candidate], _Queues | None]:
+    """Give each candidate its queue and count the unfinished runs per queue: by the run's
+    ``torca-queue:<id>`` tag, else (a run submitted before queues, or by the reconciler) by its
+    ticket's present queue. ``None`` when the store has no queues yet."""
+    try:
+        lookup = queue_store.queue_map(deps.store, deps.config)
+        shares = queue_store.queue_shares_in_effect(deps.store)
+    except (queue_store.QueueNotFound, sqlite3.Error, StoreError) as error:
+        _log.debug("no ticket queues, planning without them: %s", error)
+        return candidates, None
+    queues = {
+        q.id: PlanQueue(
+            id=q.id, name=q.name, priority=q.priority, weight=q.weight, max_running=q.max_running
+        )
+        for q in lookup.queues.values()
+    }
+    with_queue = [
+        dataclasses.replace(
+            c, queue=_queue_of(deps, lookup, c.spec.project, c.item.ref, c.spec.route)
+        )
+        for c in candidates
+    ]
+    running: dict[str, int] = {}
+    running_in_queue: dict[tuple[str, str], int] = {}
+    for run in runs:
+        project = next(
+            (t.removeprefix(_PROJECT_TAG) for t in run.tags if t.startswith(_PROJECT_TAG)), ""
+        )
+        queue = next((t.removeprefix(_QUEUE_TAG) for t in run.tags if t.startswith(_QUEUE_TAG)), "")
+        if queue not in lookup.queues:  # no tag, or a queue deleted since
+            ticket = next(
+                (t.removeprefix(_TICKET_TAG) for t in run.tags if t.startswith(_TICKET_TAG)), ""
+            )
+            tracker, _, ident = ticket.partition("/")
+            if not ident:
+                continue
+            route = next(
+                (t.removeprefix(_ROUTE_TAG) for t in run.tags if t.startswith(_ROUTE_TAG)), ""
+            )
+            queue = _queue_of(deps, lookup, project, ItemRef(tracker=tracker, id=ident), route)
+        running[queue] = running.get(queue, 0) + 1
+        if project:
+            running_in_queue[queue, project] = running_in_queue.get((queue, project), 0) + 1
+    return with_queue, _Queues(queues, running, running_in_queue, shares)
 
 
 def step_specs(
@@ -373,7 +450,10 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     faults.hit(AFTER_CLAIM)
 
     try:
-        run = deps.prefect.submit_job(spec)
+        if c.queue:
+            run = deps.prefect.submit_job(spec, queue=c.queue)  # type: ignore[call-arg]
+        else:
+            run = deps.prefect.submit_job(spec)
     except PrefectUnavailable as exc:
         # Keep the claim: the reconciler resubmits it with the same key after claim_grace_s.
         _log.warning("Prefect unavailable, %s stays claimed, pass stopped: %s", ref, exc)
@@ -399,6 +479,8 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
         "tier": c.tier,
         "tier_step": c.step,
     }
+    if c.queue:
+        data["queue"] = c.queue
     if c.skipped:
         data["skipped"] = c.skipped
     deps.store.append_event(
@@ -692,6 +774,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     unstarted = _unstarted_by_route(unstarted_runs)
     started_runs = deps.prefect.find_runs(["torca"], _STARTED)
     running = _running_by_project([*unstarted_runs, *started_runs])
+    candidates, queues = _with_queues(deps, candidates, [*unstarted_runs, *started_runs])
     accounts = {name: account_key(cfg, name) for name in cfg.runners}
     caps: dict[str, int] = {}
     for name, runner_cfg in cfg.runners.items():
@@ -722,12 +805,16 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
             accounts=accounts,
             running_by_runner=_running_by_runner([*unstarted_runs, *started_runs]) if caps else {},
             max_concurrent=caps,
+            queues=queues.queues if queues else {},
+            running_by_queue=queues.running if queues else {},
+            running_by_queue_project=queues.running_in_queue if queues else {},
+            queue_shares=queues.shares if queues else False,
         )
     )
     waiting = {**failed, **decided.waiting}
     _budget_reasons(waiting, pauses)
     if dry_run:
-        return Plan(selected=list(decided.selected), waiting=waiting)
+        return Plan(selected=list(decided.selected), waiting=waiting, queue_of=decided.queue_of)
 
     blocked = _refresh_bases(deps, decided.selected)
     submitted: list[Candidate] = []
@@ -746,4 +833,4 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         waiting[c.item.ref] = reason or "not started"
         if stop:
             stop_reason = reason
-    return Plan(selected=submitted, waiting=waiting)
+    return Plan(selected=submitted, waiting=waiting, queue_of=decided.queue_of)

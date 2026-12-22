@@ -61,7 +61,8 @@ def test_list_after_first_start() -> None:
     assert rows["default"]["projects"] == ["api"]
     assert rows["gpu"]["projects"] == ["web"]
     assert rows["gpu"]["share_pct"] == 50.0
-    assert "later" in view["note"]
+    assert view["rule"] == "projects"
+    assert "decide nothing yet" in view["note"]
     text = ok("list").stdout
     assert text.splitlines()[0].split() == [
         "NAME", "PRIORITY", "SHARE", "LIMIT", "PROJECTS", "RUNNING", "READY", "HELD"

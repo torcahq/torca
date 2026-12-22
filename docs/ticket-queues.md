@@ -4,8 +4,9 @@ A **ticket queue** is a named line of ready tickets, with the policy for that li
 limit. People make, name and change queues while work runs, so torca keeps them in the Bridge's store, not in
 `torca.toml`.
 
-> **Not yet in effect.** This version stores and manages queues only. **Priority, share and limit take effect with a
-> later torca version**; until then the order in which tickets start is the same as before.
+> **After an upgrade the order does not change.** Priority, share and limit decide which ticket starts from the
+> first time a person makes a queue or changes a queue's priority, weight or limit (see
+> [When the queue rule starts](#when-the-queue-rule-starts)).
 
 A ticket queue is not one of Prefect's work queues `<route>@<runner>` ([queues](queues.md)); those stay as they are.
 A **route** says what a machine must have; a **queue** says in which order and how many.
@@ -30,6 +31,85 @@ When the Bridge reads its config, each route in it gets one queue of the same na
 and no limit. The queue of the route `default` (or, if there is none, of `[defaults] route`) is the **default
 queue**. A route added later gets its queue the same way. A route name that is not a valid queue name is turned
 into one (`Big_Mem` becomes `big-mem`). A queue that a person renamed or deleted is never brought back.
+
+## How tickets start
+
+Each intake pass chooses in this order:
+
+```text
+1. urgent tickets of every queue, by (queue priority, then the order of the line)
+2. for queue priority high, then normal, then low:
+     repeat: q = the queue of this priority with the lowest  running(q) / weight(q)
+             p = the project in q with the lowest            running(p in q) / weight(p)
+             t = the head of p's line in q
+a ticket that cannot start does not stop the ones behind it
+```
+
+- Priority between queues is strict; the weights count only between queues of the same priority.
+- A queue's `max running` counts its running and submitted jobs.
+- A project's `weight` and `max_running` (`[projects.<p>]` in `torca.toml`) count inside its queue. When a
+  project's tickets are in several queues, its `max_running` counts its jobs in all of them.
+- Nothing that runs or was submitted is stopped or reordered. A machine is never kept idle: when the tickets of a high
+  queue cannot use it (another route, a runner that is not logged in, a limit), a lower queue's ticket does.
+
+### Example
+
+Two workers with 4 slots each. The queue `product` (priority normal) holds projects A (weight 2), B and C (weight 1);
+the queue `internal` (priority low) holds D and E. Ready are 10 tickets of A, 3 of B, 1 of C, 5 of D and 2 of E.
+
+```
+torca queue add product --priority normal
+torca queue add internal --priority low
+torca queue assign product --project a --project b --project c
+torca queue assign internal --project d --project e
+```
+
+The eight slots go to A 5, B 2, C 1; D and E wait (`behind queue product`). With
+
+```
+torca queue set product --max-running 6
+```
+
+`product` takes at most six, and D and E share the other two slots for as long as they have work.
+
+### When the queue rule starts
+
+After an upgrade there is one queue per route, all normal, weight 1 and no limit. With those queues the choice must be
+the same as before queues existed, so torca keeps the rule from before (the fair share over all projects, whatever
+their queue) **until a person makes a queue or changes a queue's priority, weight or limit**. From then on the queue
+rule above is used, also if the change is undone later. Renaming a queue, choosing another default queue and assigning
+projects or tickets do not start it. `torca queue list` says which rule is used (`rule: projects` or `rule: queues`).
+
+A queue's pause holds under either rule.
+
+### Why a ticket waits
+
+`torca intake --dry-run` gives a reason for every ready ticket, and the queue when the tickets are in more than one.
+`torca ticket show` prints the ticket's queue. The reasons that come from queues are:
+
+| Reason | Meaning |
+|---|---|
+| `queue <name> is at its limit of <n>` | the queue has `max running` jobs running or submitted |
+| `paused: queue <name> until <time>` | the queue is paused (`torca pause queue:<name>`) |
+| `behind queue <name>` | a ticket of that queue took the last free slot: a queue of higher priority, or one of the same priority that is further behind its share |
+
+## Pausing a queue
+
+```
+torca pause queue:nightly
+torca resume queue:nightly
+```
+
+A paused queue starts nothing; the other queues go on, and its running jobs finish. The pause is kept with the queue's
+id, so it holds after a rename; `torca status` shows it with the queue's present name. Older workers never see a queue
+pause: it is kept apart from the other pauses (`queue_pauses` in `torca_pauses`), so no newer `min_worker_version`
+is needed.
+
+## Running jobs and restarts
+
+Every job run gets the tag `torca-queue:<id>`. After the Bridge restarts, the running and submitted jobs count for
+their queue by this tag; a run without it (submitted before this version, or by the reconciler) counts for its
+ticket's present queue.
 
 ## Which queue a ticket is in
 
@@ -56,7 +136,8 @@ torca queue restore overnight
 
 Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca --on <bridge> queue list`).
 
-- `list` shows each queue's name, priority, share, limit, projects, and its running, ready and held tickets.
+- `list` shows each queue's name, priority, share, limit, projects, and its running, ready and held tickets, and
+  which rule chooses the tickets that start (see [When the queue rule starts](#when-the-queue-rule-starts)).
 - `show` adds the queue's id, route, old names and its history.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.

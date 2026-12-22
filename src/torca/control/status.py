@@ -257,6 +257,7 @@ def status(
     prefect: StatusPort = pauses.connect(config)
     now = clock()
     held = prefect.read_pauses().pauses
+    names = pauses.queue_names(config) if any(p.scope.kind == "queue" for p in held) else None
     reports = sorted(prefect.read_host_reports().values(), key=lambda r: r.ts, reverse=True)
 
     truncated = False
@@ -280,7 +281,7 @@ def status(
     jobs.sort(key=lambda j: (order.get(j.state, len(order)), -(j.age_s or 0), j.job_key))
     return redact_model(
         StatusView(
-            pauses=[pause_view(p, now) for p in held],
+            pauses=[pause_view(p, now, names) for p in held],
             routes=[RouteView(route=r, unstarted=n) for r, n in sorted(unstarted.items())],
             jobs=jobs,
             hosts=[_host_view(r, held, now) for r in sorted(reports, key=lambda r: r.host)],

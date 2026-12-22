@@ -40,6 +40,7 @@ __all__ = [
     "queue_events",
     "queue_map",
     "queue_of_ticket",
+    "queue_shares_in_effect",
     "rename_queue",
     "restore_queue",
     "set_queue",
@@ -365,6 +366,29 @@ def queue_of_ticket(store: Store, ticket: Ticket, config: TorcaConfig) -> Queue:
     """The queue of one ticket: the queue a person moved it to, else its project's stored queue,
     else the queue made from its route, else the default queue."""
     return queue_map(store, config).of(ticket)
+
+
+#: The settings whose change by a person turns on the queue rule of the planner.
+_SHARE_SETTINGS = ("priority", "weight", "max_running")
+
+
+def queue_shares_in_effect(store: Store) -> bool:
+    """Whether the planner chooses by queue priority, queue share and then project share
+    (``docs/ticket-queues.md``): from the first time a person made a queue or changed a queue's
+    priority, weight or limit, even if it was changed back or deleted later. Before that, the
+    queues of an upgrade (one per route, all alike) decide nothing and the fair share runs over all
+    projects, as before queues existed."""
+    with store.read() as db:
+        for row in db.execute(
+            "SELECT what, new_json FROM queue_events WHERE actor != ? AND what IN ('add', 'set')",
+            (CONFIG_ACTOR,),
+        ):
+            if row["what"] == "add":
+                return True
+            new = json.loads(row["new_json"] or "{}")
+            if any(k in new for k in _SHARE_SETTINGS):
+                return True
+    return False
 
 
 # ---------------------------------------------------------------------------------- changes
