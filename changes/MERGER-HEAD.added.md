@@ -1,1 +1,0 @@
-The merger tests the head of its base branch once per burst of merges, without pushing anything (a job with `publish.type = "none"`): passed lands the merged pull requests, a failure is tested again, then holds merges with one notice ([merger](docs/merger.md)). (MERGER-HEAD)
