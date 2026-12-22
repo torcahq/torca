@@ -34,6 +34,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import ProjectConfig
+from torca.contracts.cause import CONFLICT_PREFIX, Cause, cause_of
 from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT
@@ -50,7 +51,6 @@ from torca.plugins import (
 )
 from torca.policy import MERGE_RUNNER_TYPE
 from torca.redact import redact
-from torca.runners.merge import CONFLICT_PREFIX
 from torca.store import Event, Store
 from torca.trackers.tickets import NextRun, TicketsTracker
 
@@ -100,10 +100,16 @@ def _last(events: list[Event], *types: str) -> Event | None:
     return found[-1] if found else None
 
 
-def _paths(detail: str) -> list[str]:
-    if not detail.startswith(CONFLICT_PREFIX):
-        return []
-    return [p.strip() for p in detail.removeprefix(CONFLICT_PREFIX).split(",") if p.strip()]
+def _paths(data: dict[str, Any]) -> list[str]:
+    """The conflicting files of a merge run's finished event; none unless it was a conflict.
+
+    The cause and paths the result carried, else (an event of an older worker's result) worked out
+    from its detail.
+    """
+    raw = data.get("cause")
+    paths = [str(p) for p in data.get("cause_paths") or []]
+    cause, paths = cause_of(Cause.read(raw), paths, str(data.get("detail") or ""))
+    return paths if cause is Cause.MERGE_CONFLICT else []
 
 
 def _named(paths: list[str]) -> str:
@@ -201,8 +207,7 @@ class _Act:
         ):
             self._queue_merge(item, runner, branch, base)
             return
-        detail = str(finished.data.get("detail") or "")
-        paths = _paths(detail) or [str(p) for p in conflict.data.get("paths") or []]
+        paths = _paths(finished.data) or [str(p) for p in conflict.data.get("paths") or []]
         self._rebuild_or_block(item, proj, branch, base, paths, events)
 
     @staticmethod

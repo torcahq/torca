@@ -57,11 +57,12 @@ from torca.notify import notify
 from torca.pauses import add_pause
 from torca.plugins import ItemRef, Notification, Notifier, TrackerAdapter
 from torca.policy import (
-    WORKFLOW_PUSH_DETAIL,
     CommentKind,
     NoticeKind,
     ReleaseTo,
     decide,
+    is_paused,
+    is_workflow_push_refused,
 )
 from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
 from torca.queue_store import queue_id_of_item
@@ -274,6 +275,8 @@ class _Plan:
             "decided": self.outcome.value,
             "decline_reason": result.decline_reason,
             "decline_scope": result.decline_scope,
+            "cause": None if result.cause is None else result.cause.value,
+            "cause_paths": list(result.cause_paths),
             "target": None if self.target is None else self.target.value,
             "release_to": self.release_to,
             "counted": self.counted.value,
@@ -535,7 +538,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     # 8. Freed slot: run intake now instead of at its next poll (best effort).
     # Not after a decline for a pause: a host may not have reported its pause yet, and an
     # immediate pass would offer the run to it again at once. The next poll is soon enough.
-    paused = plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED
+    paused = plan.outcome is Outcome.DECLINED and is_paused(result)
     try:
         if not paused:
             deps.prefect.trigger(deps.intake_deployment)
@@ -709,7 +712,7 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished without changes."
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
-        case "blocked" if result.detail.startswith(WORKFLOW_PUSH_DETAIL):
+        case "blocked" if is_workflow_push_refused(result):
             head = (
                 f"Run {run}: this change edits CI workflows; a maintainer must publish it with a "
                 "token that has the Workflows permission. The ticket is blocked; the branch is in "
@@ -740,7 +743,7 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             )
         case None if (
             plan.outcome is Outcome.DECLINED
-            and result.decline_reason == DECLINE_PAUSED
+            and is_paused(result)
             and result.decline_scope == DECLINE_SCOPE_HOST
         ):
             head = (
@@ -748,7 +751,7 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
                 f"not count. Run {nxt} follows{later}, on another host of the route or after the "
                 "pause."
             )
-        case None if plan.outcome is Outcome.DECLINED and result.decline_reason == DECLINE_PAUSED:
+        case None if plan.outcome is Outcome.DECLINED and is_paused(result):
             head = (
                 f"Run {run} was declined because of a pause; it does not count. The ticket "
                 "starts again when the pause is lifted."

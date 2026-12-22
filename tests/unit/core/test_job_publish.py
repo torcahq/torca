@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
@@ -495,6 +496,7 @@ def test_publisher_auth_error_is_auth_expired(
 
     assert result.outcome is Outcome.AUTH_EXPIRED
     assert result.detail.startswith(PUBLISHER_AUTH_DETAIL)
+    assert result.cause is Cause.PUBLISHER_AUTH
     # A rejected forge token is not the runner's login: no sticky runner flag.
     assert auth_failed_at(tmp_path / "state", "fake") is None
 
@@ -647,6 +649,8 @@ def test_workflow_push_refused_is_task_failed_and_keeps_the_branch(
 
     assert result.outcome is Outcome.TASK_FAILED
     assert result.detail == "workflow_push_refused: .github/workflows/ci.yml"
+    assert result.cause is Cause.WORKFLOW_PUSH_REFUSED
+    assert result.cause_paths == [".github/workflows/ci.yml"]
     assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()
 
 

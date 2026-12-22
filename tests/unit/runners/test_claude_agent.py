@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from torca.contracts.cause import Cause
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
@@ -158,6 +159,8 @@ def test_mapping_fixtures(h: Harness, name: str) -> None:
 
     assert res.outcome is outcome, res.detail
     assert res.error_kind == error_kind
+    budget = error_kind == "error_max_budget_usd"
+    assert res.cause is (Cause.BUDGET_STOP if budget else None)
     assert res.usage.cost_usd == pytest.approx(cost)
     assert res.usage.cost_is_estimate is True  # costBasis "list": the CLI's own estimate
     assert res.usage.turns == turns

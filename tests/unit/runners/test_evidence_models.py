@@ -51,7 +51,8 @@ PRESENT = sorted(p.name for p in FIXTURES.glob("*_*.json"))
 @pytest.mark.parametrize("name", PRESENT)
 def test_a_file_of_the_present_version_maps_to_the_same_result(name: str) -> None:
     expected = json.loads((FIXTURES / "expected.json").read_text(encoding="utf-8"))
-    got = _map(FIXTURES / name).model_dump(mode="json", exclude={"raw"})
+    # cause and cause_paths are newer than expected.json (RESULT-CAUSE).
+    got = _map(FIXTURES / name).model_dump(mode="json", exclude={"raw", "cause", "cause_paths"})
     assert got == expected[name.removesuffix(".json")]
 
 

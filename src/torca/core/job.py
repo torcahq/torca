@@ -83,6 +83,7 @@ from torca import __version__
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
+from torca.contracts.cause import Cause, cause_of
 from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import (
     DECLINE_PAUSED,
@@ -517,6 +518,8 @@ class PublishOutcome:
     detail: str
     verify: VerifyResult
     published: PublishResult | None = None
+    cause: Cause | None = None
+    cause_paths: tuple[str, ...] = ()
 
 
 _VERIFY_TAIL_SLACK = 256
@@ -794,12 +797,19 @@ def publish(
             text = redact(str(exc))
             if not text.startswith(PUBLISHER_AUTH_DETAIL):
                 text = f"{PUBLISHER_AUTH_DETAIL} {text}"
-            return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify)
+            return PublishOutcome(Outcome.AUTH_EXPIRED, text, verify, cause=Cause.PUBLISHER_AUTH)
         except (DeniedFile, IdentityRefused) as exc:
             return PublishOutcome(Outcome.TASK_FAILED, redact(str(exc)), verify)
         except WorkflowPushRefused as exc:
+            paths = tuple(redact(p) for p in exc.paths)
             text = f"{WORKFLOW_PUSH_DETAIL} {redact(', '.join(exc.paths))}"
-            return PublishOutcome(Outcome.TASK_FAILED, text, verify)
+            return PublishOutcome(
+                Outcome.TASK_FAILED,
+                text,
+                verify,
+                cause=Cause.WORKFLOW_PUSH_REFUSED,
+                cause_paths=paths,
+            )
         except (PushRefused, WorkspaceError, PublisherError) as exc:
             return PublishOutcome(
                 Outcome.INFRA_FAILURE, f"publish failed: {redact(str(exc))}", verify
@@ -921,6 +931,9 @@ class _Job:
     verify: VerifyResult = field(default_factory=VerifyResult)
     published: PublishResult | None = None
     changed_files: list[str] = field(default_factory=list)
+    cause: Cause | None = None
+    """Why the job ended (``JobResult.cause``), set by the step that ended it."""
+    cause_paths: list[str] = field(default_factory=list)
     started_at: datetime = field(default_factory=_now)
     events: deque[JobEvent] = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
     meter: UsageMeter | None = None
@@ -987,7 +1000,8 @@ class _Job:
             except _Fenced as exc:
                 fenced = exc
             except BaseException as exc:
-                outcome, detail = self._classify(exc)
+                outcome, detail, cause = self._classify(exc)
+                self.cause, self.cause_paths = cause, []
                 log.log(
                     logging.INFO if outcome is Outcome.CANCELLED else logging.WARNING,
                     "job %s ended %s: %s",
@@ -1038,6 +1052,7 @@ class _Job:
             self.ports.decline(reason)
         except Exception as exc:
             log.warning("ports.decline failed: %s", get_redactor().redact(str(exc)))
+        self.cause, self.cause_paths = (Cause.PAUSED if code == DECLINE_PAUSED else None), []
         result = self._result(job_key, Outcome.DECLINED, reason, None)
         if code is not None:
             result = result.model_copy(update={"decline_reason": code, "decline_scope": scope})
@@ -1132,13 +1147,16 @@ class _Job:
         if watch is not None and watch.exceeded:
             detail = f"workspace over {max_gb:g} GB"
             log.warning("job %s stopped: %s", spec.job_key, detail)
+            self.cause, self.cause_paths = None, []
             return Outcome.INFRA_FAILURE, detail, res
         assert res is not None  # noqa: S101 - runner.run returned or raised
         outcome, detail = res.outcome, res.detail
+        self.cause, self.cause_paths = res.cause, list(res.cause_paths)
         if outcome is Outcome.SUCCESS:
             ws.commit_leftovers()
             if not ws.head_changed():
                 outcome, detail = Outcome.NO_CHANGES, "the agent finished without changes"
+                self.cause, self.cause_paths = None, []
         if outcome is Outcome.SUCCESS:
             self._check_cancel()
             self._phase(JobPhase.PUBLISHING)
@@ -1157,6 +1175,7 @@ class _Job:
             )
             self.verify, self.published = done.verify, done.published
             outcome, detail = done.outcome, done.detail
+            self.cause, self.cause_paths = done.cause, list(done.cause_paths)
             if self.published is not None and self.published.commit:
                 self.changed_files = _changed_files(ws, self.published.commit)
         return outcome, detail, res
@@ -1306,41 +1325,41 @@ class _Job:
         if self.ports.cancel_requested():
             raise _Cancelled("cancel requested")
 
-    def _classify(self, exc: BaseException) -> tuple[Outcome, str]:
+    def _classify(self, exc: BaseException) -> tuple[Outcome, str, Cause | None]:
         text = get_redactor().redact(str(exc))
         if isinstance(exc, _Cancelled | KeyboardInterrupt):
-            return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+            return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled", None
         if not isinstance(exc, Exception):
             # Prefect's TerminationSignal (SIGTERM): a cancel only if one was asked for. A killed
             # worker's process group gets SIGTERM too; that run was lost, not cancelled.
             with contextlib.suppress(Exception):
                 if self.ports.cancel_requested():
-                    return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled"
+                    return Outcome.CANCELLED, f"cancelled: {text}" if text else "cancelled", None
             name = type(exc).__name__
-            return Outcome.INFRA_FAILURE, f"terminated without a cancel ({name}: {text})"
+            return Outcome.INFRA_FAILURE, f"terminated without a cancel ({name}: {text})", None
         with contextlib.suppress(Exception):
             if self.ports.cancel_requested():
-                return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})"
+                return Outcome.CANCELLED, f"cancelled ({type(exc).__name__}: {text})", None
         if isinstance(exc, PublisherAuthError):
             if not text.startswith(PUBLISHER_AUTH_DETAIL):
                 text = f"{PUBLISHER_AUTH_DETAIL} {text}"
-            return Outcome.AUTH_EXPIRED, text
+            return Outcome.AUTH_EXPIRED, text, Cause.PUBLISHER_AUTH
         if isinstance(exc, CredentialLeak):
-            return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}"
+            return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}", None
         if _no_space(exc):
-            return Outcome.INFRA_FAILURE, f"disk full: {text}"
+            return Outcome.INFRA_FAILURE, f"disk full: {text}", None
         if isinstance(exc, TransientGitError):
-            return Outcome.INFRA_FAILURE, f"clone failed after {CLONE_TRIES} tries: {text}"
+            return Outcome.INFRA_FAILURE, f"clone failed after {CLONE_TRIES} tries: {text}", None
         if isinstance(exc, SandboxError):
-            return Outcome.INFRA_FAILURE, f"sandbox: {text}"
+            return Outcome.INFRA_FAILURE, f"sandbox: {text}", None
         if isinstance(exc, WorkspaceError):
-            return Outcome.INFRA_FAILURE, f"workspace: {text}"
+            return Outcome.INFRA_FAILURE, f"workspace: {text}", None
         if isinstance(exc, UnknownPluginError | PluginLoadError):
-            return Outcome.INFRA_FAILURE, f"runner: {text}"
+            return Outcome.INFRA_FAILURE, f"runner: {text}", None
         if isinstance(exc, PublisherError):
-            return Outcome.INFRA_FAILURE, f"publisher: {text}"
+            return Outcome.INFRA_FAILURE, f"publisher: {text}", None
         log.exception("unexpected error in job")
-        return Outcome.INFRA_FAILURE, f"unexpected {type(exc).__name__}: {text}"
+        return Outcome.INFRA_FAILURE, f"unexpected {type(exc).__name__}: {text}", None
 
     # ----------------------------------------------------------------------------------- events
 
@@ -1413,6 +1432,8 @@ class _Job:
             run_ref=self.run_ref,
             outcome=outcome,
             detail=detail,
+            cause=self.cause,
+            cause_paths=self.cause_paths,
             host=self.host_cfg.name,
             worker_version=__version__,
             started_at=self.started_at,
@@ -1560,7 +1581,9 @@ class _Job:
                     ws.update_meta(report_delivered=False)
             except Exception as exc:
                 log.warning("could not write the final phase: %s", exc)
-        if outcome is Outcome.AUTH_EXPIRED and not detail.startswith(PUBLISHER_AUTH_DETAIL):
+        # A runner plug-in may set no cause yet: its text then counts, as for the Bridge's policy.
+        cause, _ = cause_of(self.cause, self.cause_paths, detail)
+        if outcome is Outcome.AUTH_EXPIRED and cause is not Cause.PUBLISHER_AUTH:
             # The agent's login (SPEC §9.1). A rejected forge token is not this runner's problem.
             self._set_auth_flag(spec.runner.name)
         if self.slot is not None:
