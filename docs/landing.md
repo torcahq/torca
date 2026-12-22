@@ -74,11 +74,12 @@ whether the result still merges:
 | Publisher | How | Paths |
 |---|---|---|
 | `repos` | `git merge-tree --write-tree` in the torca repos entry, after the base branch is fetched | the conflicted files |
-| `github` | one `GET /repos/{owner}/{repo}/pulls/{n}` with the `read_token` | none (GitHub does not name them) |
+| `github` | `mergeable` from the pass's one read of the open pull requests (below) | none (GitHub does not name them) |
 | others | not checked | |
 
-On GitHub, `mergeable: false` or `mergeable_state: "dirty"` is a conflict. `mergeable: null` means
-GitHub has not computed it yet; the next pass asks again. The `repos` check needs git 2.38 or newer:
+On GitHub, `mergeable` `CONFLICTING` is a conflict. `UNKNOWN` means GitHub has not computed it
+yet; the next pass's read tells, never a call of its own. A result whose pull request is not open
+is not checked. The `repos` check needs git 2.38 or newer:
 with an older git the check is skipped, with one warning per pass.
 
 What a check leaves behind:
@@ -93,6 +94,37 @@ What a check leaves behind:
 A check that fails (the forge or git cannot be reached) skips that ticket for the pass; the step
 is listed in the pass's `skipped`. What follows a conflict is described in
 [Acting on a conflict](#acting-on-a-conflict).
+
+## How often torca asks GitHub
+
+GitHub allows one account about 5,000 calls an hour, and workers need some of them to publish.
+So the Bridge does not ask about each waiting ticket. In each reconcile pass it reads **all open
+pull requests of a repository once** (per repository and read token; projects on the same
+repository share the read), and both the pull request check and the conflict check above answer
+from it:
+
+- a ticket whose pull request is in the list is open: no call;
+- one that is not was merged or closed: that one pull request is read once, and the ticket moves
+  as before (`done`, or `blocked` with a comment);
+- a closed pull request that a rebuild superseded is remembered (event `pr.settled`) and costs no
+  call until the ticket gets another pull request or the pull request is open again;
+- a read that failed or is incomplete changes no ticket; the next pass reads again.
+
+The read is one GraphQL query per 100 open pull requests. It costs 1 point a page of the GraphQL
+limit, which GitHub counts apart from the REST limit, and it also gives each base branch's
+commit and each pull request's `mergeable`. Where GraphQL is refused (some GitHub Enterprise
+servers, a token without the right) torca uses `GET /pulls?state=open` with `If-None-Match`; an
+answer `304 Not Modified` does not count against the limit. Then the base head is read once per
+project, and `mergeable` once per result when the base moved, as before. With 40 tickets in
+review in 2 repositories and nothing changing, a pass makes 2 calls.
+
+torca keeps the `x-ratelimit-remaining` and `x-ratelimit-reset` of the last answer. With fewer
+than 500 calls left it reads the open pull requests only every 5 minutes, and logs that once per
+limit window; with none left it waits for the reset. No ticket changes state and nothing is
+marked failed for it. Each pass logs at debug level the calls each publisher made and what is
+left (`reconcile: forge calls this pass: ...`).
+
+Publishers other than `github` (`gitea`, `gitlab`, plug-ins) are asked per ticket as before.
 
 ## Work that already landed another way
 

@@ -40,6 +40,7 @@ from torca.plugins import (
     CheckResult,
     Landed,
     MergeCheck,
+    OpenPulls,
     PublisherAuthError,
     PublisherError,
     PublisherUnavailable,
@@ -53,6 +54,7 @@ from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.github_app import GithubApp, shared_app
 from torca.publishers.github_limits import message as _message
 from torca.publishers.github_limits import unavailable
+from torca.publishers.github_snapshot import read_open_pulls, shared_limits
 
 if TYPE_CHECKING:
     from torca.config.schema import PublisherConfig
@@ -164,6 +166,8 @@ class GithubPublisher:
         self._lease = lease
         self._required_checks = (config or GithubPublisher.Config()).required_checks
         self._clock = clock
+        who = "lease" if lease else f"app:{app.app_id}" if app else self._read_ref
+        self._limits = shared_limits(self._api_url, who)
         self._pushed: dict[str, str] = {}
         """Ref -> commit this instance pushed, so that a publish tried again does not push it
         again."""
@@ -238,6 +242,7 @@ class GithubPublisher:
             )
         except httpx.HTTPError as e:
             raise PublisherUnavailable(f"GitHub is unreachable: {type(e).__name__}") from e
+        self._limits.seen(resp)
         status = resp.status_code
         if status < 300:
             return resp
@@ -407,6 +412,15 @@ class GithubPublisher:
         """``open``, ``merged`` (any merge method), ``closed`` (unmerged) or ``none`` (F15)."""
         pr = self.find_pr(repo, head)
         return pr.state if pr else "none"
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        """Every open pull request of ``repo`` in one read (:mod:`.github_snapshot`)."""
+        args = (self._client, self._api_url, self._read_secret(repo), *self._owner_repo(repo))
+        return read_open_pulls(*args, self._limits, self._clock())
+
+    def calls_made(self) -> tuple[int, str]:
+        """Calls this publisher's token made so far in this process, and what is left."""
+        return self._limits.calls, self._limits.summary(self._clock())
 
     # ----------------------------------------------------------------------------------- checks
 
