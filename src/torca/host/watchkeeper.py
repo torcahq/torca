@@ -22,8 +22,11 @@ What it does, in order:
   exponential backoff (:data:`BACKOFF_START_S` doubling up to :data:`BACKOFF_MAX_S`; reset after
   it ran :data:`STABLE_AFTER_S`), and the host checks run again first, so a cause they see keeps
   it stopped.
-- **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure stops the child when no
-  job is running (so the host pulls nothing); the child is started again once the checks pass.
+- **Every 30 s** :func:`torca.host.checks.host_checks` runs. A hard failure writes
+  ``<state_dir>/hold`` (:data:`torca.paths.HOLD_FILE`), so the child takes no new run, and stops
+  the child once no job is running and no run it may be starting is left (the same test as a
+  drain: stopping it while it starts a run would leave that run Pending until
+  ``pending_timeout_s``). The file is removed and the child started again once the checks pass.
   Then the host report ``torca_host_<name>`` is published.
 - **A refused token** (the gateway answers 401, ``torca hosts token revoke``): the child exits on
   its first refused poll (Prefect's worker gives up on a 4xx), and the ``prefect`` check fails with
@@ -109,7 +112,7 @@ from torca.host.slots import ENV_VAR as SLOTS_ENV
 from torca.host.slots import Settings as SlotsSettings
 from torca.host.slots_io import make_slots
 from torca.model import JobPhase, Pause
-from torca.paths import DRAIN_FILE
+from torca.paths import DRAIN_FILE, HOLD_FILE
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
 from torca.prefect_io import RouteInfo, RunInfo, StateInfo, StateType, TerminalState
@@ -1016,13 +1019,31 @@ class Watchkeeper:
             else:
                 log.warning("host checks fail: %s", "; ".join(failed))
         self.healthy = healthy
+        self._set_hold(not healthy)
         if not healthy and self.child is not None:
-            if running == 0:
+            if running:
+                log.info("hard check failed; %d job(s) running, the child stays", running)
+            elif self._drained():
                 log.warning("stopping the worker child: hard check failed and no job is running")
                 self.stop_child()
             else:
-                log.info("hard check failed; %d job(s) running, the child stays", running)
+                # A run the child has just taken has no meta.json yet; stopping the child now
+                # would leave it Pending until pending_timeout_s (C5-RETRY-STUCK).
+                log.info("hard check failed; the child may be starting a run, it stays for now")
         return healthy
+
+    def _set_hold(self, hold: bool) -> None:
+        """Tell the child to take no new run (:data:`~torca.paths.HOLD_FILE`) while ``hold``."""
+        path = self.state_dir / HOLD_FILE
+        try:
+            if hold:
+                if not path.exists():
+                    self.state_dir.mkdir(parents=True, exist_ok=True)
+                    path.write_text("a hard host check fails\n", encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("cannot %s %s: %s", "write" if hold else "remove", path, exc)
 
     # ---------------------------------------------------------------------------------- child
 
@@ -1151,7 +1172,8 @@ class Watchkeeper:
     def _drained(self) -> bool:
         """Whether the child can be stopped without killing anything: no unfinished job, no
         flow run of this host (a job's run still works after its outcome is in ``meta.json``)
-        and no run of its queues that the child may be starting. False while Prefect cannot say."""
+        and no run of its queues that the child may be starting. False while Prefect cannot say.
+        Used by a drain and when a hard check fails."""
         if self.running_jobs():
             return False
         states = [StateType.PENDING, StateType.RUNNING, StateType.CANCELLING]
@@ -1166,7 +1188,7 @@ class Watchkeeper:
             )
         except _prefect_io.PrefectError as exc:
             if not self._drain_read_failed:
-                log.warning("draining: cannot read the flow runs, the child stays: %s", exc)
+                log.warning("cannot read the flow runs, the child stays: %s", exc)
                 self._drain_read_failed = True
             return False
         self._drain_read_failed = False
