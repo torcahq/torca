@@ -93,7 +93,7 @@ require = ["proof", "ticket", "checks"]
 
 | Key | Default | Meaning |
 |---|---|---|
-| `publisher` | `promote_via`, else the project's `publisher` | the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging while the workers publish with another. Its test runs borrow their read token from it. Nothing else of the project changes |
+| `publisher` | `promote_via`, else the project's `publisher` | the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging while the workers publish with another. It must be on the same GitHub as the project's publisher and be able to merge in the project's `repo`. Nothing else of the project changes: test runs clone with the project's forge publisher (`promote_via`, else `publisher`), as its workers already do |
 
 `[merger]` only:
 

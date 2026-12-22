@@ -557,9 +557,9 @@ def test_endpoint_rate_limit_per_host(
     assert other == 403  # another host has its own budget (and is not entitled)
 
 
-def test_a_test_run_borrows_from_the_merger_publisher(tmp_path: Path) -> None:
-    """With ``[projects.web.merger] publisher``, a test run reads with that app; a job of the
-    project still borrows from the project's own publisher."""
+def test_a_test_run_borrows_from_the_project_not_from_the_merger_publisher(tmp_path: Path) -> None:
+    """``[projects.web.merger] publisher`` is for merging: a test run of the merger reads with
+    the project's own app, as its jobs do."""
     cfg = config(merger={"publisher": "merging"})
     store = Store(tmp_path / DB_NAME)
     store.append_event(
@@ -601,4 +601,4 @@ def test_a_test_run_borrows_from_the_merger_publisher(tmp_path: Path) -> None:
         app_for=app_for,
     )
     assert lend.lend("worker-1", test_job, REPO).access == "read"
-    assert used == [7, 8]
+    assert used == [7, 7]

@@ -1111,10 +1111,18 @@ class TorcaConfig(_Table):
 
     def merger_publisher(self, project: ProjectConfig) -> str:
         """The publisher the merger of ``project`` works through: ``[projects.<p>.merger]``
-        ``publisher``, else ``promote_via``, else the project's own. Only the merger and its test
-        runs use it; publishing, promote and landing keep the project's publishers."""
+        ``publisher``, else ``promote_via``, else the project's own. Only the merger uses it;
+        publishing, promote, landing and test runs (:meth:`merger_test_publisher`) do not."""
         own = project.merger.publisher if project.merger is not None else None
         return own or project.promote_via or project.publisher
+
+    def merger_test_publisher(self, project: ProjectConfig) -> str:
+        """The publisher the merger's test runs clone with: the project's forge publisher
+        (``promote_via``, else its own), which its workers can already read with. A project whose
+        only publisher is torca repos has none, so it is the merger's (:meth:`merger_publisher`)."""
+        name = project.promote_via or project.publisher
+        found = self.publishers.get(name)
+        return self.merger_publisher(project) if found is None or found.type == "repos" else name
 
     def _merger_problems(self, project_name: str) -> list[tuple[tuple[str, ...], str]]:
         """``(key, message)`` for each problem of one project with the merger on."""
@@ -1165,6 +1173,17 @@ class TorcaConfig(_Table):
             cls = plugins.load("publisher", target.type)
         except (plugins.UnknownPluginError, plugins.PluginLoadError):
             return problems  # reported for the publisher's own table
+        usual = self.publishers.get(project.promote_via or project.publisher)
+        if chosen is not None and usual is not None and usual.type == target.type == "github":
+            hosts = [(p.api_url or "https://api.github.com").rstrip("/") for p in (target, usual)]
+            if hosts[0].casefold() != hosts[1].casefold():
+                problems.append(
+                    (
+                        ("merger", "publisher"),
+                        f'publisher "{name}" is on another GitHub ({hosts[0]}) than the '
+                        f"project's ({hosts[1]}): both must reach the project's repo",
+                    )
+                )
         lacks = merger_support(cls)
         if lacks is not None:
             problems.append(

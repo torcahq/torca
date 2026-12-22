@@ -122,14 +122,14 @@ def run_job(config: TorcaConfig, run: Run, installation: str) -> JobSpec:
         overrides=TicketOverrides(runner=runner),
     )
     spec = resolve_job(item, project, config, run.tries, installation)
-    publisher_name = config.merger_publisher(proj)
+    publisher_name = config.merger_test_publisher(proj)
     publisher = config.publishers.get(publisher_name)
     kind = publisher.type if publisher is not None else None
     app = kind == "github" and getattr(publisher, "auth", None) == "app"
     timeout = settings.test_timeout or proj.verify.timeout_s
     return spec.model_copy(
         update={
-            # The commit is on the forge the merger merges through, not in a torca repos entry.
+            # The commit is on the forge the merger merges on, not in a torca repos entry.
             "repo": spec.repo.model_copy(
                 update={
                     "url": proj.repo,

@@ -1,1 +1,1 @@
-`publisher` in `[projects.<p>.merger]` lets a project's merger work through its own publisher, such as a GitHub App made for merging, before `promote_via` and the project's publisher; its test runs borrow their read token from it ([merger](docs/merger.md#settings)). (MERGER-PUBLISHER)
+`publisher` in `[projects.<p>.merger]` lets a project's merger work through its own publisher, such as a GitHub App made for merging, before `promote_via` and the project's publisher; its test runs keep reading with the project's ([merger](docs/merger.md#settings)). (MERGER-PUBLISHER)
