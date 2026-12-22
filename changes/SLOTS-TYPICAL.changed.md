@@ -1,1 +1,0 @@
-`slots = "auto"` counts each job at its typical memory (the 80th percentile of its project's average use, now recorded in `usage.json`) plus room for the two largest peaks at once, instead of every job at its peak, so workers no longer sit idle with far fewer jobs than they can run; projects without history still count with the whole 4 GB. (SLOTS-TYPICAL)

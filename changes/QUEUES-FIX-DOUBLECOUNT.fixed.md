@@ -1,1 +1,0 @@
-Routes served by the same machines no longer count those machines' free slots twice: intake counts each host's free slots once per pass, shares them (and `lookahead`) between the routes on it in fair-share order, and so submits no more runs than those machines can take. (QUEUES-FIX-DOUBLECOUNT)

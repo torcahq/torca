@@ -1,1 +1,0 @@
-A project with more ready tickets than one intake pass reads (500) no longer hides every other project: the window now holds each project's best ready tickets first, so the fair share and the route-starved notice see them too. (QUEUES-FIX-WINDOW)
