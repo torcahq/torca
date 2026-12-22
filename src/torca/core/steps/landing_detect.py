@@ -671,6 +671,8 @@ class _Detect:
                     pull.pr_url,
                     redact(str(exc)),
                 )
+                if snapshot is not None:  # do not ask again every pass while a rebuild waits
+                    pull_snapshots.settle(self.deps.store, pull.pr_url, tid_int, "unreadable")
                 continue
             if merged is not None and merged.base == base:
                 how = f"pull request {pull.pr_url} of run r{pull.run} was merged into {base}"

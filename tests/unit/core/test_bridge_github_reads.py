@@ -64,6 +64,7 @@ class FakeGithub:
     fail_graphql_page: int | None = None
     not_modified: int = 0
     down: set[str] = field(default_factory=set)  # request paths GitHub answers 503 for
+    gone: set[str] = field(default_factory=set)  # request paths GitHub answers 404 for
 
     def pull(self, slug: str, number: int) -> FakePull:
         return next(p for p in self.pulls[slug] if p.number == number)
@@ -123,6 +124,8 @@ class FakeGithub:
             return self._graphql(request)
         if path in self.down:
             return self._answer("core", 503, {"message": "Service Unavailable"})
+        if path in self.gone:
+            return self._answer("core", 404, {"message": "Not Found"})
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(.*)", path)
         if m is None:
             return self._answer("core", 404, {"message": "Not Found"})
@@ -739,3 +742,19 @@ def test_ready_rebuild_does_not_start_once_an_earlier_pull_request_is_merged(env
     assert [
         e.data["older"]["run"] for e in env.store.list_events(tid) if e.type == "landing.landed"
     ] == [1]
+
+
+def test_an_unreadable_earlier_pull_request_is_not_asked_about_every_pass(env: Env) -> None:
+    """torca could not close pull request 1 (so nothing settled it), and it cannot read it now."""
+    path = f"/repos/{OWNER}/a/pulls/1"
+    env.gh.gone = {path}
+    tid = _rebuilt_once(env)
+    _result(env, tid, 2, 2, "intake-2")
+    env.gh.pull(f"{OWNER}/a", 1).state = "closed"
+    env.reconcile()
+    env.reconcile()
+    assert _rebuilds(env, tid) == [2, 3]  # an unreadable pull request proves nothing
+    assert env.state(tid) is ItemState.READY
+
+    calls = [_pass_calls(env) for _ in range(3)]
+    assert not [c for one in calls for c in one if c.endswith("/pulls/1")], calls
