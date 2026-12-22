@@ -23,7 +23,8 @@ from torca.core.report import FINISHED_EVENT, report_pass
 from torca.core.steps import merger
 from torca.merger_model import EntryState, LaneState, RunKind, RunState
 from torca.model import ItemState, Outcome
-from torca.plugins import Notification, PublishRequest
+from torca.plugins import Notification, OpenPulls, PublishRequest
+from torca.prefect_io import RunInfo, StateInfo, StateType
 from torca.store import DB_NAME, Store
 from torca.testing.fake_forge import FakeForge
 
@@ -39,6 +40,17 @@ class Prefect:
     def __init__(self) -> None:
         self.jobs: dict[str, JobSpec] = {}
         self.calls = 0
+
+        self.ended: dict[str, datetime] = {}
+
+    def find_runs(self, tags: list[str]) -> list[RunInfo]:
+        """The job of a ``torca-key:`` tag: running, or crashed at ``ended[key]``."""
+        key = tags[0].removeprefix("torca-key:")
+        if key not in self.jobs:
+            return []
+        end = self.ended.get(key)
+        kind = StateType.RUNNING if end is None else StateType.CRASHED
+        return [RunInfo(id="1", name=key, state=StateInfo(kind, kind.value.title(), None, end))]
 
     def submit_job(self, spec: JobSpec) -> None:
         self.calls += 1
@@ -263,6 +275,96 @@ def test_lost_three_times_needs_you(tmp_path: Path) -> None:
         env.run()
     assert len(env.prefect.jobs) == 3
     assert [n.kind for n in env.notices] == ["merger_needs_you"]
+
+
+def test_lost_again_after_test_now_needs_you_again(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pr()
+    env.run()
+    env.settle()
+    for _ in range(3):
+        env.report(Outcome.INFRA_FAILURE)
+        env.run()
+    assert env.lane().state is LaneState.NEEDS_YOU
+    control.test_now(env.store, "app", by="cli:t", installation=INSTALLATION)
+    env.run()
+    env.report(Outcome.INFRA_FAILURE)
+    env.run()
+    assert env.lane().state is LaneState.NEEDS_YOU
+    assert len(env.notices) == 2
+
+
+def test_a_job_that_died_without_a_report_is_lost_and_tested_again(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pr()
+    env.run()
+    env.settle()
+    [key] = env.prefect.jobs
+    for _ in range(5):  # a long test is not a lost one
+        env.run()
+    assert len(env.prefect.jobs) == 1
+    env.prefect.ended[key] = env.clock[0]
+    env.run()  # its report may still come
+    assert env.runs()[0].state is RunState.RUNNING
+    env.run(minutes=3)
+    env.run()
+    assert env.runs()[0].state is RunState.LOST
+    assert [k[-2:] for k in env.prefect.jobs] == ["r1", "r2"]
+    env.report()
+    env.run()
+    assert env.states() == [EntryState.LANDED]
+
+
+def test_a_head_that_comes_back_is_a_new_change(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config(require=["approved"]))
+    env.pr()
+    seen = []
+    for sha in ("a" * 40, "b" * 40, "a" * 40):
+        env.forge._heads[(REPO.url, "develop")] = sha
+        env.run()
+        seen.append((env.lane().head_sha or "")[:1])
+    assert seen == ["a", "b", "a"]
+
+
+def test_the_last_pull_request_merged_by_hand_is_not_landed_by_an_older_run(
+    tmp_path: Path,
+) -> None:
+    """GitHub names a base head only while a pull request into it is open."""
+
+    class Forge(FakeForge):
+        def open_pulls(self, repo: RepoRef) -> OpenPulls:
+            snap = super().open_pulls(repo)
+            heads = {p.base: snap.base_heads[p.base] for p in snap.pulls}
+            return snap.model_copy(update={"base_heads": heads})
+
+        def base_head(self, repo: RepoRef, base: str) -> str:
+            self.calls.append(("base_head", (repo, base)))
+            return self.head_of(repo, base)
+
+    env = Env(tmp_path, make_config(require=["approved"], test_delay=0))
+    env.forge = Forge()
+    env.forge.seed_branch(REPO, "develop")
+    number = env.pr()
+    env.run()
+    old = env.lane().head_sha
+    pr = env.forge.prs[number - 1]
+    pr.state, pr.merge_sha = "merged", "f" * 40
+    env.forge._heads[(REPO.url, "develop")] = "f" * 40
+    env.run()
+    assert old != "f" * 40
+    assert env.lane().head_sha == "f" * 40
+    assert env.states() == [EntryState.MERGED]
+    env.report()  # the run of the older head
+    env.run()
+    assert env.states() == [EntryState.MERGED]
+    assert [r.sha for r in env.runs()] == [old, "f" * 40]
+    env.report()
+    env.run()
+    assert env.states() == [EntryState.LANDED]
+    env.run()
+    reads = env.forge.names().count("base_head")
+    env.run()
+    assert env.forge.names().count("base_head") == reads  # nothing under way: not read
 
 
 def test_a_crash_after_the_submit_submits_the_same_job_again(

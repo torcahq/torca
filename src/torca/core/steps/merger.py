@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Protocol, runtime_checkable
@@ -92,6 +93,7 @@ from torca.plugins import (
     PublisherUnavailable,
     PullRequestState,
 )
+from torca.prefect_io import key_tag
 from torca.redact import redact
 from torca.store import Store, StoreError
 
@@ -104,6 +106,8 @@ _E = EntryState
 _R = RunState
 _LEFT_STATES = frozenset({_E.WAITING, _E.READY, _E.CONFLICT, _E.HELD})
 """Entries whose pull request is read once when it leaves the open list."""
+_UNDER_WAY = _LEFT_STATES | {_E.MERGING, _E.MERGED}
+"""Entries for which the base head matters: not decided, or merged and not tested."""
 _DONE_STATES = frozenset({_E.MERGED, _E.LANDED, _E.CULPRIT, _E.REVERTED, _E.CLOSED})
 REFUSED = "merge refused: "
 """Start of the reason of a merge the forge refused for a cause that may pass (a branch rule)."""
@@ -117,6 +121,13 @@ class _Forge(MergerForge, Protocol):
     """A merger forge with the pull request read every forge has."""
 
     def pr_state(self, repo: RepoRef, head: str) -> PullRequestState: ...
+
+
+@runtime_checkable
+class _BaseHead(Protocol):
+    """The optional read of one branch's commit (:class:`~torca.plugins.MergeChecker` has it)."""
+
+    def base_head(self, repo: RepoRef, base: str) -> str: ...
 
 
 class MergerError(Exception):
@@ -185,9 +196,19 @@ class _Lane:
 
     # --------------------------------------------------------------------------------- lane
 
-    def _lane(self, snapshot: OpenPulls) -> Lane:
-        lane = merger_store.get_lane(self.store, self.name)
+    def _head(self, forge: _Forge, snapshot: OpenPulls, rows: Iterable[Entry]) -> str | None:
+        """The base head. A snapshot names it only while a pull request into the base is open, so
+        after the last one left (a person merged it) it is read, or its merge would count as
+        tested by a run of an older head. Nothing under way: not read, and None."""
         head = snapshot.base_heads.get(self.base)
+        if head is not None or not isinstance(forge, _BaseHead):
+            return head
+        if not any(e.state in _UNDER_WAY and e.reason != Reason.LEFT for e in rows):
+            return None
+        return forge.base_head(self.repo, self.base) or None
+
+    def _lane(self, head: str | None) -> Lane:
+        lane = merger_store.get_lane(self.store, self.name)
         if lane is None:
             lane = Lane(
                 project=self.name,
@@ -207,7 +228,9 @@ class _Lane:
         if state in (LaneState.GREEN, LaneState.TESTING, LaneState.RED, LaneState.NEEDS_YOU):
             state = LaneState.UNTESTED
         moved = replace(lane, state=state, head_sha=head, head_seen_at=self.now)
-        event = MergerEvent(_W.HEAD, head, {"sha": head}, subject="lane")
+        # Keyed by the version it was made from: a head may come back (a push that takes
+        # commits away), and that is a new change.
+        event = MergerEvent(_W.HEAD, f"{lane.event_id}:{head}", {"sha": head}, subject="lane")
         try:
             return merger_store.save_lane(self.store, moved, event).row
         except merger_store.StaleRowError:
@@ -259,8 +282,9 @@ class _Lane:
         snapshot = self.pulls.snapshot(self.publisher_name, self.repo)
         if snapshot is None:
             raise MergerError("the open pull requests were not read in this pass")
-        lane = self._lane(snapshot)
         rows = {e.pr_number: e for e in merger_store.entries(self.store, self.name)}
+        head = self._head(forge, snapshot, rows.values())
+        lane = self._lane(head)
         base_key = normalize_branch(self.base)
         retarget = {normalize_branch(b) for b in self.settings.retarget_from} - {base_key}
         here = sorted(
@@ -279,7 +303,7 @@ class _Lane:
         tickets = self._tickets()
         count = untested(rows.values())
         is_open = round_open(lane, self.settings.interval, self.now)
-        base_sha = snapshot.base_heads.get(self.base) or lane.head_sha
+        base_sha = head or lane.head_sha
         for pull in here:
             self._judge(forge, lane, rows.get(pull.number), pull, tickets, count, is_open, base_sha)
         self._merge_round(forge, lane)
@@ -309,7 +333,7 @@ class _Lane:
     def _left(self, forge: _Forge, entry: Entry) -> None:
         """The pull request of ``entry`` is not in the open list any more: read it once."""
         if entry.state is _E.MERGING:
-            self._finish(forge, entry)
+            self._finish(forge, entry, gone=True)
             return
         if entry.state not in _LEFT_STATES or entry.reason == Reason.LEFT:
             return
@@ -531,10 +555,11 @@ class _Lane:
             return
         self._finish(forge, intent)
 
-    def _finish(self, forge: _Forge, entry: Entry) -> None:
+    def _finish(self, forge: _Forge, entry: Entry, *, gone: bool = False) -> None:
         """Call the guarded merge for an entry in ``merging`` and write the answer. Run again
         after a crash, it asks with the same head: a merged pull request answers
-        ``already_merged``, so nothing is merged twice."""
+        ``already_merged``, so nothing is merged twice. ``gone``: the snapshot does not have the
+        pull request any more, so the head read in this pass already contains its merge."""
         if self.dry:
             return
         title, message = merge_message(entry)
@@ -553,9 +578,9 @@ class _Lane:
             self.round.stopped = True
             _log.info("merger %s: merges stop for this pass: %s", self.name, exc)
             return
-        self._answer(entry, answer)
+        self._answer(entry, answer, gone=gone)
 
-    def _answer(self, entry: Entry, answer: GuardedMerge) -> None:
+    def _answer(self, entry: Entry, answer: GuardedMerge, *, gone: bool = False) -> None:
         outcome = answer.outcome
         if outcome in ("merged", "already_merged"):
             merged = replace(
@@ -564,7 +589,7 @@ class _Lane:
             if self._change(entry, merged, _W.MERGED, merge_sha=answer.sha) is not None:
                 self.round.merged += 1
                 lane = merger_store.get_lane(self.store, self.name)
-                if lane is not None:
+                if lane is not None and not gone:
                     self._head_moved(lane, answer.sha)
             return
         if outcome == "closed":
@@ -642,10 +667,35 @@ class _Lane:
         lane = merger_store.get_lane(self.store, self.name)
         if lane is None or not lane.head_sha:
             return
+        self._find_lost()
         runs = merger_store.runs(self.store, self.name)
         self._land(runs)
         self._decide(lane, runs)
         self._submit()
+
+    def _find_lost(self) -> None:
+        """A run whose job ended without a report (its process was killed) is ``lost``. The
+        reconcile pass makes the missing report for tickets only."""
+        grace = timedelta(seconds=self.ctx.deps.config.reconcile.report_grace_s)
+        for run in merger_store.runs(self.store, self.name, [_R.RUNNING]):
+            if run.job_key is None or run.started_at is None or self.now - run.started_at < grace:
+                continue
+            jobs = self.ctx.deps.prefect.find_runs([key_tag(run.job_key)])
+            state = jobs[-1].state if jobs else None
+            if jobs:
+                if state is None or not state.type.is_final or state.timestamp is None:
+                    continue
+                if self.now - state.timestamp < grace:
+                    continue  # its report may still come
+            how = f"its job ended {state.name}" if state is not None else "its job is gone"
+            lost = replace(
+                run, state=_R.LOST, finished_at=self.now, output_tail=f"{how}, without a report"
+            )
+            event = MergerEvent(_W.RUN_FINISHED, f"{run.job_key}:no-report")
+            try:
+                merger_store.save_run(self.store, lost, event)
+            except merger_store.StaleRowError as exc:  # the report came after all
+                _log.info("merger %s: %s", self.name, exc)
 
     def _land(self, runs: list[Run]) -> None:
         """Entries merged before the newest passed run was queued are in the commit it tested."""
@@ -715,6 +765,9 @@ class _Lane:
         changed = replace(lane, state=state)
         if state is LaneState.GREEN:
             changed = replace(changed, green_sha=lane.head_sha, green_at=self.now)
+        # Keyed by the version of the lane too: the same thing may happen again (three more lost
+        # runs after a "test now"), and must not be taken for a repeated write.
+        disc = f"{lane.event_id}:{disc}"
         event = MergerEvent(what, disc, {"sha": lane.head_sha, **data}, subject="lane")
         try:
             return merger_store.save_lane(self.store, changed, event)

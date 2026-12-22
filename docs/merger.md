@@ -174,7 +174,10 @@ For each project with the merger on, the reconcile step `merger`:
 1. takes the repository's open pull requests from the pass's one snapshot, the same one the
    reconcile pass and `landing_detect` read. When the read failed, nothing is decided for the
    project in that pass;
-2. records the head of the base branch: a `green` lane becomes `untested` when it moves;
+2. records the head of the base branch: a `green` lane becomes `untested` when it moves. GitHub's
+   list names it only while a pull request into the base is open; after the last one it is read on
+   its own until every merge is tested. A push made by hand while nothing is open or untested is
+   seen with the next pull request;
 3. gives every pull request into the base branch an entry and sets its state. A pull request
    that waits says why, with the first requirement it does not meet, in this order: `paused`,
    `draft` (`draft: verify failed`), `verify failed for this head`, `no ticket`,
