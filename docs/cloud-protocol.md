@@ -171,8 +171,10 @@ The service sends requests to a Bridge in `sync_answer.requests`:
 ```
 
 `expect` is what the person saw; only the members given are checked. A service must not rely on an
-`expect` member added in a later minor with a Bridge whose `hello` names an older torca. The Bridge
-reports in its next `sync`:
+`expect` member added in a later minor with a Bridge whose `hello` names an older torca.
+`expect.state` is a ticket state (`held`, `ready`, `claimed`, `running`, `in_review`, `done`,
+`blocked`, `cancelled`, `retry`); another one is refused as `bad_request`, for that request only:
+the rest of the `sync_answer` is taken. The Bridge reports in its next `sync`:
 
 ```json
 {"id": "01JFX7C9SY5G6T7V8W9X0Y1Z2A", "state": "refused",
@@ -229,8 +231,9 @@ Example (signed with the public test key; the file is `tests/contracts/cloud/syn
 
 1. The object matches the request schema: `bad_request`. Then the signature, over the object as
    received, against a key pinned at connect (unknown `key_id`, bad signature, expired key):
-   `bad_signature`. A refusal at these two steps is sent once and not kept; the Bridge does not
-   remember a request it cannot tell from a forgery.
+   `bad_signature`. A pinned key whose `not_after` is not a time with a zone (or `null`), or whose
+   `alg` is not `ed25519`, verifies nothing. A refusal at these two steps is sent once and not
+   kept; the Bridge does not remember a request it cannot tell from a forgery.
 2. `bridge_id` and `epoch` are the Bridge's: `wrong_bridge`.
 3. Time: `created_at` far ahead (`bad_request`); life over 1 hour, `expires_at` passed, or
    `not_before` not reached: `expired`.

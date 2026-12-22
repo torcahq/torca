@@ -20,14 +20,14 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import ValidationError
 
 from torca.cloud import registry
-from torca.contracts.cloud.messages import ULID_PATTERN, RefusalCode, Request
+from torca.contracts.cloud.messages import ULID_PATTERN, RefusalCode, Request, SigningKey
 from torca.contracts.cloud.requests import RequestArgs
 from torca.contracts.cloud.signing import CanonicalJsonError, from_b64url, signed_bytes
 
@@ -65,7 +65,7 @@ class Refused(Exception):
         reason: str,
         request: Request | None = None,
         *,
-        state: str = "refused",
+        state: Literal["refused", "failed"] = "refused",
         result: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(f"{code}: {reason}")
@@ -98,25 +98,29 @@ def is_request_id(value: object) -> bool:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
-def _verify(raw: Mapping[str, Any], keys: Iterable[Mapping[str, Any]], now: datetime) -> None:
-    """Check the Ed25519 signature against a key pinned at ``torca cloud connect``."""
+def _verify(raw: Mapping[str, Any], keys: Iterable[SigningKey], now: datetime) -> None:
+    """Check the Ed25519 signature against a key pinned at ``torca cloud connect``.
+
+    ``keys`` are the ones that validated (:func:`torca.control.cloud.read_pinned`); the signature
+    is checked over the request as received, unknown members included.
+    """
     key_id, signature = raw.get("key_id"), raw.get("signature")
     if not isinstance(key_id, str) or not isinstance(signature, str):
         raise Refused(RefusalCode.BAD_SIGNATURE, "the request is not signed")
     for key in keys:
-        if key.get("key_id") != key_id:
+        if key.key_id != key_id:
             continue
-        if key.get("alg", "ed25519") != "ed25519":
+        if key.alg != "ed25519":
             break
-        not_after = key.get("not_after")
-        if isinstance(not_after, str):
+        if key.not_after is not None:
             try:
-                if now > datetime.fromisoformat(not_after):
-                    raise Refused(RefusalCode.BAD_SIGNATURE, "the signing key has expired")
-            except (TypeError, ValueError):
+                expired = now > key.not_after
+            except TypeError:  # a time without a zone: its moment is not known
                 raise Refused(RefusalCode.BAD_SIGNATURE, "the signing key is not valid") from None
+            if expired:
+                raise Refused(RefusalCode.BAD_SIGNATURE, "the signing key has expired")
         try:
-            public = Ed25519PublicKey.from_public_bytes(from_b64url(str(key.get("public_key"))))
+            public = Ed25519PublicKey.from_public_bytes(from_b64url(key.public_key))
             public.verify(from_b64url(signature), signed_bytes(raw, "request"))
         except (InvalidSignature, ValueError, CanonicalJsonError):
             raise Refused(RefusalCode.BAD_SIGNATURE, "the signature does not verify") from None
@@ -127,7 +131,7 @@ def _verify(raw: Mapping[str, Any], keys: Iterable[Mapping[str, Any]], now: date
 def check(
     raw: Mapping[str, Any],
     *,
-    keys: Iterable[Mapping[str, Any]],
+    keys: Iterable[SigningKey],
     now: datetime,
     local: datetime,
     bridge_id: str | None,
@@ -250,9 +254,8 @@ def perform(
         request=request,
         writer=record_event,
     )
-    expect = request.expect.model_dump(mode="python", exclude_none=True)
     try:
-        result = dict(handler().run(rctx, args, expect))
+        result = dict(handler().run(rctx, args, request.expect))
     except registry.HandlerError as error:
         raise Refused(
             error.refusal.code,

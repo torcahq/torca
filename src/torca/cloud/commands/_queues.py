@@ -5,12 +5,12 @@ from __future__ import annotations
 import contextlib
 import logging
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 
 from torca import queue_store
 from torca.cloud.commands._common import same_time, sentence
 from torca.cloud.registry import HandlerError, RequestContext
-from torca.contracts.cloud.messages import RefusalCode
+from torca.contracts.cloud.messages import Expect, RefusalCode
 from torca.control import ControlError, NotFound
 from torca.control.queues import QueueChangeView, QueueError
 from torca.prefect_io import PrefectError
@@ -40,10 +40,10 @@ def queue_refusals() -> Iterator[None]:
         raise HandlerError(RefusalCode.FAILED, sentence(str(error))) from None
 
 
-def changed_guard(expect: Mapping[str, object]) -> queue_store.Guard | None:
+def changed_guard(expect: Expect) -> queue_store.Guard | None:
     """Compares ``expect.changed_at``, when given, with the queue's ``changed_at`` inside the
     transaction of the change."""
-    changed_at = expect.get("changed_at")
+    changed_at = expect.changed_at
     if changed_at is None:
         return None
 

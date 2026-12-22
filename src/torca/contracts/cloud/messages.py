@@ -13,7 +13,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, ValidationError, field_validator
 
 from torca.contracts.base import Contract
 from torca.contracts.cloud.base import (
@@ -25,6 +25,7 @@ from torca.contracts.cloud.base import (
     RemovedRecord,
     Topic,
 )
+from torca.model import ItemState
 
 ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}$"
 """Request ids are ULIDs (Crockford base32, upper case)."""
@@ -168,9 +169,12 @@ class Expect(CloudModel):
 
     A service must not rely on an ``expect`` field added in a later minor with a Bridge whose
     ``hello`` names an older torca: an older Bridge ignores fields it does not know.
+
+    ``state`` is a ticket state this torca knows: a request with another one does not match the
+    schema and is refused as ``bad_request`` (that request only, see :class:`SyncAnswer`).
     """
 
-    state: str | None = None
+    state: ItemState | None = None
     changed_at: datetime | None = None
     digest: str | None = None
 
@@ -269,6 +273,21 @@ class SyncAnswer(Message):
     resync: bool = False
     rotate: bool = False
     clock: datetime
+
+    @field_validator("requests", mode="before")
+    @classmethod
+    def _each_request(cls, value: object) -> object:
+        """A request that does not match the schema is left out, not the whole answer: the
+        connector checks each request as received and refuses that one alone."""
+        if not isinstance(value, list):
+            return value
+        kept: list[Request] = []
+        for item in value:
+            try:
+                kept.append(Request.model_validate(item))
+            except ValidationError:
+                continue
+        return kept
 
 
 class Logs(Message):

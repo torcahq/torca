@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from torca import project_store
 from torca.cloud.collect._projects import project_digest
 from torca.cloud.collect._tickets import digest_key
@@ -11,11 +9,12 @@ from torca.cloud.commands._common import same_digest, same_time, writable_store
 from torca.cloud.commands._queues import QUEUE_SETTING, queue_refusals
 from torca.cloud.registry import RequestContext, RequestHandler
 from torca.config.load import load_config
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.projects import SetProjectArgs
 from torca.control import projects as control
 
 
-def project_guard(expect: Mapping[str, object], key: bytes) -> project_store.ProjectGuard | None:
+def project_guard(expect: Expect, key: bytes) -> project_store.ProjectGuard | None:
     """Compares the members of ``expect`` that are given with the project, inside the transaction
     of the change.
 
@@ -23,7 +22,7 @@ def project_guard(expect: Mapping[str, object], key: bytes) -> project_store.Pro
     ``changed_at`` is the project's ``set_at`` (when its stored value set last was set): a project
     with no stored value has none, so any ``changed_at`` is stale then, and it says nothing about
     the queue."""
-    changed_at, digest = expect.get("changed_at"), expect.get("digest")
+    changed_at, digest = expect.changed_at, expect.digest
     if changed_at is None and digest is None:
         return None
 
@@ -41,7 +40,7 @@ def project_guard(expect: Mapping[str, object], key: bytes) -> project_store.Pro
                 stored_queue=stored_queue,
                 key=key,
             )
-            stale = not same_digest(str(digest), now)
+            stale = not same_digest(digest, now)
         if stale:
             raise project_store.ProjectStale(
                 f"project {values.project!r} changed after it was shown; nothing was changed"
@@ -56,9 +55,7 @@ class SetProject(RequestHandler[SetProjectArgs]):
     SETTING = QUEUE_SETTING
     Args = SetProjectArgs
 
-    def run(
-        self, ctx: RequestContext, args: SetProjectArgs, expect: Mapping[str, object]
-    ) -> dict[str, object]:
+    def run(self, ctx: RequestContext, args: SetProjectArgs, expect: Expect) -> dict[str, object]:
         key = digest_key(load_config(ctx.config_path))
         with queue_refusals(), writable_store():
             view = control.set_project(

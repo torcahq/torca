@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from torca.cloud.commands._common import writable_store
 from torca.cloud.commands._queues import QUEUE_SETTING, queue_refusals, record, view_result
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.queues import AddQueueArgs
 from torca.control import queues as control
 
@@ -17,9 +16,7 @@ class AddQueue(RequestHandler[AddQueueArgs]):
     SETTING = QUEUE_SETTING
     Args = AddQueueArgs
 
-    def run(
-        self, ctx: RequestContext, args: AddQueueArgs, expect: Mapping[str, object]
-    ) -> dict[str, object]:
+    def run(self, ctx: RequestContext, args: AddQueueArgs, expect: Expect) -> dict[str, object]:
         with queue_refusals(), writable_store():
             view = control.add_queue(
                 ctx.config_path,

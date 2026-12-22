@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from torca.cloud.commands._common import writable_store
 from torca.cloud.commands._queues import (
     QUEUE_SETTING,
@@ -13,6 +11,7 @@ from torca.cloud.commands._queues import (
     view_result,
 )
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.queues import DeleteQueueArgs
 from torca.control import queues as control
 from torca.queues import RESTORE_KEEP
@@ -24,9 +23,7 @@ class DeleteQueue(RequestHandler[DeleteQueueArgs]):
     SETTING = QUEUE_SETTING
     Args = DeleteQueueArgs
 
-    def run(
-        self, ctx: RequestContext, args: DeleteQueueArgs, expect: Mapping[str, object]
-    ) -> dict[str, object]:
+    def run(self, ctx: RequestContext, args: DeleteQueueArgs, expect: Expect) -> dict[str, object]:
         with queue_refusals(), writable_store():
             view = control.delete_queue(
                 ctx.config_path,

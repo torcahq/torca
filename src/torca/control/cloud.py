@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 import httpx
-from pydantic import Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from torca import __version__, paths
 from torca.config.load import CONFIG_VAR, ConfigError, load_config
@@ -41,6 +42,7 @@ from torca.contracts.cloud.messages import (
     Message,
     Policy,
     RefusalAnswer,
+    SigningKey,
     parse_message,
 )
 from torca.control import ChecksFailed, ControlError, NotFound, ViewModel
@@ -59,6 +61,8 @@ __all__ = [
     "CloudView",
     "HttpCloudService",
     "InvalidInput",
+    "PinnedKey",
+    "PinnedKeys",
     "ServiceFactory",
     "check_token",
     "check_url",
@@ -67,6 +71,7 @@ __all__ = [
     "disconnect",
     "edit_cloud_table",
     "parse_names",
+    "read_pinned",
     "say_hello",
     "set_policy",
 ]
@@ -76,6 +81,82 @@ TOKEN_FILE = "cloud-token"  # noqa: S105 - a file name
 
 KEYS_FILE = "cloud-keys.json"
 """The service signing keys pinned at connect time, in the state folder (SPEC-R3-UI §7.2)."""
+
+log = logging.getLogger(__name__)
+
+
+class PinnedKey(SigningKey):
+    """One key of :data:`KEYS_FILE`. Stricter than the wire: ``not_after`` must be absent,
+    ``null`` or a time with a zone written as text, so a key whose expiry cannot be read is never
+    used."""
+
+    not_after: AwareDatetime | None = None
+
+    @field_validator("not_after", mode="before")
+    @classmethod
+    def _text_time(cls, value: object) -> object:
+        if value is not None and not isinstance(value, (str, datetime)):
+            raise ValueError("must be a time written as text, or null")  # never the value
+        return value
+
+
+class PinnedKeys(BaseModel):
+    """The contents of :data:`KEYS_FILE`, written by :func:`connect_cloud`.
+
+    Read only through :func:`read_pinned`. A member of the wrong type reads as absent; a key that
+    does not validate is left out (fail closed), the others stay usable.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    url: str | None = None
+    bridge_id: str | None = None
+    bridge_name: str | None = None
+    scopes: list[str] | None = None
+    """The token's scopes as of connect; ``None``: not known."""
+    pinned_at: str | None = None
+    keys: list[PinnedKey] = Field(default_factory=list)
+
+    @field_validator("url", "bridge_id", "bridge_name", "pinned_at", mode="before")
+    @classmethod
+    def _text(cls, value: object) -> object:
+        return value if isinstance(value, str) else None
+
+    @field_validator("scopes", mode="before")
+    @classmethod
+    def _texts(cls, value: object) -> object:
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
+
+    @field_validator("keys", mode="before")
+    @classmethod
+    def _list(cls, value: object) -> object:
+        return value if isinstance(value, list) else []
+
+
+def read_pinned(path: Path | None) -> PinnedKeys:
+    """:data:`KEYS_FILE` at ``path``; empty when it is missing or unreadable.
+
+    Each key is checked on its own: one that does not validate is logged (by its place in the file
+    and the field, never the value) and not used.
+    """
+    if path is None:
+        return PinnedKeys()
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return PinnedKeys()
+    if not isinstance(data, dict):
+        return PinnedKeys()
+    raw_keys = data.get("keys")
+    keys: list[PinnedKey] = []
+    for index, raw in enumerate(raw_keys if isinstance(raw_keys, list) else []):
+        try:
+            keys.append(PinnedKey.model_validate(raw))
+        except ValidationError as error:
+            fields = sorted({".".join(map(str, e["loc"])) or "key" for e in error.errors()})
+            log.warning("%s: key %d is not used: %s not valid", path, index, ", ".join(fields))
+    return PinnedKeys.model_validate({**data, "keys": keys})
+
 
 CONNECT_EPOCH = "connect"
 """The epoch sent by the ``hello`` of ``connect``. It only checks the token; the connector sends
@@ -422,8 +503,7 @@ def _view(config: TorcaConfig, source: Path, warnings: Sequence[str] = ()) -> Cl
     cloud = config.cloud
     if cloud is None:
         return CloudView(connected=False, warnings=list(warnings))
-    pinned = _read_keys(_keys_file(config))
-    keys = pinned.get("keys")
+    pinned = read_pinned(_keys_file(config))
     token_file = cloud.token.removeprefix("file:") if cloud.token.startswith("file:") else None
     return CloudView(
         connected=True,
@@ -432,30 +512,12 @@ def _view(config: TorcaConfig, source: Path, warnings: Sequence[str] = ()) -> Cl
         token_file=str(Path(token_file).expanduser()) if token_file else None,
         accept=list(cloud.accept),
         share=list(cloud.share),
-        bridge_id=_text(pinned.get("bridge_id")),
-        bridge_name=_text(pinned.get("bridge_name")),
-        token_scopes=_texts(pinned.get("scopes")),
-        pinned_keys=_texts([k.get("key_id") for k in keys if isinstance(k, dict)])
-        if isinstance(keys, list)
-        else [],
+        bridge_id=pinned.bridge_id,
+        bridge_name=pinned.bridge_name,
+        token_scopes=pinned.scopes or [],
+        pinned_keys=[k.key_id for k in pinned.keys],
         warnings=list(warnings),
     )
-
-
-def _text(value: object) -> str | None:
-    return value if isinstance(value, str) else None
-
-
-def _texts(value: object) -> list[str]:
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-
-
-def _read_keys(path: Path) -> dict[str, object]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 # --------------------------------------------------------------------------- commands
@@ -587,8 +649,8 @@ def set_policy(
         new = current + [n for n in wanted if n not in current]
     warnings = []
     if kind == "accept" and not remove:
-        scopes = _read_keys(_keys_file(config)).get("scopes")
-        if isinstance(scopes, list):  # unknown when the keys file is missing
+        scopes = read_pinned(_keys_file(config)).scopes
+        if scopes is not None:  # unknown when the keys file is missing
             warnings = [
                 f"the token does not allow {n!r} (as of connect); it takes effect when the "
                 "service raises it"

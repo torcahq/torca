@@ -6,11 +6,10 @@ Undo never lifts or changes an earlier pause.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from torca.cloud.commands._queue_pause import live_queue
 from torca.cloud.commands._queues import QUEUE_SETTING, queue_refusals, record
 from torca.cloud.registry import RequestContext, RequestHandler
+from torca.contracts.cloud.messages import Expect
 from torca.contracts.cloud.requests.queues import PauseQueueArgs
 from torca.control import pauses
 from torca.model import PauseScope
@@ -22,9 +21,7 @@ class PauseQueue(RequestHandler[PauseQueueArgs]):
     SETTING = QUEUE_SETTING
     Args = PauseQueueArgs
 
-    def run(
-        self, ctx: RequestContext, args: PauseQueueArgs, expect: Mapping[str, object]
-    ) -> dict[str, object]:
+    def run(self, ctx: RequestContext, args: PauseQueueArgs, expect: Expect) -> dict[str, object]:
         request = ctx.request
         who = request.created_by
         with queue_refusals():
