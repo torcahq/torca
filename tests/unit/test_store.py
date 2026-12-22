@@ -338,6 +338,47 @@ def test_tickets_since_and_attention(store: Store, clock: Clock) -> None:
     assert [t.id for t in store.tickets_needing_attention()] == [flagged.id]
 
 
+def test_list_tickets_per_project_window(store: Store, clock: Clock) -> None:
+    def ticket(project: str, priority: int, **kw: Any) -> int:
+        clock.advance(seconds=1)
+        return store.add_ticket(
+            project=project,
+            title=project,
+            created_by="cli:octo-maintainer",
+            priority=priority,
+            **kw,
+        )[0].id
+
+    busy = [ticket("api", 60) for _ in range(6)]
+    web = [ticket("web", 50) for _ in range(3)]
+    gate = ticket("cli", 90, state=ItemState.HELD)  # not done: holds what comes after it
+    held = ticket("cli", 95, after=[gate])
+    cli = ticket("cli", 40)
+    every = [*busy, *web, cli]
+
+    def ids(limit: int | None, per_project: bool = True) -> list[int]:
+        found = store.list_tickets(
+            [ItemState.READY], limit=limit, unblocked=True, per_project=per_project
+        )
+        return [t.id for t in found]
+
+    # Below the limit (or without one) the same tickets in the same order as before.
+    assert ids(None) == ids(None, per_project=False) == every
+    assert ids(len(every)) == ids(100) == every
+    # Above it: every project's best first, then the second best, ...; today's order kept.
+    assert ids(1) == [busy[0]]
+    assert ids(0) == []
+    assert ids(2) == [busy[0], web[0]]
+    assert ids(3) == [busy[0], web[0], cli]
+    assert ids(5) == [busy[0], busy[1], web[0], web[1], cli]
+    assert ids(8) == [*busy[:4], *web, cli]
+    for limit in range(len(every) + 2):
+        assert len(ids(limit)) == min(limit, len(every))
+        assert held not in ids(limit)
+    # Without per_project the plain first tickets overall, as before.
+    assert ids(3, per_project=False) == busy[:3]
+
+
 def test_move_follows_the_state_machine(store: Store) -> None:
     ticket = add(store)[0]
     with pytest.raises(InvalidTransition):

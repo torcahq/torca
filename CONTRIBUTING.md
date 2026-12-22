@@ -57,25 +57,37 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request, on every push to `main`, and nightly:
+`.github/workflows/ci.yml` runs in steps, so that a feature merges quickly and `main` still gets every test:
+
+| When | What runs |
+|---|---|
+| Pull request to `release/*` | the quick set: `lint`, `types`, `secrets`, `changelog`, `plugin-example`, and `unit` and `integration` on Python 3.12 |
+| Push to `release/*` (after a merge) | what the quick set left out: `unit` on 3.13 and 3.14, `unit-macos`, `load`, `chaos` |
+| Pull request to `main` | everything |
+| Nightly, and **Run workflow** | everything, also `integration` on Python 3.13 and on the lowest supported Prefect |
+
+Nothing runs on `main` itself: it takes only pull requests that are up to date, so the same files were just tested.
+
+A red run on a release branch comes first: fix it before the next feature is merged. The jobs:
 
 | Job | Checks |
 |---|---|
 | `lint` | `ruff check` and `ruff format --check` |
 | `types` | `mypy` |
-| `unit` | unit and conformance tests on Python 3.12 and 3.13, without tests marked `quarantine` |
+| `unit` | unit and conformance tests on Python 3.12, 3.13 and 3.14, without tests marked `quarantine` |
 | `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine`; a test stuck for 2 minutes fails |
-| `integration` | end-to-end tests against real Prefect servers, Python 3.12 and 3.13, in 3 shards |
+| `integration` | end-to-end tests against real Prefect servers, Python 3.12 (nightly also 3.13), in 4 shards |
+| `load` | integration tests that keep a machine busy for minutes (`OWN_JOB` in `scripts/ci_shard.py`) |
 | `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
-| `secrets` | gitleaks over the commits of the pull request (the whole history on `main`) and over the tree |
+| `secrets` | gitleaks over the commits of the pull request (the whole history nightly) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |
 | `ci-ok` | fails if any job above failed or was cancelled |
 
 A pull request that needs no changelog entry (CI or typo fixes, for example) gets the label `no-changelog`, which
-only people with triage access can set. Adding or removing a label starts a new run.
+only people with triage access can set. Set it when you open the pull request. If you add it later, press
+**Re-run failed jobs**: a label does not start a new run.
 
-Every job runs on every pull request; `integration` and `chaos` run in shards (below) so that a pull request's CI
-takes about 7 minutes. They use the Prefect version that `uv.lock` resolves. The lowest Prefect that
+`integration` and `chaos` run in shards (below). They use the Prefect version that `uv.lock` resolves. The lowest Prefect that
 `pyproject.toml` allows (`floor`) is tested nightly and with **Run workflow** (`workflow_dispatch`).
 
 ### Slow machines
@@ -88,8 +100,8 @@ The integration and chaos tests wait for real processes, so their wait limits ar
 
 ### CI shards
 
-`scripts/ci_shard.py` spreads the test modules of `tests/integration` and `tests/chaos` over 3 jobs each, balanced
-by the times in `tests/ci_durations.json`. A new module counts as 60 s until the file lists it, so it always runs.
+`scripts/ci_shard.py` spreads the test modules of `tests/integration` and `tests/chaos` over 4 and 3 jobs, balanced
+by the times in `tests/ci_durations.json`. A new module needs an entry there (a unit test checks it).
 Refresh the file when one shard takes much longer than the others:
 
 ```sh

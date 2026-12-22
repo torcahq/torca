@@ -1344,31 +1344,33 @@ class _Job:
             return []
         return [pgid] if isinstance(pgid, int) and pgid > 1 else []
 
-    def _stop_meter(self) -> tuple[int, float] | None:
+    def _stop_meter(self) -> tuple[int, float, int | None] | None:
+        """``(peak_bytes, cpu_seconds, avg_bytes)`` of the job, or ``None``."""
         meter, self.meter = self.meter, None
         if meter is None:
             return None
         try:
-            usage = meter.stop()
+            peak, cpu = meter.stop()
             if meter.samples == 0:
                 log.warning("no usage sample of the job succeeded; nothing recorded")
                 return None
-            return usage
+            return peak, cpu, meter.avg_bytes
         except Exception as exc:
             log.warning("could not stop the usage meter: %s", exc)
             return None
 
-    def _record_usage(self, spec: JobSpec, usage: tuple[int, float] | None) -> None:
+    def _record_usage(self, spec: JobSpec, usage: tuple[int, float, int | None] | None) -> None:
         """Write the job's usage record when its agent ran; never raises."""
         if usage is None or not self.agent_ran:
             return
-        peak, cpu = usage
+        peak, cpu, avg = usage
         try:
             UsageStore(self.state_dir).record_job(
                 spec.project,
                 peak_bytes=peak,
                 cpu_seconds=cpu,
                 duration_s=max(0.0, time.monotonic() - self.meter_started),
+                avg_bytes=avg,
             )
         except Exception as exc:
             log.warning("could not record the usage of %s: %s", spec.job_key, exc)

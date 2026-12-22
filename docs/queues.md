@@ -33,6 +33,29 @@ the new list of queues. It waits until no job is running on the machine, so a jo
 
 With no runner available the worker does not start, and the host report says it is not accepting.
 
+## How many runs intake submits
+
+Each pass, intake counts the free slots (`limit - used`) of the hosts whose host report is fresh and that are
+`accepting` and not `draining`. A run can use a host that lists its route and has its runner logged in. Each host's
+slots are counted once, whatever routes it serves: two routes on the same machines share those machines' free slots,
+they do not get them twice.
+
+The slots are handed out in the order intake already uses (urgent tickets first, then the fair share between
+projects), so when routes compete for a machine the fair share decides, not the route's `priority`. A ticket is
+submitted only if every run then fits on some host: runs already submitted but not started (Scheduled or Pending)
+hold a slot on the hosts they can run on, also against the other routes there, and the runs chosen earlier in the
+pass hold theirs. An earlier run may be counted on another of its hosts to make room, so a free slot is never left
+unused. Host A serves routes `x` and `y`, host B only `x`, one slot free on each: one ticket of `x` and one of `y`
+are both submitted, whichever comes first. This is only a count: nothing about a host is written to the job, and
+the workers still take the runs as described below.
+
+`[intake] lookahead` adds that many runs beyond the free slots, once for each group of routes that share hosts.
+With 3 free slots on two hosts that both serve `x` and `y` and `lookahead = 2`, a pass leaves at most 5 runs
+waiting for those hosts, not 5 for each route. A route on machines of its own keeps its own look-ahead.
+
+A ticket that does not fit waits with `look-ahead full`, or with `no free machine for runner <r> on route <x>` when
+a host of the route has room but not with that runner logged in.
+
 ## How waiting jobs are shared
 
 A ticket never names a machine, and no run is given to a host in advance: a run waits in its queue until a worker
@@ -63,7 +86,7 @@ takes everything it sees, as before.
 
 Prefect still lets only one worker move a run to Pending, so a run never starts twice. Routes, runners, pauses, drain,
 guards, slots and intake's limits are unchanged: intake still submits no more runs than the free slots of fresh
-accepting hosts (plus `lookahead`). Workers of an older torca take every run they see; next to them, a new worker
+accepting hosts (plus `lookahead`, see [above](#how-many-runs-intake-submits)). Workers of an older torca take every run they see; next to them, a new worker
 leaves their share to them and takes the rest once it is overdue, so a mixed pool shares no worse than before.
 
 How it is done: the Watchkeeper runs its worker as `python -m torca.host.worker_child worker start …`, which is

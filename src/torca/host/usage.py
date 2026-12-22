@@ -5,8 +5,9 @@ every descendant of a root pid (the job core passes its own process, so the agen
 commands and all they start are covered, but never the process of another job, even one that shares
 the worker's process group), plus the members of the process groups the job recorded (so an agent
 process that moved to another parent still counts). The measuring process itself is never counted.
-It keeps the peak of the summed memory and the CPU seconds used. A failed sample is skipped and
-never disturbs the job.
+It keeps the peak of the summed memory, its average over the job (weighted by time, so samples
+that are not evenly spaced still count for the time they stand for) and the CPU seconds used. A
+failed sample is skipped and never disturbs the job.
 
 Memory: on Linux the proportional set size (PSS, ``/proc/<pid>/smaps_rollup``) is summed, so shared
 pages count once across the tree; where that cannot be read, the resident set (RSS) is used. The
@@ -20,9 +21,14 @@ and so may over-state the tree a little.
 :data:`KEEP` jobs per project. It is written atomically (temp file and rename) under an exclusive
 file lock, so jobs that end at once lose no entry; an unreadable file counts as empty.
 :func:`expected_peak` turns the records of a project into the memory a new job should be expected
-to need. While a job runs, its meter also writes what the tree uses now to :data:`NOW_FILE` in the
-job folder (:func:`write_now`, :func:`read_now`), so that SLOTS-AUTO (:mod:`torca.host.slots`)
-reserves for a running job only the part of its expected peak it does not use yet.
+to peak at, :func:`expected_typical` into what it should be expected to use most of the time.
+While a job runs, its meter also writes what the tree uses now to :data:`NOW_FILE` in the job
+folder (:func:`write_now`, :func:`read_now`), so that SLOTS-AUTO (:mod:`torca.host.slots`) counts
+a running job with what it really uses.
+
+Records written before SLOTS-TYPICAL have no ``avg_bytes``; they load with ``None``. A record
+without an average is written without the key, and the key is only added: an older torca reads the
+new file (it ignores the key) and keeps working, but drops the averages when it adds a record.
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ __all__ = [
     "UsageRecord",
     "UsageStore",
     "expected_peak",
+    "expected_typical",
     "read_now",
     "tree_pids",
     "write_now",
@@ -96,6 +103,14 @@ class UsageRecord:
     cpu_seconds: float
     duration_s: float
     ended_at: float  # unix time
+    avg_bytes: int | None = None
+    """The time-weighted average memory of the job; ``None`` in records before SLOTS-TYPICAL."""
+
+    def to_json(self) -> dict[str, float | int]:
+        data = asdict(self)
+        if self.avg_bytes is None:
+            del data["avg_bytes"]
+        return data
 
 
 # ------------------------------------------------------------------------------------- sampling
@@ -264,8 +279,10 @@ class UsageMeter:
         groups: Callable[[], Iterable[int]] | None = None,
         join_timeout_s: float = JOIN_TIMEOUT_S,
         on_sample: Callable[[int], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._root = root
+        self._clock = clock
         self._on_sample = on_sample
         """Called with the memory of each successful sample (outside the lock); may raise."""
         self._join_timeout = join_timeout_s
@@ -275,6 +292,11 @@ class UsageMeter:
         self._lock = threading.Lock()
         self._peak = 0
         self._samples = 0
+        self._first_t = 0.0
+        self._last_t = 0.0
+        self._last_mem = 0
+        self._area = 0.0
+        """Memory times seconds between the first and the last sample (trapezoids)."""
         self._cpu: dict[int, float] = {}
         self._thread = threading.Thread(target=self._run, name="usage-meter", daemon=True)
 
@@ -282,6 +304,17 @@ class UsageMeter:
     def peak_bytes(self) -> int:
         with self._lock:
             return self._peak
+
+    @property
+    def avg_bytes(self) -> int | None:
+        """The average memory over the time between the first and the last sample, each stretch
+        between two samples weighted by its length; ``None`` before the first sample, the one
+        sample's memory while no time has passed."""
+        with self._lock:
+            if self._samples == 0:
+                return None
+            span = self._last_t - self._first_t
+            return self._last_mem if span <= 0 else int(self._area / span)
 
     @property
     def samples(self) -> int:
@@ -300,7 +333,13 @@ class UsageMeter:
         except Exception:
             log.debug("usage sample failed", exc_info=True)
             return
+        t = self._clock()
         with self._lock:
+            if self._samples == 0:
+                self._first_t = t
+            elif t > self._last_t:
+                self._area += (self._last_mem + mem) / 2 * (t - self._last_t)
+            self._last_t, self._last_mem = max(t, self._last_t), mem
             self._samples += 1
             self._peak = max(self._peak, mem)
             for pid, secs in cpu.items():
@@ -369,8 +408,9 @@ def _valid(raw: object) -> UsageRecord | None:
             cpu_seconds=float(raw["cpu_seconds"]),
             duration_s=float(raw["duration_s"]),
             ended_at=float(raw["ended_at"]),
+            avg_bytes=None if raw.get("avg_bytes") is None else int(raw["avg_bytes"]),
         )
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if not all(math.isfinite(x) for x in (rec.cpu_seconds, rec.duration_s, rec.ended_at)):
         return None
@@ -422,7 +462,7 @@ class UsageStore:
         with self._locked():
             data = self._load()
             data[project] = [*data.get(project, []), record][-KEEP:]
-            payload = json.dumps({p: [asdict(r) for r in rs] for p, rs in data.items()})
+            payload = json.dumps({p: [r.to_json() for r in rs] for p, rs in data.items()})
             fd, tmp = tempfile.mkstemp(dir=self._dir, prefix=FILE_NAME + ".", suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -436,9 +476,15 @@ class UsageStore:
                 raise
 
     def record_job(
-        self, project: str, *, peak_bytes: int, cpu_seconds: float, duration_s: float
+        self,
+        project: str,
+        *,
+        peak_bytes: int,
+        cpu_seconds: float,
+        duration_s: float,
+        avg_bytes: int | None = None,
     ) -> None:
-        self.add(project, UsageRecord(peak_bytes, cpu_seconds, duration_s, time.time()))
+        self.add(project, UsageRecord(peak_bytes, cpu_seconds, duration_s, time.time(), avg_bytes))
 
 
 def expected_peak(records: list[UsageRecord], quantile: float = 0.8) -> int | None:
@@ -449,5 +495,27 @@ def expected_peak(records: list[UsageRecord], quantile: float = 0.8) -> int | No
     """
     if len(records) < MIN_JOBS:
         return None
-    peaks = sorted(r.peak_bytes for r in records)
-    return peaks[max(0, math.ceil(quantile * len(peaks)) - 1)]
+    return _quantile([r.peak_bytes for r in records], quantile)
+
+
+def _quantile(values: list[int], quantile: float) -> int:
+    """The ``quantile`` of ``values`` (not empty), nearest rank."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(quantile * len(ordered)) - 1)]
+
+
+def expected_typical(records: list[UsageRecord], quantile: float = 0.8) -> int | None:
+    """The memory in bytes a new job of the project should be expected to use most of the time.
+
+    The ``quantile`` (default the 80th percentile, nearest rank) of the averages of ``records``,
+    never above :func:`expected_peak`. While fewer than :data:`MIN_JOBS` records have an average
+    (records before SLOTS-TYPICAL have none), half of :func:`expected_peak`. ``None`` without
+    either: SLOTS-AUTO then counts the job with its whole default peak
+    (:data:`torca.host.slots.DEFAULT_JOB_BYTES`), because nothing is known of its bursts.
+    """
+    peak = expected_peak(records, quantile)
+    avgs = [r.avg_bytes for r in records if r.avg_bytes is not None]
+    if len(avgs) < MIN_JOBS:
+        return None if peak is None else peak // 2
+    typical = _quantile(avgs, quantile)
+    return typical if peak is None else min(typical, peak)

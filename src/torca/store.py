@@ -577,10 +577,17 @@ class Store:
         *,
         limit: int | None = None,
         unblocked: bool = False,
+        per_project: bool = False,
     ) -> list[Ticket]:
         """Tickets in ``states`` (default: all), highest priority first, then oldest first.
 
         ``unblocked`` leaves out tickets with a prerequisite that is not ``done``.
+
+        With ``per_project``, a ``limit`` below the number of matching tickets is shared out over
+        the projects: every project's best ticket is chosen first, then every project's second
+        best, and so on (within a round, in the usual order) until ``limit`` is reached. The
+        chosen tickets come back in the usual order. Without it, ``limit`` keeps the first
+        tickets overall, so one busy project can fill it alone.
         """
         where, params = "1", list[object]()
         if states is not None:
@@ -593,8 +600,19 @@ class Store:
                 " LEFT JOIN tickets p ON p.id = a.value WHERE p.state IS NOT ?)"
             )
             params.append(ItemState.DONE.value)
-        tail = "ORDER BY t.priority DESC, t.created_at, t.id"
-        if limit is not None:
+        order = "t.priority DESC, t.created_at, t.id"
+        tail = f"ORDER BY {order}"
+        if limit is not None and per_project:
+            # Rank tickets within their project, take whole rounds of ranks, keep today's order.
+            # Only constants of this module go into the text; values go through `params`.
+            where = (
+                "t.id IN (SELECT r.id FROM (SELECT t.id, t.priority, t.created_at,"  # noqa: S608
+                f" ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY {order}) AS rnk"
+                f" FROM tickets t WHERE {where}) r"
+                " ORDER BY r.rnk, r.priority DESC, r.created_at, r.id LIMIT ?)"
+            )
+            params.append(max(limit, 0))
+        elif limit is not None:
             tail += " LIMIT ?"
             params.append(max(limit, 0))
         return self._select(where, params, tail)
