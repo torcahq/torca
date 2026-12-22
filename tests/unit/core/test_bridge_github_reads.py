@@ -63,6 +63,7 @@ class FakeGithub:
     graphql: str = "ok"  # ok | refused (403) | forbidden (200 with errors)
     fail_graphql_page: int | None = None
     not_modified: int = 0
+    down: set[str] = field(default_factory=set)  # request paths GitHub answers 503 for
 
     def pull(self, slug: str, number: int) -> FakePull:
         return next(p for p in self.pulls[slug] if p.number == number)
@@ -105,6 +106,8 @@ class FakeGithub:
             "html_url": self._url(slug, pull),
             "state": pull.state,
             "merged_at": "2026-12-21T09:00:00Z" if pull.merged else None,
+            "merged": pull.merged,
+            "merge_commit_sha": ("m" * 40) if pull.merged else None,
             "draft": False,
             "updated_at": "2026-12-21T09:00:00Z",
             "head": {"ref": pull.head, "sha": "h" * 40, "repo": repo},
@@ -118,6 +121,8 @@ class FakeGithub:
         path = request.url.path
         if path == "/graphql":
             return self._graphql(request)
+        if path in self.down:
+            return self._answer("core", 503, {"message": "Service Unavailable"})
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(.*)", path)
         if m is None:
             return self._answer("core", 404, {"message": "Not Found"})
@@ -569,3 +574,168 @@ def test_each_pass_logs_its_calls(env: Env, caplog: pytest.LogCaptureFixture) ->
     assert len(lines) == 1
     assert "github 1 (" in lines[0]
     assert "graphql 3999 left" in lines[0]
+
+
+# ------------------------------------------- LANDED-OLDER-PR: an earlier pull request was merged
+
+
+def _finished(env: Env, tid: int, run: int, number: int) -> None:
+    key = f"{INST}:tickets:{tid}:{run}"
+    env.store.append_event(
+        "job.finished",
+        dedup_key=f"finished:{key}",
+        ticket_id=tid,
+        job_key=key,
+        data={
+            "outcome": "success",
+            "requeue": False,
+            "branch": f"torca/{tid}-t/r{run}",
+            "pr_url": f"https://github.com/{OWNER}/a/pull/{number}",
+        },
+    )
+
+
+def _result(env: Env, tid: int, run: int, number: int, claim_id: str) -> None:
+    """Run ``run`` of ticket ``tid`` is claimed and ends in review with pull request ``number``,
+    which conflicts with the base."""
+    ref = ItemRef(tracker="tickets", id=str(tid))
+    item = env.tracker.get(ref)
+    assert item is not None
+    assert env.tracker.claim(item, claim_id, run).ok
+    env.tracker.set_state(ref, ItemState.RUNNING)
+    env.tracker.set_state(ref, ItemState.IN_REVIEW)
+    env.tracker.release(ref, claim_id, "ready", f"run r{run}: success", "attempt")
+    branch = f"torca/{tid}-t/r{run}"
+    env.store.set_result(tid, dedup_key=f"r{run}-{tid}", branch=branch, cost_usd=None)
+    env.gh.add(f"{OWNER}/a", number, branch, mergeable="CONFLICTING")
+    _finished(env, tid, run, number)
+    env.tracker.link_pr(ref, f"https://github.com/{OWNER}/a/pull/{number}")
+
+
+def _rebuilds(env: Env, tid: int) -> list[int]:
+    return [
+        int(e.data["run"])
+        for e in env.store.list_events(tid)
+        if e.type in (landing_act.REBUILD, landing_act.MERGE_QUEUED)
+    ]
+
+
+def _rebuilt_once(env: Env) -> int:
+    """Run 1 of a ticket (pull request 1) conflicts with the base: torca queues the rebuild run 2
+    and the ticket waits ``ready``."""
+    env.in_review("a", 9)  # another ticket: keeps the base in the snapshot
+    tid = env.in_review("a", 1)
+    _finished(env, tid, 1, 1)
+    env.gh.pull(f"{OWNER}/a", 1).mergeable = "CONFLICTING"
+    env.reconcile()  # landing_detect records the conflict
+    env.reconcile()  # landing_act queues the rebuild
+    assert _rebuilds(env, tid) == [2]
+    assert env.state(tid) is ItemState.READY
+    return tid
+
+
+def _merged(env: Env, number: int, base: str = "main") -> None:
+    pull = env.gh.pull(f"{OWNER}/a", number)
+    pull.state, pull.merged, pull.base = "closed", True, base
+
+
+def test_first_pull_request_merged_while_the_rebuild_ran_finishes_the_ticket(env: Env) -> None:
+    """Ticket 3280: run 1 made pull request 1, the rebuild run 2 made pull request 2; a person
+    repaired and merged pull request 1 meanwhile. Pull request 2 conflicts (the same change in
+    another form): the ticket is done, and no run 3 is queued."""
+    tid = _rebuilt_once(env)
+    _merged(env, 1)
+    _result(env, tid, 2, 2, "intake-2")
+
+    for _ in range(3):
+        env.reconcile()
+
+    assert env.state(tid) is ItemState.DONE
+    assert _rebuilds(env, tid) == [2]  # no run 3
+    landed = [e.data for e in env.store.list_events(tid) if e.type == landing_detect.LANDED]
+    pr1 = f"https://github.com/{OWNER}/a/pull/1"
+    assert [(d["ref"], d["older"]["pr_url"], d["older"]["run"]) for d in landed] == [(pr1, pr1, 1)]
+    assert env.events(landing_detect.CONFLICT) == [str(tid)]  # run 1's conflict only
+    assert env.gh.pull(f"{OWNER}/a", 2).state == "closed"  # closed as superseded
+
+
+@pytest.mark.parametrize("how", ["closed without a merge", "merged into another branch"])
+def test_first_pull_request_not_merged_into_the_base_rebuilds_as_before(env: Env, how: str) -> None:
+    tid = _rebuilt_once(env)
+    if how == "closed without a merge":
+        env.gh.pull(f"{OWNER}/a", 1).state = "closed"
+    else:
+        _merged(env, 1, base="release")
+    _result(env, tid, 2, 2, "intake-2")
+
+    env.reconcile()
+    env.reconcile()
+
+    assert _rebuilds(env, tid) == [2, 3]
+    assert env.state(tid) is ItemState.READY
+    assert env.events(landing_detect.LANDED) == []
+
+
+def test_forge_not_readable_decides_nothing_this_pass(env: Env) -> None:
+    tid = _rebuilt_once(env)
+    _merged(env, 1)
+    _result(env, tid, 2, 2, "intake-2")
+    env.gh.down = {f"/repos/{OWNER}/a/pulls/1"}
+
+    out = env.reconcile()
+    env.reconcile()
+
+    assert any("landing_detect" in s for s in out.skipped), out.skipped
+    assert env.state(tid) is ItemState.IN_REVIEW
+    assert _rebuilds(env, tid) == [2]
+    assert env.events(landing_detect.LANDED) == []
+    assert env.events(landing_detect.CONFLICT) == [str(tid)]  # run 2's is not recorded
+
+    env.gh.down = set()
+    env.reconcile()
+    assert env.state(tid) is ItemState.DONE
+    assert _rebuilds(env, tid) == [2]
+
+
+def test_requeued_by_a_person_after_the_merge_runs(env: Env) -> None:
+    tid = _rebuilt_once(env)
+    _merged(env, 1)
+    ref = ItemRef(tracker="tickets", id=str(tid))
+    env.tracker.cancel(ref, "not now")
+    env.tracker.requeue(ref, note="run it again, with the merged change")
+    env.reconcile()
+    assert env.state(tid) is ItemState.READY  # the person's run is not cut short
+
+    _result(env, tid, 2, 2, "intake-2")
+    env.reconcile()
+    env.reconcile()
+
+    assert env.events(landing_detect.LANDED) == []
+    assert _rebuilds(env, tid) == [2, 3]  # its result is handled as any conflict
+
+
+def test_ready_rebuild_does_not_start_once_an_earlier_pull_request_is_merged(env: Env) -> None:
+    """Run 2's pull request conflicts too: the rebuild run 3 waits ``ready``. A person reopens
+    pull request 1 (torca closed it as superseded) and merges it."""
+    tid = _rebuilt_once(env)
+    _result(env, tid, 2, 2, "intake-2")
+    env.reconcile()
+    env.reconcile()
+    assert _rebuilds(env, tid) == [2, 3]
+    assert env.state(tid) is ItemState.READY
+    assert env.gh.pull(f"{OWNER}/a", 1).state == "closed"  # superseded
+    asked = _pass_calls(env)
+    assert _pass_calls(env) == asked  # the closed pull request 1 is not asked about each pass
+
+    env.gh.pull(f"{OWNER}/a", 1).state = "open"
+    env.reconcile()
+    assert env.state(tid) is ItemState.READY
+    _merged(env, 1)
+    env.reconcile()
+
+    item = env.tracker.get(ItemRef(tracker="tickets", id=str(tid)))
+    assert item is not None
+    assert (item.state, item.runs) == (ItemState.DONE, 2)  # run 3 never started
+    assert [
+        e.data["older"]["run"] for e in env.store.list_events(tid) if e.type == "landing.landed"
+    ] == [1]
