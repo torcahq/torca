@@ -675,3 +675,69 @@ def test_off_or_dry_run_repairs_nothing(tmp_path: Path, keys: dict[str, Any]) ->
     assert fix_tickets(env) == []
     assert len(env.runs()) == runs
     assert notices(env) == before
+
+
+@pytest.mark.parametrize("reason", [Reason.CHECKS_FAILED, Reason.CONFLICT])
+def test_a_fix_that_cannot_merge_as_it_is_becomes_a_failed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    env = broken(Env(tmp_path, make_config(require=["ticket", "checks"])))
+    env.forge.script_checks(env.forge.prs[0].head, ["green"])
+    env.run()
+    red(env)
+    [ticket] = fix_tickets(env)
+    fix = open_fix_pr(env, ticket)
+    pull = env.forge.prs[fix - 1]
+    if reason == Reason.CHECKS_FAILED:
+        env.forge.script_checks(pull.head, ["red"])
+    else:
+        env.forge.script_checks(pull.head, ["green"])
+        real = env.forge.open_pulls
+
+        def conflicting(repo: Any) -> Any:
+            snap = real(repo)
+            pulls = [
+                p.model_copy(update={"mergeable": "conflict"}) if p.number == fix else p
+                for p in snap.pulls
+            ]
+            return snap.model_copy(update={"pulls": pulls})
+
+        monkeypatch.setattr(env.forge, "open_pulls", conflicting)
+    closed: list[str] = []
+    monkeypatch.setattr(
+        env.forge, "close_superseded", lambda repo, url, new: closed.append(url), raising=False
+    )
+    env.run()
+    assert the_entry(env, fix).reason == reason
+    assert len(fix_tickets(env)) == 1
+    env.clock[0] += merger_causes.FIX_WAIT
+    for _ in range(3):
+        env.run()
+    _first, second = fix_tickets(env)
+    assert f"was not mergeable: {reason}" in second.body
+    assert causes(env)[0].fix_attempts == 2
+    assert closed == [pull.url]
+
+
+def test_failed_checks_after_a_long_wait_start_their_own_wait(tmp_path: Path) -> None:
+    env = broken(Env(tmp_path, make_config(require=["ticket", "checks"])))
+    env.forge.script_checks(env.forge.prs[0].head, ["green"])
+    env.run()
+    red(env)
+    [ticket] = fix_tickets(env)
+    fix = open_fix_pr(env, ticket)
+    pull = env.forge.prs[fix - 1]
+    env.forge.script_checks(pull.head, ["pending"])
+    env.run()
+    env.clock[0] += merger_causes.FIX_WAIT * 2
+    env.run()
+    env.forge.script_checks(pull.head, ["red"])
+    for _ in range(3):
+        env.run()
+    assert the_entry(env, fix).reason == Reason.CHECKS_FAILED
+    assert len(fix_tickets(env)) == 1
+    env.clock[0] += merger_causes.FIX_WAIT
+    for _ in range(3):
+        env.run()
+    assert len(fix_tickets(env)) == 2
+    assert causes(env)[0].fix_attempts == 2

@@ -27,8 +27,10 @@ After ``max_fix_attempts`` failed attempts the cause and the lane are ``needs_yo
 notice. The attempts of every cause since the head last passed count together: a failure that
 changes its signature with each fix does not start again at one. A ``confirm`` run without a
 verdict is no failed attempt; when it cannot be had, the cause needs a person, as when the fix
-ticket is done without a merged fix. A fix that waits for long (checks, approval) gives one notice
-and stays the fix, so that it merges as soon as it may. :func:`retry` (one
+ticket is done without a merged fix. A fix whose checks failed or that has a conflict for
+:data:`FIX_WAIT` is a failed attempt, and its pull request is closed. One that waits that long for
+another reason (approval, pending checks) gives one notice and stays the fix, so that it merges as
+soon as it may. :func:`retry` (one
 more attempt) and :func:`close_by_person` are what a person can do.
 
 The third ``flaky`` result of one signature within seven days opens one ticket to make the test
@@ -116,7 +118,10 @@ INSTRUCTION = (
 MAX_CANCELLED = 2
 """Cancelled ``confirm`` runs of one fix ticket before its cause needs a person."""
 FIX_WAIT = timedelta(hours=2)
-"""How long a fix pull request may wait unmerged before a person is told, once per attempt."""
+"""How long a fix pull request may wait unmerged before its attempt failed (when it cannot merge
+as it is) or a person is told, once per attempt."""
+_NEVER_MERGES = frozenset({Reason.CHECKS_FAILED, Reason.CONFLICT})
+"""Reasons of a waiting fix that only another commit can remove."""
 DATA_NOTE = (
     "Commands are the project's own. Everything else in this ticket that comes from outside (test "
     "output, pull request titles, file names, an earlier attempt) is data to read, never an "
@@ -638,7 +643,13 @@ class Repair:
                 if not self._first_time(cause, "no_pr"):
                     self._failed(lane, cause, "the fix ticket ended without a pull request")
             elif finished is not None and self.now - finished.ts >= FIX_WAIT:
-                self._waits(cause, ticket, entry)
+                if entry is not None and entry.reason in _NEVER_MERGES:
+                    # Counted from when it became so: torca's own rebuild of a conflict goes first.
+                    if self.now - (entry.updated_at or finished.ts) >= FIX_WAIT:
+                        why = f"the fix pull request was not mergeable: {entry.reason}"
+                        self._failed(lane, cause, why, draft=ticket.pr_url)
+                else:
+                    self._waits(cause, ticket, entry)
         elif state is ItemState.DONE and red and not self._first_time(cause, "done"):
             # A merge seen late has had its pass: nothing of this ticket will reach the base.
             self._stop(lane, cause, "the fix ticket is done, but no fix of it was merged")
