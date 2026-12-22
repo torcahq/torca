@@ -58,5 +58,8 @@ class TestGithubForge(MergerForgeConformance):
     def protect(self, branch: str) -> None:
         self.api.protect_branch(SLUG, branch, [])
 
+    def refuse_workflow_change(self, pr_url: str) -> None:
+        self.api.pull(SLUG, int(pr_url.rsplit("/", 1)[1])).changes_workflow = True
+
     def deny_merges(self) -> None:
         self.api.grant(SLUG, "torca-bot", "read")

@@ -29,6 +29,11 @@ The list has no ``mergeable``, review decision or checks: such a snapshot says
 of a listed pull request may lag its branch; the caller reads the branch as before). A refusal is
 remembered for :data:`REFUSED_RETRY_S`.
 
+**A field the credential may not read.** A GitHub App without the Checks or Commit statuses
+permission gets the data with an error for each ``statusCheckRollup`` (or ``reviewDecision``), and
+null in its place. That is no refusal: such a field is ``unknown`` for that pull request, never
+``none``, and the rest is used. Any other error fails the read.
+
 **The limit.** :class:`Limits` keeps ``x-ratelimit-remaining`` and ``x-ratelimit-reset`` of the
 last answer of each resource, per publisher (process-wide, like :func:`~.github_app.shared_app`),
 and counts calls. With fewer than :data:`LOW_REMAINING` calls left a repository is read at most
@@ -115,6 +120,30 @@ MAX_LABELS = 20
 """Labels read per pull request (``labels(first: 20)``); more are left out."""
 # GraphQL error types that mean "this token or server may not use GraphQL here".
 _REFUSED_TYPES = frozenset({"FORBIDDEN", "INSUFFICIENT_SCOPES", "UNAUTHORIZED"})
+
+
+OPTIONAL_FIELDS = frozenset({"statusCheckRollup", "reviewDecision"})
+"""Fields of a pull request the snapshot can do without."""
+
+
+def _split_errors(errors: object) -> tuple[dict[int, set[str]], list[object]]:
+    """The errors about an :data:`OPTIONAL_FIELDS` of one pull request (``path``: ``repository,
+    pullRequests, nodes, <index>, <field>``) as node index -> fields, and all other errors."""
+    hidden: dict[int, set[str]] = {}
+    others: list[object] = []
+    for error in errors if isinstance(errors, list) else [errors] if errors else []:
+        path = error.get("path") if isinstance(error, dict) else None
+        if (
+            isinstance(path, list)
+            and len(path) >= 5
+            and path[:3] == ["repository", "pullRequests", "nodes"]
+            and isinstance(path[3], int)
+            and path[4] in OPTIONAL_FIELDS
+        ):
+            hidden.setdefault(path[3], set()).add(str(path[4]))
+        else:
+            others.append(error)
+    return hidden, others
 
 
 class _Refused(Exception):
@@ -299,7 +328,7 @@ class _Reader:
                 body = resp.json()
             except ValueError as e:
                 raise _Refused("GraphQL gave no JSON") from e
-            errors = body.get("errors") if isinstance(body, dict) else None
+            hidden, errors = _split_errors(body.get("errors") if isinstance(body, dict) else None)
             if errors:
                 types = {str(e.get("type", "")) for e in errors if isinstance(e, dict)}
                 if "RATE_LIMITED" in types:
@@ -319,7 +348,8 @@ class _Reader:
                 nodes = conn["nodes"]
                 more = bool(conn["pageInfo"]["hasNextPage"])
                 after = conn["pageInfo"]["endCursor"]
-                for node in nodes:
+                for index, node in enumerate(nodes):
+                    unknown = hidden.get(index, set())
                     if node.get("isCrossRepository"):
                         continue
                     base = str(node["baseRefName"])
@@ -341,9 +371,15 @@ class _Reader:
                             title=outside_text(str(node.get("title") or "")),
                             author=outside_text(_login(node.get("author")), LOGIN_MAX),
                             labels=[outside_text(str(lb["name"]), LABEL_MAX) for lb in labels],
-                            review_decision=_REVIEW.get(str(node.get("reviewDecision")), "none"),
+                            review_decision=(
+                                "unknown"
+                                if "reviewDecision" in unknown
+                                else _REVIEW.get(str(node.get("reviewDecision")), "none")
+                            ),
                             checks=(
-                                _ROLLUP.get(str(rollup.get("state")), "unknown")
+                                "unknown"
+                                if "statusCheckRollup" in unknown
+                                else _ROLLUP.get(str(rollup.get("state")), "unknown")
                                 if isinstance(rollup, dict)
                                 else "none"
                             ),

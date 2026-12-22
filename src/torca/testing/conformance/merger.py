@@ -9,6 +9,7 @@ needed too) and fill in the extra hooks::
         def add_branch_rule(self, base): ...  # a rule of `base` that refuses every merge
         def protect(self, branch): ...        # `branch` may not be deleted
         def deny_merges(self): ...            # the credential may read but not write
+        def refuse_workflow_change(self, pr_url): ...  # merging it needs a right on workflows
 
 Pull requests are opened into :attr:`MergerForgeConformance.lane_base`, never into a branch
 torca refuses to merge into.
@@ -52,6 +53,10 @@ class MergerForgeConformance(ForgeConformance):
     def deny_merges(self) -> None:
         """From now on the forge's credential may read but not merge or delete."""
         raise NotImplementedError("MergerForgeConformance.deny_merges")
+
+    def refuse_workflow_change(self, pr_url: str) -> None:
+        """Make ``pr_url`` change a workflow file that the credential may not merge."""
+        raise NotImplementedError("MergerForgeConformance.refuse_workflow_change")
 
     # -------------------------------------------------------------------------------- helpers
 
@@ -166,6 +171,14 @@ class MergerForgeConformance(ForgeConformance):
         result = self.merge(url, sha)
         assert result.outcome == "denied", result
 
+    def test_merge_at_a_workflow_change_without_the_right(self) -> None:
+        head, url, sha = self.open_lane("workflow")
+        self.refuse_workflow_change(url)
+        result = self.merge(url, sha)
+        assert result.outcome == "workflow_refused", result
+        assert "workflow" in result.detail
+        assert self.forge.pr_state(self.repo, head) == "open"
+
     def test_merge_at_never_into_a_production_branch(self) -> None:
         head, url, sha = self.open_lane("production")
         for base in ("main", "master", "production", "release/2.0", "MAIN"):
@@ -215,6 +228,20 @@ class MergerForgeConformance(ForgeConformance):
         self.protect(head)
         result = self.merger.delete_branch(self.repo, head, sha, branch_prefix=self.branch_prefix)
         assert result.outcome == "kept", result
+
+    def test_delete_branch_keeps_the_base_of_an_open_pull_request(self) -> None:
+        base, _, _ = self.open_lane("stack-base")
+        top = self.new_head("stack-top")
+        self.seed_branch(top)
+        url = self.forge.open_pull_request(self.lane_request(top).model_copy(update={"base": base}))
+        sha = self.push(base)
+        prefix = self.branch_prefix
+        kept = self.merger.delete_branch(self.repo, base, sha, branch_prefix=prefix)
+        assert kept.outcome == "kept", kept
+        assert self.forge.pr_state(self.repo, top) == "open"
+        assert self.merger.retarget(self.repo, url, self.lane_base).outcome == "retargeted"
+        gone = self.merger.delete_branch(self.repo, base, sha, branch_prefix=prefix)
+        assert gone.outcome == "deleted", gone
 
     def test_delete_branch_never_outside_the_prefix(self) -> None:
         for name in ("main", self.lane_base, f"{self.branch_prefix}", f"x{self.branch_prefix}/a"):

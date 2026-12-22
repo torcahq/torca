@@ -43,6 +43,7 @@ from torca.forges import (
     Retarget,
     in_prefix,
     merge_refusal,
+    never_merge_into,
 )
 from torca.plugins import (
     CheckResult,
@@ -351,12 +352,19 @@ class FakeForge:
         self.calls.append(("delete_branch", (repo, name, expected_head, branch_prefix)))
         if not in_prefix(name, branch_prefix):
             return BranchDelete(outcome="outside_prefix", detail=f"not under {branch_prefix}/")
+        if never_merge_into(name):
+            return BranchDelete(outcome="kept", detail=f"torca never deletes {name!r}")
         self._check_auth()
         key = (repo.url, name)
         if key not in self._branches:
             return BranchDelete(outcome="gone")
         if self.head_of(repo, name) != expected_head:
             return BranchDelete(outcome="moved")
+        onto = [p for p in self.prs if (p.repo, p.base, p.state) == (repo.url, name, "open")]
+        if onto:
+            return BranchDelete(
+                outcome="kept", detail=f"it is the base of pull request #{onto[0].number}"
+            )
         if not self.can_merge:
             return BranchDelete(outcome="denied")
         if key in self._protected:

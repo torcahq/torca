@@ -119,6 +119,7 @@ class _Pull:
     merge_title: str | None = None
     merge_message: str | None = None
     review_decision: str | None = None
+    changes_workflow: bool = False
 
 
 @dataclass
@@ -935,6 +936,12 @@ class GithubEmulator:
             passed = run.get("conclusion") in ("success", "neutral", "skipped")
             if not passed and repo.statuses.get(sha, {}).get(name) != "success":
                 raise _ApiError(405, f'Required status check "{name}" is expected.')
+        if pull.changes_workflow:
+            raise _ApiError(
+                403,
+                "refusing to allow a GitHub App to create or update workflow "
+                "`.github/workflows/ci.yml` without `workflows` permission",
+            )
         self.merge_pr(slug, issue.number, method)
         if isinstance(body, dict):
             pull.merge_title = body.get("commit_title")

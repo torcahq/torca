@@ -133,6 +133,15 @@ def test_merge_sends_the_checked_head_title_and_message(make: Any) -> None:
         ),
         (405, "Repository rule violations found", "branch_rule"),
         (403, "Resource not accessible by integration", "denied"),
+        *(
+            (
+                status,
+                "refusing to allow a GitHub App to create or update workflow "
+                "`.github/workflows/ci.yml` without `workflows` permission",
+                "workflow_refused",
+            )
+            for status in (403, 405, 422)
+        ),
         (422, "Merge commits are not allowed on this repository.", "not_mergeable"),
     ],
 )
@@ -252,12 +261,35 @@ def test_delete_branch(make: Any, answer: httpx.Response, outcome: str) -> None:
     rec = Recorder(
         {
             f"GET {REF_PATH}": [httpx.Response(200, json={"object": {"sha": HEAD}})],
+            "GET /repos/example-org/web/pulls": [httpx.Response(200, json=[])],
             f"DELETE {REFS_PATH}": [answer],
         }
     )
     publisher, _ = make(rec)
     result = publisher.delete_branch(REPO, "torca/T-1-x/r1", HEAD, branch_prefix="torca")
     assert result.outcome == outcome
+
+
+def test_the_base_of_an_open_pull_request_is_kept(make: Any) -> None:
+    rec = Recorder(
+        {
+            f"GET {REF_PATH}": [httpx.Response(200, json={"object": {"sha": HEAD}})],
+            "GET /repos/example-org/web/pulls": [httpx.Response(200, json=[{"number": 9}])],
+        }
+    )
+    publisher, _ = make(rec)
+    result = publisher.delete_branch(REPO, "torca/T-1-x/r1", HEAD, branch_prefix="torca")
+    assert result.outcome == "kept"
+    assert "#9" in result.detail
+    assert not any(c.startswith("DELETE") for c in rec.calls())
+
+
+def test_a_release_branch_is_kept_even_under_the_prefix(make: Any) -> None:
+    rec = Recorder({})
+    publisher, _ = make(rec)
+    result = publisher.delete_branch(REPO, "release/1.2", HEAD, branch_prefix="release")
+    assert result.outcome == "kept"
+    assert rec.seen == []
 
 
 def test_delete_branch_that_moved_or_is_gone(make: Any) -> None:

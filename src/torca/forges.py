@@ -223,6 +223,7 @@ GuardedMergeOutcome = Literal[
     "conflict",
     "not_mergeable",
     "branch_rule",
+    "workflow_refused",
     "denied",
     "refused",
 ]
@@ -231,7 +232,9 @@ that was checked (nothing merged; the proof is void). ``already_merged``: someon
 ``sha`` is that merge commit when the forge says it. ``closed``: closed without a merge.
 ``conflict``: it conflicts with its base. ``not_mergeable``: refused for another reason (draft,
 method not allowed, not computed yet). ``branch_rule``: a rule of the base branch refuses it
-(required reviews, required checks, a ruleset). ``denied``: the credential may not merge.
+(required reviews, required checks, a ruleset). ``workflow_refused``: it changes workflow files
+and the credential has no right on them. Final for this head: a person merges it by hand, the
+caller must not try it again every pass. ``denied``: the credential may not merge.
 ``refused``: torca refused before any call (:func:`merge_refusal`)."""
 
 
@@ -269,8 +272,10 @@ class Retarget(BaseModel):
 
 BranchDeleteOutcome = Literal["deleted", "gone", "kept", "moved", "outside_prefix", "denied"]
 """``gone``: there was no such branch (a second call gives this). ``kept``: the forge refused
-(a protected or default branch). ``moved``: the branch is not at ``expected_head``, so it was
-left alone. ``outside_prefix``: not under ``<branch_prefix>/``; nothing was asked."""
+(a protected or default branch), or torca did (a branch of :data:`NEVER_MERGE_INTO`, or the base
+of an open pull request, which the delete would close). ``moved``: the branch is not at
+``expected_head``, so it was left alone. ``outside_prefix``: not under ``<branch_prefix>/``;
+nothing was asked."""
 
 
 class BranchDelete(BaseModel):
@@ -318,8 +323,8 @@ class MergerForge(Protocol):
     def delete_branch(
         self, repo: RepoRef, name: str, expected_head: str, *, branch_prefix: str
     ) -> BranchDelete:
-        """Delete branch ``name`` if it is under ``<branch_prefix>/`` and still at
-        ``expected_head``."""
+        """Delete branch ``name`` if it is under ``<branch_prefix>/``, still at ``expected_head``,
+        and not the base of an open pull request."""
         ...
 
 

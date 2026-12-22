@@ -22,18 +22,21 @@ that it cannot run a merger.
 
 - `open_pulls`: one read of all open pull requests of a repository per pass (see
   [landing.md](landing.md)), with title, author, labels, review decision, the combined checks
-  of the head and the head of each base branch.
+  of the head and the head of each base branch. Checks or a review decision that the credential
+  may not read are `unknown`, never "none"; the rest of the answer is used.
 - `merge_at`: merge only while the head is the commit that was checked. On GitHub the call
   sends it as `sha` ("SHA that pull request head must match to allow merge"); GitHub answers
   409 when the head moved. Each answer is its own result: `merged`, `head_moved`,
   `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule` (a rule of the base
-  branch refused it), `denied` (the credential may not), `refused` (torca refused before any
+  branch refused it), `workflow_refused` (it changes `.github/workflows/` and the credential has
+  no right on workflows: merge it by hand, torca does not try again), `denied` (the credential may not), `refused` (torca refused before any
   call). The merge commit gets a title and message; titles come from outside, so they are
   redacted and cut.
 - `retarget`: change the base branch of an open pull request.
 - `delete_branch`: delete a branch only when it is under the project's `branch_prefix` and
   still at the expected commit. GitHub's delete takes no expected commit, so torca reads the
-  branch first; a protected branch is `kept`, a missing one `gone`.
+  branch first; a protected branch and the base of another open pull request are `kept` (GitHub
+  closes a pull request whose base goes), a missing one is `gone`.
 
 On GitHub, writes go one at a time, at least a second apart, with the Bridge's write
 credential (the publisher's `token`, or its [GitHub App](github-app.md)). An answer with

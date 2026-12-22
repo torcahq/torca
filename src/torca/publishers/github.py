@@ -42,6 +42,7 @@ from torca.forges import (
     Retarget,
     in_prefix,
     merge_refusal,
+    never_merge_into,
     outside_text,
 )
 from torca.host.workspace import (
@@ -641,7 +642,9 @@ class GithubPublisher:
         ``commit_message``. GitHub: ``sha`` is the "SHA that pull request head must match to
         allow merge", answered with "409 Conflict if sha was provided and pull request head did
         not match"; 405 "if merge cannot be performed" (a conflict, a rule of the base branch, a
-        draft); 403 when the credential may not; 422 for a failed validation.
+        draft); 403 when the credential may not; 422 for a failed validation. An app without the
+        ``workflows`` permission may not merge a change of ``.github/workflows/``, whatever the
+        status: ``workflow_refused``.
         """
         # The lane's base itself first: a protected branch is refused before any call.
         refusal = merge_refusal(base, base) if expected_head else "no checked head commit"
@@ -678,6 +681,12 @@ class GithubPublisher:
             return GuardedMerge(outcome="merged", sha=str(resp.json()["sha"]))
         said = outside_text(_message(resp), 300)
         outcome: GuardedMergeOutcome
+        if _WORKFLOW_REFUSED.search(_message(resp)):
+            return GuardedMerge(
+                outcome="workflow_refused",
+                detail="it changes workflow files and the Bridge's credential has no right on"
+                f" workflows: merge it by hand. GitHub: {said}",
+            )
         if status == 409:
             outcome = "head_moved"
         elif status == 403:  # a rate limit raised PublisherUnavailable already: never "denied"
@@ -724,14 +733,19 @@ class GithubPublisher:
 
         GitHub's ``DELETE /git/refs/heads/<name>`` takes no expected commit, so the branch is
         read first (``GET /git/ref/heads/<name>``) and left alone when it moved; a push between
-        the two calls is not seen. GitHub answers 204, or 422 "Validation failed, an attempt was
-        made to delete the default branch" (and for a protected branch): ``kept``; a branch that
-        does not exist is ``gone``.
+        the two calls is not seen. The base of an open pull request (``GET /pulls?base=<name>``)
+        is ``kept``: GitHub closes a pull request whose base goes. GitHub answers 204, or 422
+        "Validation failed, an attempt was made to delete the default branch" (and for a
+        protected branch): ``kept``; a branch that does not exist is ``gone``.
         """
         if not in_prefix(name, branch_prefix):
             return BranchDelete(
                 outcome="outside_prefix",
                 detail=f"{outside_text(name, 100)!r} is not under {branch_prefix!r}/",
+            )
+        if never_merge_into(name):
+            return BranchDelete(
+                outcome="kept", detail=f"torca never deletes {outside_text(name, 100)!r}"
             )
         owner, repo_name = self._owner_repo(repo)
         secret = self._write_secret(repo)
@@ -745,6 +759,18 @@ class GithubPublisher:
         sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
         if sha != expected_head:
             return BranchDelete(outcome="moved", detail=f"the branch is at {str(sha)[:12]}")
+        onto = self._request(
+            "GET",
+            f"/repos/{owner}/{repo_name}/pulls",
+            secret,
+            params={"state": "open", "base": name, "per_page": "1"},
+        ).json()
+        if not isinstance(onto, list):
+            raise PublisherError("GitHub gave no list of pull requests")
+        if onto:
+            return BranchDelete(
+                outcome="kept", detail=f"it is the base of pull request #{onto[0].get('number')}"
+            )
         resp = self._write(
             owner,
             "DELETE",

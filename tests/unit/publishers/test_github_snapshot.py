@@ -227,6 +227,55 @@ def test_a_snapshot_over_several_pages_has_every_field(monkeypatch: pytest.Monke
     assert by[4].head_sha == f"{4:040x}"
 
 
+def _denied(index: int, name: str) -> dict[str, object]:
+    return {
+        "type": "FORBIDDEN",
+        "path": ["repository", "pullRequests", "nodes", index, name],
+        "message": "Resource not accessible by integration",
+    }
+
+
+def _answer(nodes: list[dict[str, object]], errors: list[dict[str, object]]) -> httpx.Response:
+    conn = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}
+    data = {"repository": {"pullRequests": conn}}
+    return httpx.Response(200, json={"data": data, "errors": errors})
+
+
+def test_checks_the_app_may_not_read_are_unknown_and_the_rest_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        nodes = [_node(1) | {"statusCheckRollup": None}, _node(3)]
+        nodes[1] |= {"reviewDecision": None}
+        return _answer(nodes, [_denied(0, "statusCheckRollup"), _denied(1, "reviewDecision")])
+
+    publisher = _publisher(httpx.MockTransport(handle), monkeypatch)
+    snapshot = publisher.open_pulls(REPO)
+    assert snapshot.mergeable_known
+    assert snapshot.base_heads == {"stage": "b" * 40}
+    first, second = snapshot.pulls
+    assert (first.checks, first.review_decision) == ("unknown", "changes_requested")
+    # null without an error is "none"; null with one is not
+    assert (second.checks, second.review_decision) == ("none", "unknown")
+    publisher.open_pulls(REPO)
+    assert asked == ["/graphql", "/graphql"]  # GraphQL is not marked refused
+
+
+def test_an_error_about_anything_else_still_fails_the_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boom: dict[str, object] = {"message": "boom", "path": ["repository", "pullRequests"]}
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return _answer([_node(1)], [_denied(0, "statusCheckRollup"), boom])
+
+    with pytest.raises(PublisherError, match="boom"):
+        _publisher(httpx.MockTransport(handle), monkeypatch).open_pulls(REPO)
+
+
 def test_the_rest_fallback_gives_titles_and_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

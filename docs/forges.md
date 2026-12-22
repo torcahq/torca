@@ -27,9 +27,9 @@ A forge that can run the [merger](merger.md) also has these methods (`torca.forg
 | Method | Returns | What it does |
 |---|---|---|
 | `open_pulls(repo)` | `OpenPulls` | Every open pull request in one read, with title, author, labels, review decision, checks and base heads. |
-| `merge_at(repo, pr_url, *, base, expected_head, method, title, message)` | `GuardedMerge` | Merges only while the head is `expected_head`, with that commit title and message. `outcome` is `merged`, `head_moved`, `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule`, `denied` or `refused` (a `base` of `main`, `master`, `production` or `release/*`, or not the pull request's base: no call is made). |
+| `merge_at(repo, pr_url, *, base, expected_head, method, title, message)` | `GuardedMerge` | Merges only while the head is `expected_head`, with that commit title and message. `outcome` is `merged`, `head_moved`, `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule`, `workflow_refused`, `denied` or `refused` (a `base` of `main`, `master`, `production` or `release/*`, or not the pull request's base: no call is made). |
 | `retarget(repo, pr_url, base)` | `Retarget` | Changes the base of an open pull request: `retargeted`, `unchanged`, `not_open`, `refused` or `denied`. |
-| `delete_branch(repo, name, expected_head, *, branch_prefix)` | `BranchDelete` | Deletes a branch under `<branch_prefix>/` that is still at `expected_head`: `deleted`, `gone`, `kept` (protected), `moved`, `outside_prefix` (no call) or `denied`. |
+| `delete_branch(repo, name, expected_head, *, branch_prefix)` | `BranchDelete` | Deletes a branch under `<branch_prefix>/` that is still at `expected_head`: `deleted`, `gone`, `kept` (protected, or the base of an open pull request), `moved`, `outside_prefix` (no call) or `denied`. |
 
 `torca.testing.conformance.merger.MergerForgeConformance` is their suite (it includes `ForgeConformance`).
 

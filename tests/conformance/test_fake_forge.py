@@ -39,5 +39,9 @@ class TestFakeForge(MergerForgeConformance):
     def protect(self, branch: str) -> None:
         self.forge.protect(self.repo, branch)
 
+    def refuse_workflow_change(self, pr_url: str) -> None:
+        refused = GuardedMerge(outcome="workflow_refused", detail="it changes workflow files")
+        self.forge.script_guarded(pr_url, refused)
+
     def deny_merges(self) -> None:
         self.forge.can_merge = False
