@@ -102,6 +102,12 @@ Hosts:
   order: `draining` (`torca worker drain`), `paused` (a pause of `all` or of this host), `broken: <guard>: <detail>`
   (not accepting for another reason: a failed guard, a worker child that does not run), `busy: CPU 72 %` (or `memory 91 %`), and `full: 4 of 4 slots used`.
 - A worker older than these facts shows `-` for CPU, MEM and the maximum of slots; it is never shown as busy.
+- A `paused` or `broken` host that still runs jobs keeps its Prefect worker until they end, but the worker takes no
+  new run: the Watchkeeper writes `hold` into the state folder at every check that fails and removes it at the first
+  one that passes (also right at its start, so an old file never holds a healthy host), and the worker looks at it at
+  every poll, as at `drain`. A waiting run goes to another host of the route; a run taken just before is declined
+  without counting ([operations.md](operations.md#r4-stuck-ticket)). If the file cannot be read, the worker
+  takes work as before.
 
 `torca status --json` has the same facts per host: `state`, `reason`, `cpu_pct`, `mem_pct`, `busy`, `busy_reason`,
 `slots_used`, `slots_limit` (effective) and `slots_max` (`null` when the worker does not report it). `torca metrics`
