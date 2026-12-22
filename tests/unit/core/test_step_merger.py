@@ -579,6 +579,27 @@ def test_dry_run_writes_rows_and_calls_no_write(tmp_path: Path) -> None:
     assert not [e for e in env.store.list_events() if e.type == CONFLICT]
 
 
+def test_a_dry_run_does_not_stop_at_max_untested(tmp_path: Path) -> None:
+    """It tests nothing, so what people merge meanwhile could never clear the limit."""
+    keys = {"max_untested": 1, "batch_size": 1}
+    env = Env(tmp_path, make_config({"dry_run": True, **keys}))
+    for n in range(1, 4):
+        number = env.pr(n)
+        env.run()
+        pr = env.forge.prs[number - 1]
+        pr.state, pr.merge_sha = "merged", f"{n}" * 40  # a person merged it
+    last = env.pr(4)
+    env.run()
+    assert env.entry(last).state is EntryState.READY
+    assert last in would(env)
+    # A live lane does stop there (how it goes on: test_merger_head.py).
+    env.config = make_config(keys)
+    env.run()
+    assert env.entry(last).reason == "max_untested reached"
+    assert env.forge.merged() == [1, 2, 3]  # by the people, none by the merger
+    assert "merge_at" not in env.forge.names()
+
+
 def would(env: Env) -> list[int]:
     found = [e for e in env.store.list_events() if e.data.get("would") == "merge"]
     return sorted(int(e.data["pr_number"]) for e in found)
