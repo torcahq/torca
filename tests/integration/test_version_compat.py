@@ -67,12 +67,16 @@ def _missing(reason: str) -> NoReturn:
 
 
 def newest_release(checkout: Path = CHECKOUT) -> tuple[str, Version] | None:
-    """The highest final-release ``v*`` tag reachable from ``HEAD``, or ``None``."""
+    """The highest final-release ``v*`` tag reachable from ``HEAD``, or ``None``. A tag on ``HEAD``
+    itself does not count: that release is the code under test, not an older one."""
     git_exe = shutil.which("git")
     if git_exe is None:
         return None
     done = subprocess.run(  # noqa: S603 - fixed program
-        [git_exe, "-C", str(checkout), "tag", "--merged", "HEAD", "--list", "v*"],
+        [
+            *(git_exe, "-C", str(checkout), "tag"),
+            *("--merged", "HEAD", "--no-contains", "HEAD", "--list", "v*"),
+        ],
         capture_output=True,
         text=True,
         check=False,

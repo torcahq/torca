@@ -356,7 +356,10 @@ def _current_spec(
                 # A Bridge of an older release submitted it and this JobSpec contract cannot read
                 # it: a break of docs/upgrade.md, "Version compatibility".
                 _log.warning(
-                    "cannot read the JobSpec of %s, resolving it again: %s", result.job_key, exc
+                    "cannot read the JobSpec of %s, resolving it again: %s",
+                    result.job_key,
+                    # Not the exception itself: its text repeats the spec, prompt included.
+                    exc.errors(include_input=False, include_url=False, include_context=False),
                 )
                 continue
             if spec.job_key == result.job_key:

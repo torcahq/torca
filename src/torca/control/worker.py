@@ -335,7 +335,7 @@ def version_check(io: Any) -> HostCheck | None:  # noqa: ANN401 - a PrefectIO
     if not isinstance(install, dict):
         return None
     try:
-        check_compatibility(install)
+        check_compatibility(install, own_version=__version__)
     except PolicyRefused as exc:
         return HostCheck(name="version", ok=False, detail=str(exc))
     minimum = install.get("min_worker_version")

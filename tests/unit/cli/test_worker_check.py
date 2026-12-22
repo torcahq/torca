@@ -122,6 +122,7 @@ def _bridge(monkeypatch: pytest.MonkeyPatch, minimum: str) -> None:
 def test_check_refuses_a_torca_below_the_bridge_minimum(
     runner: type[_Runner], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(control, "__version__", "1.5.1")
     _bridge(monkeypatch, "999.0.0")
     result = _run()
     assert result.exit_code == 4, result.output
@@ -133,6 +134,7 @@ def test_check_refuses_a_torca_below_the_bridge_minimum(
 def test_check_shows_the_version_it_passed(
     runner: type[_Runner], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(control, "__version__", "1.5.1")
     _bridge(monkeypatch, "0.2.0")
     result = CliRunner().invoke(app, ["--json", "worker", "check"])
     assert result.exit_code == 0, result.output
