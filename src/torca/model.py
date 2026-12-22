@@ -177,13 +177,25 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
     _IT("T15", _I.HELD, _I.READY, "torca ticket approve"),
     _IT("T16", _I.READY, _I.HELD, "torca ticket hold"),
+    _IT(
+        "T17",
+        _I.BLOCKED,
+        _I.DONE,
+        "landing: proof that the work is already in the base branch (docs/landing.md)",
+    ),
 )
-"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T16), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T17), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
 ``torca ticket hold`` holds a ``ready`` ticket again (T16), before anything claimed it.
+A ``blocked`` ticket becomes ``done`` (T17) only by the landing step, with proof that its work is
+already in the base branch (a rebuild that ended ``no_changes``). No job report or command uses
+T17: they only finish a ticket from ``claimed``, ``running`` or ``in_review``.
 """
+
+LANDED_TRANSITION = "T17"
+"""The id of ``blocked → done``: the landing proof only (see :data:`ITEM_TRANSITIONS`)."""
 
 _J = JobPhase
 _JT = Transition[JobPhase]

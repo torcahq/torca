@@ -43,6 +43,7 @@ from torca.core import verify_pause
 from torca.core.train import TRAIN_TRACKER, record_report
 from torca.model import (
     ITEM_TRANSITIONS,
+    LANDED_TRANSITION,
     Counted,
     ItemState,
     Outcome,
@@ -216,7 +217,10 @@ def _digest(text: str) -> str:
 
 
 def _edge_allowed(src: ItemState, dst: ItemState) -> bool:
-    return any(t.src == src and t.dst == dst for t in ITEM_TRANSITIONS)
+    """Whether a job result may take ``src → dst``; never the landing edge (T17)."""
+    return any(
+        t.src == src and t.dst == dst and t.id != LANDED_TRANSITION for t in ITEM_TRANSITIONS
+    )
 
 
 def _ticket_id(ref: ItemRef) -> int | None:

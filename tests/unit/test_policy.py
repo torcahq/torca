@@ -593,6 +593,17 @@ def test_cancelled_item_is_left_alone() -> None:
     assert str(d.pause.scope) == "project:web"
 
 
+def test_result_for_a_blocked_item_never_takes_the_landing_edge() -> None:
+    """``blocked → done`` (T17) is in ITEM_TRANSITIONS for the landing proof only: a late result
+    for a blocked item gets an unlisted edge, so it is not allowed."""
+    blocked = _item(S.BLOCKED)
+    for result in (_result(O.SUCCESS), _result(O.NO_CHANGES)):
+        d = _decide(result, blocked, on_no_changes="done")
+        assert d.transition is not None
+        assert (d.transition.src, d.transition.dst, d.transition.id) == (S.BLOCKED, S.DONE, "T5")
+        assert not d.allowed
+
+
 def _repos_spec(**publish: Any) -> JobSpec:
     return SPEC.model_copy(
         update={"publish": SPEC.publish.model_copy(update={"type": "repos", **publish})}
