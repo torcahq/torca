@@ -19,7 +19,8 @@ S = ItemState
 P = JobPhase
 
 # Written out from SPEC §4.6 (no T0 and T12), plus `held` (§5.1b), the internal `retry` hold
-# between the two halves of T7, and T17 (`blocked → done` with proof that the work landed).
+# between the two halves of T7, and T17 (`blocked → done` and `ready → done` with proof that the
+# work landed).
 ITEM_EDGES = {
     (S.READY, S.CLAIMED): {"T1"},
     (S.RETRY, S.CLAIMED): {"T1"},
@@ -40,6 +41,7 @@ ITEM_EDGES = {
     (S.RETRY, S.CANCELLED): {"T13"},
     (S.CANCELLED, S.READY): {"T14"},
     (S.BLOCKED, S.DONE): {"T17"},
+    (S.READY, S.DONE): {"T17"},
     (S.HELD, S.CANCELLED): {"T13"},
     (S.HELD, S.READY): {"T15"},
     (S.READY, S.HELD): {"T16"},
@@ -101,10 +103,13 @@ def test_blocked_to_done_is_the_landing_edge_only() -> None:
         ("T5", S.RUNNING),
         ("T9", S.IN_REVIEW),
         (LANDED_TRANSITION, S.BLOCKED),
+        (LANDED_TRANSITION, S.READY),
     ]
     assert LANDED_TRANSITION == "T17"
     (row,) = check_item_transition(S.BLOCKED, S.DONE)
     assert "already in the base branch" in row.trigger
+    (row,) = check_item_transition(S.READY, S.DONE)
+    assert "pull request of a rebuild" in row.trigger
 
 
 def test_item_terminal_states() -> None:
