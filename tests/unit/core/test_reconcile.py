@@ -924,6 +924,35 @@ def test_route_no_ticket_waits_for_is_not_starved(env: Env) -> None:
     assert _notices(env, "route_starved") == []
 
 
+def test_route_of_a_project_behind_a_busy_one_is_starved(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More ready ``api`` tickets than the window, all above ``ml``'s: ``ml`` still counts."""
+    monkeypatch.setattr("torca.core.reconcile.READY_LIMIT", 5)
+    env.config = _config(
+        reconcile={"route_starved_after_s": 900},
+        routes={"gpu": {}},
+        projects={
+            "api": {"repo": "https://example.com/example-org/api.git", "publisher": "github"},
+            "ml": {
+                "repo": "https://example.com/example-org/ml.git",
+                "publisher": "github",
+                "route": "gpu",
+            },
+        },
+    )
+    for n in range(8):
+        env.store.add_ticket(project="api", title=f"api {n}", created_by="cli:tester", priority=60)
+    env.store.add_ticket(project="ml", title="train", created_by="cli:tester")
+    _report(env, "host-a")  # serves "default" only
+
+    env.reconcile()
+    env.advance(901)
+    _report(env, "host-a")
+
+    assert env.reconcile().repairs[0].subject == "gpu"
+
+
 @pytest.mark.parametrize("accepting", [True, False], ids=["stale", "not-accepting"])
 def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool) -> None:
     env.config = _config(reconcile={"route_starved_after_s": 900})
