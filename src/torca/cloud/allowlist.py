@@ -203,6 +203,7 @@ _MERGER: Mapping[str, str] = {
             "project",
             "from",
             "state",
+            "by",
             "kind",
             "paused",
             "entry_id",

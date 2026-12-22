@@ -1,0 +1,1 @@
+The merger records a pull request that a person merged by hand on the forge as `merged`, so it is tested like the others; the merger is not active in this version ([merger](docs/merger.md)). (MERGER-STORE)
