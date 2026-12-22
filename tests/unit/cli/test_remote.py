@@ -215,6 +215,10 @@ def test_login_shell_form_keeps_args(
         ["merger", "pause", "--reason", "a freeze; two words"],
         ["merger", "show", "app#7"],
         ["merger", "pass", "--dry-run"],
+        ["merger", "causes", "app", "--all", "--json"],
+        ["merger", "cause", "3"],
+        ["merger", "retry", "3", "--json"],
+        ["merger", "close", "3", "--reason", "reverted by hand"],
     ],
 )
 def test_merger_commands_run_on_the_bridge(torca: Run, args: list[str]) -> None:

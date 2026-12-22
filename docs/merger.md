@@ -324,11 +324,19 @@ closed or after a later attempt began is ordinary work, and its pull request wai
 After `max_fix_attempts` failed attempts (`0`: at once; the attempts of all causes since the head
 last passed, or since a person closed one, count together) the cause and the lane are `needs_you`, with
 one notice `merger_needs_you` that names the cause, the pull requests in the range and what a
-person can do: revert the pull request that broke it, or fix it and test again
-(`torca.control.merger.test_now`). A head that passes closes every open cause. In
-`torca.core.merger_causes`, `retry` makes one more fix attempt of a cause that needs a person and
-`close_by_person` closes a cause (`by_person`); either makes the lane `untested`, so its head is
-tested again. A paused lane makes no fix ticket and starts no run.
+person can run next. A head that passes closes every open cause. What a person can do:
+
+- `torca merger retry ID`: one more fix attempt of a cause that needs a person. It makes the next
+  fix ticket (exactly one; a second `retry` is refused, as the cause is `fixing` again). It is
+  refused, with what to do instead, while the project's merger is off, in a dry run or paused.
+- `torca merger close ID [--reason TEXT]`: the cause is dealt with (reverted or fixed by hand). It
+  closes as `by_person`; its fix ticket is left as it is. Closing a closed cause changes nothing.
+
+Either makes the lane `untested`, so its head is tested again. `torca merger causes` lists the
+open causes (`--all`: also the newest 20 closed ones) and `torca merger cause ID` shows one with
+its commits, the pull requests merged in the range, its runs and its fix ticket. `torca merger
+status` names the command to run next for each open cause. A paused lane makes no fix ticket and
+starts no run.
 
 **Flaky tests.** The third `merger.flaky` of one signature within seven days opens one ticket
 (`external_ref = merger-flaky:<project>:<digest of the signature>`, priority 30) with the failing
@@ -417,8 +425,10 @@ base branch, which the merger starts by itself. This is how to switch the merger
 
 Every command reads the Bridge's store, so it runs on the Bridge, or anywhere with `--on`
 ([remote-cli.md](remote-cli.md)). Each one prints JSON with `--json`. An unknown project, pull
-request or test run exits with 6; a refusal (holding a pull request that is being merged, testing
-a lane that is off) exits with 1.
+request, test run or cause exits with 6; a refusal (holding a pull request that is being merged,
+testing a lane that is off, retrying a cause that does not need a person) exits with 1. Text from
+outside (titles, test output, reasons) is shown without control characters, the 8-bit ones (U+0080
+to U+009F) too.
 
 ```
 torca merger status [PROJECT]              # per lane: state, pause, head and green commit, counts
@@ -432,7 +442,11 @@ torca merger hold app#1482
 torca merger release app#1482
 torca merger release app#1482 --head <commit>   # one that waits because of hold_paths
 torca merger test app                      # test the head of the base branch now
-torca merger pass --dry-run                # what one pass would do; writes and calls nothing
+torca merger pass --dry-run                # what one pass would do; reads the forge, writes nothing
+torca merger causes [PROJECT] --all        # what broke the base branch (--all: newest 20 closed too)
+torca merger cause 3                       # one cause: commits, range, runs, fix ticket
+torca merger retry 3                       # one more fix attempt of a cause that needs a person
+torca merger close 3 --reason "reverted by hand"
 ```
 
 A pull request is `PROJECT#NUMBER` or its address. Without `PROJECT`, `pause` pauses every
@@ -447,6 +461,7 @@ Nothing of this is shown, read or exported while no project has the merger on.
 
 `list` and `show` say why a pull request waits in words, for example `waiting · checks pending`:
 "its checks on GitHub are still running". While its lane is paused it shows `waiting · paused`.
+A fix pull request of the merger is marked `(fix)` in `list` and in `show`.
 
 `pass` runs one merger pass now, as the reconcile pass would. Only one runs at a time (a lock file
 `merger.lock` beside the store, freed when its process ends): while the reconcile pass runs the
@@ -457,6 +472,6 @@ it would have done; it reads the forge (the open pull requests) but writes nothi
 the forge or Prefect, and sends no notice.
 
 Every command also works through `torca --on`: whoever can log in to the Bridge's host can pause,
-hold, test and run a pass.
+hold, test, run a pass, and retry or close a cause.
 
 The metrics are in [metrics.md](metrics.md).

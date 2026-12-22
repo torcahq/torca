@@ -17,6 +17,7 @@ from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import ControlError, NotFound
 from torca.control import merger as control
+from torca.forges import strip_control
 from torca.merger_model import EntryState
 from torca.redact import redact
 from torca.store import Store
@@ -88,7 +89,7 @@ def _out(ctx: typer.Context, flag: bool, view: BaseModel, text: Callable[[], str
     if _json(ctx, flag):
         emit_json(view)
     elif not options(ctx).quiet:
-        typer.echo(text())
+        typer.echo(strip_control(text()))
 
 
 def _age(seconds: int | None) -> str:
@@ -138,8 +139,27 @@ def render_status(view: control.MergerStatusView) -> str:
                 f"  GitHub calls left: {lane.api_remaining} of {limit},"
                 f" until {_when(lane.api_resets_at)}"
             )
+        parts += [_cause_status(cause) for cause in lane.causes]
         parts += [f"  {number}" for number in lane.numbers]
     return "\n".join(parts)
+
+
+def _cause_status(cause: control.CauseLine) -> str:
+    if cause.state == "needs_you":
+        why = f": {cause.needs_you_reason}" if cause.needs_you_reason else ""
+        return (
+            f"  cause {cause.id} needs you{why}. Next: {cause.next[0]} (one more fix attempt)"
+            f" or {cause.next[1]} (dealt with by hand); torca merger cause {cause.id} shows it"
+        )
+    ticket = "" if cause.fix_ticket_id is None else f", fix ticket {cause.fix_ticket_id}"
+    return (
+        f"  cause {cause.id}: {cause.state}, attempt {cause.attempts}{ticket}"
+        f" ({' or '.join(cause.next)})"
+    )
+
+
+def _pr(project: str, number: int, kind: str) -> str:
+    return f"{project}#{number}" + (" (fix)" if kind == "fix" else "")
 
 
 def _entries(lines: Sequence[control.EntryLine]) -> str:
@@ -148,7 +168,7 @@ def _entries(lines: Sequence[control.EntryLine]) -> str:
     rows = [("PR", "TICKET", "STATE", "AGE", "TITLE", "WHY")]
     rows += [
         (
-            f"{e.project}#{e.pr_number}",
+            _pr(e.project, e.pr_number, e.kind),
             "-" if e.ticket_id is None else str(e.ticket_id),
             e.state,
             _age(e.age_s),
@@ -167,7 +187,9 @@ def render_entry(view: control.EntryDetail) -> str:
         f"  state:   {view.label}",
         f"  why:     {view.why}",
         f"  kind:    {view.kind}"
-        + ("" if view.ticket_id is None else f", ticket {view.ticket_id}"),
+        + (" (a fix pull request of the merger)" if view.kind == "fix" else "")
+        + ("" if view.ticket_id is None else f", ticket {view.ticket_id}")
+        + ("" if view.cause_id is None else f", cause {view.cause_id}"),
         f"  branch:  {view.head_branch} at {_short(view.head_sha)} into {view.base}",
         f"  seen:    {_when(view.first_seen_at)}",
     ]
@@ -247,6 +269,70 @@ def render_pass(view: control.PassView) -> str:
     lines += [f"  notice{' (not sent)' if view.dry_run else ''}: {n}" for n in view.notices]
     lines += [f"  skipped: {s}" for s in view.skipped]
     return "\n".join(lines)
+
+
+def _causes(view: control.CausesView) -> str:
+    if not view.causes:
+        return "no causes"
+    rows = [("ID", "PROJECT", "STATE", "FAILING", "ATTEMPTS", "FIX TICKET", "SINCE")]
+    rows += [
+        (
+            str(c.id),
+            c.project,
+            c.state if c.closed_as is None else f"{c.state} ({c.closed_as})",
+            c.failing[:50],
+            str(c.attempts),
+            "-" if c.fix_ticket_id is None else str(c.fix_ticket_id),
+            _when(c.since),
+        )
+        for c in view.causes
+    ]
+    return _table(rows)
+
+
+def render_cause(view: control.CauseDetail) -> str:
+    state = view.state if view.closed_as is None else f"{view.state} ({view.closed_as})"
+    lines = [
+        f"cause {view.id} of {view.project}: {state}",
+        f"  failing:  {view.failing}",
+        f"  since:    {_when(view.since)}"
+        + ("" if view.closed_at is None else f", closed {_when(view.closed_at)}"),
+        f"  attempts: {view.attempts}",
+        f"  commits:  green {_short(view.green_sha)}, red {_short(view.red_sha)}"
+        + ("" if view.culprit_sha is None else f", culprit {_short(view.culprit_sha)}"),
+    ]
+    if view.needs_you_reason:
+        lines.append(f"  needs you: {view.needs_you_reason}")
+    if view.fix_ticket is None:
+        lines.append("  fix ticket: none")
+    else:
+        t = view.fix_ticket
+        lines.append(f"  fix ticket: {t.id} ({t.state}) {t.title}")
+    lines.append("  merged in the range:" if view.pulls else "  merged in the range: none")
+    for p in view.pulls:
+        ticket = "" if p.ticket_id is None else f", ticket {p.ticket_id}"
+        lines.append(f"    {_pr(view.project, p.pr_number, p.kind)}  {p.state}{ticket}  {p.title}")
+        lines += [f"      {name}" for name in p.files]
+    lines.append("  runs:" if view.runs else "  runs: none")
+    lines += [
+        f"    {r.id}  {r.kind} of {_short(r.sha)}, {r.state} at {_when(r.finished_at)}"
+        for r in view.runs
+    ]
+    if view.next:
+        lines.append(f"  next:     {' or '.join(view.next)}")
+    return "\n".join(lines)
+
+
+def _cause_change(what: str, view: control.CauseChange) -> str:
+    c = view.cause
+    if not view.changed:
+        return f"cause {c.id} was closed already ({c.closed_as or '-'} at {_when(c.closed_at)})"
+    if what == "retry":
+        return (
+            f"cause {c.id}: fix attempt {c.attempts}, ticket {c.fix_ticket_id}; the head of"
+            f" {c.project} is tested again"
+        )
+    return f"cause {c.id}: closed by a person; the head of {c.project} is tested again"
 
 
 # --------------------------------------------------------------------------------- commands
@@ -402,7 +488,10 @@ def head_test_cmd(
 def pass_cmd(
     ctx: typer.Context,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Tell what it would do; write and call nothing.")
+        bool,
+        typer.Option(
+            "--dry-run", help="Tell what it would do; it reads the forge, writes nothing."
+        ),
     ] = False,
     json_output: JsonOption = False,
 ) -> None:
@@ -413,3 +502,56 @@ def pass_cmd(
     _out(ctx, json_output, view, lambda: render_pass(view))
     if view.skipped:
         raise typer.Exit(1)
+
+
+CauseArg = Annotated[int, typer.Argument(metavar="ID", help="The cause's id.")]
+
+
+@app.command("causes")
+def causes_cmd(
+    ctx: typer.Context,
+    project: ProjectArg = None,
+    all_causes: Annotated[
+        bool, typer.Option("--all", help=f"Also the newest {control.CLOSED_LISTED} closed ones.")
+    ] = False,
+    json_output: JsonOption = False,
+) -> None:
+    """What broke the base branch: the open causes."""
+    config, store = _open(ctx)
+    with _errors():
+        view = control.list_causes(config, store, project, closed=all_causes)
+    _out(ctx, json_output, view, lambda: _causes(view))
+
+
+@app.command("cause")
+def cause_cmd(ctx: typer.Context, cause_id: CauseArg, json_output: JsonOption = False) -> None:
+    """One cause: its commits, the pull requests merged in the range, its runs and fix ticket."""
+    _config, store = _open(ctx)
+    with _errors():
+        view = control.show_cause(store, cause_id)
+    _out(ctx, json_output, view, lambda: render_cause(view))
+
+
+@app.command("retry")
+def retry_cmd(ctx: typer.Context, cause_id: CauseArg, json_output: JsonOption = False) -> None:
+    """One more fix attempt of a cause that needs a person; the head is tested again."""
+    config, store = _open(ctx)
+    with _errors():
+        view = control.retry_cause(config, store, cause_id)
+    _out(ctx, json_output, view, lambda: _cause_change("retry", view))
+
+
+@app.command("close")
+def close_cmd(
+    ctx: typer.Context,
+    cause_id: CauseArg,
+    reason: Annotated[str, typer.Option("--reason", metavar="TEXT", help="Why.")] = "",
+    json_output: JsonOption = False,
+) -> None:
+    """Close a cause a person dealt with; the head is tested again.
+
+    Its fix ticket is left as it is."""
+    _config, store = _open(ctx)
+    with _errors():
+        view = control.close_cause(store, cause_id, reason=reason)
+    _out(ctx, json_output, view, lambda: _cause_change("close", view))

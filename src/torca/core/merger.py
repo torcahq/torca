@@ -84,6 +84,7 @@ class Reason:
     FILES_UNKNOWN = "changed files not known"
     LEFT = "no longer open"
     NOT_IN_BASE = "merged, but the base branch went back: it is not in it any more"
+    NEW_HEAD = "new head"
 
 
 @dataclass(frozen=True)

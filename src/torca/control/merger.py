@@ -24,17 +24,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
+from pydantic import Field
+
 from torca import merger_stats, merger_store, paths
 from torca.config.schema import MergerConfig, ProjectMergerConfig, TorcaConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.control import ControlError, NotFound, ViewModel
+from torca.core import merger_causes
 from torca.core.merger import Reason
 from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job_key
 from torca.core.steps.merger import BUSY, REFUSED
 from torca.forges import MergedPull, MergerForge, is_merger_forge, outside_text
-from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
-from torca.merger_store import Entry, Lane, MergerEvent, PassHealth, Run
+from torca.merger_model import CauseState, EntryState, LaneState, MergerEventType, RunKind, RunState
+from torca.merger_store import Cause, Entry, Lane, MergerEvent, PassHealth, Run
 from torca.notify import notify
 from torca.plugins import (
     CheckResult,
@@ -53,6 +56,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BY_PERSON",
+    "CauseChange",
+    "CauseDetail",
+    "CauseLine",
+    "CausesView",
     "EntriesView",
     "EntryDetail",
     "EntryLine",
@@ -62,10 +69,12 @@ __all__ = [
     "RunDetail",
     "RunLine",
     "RunsView",
+    "close_cause",
     "find",
     "hold",
     "hold_ref",
     "lane_view",
+    "list_causes",
     "list_entries",
     "list_runs",
     "parse_ref",
@@ -75,8 +84,10 @@ __all__ = [
     "release_ref",
     "resume",
     "resume_lanes",
+    "retry_cause",
     "run_pass",
     "show",
+    "show_cause",
     "show_run",
     "status",
     "test_now",
@@ -302,6 +313,7 @@ _WORDS: dict[str, str] = {
         "it go (torca merger release)"
     ),
     Reason.NOT_IN_BASE: "it was merged, but the base branch went back and lost it",
+    Reason.NEW_HEAD: "a new commit came: it is checked again from the start",
 }
 
 _STATE_WORDS: dict[EntryState, str] = {
@@ -391,6 +403,34 @@ def _run_line(run: Run) -> RunLine:
     )
 
 
+def _cause_next(cause: Cause) -> list[str]:
+    """The commands a person can run next on ``cause``."""
+    if cause.state is CauseState.CLOSED:
+        return []
+    if cause.state is CauseState.NEEDS_YOU:
+        return [f"torca merger retry {cause.id}", f"torca merger close {cause.id} --reason TEXT"]
+    return [f"torca merger cause {cause.id}"]
+
+
+class CauseLine(ViewModel):
+    """One cause (``torca merger causes``)."""
+
+    id: int
+    project: str
+    state: str
+    closed_as: str | None
+    failing: str
+    """The failing step: the first line of the signature."""
+    attempts: int
+    fix_ticket_id: int | None
+    since: datetime
+    """When the cause was opened."""
+    closed_at: datetime | None
+    needs_you_reason: str | None
+    next: list[str]
+    """The commands a person can run next."""
+
+
 class LaneView(ViewModel):
     """One project's merger (``torca merger status``)."""
 
@@ -428,6 +468,8 @@ class LaneView(ViewModel):
     """Why the last pass failed (redacted, cut)."""
     stuck: str = ""
     """``no pass since 11:00 (66 passes failed): <reason>`` while passes fail, else empty."""
+    causes: list[CauseLine] = Field(default_factory=list)
+    """The open causes, each with the commands a person can run next."""
     line: str
     """The one line of ``torca status``."""
 
@@ -597,6 +639,7 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
     counts = merger_store.entry_counts(store, project)
     counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
     running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
+    open_causes = merger_store.causes(store, project, open_only=True)
     health = merger_store.pass_health(store, project)
     # Switched off, no pass runs: the failures of before are not a state of now.
     failing = health if settings.enabled else None
@@ -622,7 +665,8 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
         green_at=None if lane is None else lane.green_at,
         counts=counter,
         running=None if running is None else _run_line(running),
-        open_causes=len(merger_store.causes(store, project, open_only=True)),
+        open_causes=len(open_causes),
+        causes=[CauseLine.model_validate(_cause_line(c)) for c in open_causes],
         api_remaining=None if lane is None else lane.api_remaining,
         api_limit=None if lane is None else lane.api_limit,
         api_resets_at=None if lane is None else lane.api_resets_at,
@@ -1061,3 +1105,214 @@ def _pass_view(
         skipped=list(skipped),
     )
     return redact_model(view)
+
+
+# ------------------------------------------------------------------------------------ causes
+#
+# ``torca merger causes``, ``cause``, ``retry`` and ``close``: what broke the base branch. The
+# actions are :func:`torca.core.merger_causes.retry` and :func:`~torca.core.merger_causes.
+# close_by_person`; these only check, call them and show the result.
+
+CLOSED_LISTED = 20
+"""Closed causes ``causes --all`` shows, the newest."""
+CAUSE_RUNS = 20
+"""Runs of one cause ``cause`` shows, the newest."""
+CAUSE_PULLS = 50
+"""Merged pull requests in the range ``cause`` shows."""
+
+
+class CausesView(ViewModel):
+    causes: list[CauseLine]
+
+
+class CausePull(ViewModel):
+    """A pull request merged in the range from the last green commit to the red one."""
+
+    pr_number: int
+    pr_url: str
+    title: str
+    kind: str
+    state: str
+    ticket_id: int | None
+    files: list[str]
+
+
+class FixTicketView(ViewModel):
+    id: int
+    title: str
+    state: str
+    external_ref: str | None
+
+
+class CauseDetail(CauseLine):
+    """One cause with its commits, range, runs and fix ticket (``torca merger cause``)."""
+
+    signature: str
+    green_sha: str | None
+    red_sha: str | None
+    culprit_sha: str | None
+    pulls: list[CausePull]
+    runs: list[RunLine]
+    fix_ticket: FixTicketView | None
+
+
+class CauseChange(ViewModel):
+    """What ``retry`` or ``close`` did."""
+
+    changed: bool
+    """False: the cause was closed already, nothing was written."""
+    cause: CauseLine
+
+
+def _first_line(text: str) -> str:
+    return outside_text(text.splitlines()[0] if text.strip() else text, 300)
+
+
+def _cause_line(cause: Cause) -> dict[str, object]:
+    assert cause.id is not None  # noqa: S101 - a stored cause
+    return {
+        "id": cause.id,
+        "project": cause.project,
+        "state": cause.state.value,
+        "closed_as": None if cause.closed_as is None else cause.closed_as.value,
+        "failing": _first_line(cause.signature),
+        "attempts": cause.fix_attempts,
+        "fix_ticket_id": cause.fix_ticket_id,
+        "since": cause.opened_at,
+        "closed_at": cause.closed_at,
+        "needs_you_reason": None
+        if cause.needs_you_reason is None
+        else outside_text(cause.needs_you_reason, 300),
+        "next": _cause_next(cause),
+    }
+
+
+def list_causes(
+    config: TorcaConfig, store: Store, project: str | None = None, *, closed: bool = False
+) -> CausesView:
+    """The open causes of every lane (or of ``project``), oldest first; with ``closed`` also
+    the newest :data:`CLOSED_LISTED` closed ones, newest first."""
+    names = lane_names(config, store, project)
+    found: list[Cause] = []
+    for name in names:
+        found += merger_store.causes(store, name, open_only=True)
+    found.sort(key=lambda c: c.id or 0)
+    if closed:
+        done: list[Cause] = []
+        for name in names:
+            done += merger_store.closed_causes(store, name, CLOSED_LISTED)
+        done.sort(key=lambda c: (c.closed_at or c.opened_at, c.id or 0), reverse=True)
+        found += done[:CLOSED_LISTED]
+    lines = [CauseLine.model_validate(_cause_line(c)) for c in found]
+    return redact_model(CausesView(causes=lines))
+
+
+def _known_cause(store: Store, cause_id: int) -> Cause:
+    cause = merger_store.get_cause(store, cause_id)
+    if cause is None:
+        raise NotFound(f"the merger has no cause {cause_id}")
+    return cause
+
+
+def _cause_pulls(store: Store, cause: Cause, runs: Sequence[Run]) -> list[CausePull]:
+    run = merger_causes.failed_run(runs, cause)
+    if run is None and cause.first_run_id is not None:
+        run = merger_store.get_run(store, cause.first_run_id)
+    pulls = []
+    for item in merger_causes.merged_range(store, cause.project, run)[:CAUSE_PULLS]:
+        e = item.entry
+        pulls.append(
+            CausePull(
+                pr_number=e.pr_number,
+                pr_url=outside_text(e.pr_url, 300),
+                title=outside_text(e.title),
+                kind=e.kind.value,
+                state=e.state.value,
+                ticket_id=e.ticket_id,
+                files=[outside_text(f, 300) for f in item.files[:CAUSE_PULLS]],
+            )
+        )
+    return pulls
+
+
+def show_cause(store: Store, cause_id: int) -> CauseDetail:
+    """One cause: its commits, the pull requests merged in its range, its newest runs and its
+    current fix ticket."""
+    cause = _known_cause(store, cause_id)
+    runs = merger_store.cause_runs(store, cause_id, CAUSE_RUNS)
+    ticket = None if cause.fix_ticket_id is None else store.get_ticket(cause.fix_ticket_id)
+    detail = CauseDetail.model_validate(
+        {
+            **_cause_line(cause),
+            "signature": _terminal_safe(cause.signature) or "",
+            "green_sha": cause.green_sha,
+            "red_sha": cause.red_sha,
+            "culprit_sha": cause.culprit_sha,
+            "pulls": _cause_pulls(store, cause, runs),
+            "runs": [_run_line(r) for r in runs],
+            "fix_ticket": None
+            if ticket is None
+            else FixTicketView(
+                id=ticket.id,
+                title=outside_text(ticket.title),
+                state=ticket.state.value,
+                external_ref=ticket.external_ref,
+            ),
+        }
+    )
+    return redact_model(detail)
+
+
+def _retry_refusal(config: TorcaConfig, store: Store, cause: Cause) -> str | None:
+    """Why no fix ticket can be made for ``cause`` now, with how to go on; None: it can."""
+    project = cause.project
+    settings = config.merger_of(project)
+    close = f"or close the cause once it is dealt with: torca merger close {cause.id}"
+    if not settings.enabled:
+        return (
+            f"the merger of {project!r} is off: it makes no fix ticket. Switch it on"
+            f" ([projects.{project}.merger] enabled = true), {close}"
+        )
+    if settings.dry_run:
+        return (
+            f"the merger of {project!r} is in a dry run: it makes no fix ticket. Set"
+            f" dry_run = false, {close}"
+        )
+    if _is_paused(store, project):
+        return (
+            f"the merger of {project!r} is paused: it makes no fix ticket. Resume it first"
+            f" (torca merger resume {project}), {close}"
+        )
+    return None
+
+
+def retry_cause(config: TorcaConfig, store: Store, cause_id: int) -> CauseChange:
+    """One more fix attempt of a cause that needs a person
+    (:func:`torca.core.merger_causes.retry`). Refused for a project whose merger is off, in a dry
+    run or paused, and for a cause that does not need a person."""
+    cause = _known_cause(store, cause_id)
+    check_project(config, cause.project)
+    if cause.state is CauseState.NEEDS_YOU:
+        refusal = _retry_refusal(config, store, cause)
+        if refusal is not None:
+            raise ControlError(refusal)
+    try:
+        done = merger_causes.retry(config, store, cause.project, cause_id, by=BY_PERSON)
+    except merger_causes.CauseError as error:
+        raise ControlError(f"{error} (see torca merger cause {cause_id})") from None
+    return redact_model(
+        CauseChange(changed=True, cause=CauseLine.model_validate(_cause_line(done)))
+    )
+
+
+def close_cause(store: Store, cause_id: int, *, reason: str = "") -> CauseChange:
+    """Close a cause as dealt with by a person (:func:`torca.core.merger_causes.close_by_person`);
+    a closed one stays as it is."""
+    cause = _known_cause(store, cause_id)
+    was_open = cause.state is not CauseState.CLOSED
+    done = merger_causes.close_by_person(
+        store, cause.project, cause_id, by=BY_PERSON, reason=outside_text(reason, 300)
+    )
+    return redact_model(
+        CauseChange(changed=was_open, cause=CauseLine.model_validate(_cause_line(done)))
+    )
