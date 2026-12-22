@@ -81,6 +81,7 @@ __all__ = [
     "Saved",
     "StaleRowError",
     "causes",
+    "causes_since",
     "entries",
     "entries_in",
     "entry_by_pr",
@@ -683,6 +684,16 @@ def newest_runs(store: Store, project: str, limit: int) -> list[Run]:
             (project, max(limit, 0)),
         ).fetchall()
     return [_run(r) for r in rows]
+
+
+def causes_since(db: sqlite3.Connection, project: str, since: datetime | None) -> list[Cause]:
+    """The causes of ``project`` opened at or after ``since`` (None: all), oldest first, inside
+    an open transaction."""
+    rows = db.execute(
+        "SELECT * FROM merger_causes WHERE project = ? AND opened_at >= ? ORDER BY id",
+        (project, stamp(since) if since is not None else ""),
+    ).fetchall()
+    return [_cause(r) for r in rows]
 
 
 FINAL_ENTRY_STATES = frozenset({EntryState.LANDED, EntryState.REVERTED, EntryState.CLOSED})
