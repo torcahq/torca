@@ -20,12 +20,21 @@
     "ticket_actions": true,
     "requests": [
       "pause_host",
+      "queue.add",
+      "queue.assign",
+      "queue.delete",
+      "queue.pause",
+      "queue.rename",
+      "queue.restore",
+      "queue.resume",
+      "queue.set",
       "resume_host",
       "ticket.approve",
       "ticket.hold",
       "ticket.move",
       "ticket.set_priority"
-    ]
+    ],
+    "queue_actions": true
   },
   "clock": "2026-12-16T10:00:00Z"
 }

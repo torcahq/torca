@@ -19,6 +19,8 @@ class TicketData(KindData):
     item of another tracker the ticket came from, in that tracker's own words; ``group`` and
     ``release`` name the sets the ticket belongs to. ``digest`` is a hash of the ticket text that
     an approval must name (SPEC-R3-UI §6.4); it reveals nothing of the text.
+    ``queue`` is the id of the ticket's queue, decided as for the planner; ``band`` follows
+    ``[intake] urgent_priority``.
     ``state`` is one of torca's ticket states (``held``, ``ready``, ``claimed``, ``running``,
     ``in_review``, ``done`` …); a receiver keeps a state it does not know.
     """
@@ -52,6 +54,17 @@ class TicketData(KindData):
     source_rev: str | None = None
     group: str | None = None
     release: str | None = None
+    queue: str | None = Field(
+        default=None, description="The id of the ticket queue (`tqueue`) the ticket is in."
+    )
+    band: str | None = Field(
+        default=None,
+        description="`urgent`, `high`, `normal` or `low`: the band of `priority` on this Bridge.",
+    )
+    priority_set_by: str | None = Field(
+        default=None, description="Who last set the priority by hand, e.g. `cli:…` or `cloud:…`."
+    )
+    priority_set_at: datetime | None = None
 
     def record_key(self) -> str:
         return str(self.id)

@@ -86,9 +86,38 @@
       }
     },
     {
+      "kind": "tqueue",
+      "key": "q_7fk2mz",
+      "rev": "f7315726a9c3ce24c0a3fe5650e2c6fb8ab098c57097bbff20f77383255f26fe",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": "q_7fk2mz",
+        "name": "fast-lane",
+        "priority": "high",
+        "weight": 2,
+        "share_pct": 66.7,
+        "max_running": 3,
+        "route": null,
+        "default": false,
+        "paused": false,
+        "projects": [
+          "web"
+        ],
+        "running": 1,
+        "ready": 2,
+        "held": 0,
+        "changed_at": "2026-12-16T09:58:00Z",
+        "changed_by": "cloud:mem_3Fq9",
+        "deleted_at": null,
+        "old_names": {
+          "brisk-otter": "2027-01-15T09:58:00Z"
+        }
+      }
+    },
+    {
       "kind": "ticket",
       "key": "42",
-      "rev": "985eab2a686e9e17da0c7470ab79f3babf1a2734279463cd4c0f92a3508014d7",
+      "rev": "e933d73ee00399835d77a9d59c2addb4f873a77fb59d8487a391d7f45962cfa4",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -121,7 +150,11 @@
         "source_url": "https://tracker.example.org/APP-12.1",
         "source_rev": "7",
         "group": "APP-12",
-        "release": "2.0"
+        "release": "2.0",
+        "queue": "q_7fk2mz",
+        "band": "low",
+        "priority_set_by": "cloud:mem_3Fq9",
+        "priority_set_at": "2026-12-16T09:50:00Z"
       }
     },
     {
@@ -223,7 +256,7 @@
     {
       "kind": "project",
       "key": "web",
-      "rev": "d01cee828b6b736463a0409330d41e56c474b977ad947c20fe55551093f071b7",
+      "rev": "068e3b264c257b529cf2a68e3e3709553d55e2d40821cabc4970705cbf430b4b",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "name": "web",
@@ -231,7 +264,8 @@
         "publisher": null,
         "base_branch": null,
         "weight": null,
-        "limits": null
+        "limits": null,
+        "queue": "q_7fk2mz"
       }
     },
     {

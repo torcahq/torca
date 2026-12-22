@@ -1,0 +1,198 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync_answer",
+  "position": {
+    "events": 1201,
+    "ticket_events": 311
+  },
+  "requests": [
+    {
+      "id": "01JFX9A0TZ6H7V8W9X0Y1Z2A3B",
+      "name": "queue.add",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "name": null,
+        "priority": "high",
+        "weight": 2,
+        "max_running": null,
+        "projects": [
+          "api"
+        ]
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "FYEHYpaITvyQwJsj365Ba3lc3be7SszMS8z0LCmyHXgmQY5D7tLlY7kgJAawZDR-W1y2qOWukU9-BZQEOU1fCQ"
+    },
+    {
+      "id": "01JFX9A1TA7J8W9X0Y1Z2A3B4C",
+      "name": "queue.set",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz",
+        "weight": 3,
+        "max_running": null
+      },
+      "expect": {
+        "state": null,
+        "changed_at": "2026-12-16T09:58:00Z",
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "iavQ85F4z7A_gPaY3o-8B8HMhf4MWttHzIYUv5uRQEg8FtemIkGkibqi678OH7wBTECNVO8QqTCtdmLJTalGDA"
+    },
+    {
+      "id": "01JFX9A2TB8K9X0Y1Z2A3B4C5D",
+      "name": "queue.rename",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz",
+        "name": "fast-lane"
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "RE8fp1acsPvKeiM9IZPevBCQkkbmXG2BmOnQN7Zin_1lE2nFlyKZzE8oNojl5lxQHisPGwqlXodnNAXNPQlABA"
+    },
+    {
+      "id": "01JFX9A3TC9M0Y1Z2A3B4C5D6E",
+      "name": "queue.assign",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz",
+        "projects": [
+          "web"
+        ],
+        "ticket_ids": [
+          42
+        ]
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "Qe5mlH3Ziyx-W4h49OVVX2o2OCmILDieKksr01UultnzrBkqAmHs90PgrnAjDw9mc3RZQccSGBMwmJoW9kV6Bw"
+    },
+    {
+      "id": "01JFX9A4TDAN1Z2A3B4C5D6E7F",
+      "name": "queue.pause",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz"
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "9mbMveFZIg_na3Vkj0ryfrrU3e-hpsLJnrx6w7u6C78oTWIQKHfbApjXTRokRgBrImTOu6qkCt5KDZd4vpnVBA"
+    },
+    {
+      "id": "01JFX9A5TEBP2A3B4C5D6E7F8G",
+      "name": "queue.resume",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz"
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "cFO9QYaDq_Xr-XtnG9gc4orhExY00ekcFzKKOdIfLBnPji8Q5R7HFPmH_J_cTp9hdWxJ_pXC7dHQej2geSblDA"
+    },
+    {
+      "id": "01JFX9A6TFCQ3B4C5D6E7F8G9H",
+      "name": "queue.delete",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz"
+      },
+      "expect": {
+        "state": null,
+        "changed_at": "2026-12-16T09:59:00Z",
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "YkVP9b6X4yhBgKPyeKgmpAM7Pe562P77p1mLz-reH0BNHD9rFWw7RXizulYstK1s_hx5pFHXM6S-sn4R2WnRBQ"
+    },
+    {
+      "id": "01JFX9A7TGDR4C5D6E7F8G9H0J",
+      "name": "queue.restore",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz"
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "vwd3eXyj_okxUv7SHj0OiEJpVnsI6LBbmfA7hw47Yg-8RgUsGscBSRXkk8r0goba5Fh7BVV11aHS0V_uzZs2BA"
+    }
+  ],
+  "topics": [],
+  "next_interval_s": 3,
+  "resync": false,
+  "rotate": false,
+  "clock": "2026-12-16T10:00:04Z"
+}

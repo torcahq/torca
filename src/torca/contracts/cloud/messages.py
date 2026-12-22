@@ -54,6 +54,13 @@ class Policy(CloudModel):
         description="The Bridge runs `ticket.approve`, `ticket.hold`, `ticket.set_priority` and "
         "`ticket.move` requests.",
     )
+    queue_actions: bool = Field(
+        default=False,
+        description="The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, "
+        "`queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, "
+        "`queue.resume`). Only administrators may change queues: the service checks the "
+        "member's role before it signs.",
+    )
     requests: list[str] = Field(
         default_factory=list,
         description="Sorted names of the requests the Bridge runs now. The service must not send "

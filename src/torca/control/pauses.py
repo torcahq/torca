@@ -21,7 +21,7 @@ from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
-from torca.control import NotFound, ViewModel
+from torca.control import ControlError, NotFound, ViewModel
 from torca.model import Pause, PauseReason, PauseScope
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
@@ -72,6 +72,8 @@ class PauseResult(ViewModel):
 
     pause: PauseView
     warning: str = ""
+    kept: bool = False
+    """The scope was paused already and, with ``keep_held``, that pause was left as it is."""
 
 
 class ResumeResult(ViewModel):
@@ -164,35 +166,49 @@ def pause(
     scope: PauseScope,
     *,
     duration_s: int | None = None,
+    until: datetime | None = None,
     reason: str = "",
     set_by: str | None = None,
     known_host_only: bool = False,
+    keep_held: bool = False,
     clock: Callable[[], datetime] = _utc_now,
 ) -> PauseResult:
     """Add a manual pause, which never resumes by itself.
 
-    With ``duration_s`` it stops holding after that time, but stays listed until resumed. A pause
-    of the same scope that still holds is merged with the new one (the longer wins); one that has
-    run out is replaced. With ``known_host_only`` a host scope must name a host that has sent a
-    report (else :class:`~torca.control.NotFound`), so a request from outside cannot fill the
-    pauses variable with names of hosts that do not exist.
+    With ``duration_s``, or ``until`` (a time still to come), it stops holding then, but stays
+    listed until resumed. A pause of the same scope that still holds is merged with the new one
+    (the longer wins); one that has run out is replaced. With ``keep_held`` a pause that still
+    holds is left as it is instead (``kept``), so that lifting the new one never lifts an earlier
+    one. With ``known_host_only`` a host scope must name a host that has sent a report (else
+    :class:`~torca.control.NotFound`), so a request from outside cannot fill the pauses variable
+    with names of hosts that do not exist.
     """
     config = load_config(config_path)
     _check_named(scope, config)
     scope = _queue_scope(config, scope, deleted=False)
     prefect: PausesPort = connect(config)
     now = clock()
+    if duration_s is not None:
+        until = now + timedelta(seconds=duration_s)
+    elif until is not None and until <= now:
+        raise ControlError(f"the pause would have ended at {until.isoformat()}; nothing was paused")
     new = Pause(
         scope=scope,
         reason=PauseReason.MANUAL,
         since=now,
-        until=None if duration_s is None else now + timedelta(seconds=duration_s),
+        until=until,
         set_by=set_by or _set_by(),
         auto_resume=False,
         note=redact(reason),
     )
 
+    kept = False
+
     def add(envelope: PausesEnvelope) -> PausesEnvelope:
+        nonlocal kept
+        kept = keep_held and any(p.scope == scope and p.active_at(now) for p in envelope.pauses)
+        if kept:
+            return envelope
         held = [p for p in envelope.pauses if p.scope != scope or p.until is None or p.until > now]
         return envelope.model_copy(update={"pauses": pause_ops.add_pause(held, new)})
 
@@ -205,7 +221,9 @@ def pause(
     written = prefect.update_pauses(add)
     result = next(p for p in written.pauses if p.scope == scope)
     names = queue_names(config) if scope.kind == "queue" else None
-    return redact_model(PauseResult(pause=pause_view(result, now, names), warning=warning))
+    return redact_model(
+        PauseResult(pause=pause_view(result, now, names), warning=warning, kept=kept)
+    )
 
 
 def resume(

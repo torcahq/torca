@@ -1,12 +1,13 @@
 """Signed requests from the service: the checks, and running one handler found by name.
 
-The service may put signed requests in ``sync_answer.requests``. The connector runs a request
-only when its handler (:mod:`torca.cloud.commands`, found by :func:`torca.cloud.registry.handlers`)
-is turned on by its ``[cloud]`` setting (``host_actions`` for ``pause_host`` and ``resume_host``,
-``ticket_actions`` for the ``ticket.*`` requests) and its scope is both granted and accepted. This
-module holds the checks that need no connector state, in the order of SPEC-R3-UI §7.2, and
-:func:`perform`, which runs the handler. :class:`torca.cloud.loop.Connector` keeps the ledger (a
-request id runs at most once, also after a restart) and sends the results.
+The service may put signed requests in ``sync_answer.requests``. The connector runs a request only
+when its handler (:mod:`torca.cloud.commands`, found by :func:`torca.cloud.registry.handlers`) is
+turned on by its ``[cloud]`` setting (``host_actions`` for ``pause_host`` and ``resume_host``,
+``ticket_actions`` for the ``ticket.*`` requests, ``queue_actions`` for the ``queue.*`` ones) and
+its scope is both granted and accepted. This module holds the checks that need no connector state,
+in the order of SPEC-R3-UI §7.2, and :func:`perform`, which runs the handler.
+:class:`torca.cloud.loop.Connector` keeps the ledger (a request id runs at most once, also after a
+restart) and sends the results.
 
 Nothing from a request reaches a shell, a path or a query: every argument model is strict, and a
 handler calls the same ``torca.control`` function as the command it stands for.
@@ -79,7 +80,8 @@ class Refused(Exception):
 def enabled(settings: Mapping[str, bool], accept: Iterable[str]) -> Handlers:
     """The handlers this Bridge runs now: their setting is on and their scope accepted.
 
-    ``settings`` maps each ``[cloud]`` switch (``host_actions``, ``ticket_actions``) to its value.
+    ``settings`` maps each ``[cloud]`` switch (``host_actions``, ``ticket_actions``,
+    ``queue_actions``) to its value.
     """
     accepted = set(accept)
     if not accepted or not any(settings.values()):

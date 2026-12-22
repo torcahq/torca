@@ -98,6 +98,7 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 |---|---|---|
 | `host` | host name | state |
 | `queue` | route | state |
+| `tqueue` | queue id (`q_...`) | state |
 | `ticket` | ticket id | state (`title`, `branch`, `pr_url`, `touches`, `group`, `release` and `source_*` except `source_system` and `source_type` only with `tickets`) |
 | `ticket_text` | ticket id | `tickets` |
 | `run` | job key | state |
@@ -105,7 +106,7 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `pause` | scope | state |
 | `budget` | `<scope>/<period>` | state |
 | `quota` | `<runner>/<window>` | state |
-| `project` | name | state (all but `name` only with `config`) |
+| `project` | name | state (all but `name` and `queue` only with `config`) |
 | `notice` | notice id | state |
 | `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
 | `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
@@ -115,6 +116,18 @@ whose picture it is), `horizon_s`, `lookahead`, `placed`, `cut`, `old`, and `tic
 `project`, `position`, `likely_host`, `wave`, `eta_s`, `starts_at` (both to the minute), `code` and `reason`; a
 ticket without `position` is not in line. It is sent again only when a position, reason, host or the minute of an
 expected start changed. A service that does not know the kind keeps it untyped and ignores it.
+
+`tqueue` is one [ticket queue](ticket-queues.md), as `torca queue list` shows it: `id`, `name`,
+`priority` (`high`, `normal`, `low`), `weight`, `share_pct`, `max_running` (`null`: no limit),
+`route` (the route it was made for, or `null`), `default`, `paused` (a pause of `queue:<id>` holds),
+`projects`, `running`, `ready`, `held`, `changed_at`, `changed_by`, `deleted_at` and `old_names`
+(each old name that still finds the queue, with the time it stops). `share_pct` is the weight over
+the weights of the live queues of the **same priority**, as the planner shares; it is rounded to one
+place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `deleted_at` while it can
+be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
+service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
+queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
+`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`; `project` carries `queue`.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
@@ -168,13 +181,15 @@ reports in its next `sync`:
 
 ## Host actions
 
-A torca runs two kinds of request, each turned on by its own `[cloud]` setting and only with
+A torca runs three kinds of request, each turned on by its own `[cloud]` setting and only with
 `tickets` in `[cloud] accept`: the host actions below with `host_actions = true` (see
-[cloud.md](cloud.md#host-actions)) and the [ticket requests](#ticket-requests) with
-`ticket_actions = true`. The two are independent: with one on, the requests of the other are
-refused as `unknown_request` and nothing runs.
+[cloud.md](cloud.md#host-actions)), the [ticket requests](#ticket-requests) with
+`ticket_actions = true` and the [queue requests](#queue-requests) with `queue_actions = true`. They
+are independent: with one on, the requests of the others are refused as `unknown_request` and
+nothing runs.
 
-A Bridge says what it runs in `hello.policy`: `host_actions` and `ticket_actions`, and `requests`,
+A Bridge says what it runs in `hello.policy`: `host_actions`, `ticket_actions` and
+`queue_actions`, and `requests`,
 the sorted names of the requests it runs now. **The service must not send a request that is not in
 `requests`.** A Bridge of 1.5 or older sends no `requests`; there, `host_actions: true` means
 `pause_host` and `resume_host`, and nothing else is run (it drops every request when it is off).
@@ -311,6 +326,63 @@ right to change this Bridge's tickets, before you sign; the Bridge trusts `creat
 For `ticket.approve`, show the person the text (title and body) whose digest you sign, the one of
 the same record revision, and sign the digest of what was shown, never one fetched later. Send
 `expect.state` and `expect.changed_at` as shown with every `ticket.set_priority` and `ticket.move`.
+
+## Queue requests
+
+With `[cloud] queue_actions = true` (and `tickets` accepted and granted) a Bridge runs eight
+requests on its [ticket queues](ticket-queues.md), each the same code as one `torca queue` (or
+`torca pause` / `resume queue:<q>`) command. Envelope and checks are the ones above, with
+`scope: "tickets"`; `args` is strict. **A queue is always named by its id** (`q_` and lower-case
+letters and digits), never by its name: a name, an old name, or anything else that is not an id is
+`unknown_request`.
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": []}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
+| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`) | `torca queue set` |
+| `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
+| `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
+| `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
+| `queue.pause` | `{"queue", "until": null}`; `until` null: until resumed | `torca pause queue:<q>`; a queue that is paused already keeps its pause |
+| `queue.resume` | `{"queue"}` | `torca resume queue:<q>`; a queue that is not paused is no error |
+
+In `queue.set` a member that is left out keeps its setting; `"max_running": null` removes the
+limit. `queue.add` with projects is one transaction: an unknown project, or a name that is taken,
+leaves nothing behind.
+
+**`expect.changed_at`**, when given, is compared with the queue's `changed_at` (record `tqueue`)
+inside the transaction of the change (for `queue.pause` and `queue.resume`, just before it). No
+match: `refused`, code `changed`, nothing changed. A name that is taken, reserved or not valid,
+deleting the default queue, an unknown or deleted queue, an unknown project, a ticket that has
+started and an `until` that has passed are `refused` with code `changed` and the command's sentence. `failed` is kept for real
+errors.
+
+**Results** carry the queue's `queue` (id) and `name`, and what an Undo needs:
+
+| Request | `result` | Undo |
+|---|---|---|
+| `queue.add` | `changed`, `changed_at`, `projects`, `old_projects` (project → queue id before) | `queue.assign` each project to its old queue, then `queue.delete` |
+| `queue.set` | `changed`, `changed_at`, `old`, `new` (the settings that changed; `default_was` is the queue that was the default) | `queue.set` with `old`; `default: true` on `default_was` |
+| `queue.rename` | `changed`, `changed_at`, `old_name` | `queue.rename` to `old_name` |
+| `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (how many moved), `moved_to`, `restore_until` | `queue.restore` |
+| `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
+| `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue |
+| `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until` | `queue.resume` when `changed`, else nothing |
+| `queue.resume` | `paused: false`, `changed` (false: it was not paused), `until` of the lifted pause | `queue.pause` with that `until` when `changed`, else nothing; the pause is then set by who undid it |
+
+The queue's history names who asked as `cloud:<member>` (the pause's `set_by` for `queue.pause`).
+Each request that ran writes one Bridge event with `queue_id`, `changed`, the request id and
+`requested_by`: `cloud.queue_added`, `cloud.queue_set`, `cloud.queue_renamed`,
+`cloud.queue_deleted`, `cloud.queue_restored`, `cloud.queue_assigned`, `cloud.queue_paused`,
+`cloud.queue_resumed`.
+
+Examples (signed with the public test key): `tests/contracts/cloud/sync_answer_queues.json` and the
+results in `tests/contracts/cloud/sync_queue_results.json`.
+
+**Service obligations. Only administrators may change queues.** The Bridge cannot see a member's
+role: the service must check that the member is an administrator of the account before it signs
+any `queue.*` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
+shown with every change of an existing queue, and name queues by id.
 
 ## Canonical JSON
 
