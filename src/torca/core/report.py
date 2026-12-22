@@ -352,7 +352,12 @@ def _current_spec(
         if isinstance(raw, Mapping):
             try:
                 spec = JobSpec.model_validate(raw)
-            except ValidationError:
+            except ValidationError as exc:
+                # A Bridge of an older release submitted it and this JobSpec contract cannot read
+                # it: a break of docs/upgrade.md, "Version compatibility".
+                _log.warning(
+                    "cannot read the JobSpec of %s, resolving it again: %s", result.job_key, exc
+                )
                 continue
             if spec.job_key == result.job_key:
                 return spec

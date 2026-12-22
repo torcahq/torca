@@ -77,7 +77,7 @@ A red run on a release branch comes first: fix it before the next feature is mer
 | `unit` | unit and conformance tests on Python 3.12, 3.13 and 3.14, without tests marked `quarantine` |
 | `unit-macos` | unit tests on macOS with Python 3.12, without tests marked `quarantine`; a test stuck for 2 minutes fails |
 | `integration` | end-to-end tests against real Prefect servers, Python 3.12 (nightly also 3.13), in 4 shards |
-| `load` | integration tests that keep a machine busy for minutes (`OWN_JOB` in `scripts/ci_shard.py`) |
+| `load` | integration tests that keep a machine busy for minutes, and the newest release's worker against this Bridge (`OWN_JOB` in `scripts/ci_shard.py`) |
 | `chaos` | fault-injection tests (killed workers, full disks, outages), in 3 shards |
 | `secrets` | gitleaks over the commits of the pull request (the whole history nightly) and over the tree |
 | `changelog` | the pull request adds a fragment in `changes/` (pull requests only) |

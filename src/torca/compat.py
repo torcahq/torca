@@ -18,7 +18,16 @@ from torca.prefect_io import MIN_WORKER_VERSION
 if TYPE_CHECKING:
     from torca.config.schema import TorcaConfig
 
-__all__ = ["FEATURE_MIN_VERSION", "features_in_use", "required_worker_version"]
+__all__ = [
+    "FEATURE_MIN_VERSION",
+    "UPGRADE_COMMAND",
+    "features_in_use",
+    "required_worker_version",
+]
+
+UPGRADE_COMMAND = "torca worker upgrade"
+"""How a worker that is too old for the Bridge is fixed (docs/operations.md, "Upgrade"); the
+worker's refusal and ``torca status`` both say it."""
 
 FEATURE_MIN_VERSION: dict[str, str] = {
     # A ``type = "repos"`` publisher (Release 1.1): older workers ignore the type and build a
