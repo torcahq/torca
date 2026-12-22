@@ -11,7 +11,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
 from torca.model import ITEM_TRANSITIONS, Counted, ItemState, Outcome, PauseReason, WorkItem
@@ -282,6 +282,17 @@ TABLE: dict[str, Row] = {
         backoff_s=None,
         declines=3,
     ),
+    # A pause of the host alone (HOST-PAUSE-SAFE): uncounted, next run after decline_delay_s.
+    "declined_host_paused": Row(
+        O.DECLINED,
+        S.RETRY,
+        Counted.NONE,
+        release_to="retry",
+        requeue=True,
+        backoff_s=None,
+        declines=99,
+        result={"decline_reason": DECLINE_PAUSED, "decline_scope": DECLINE_SCOPE_HOST},
+    ),
     "declined_max_is_infra": Row(
         O.DECLINED,
         S.RETRY,
@@ -537,6 +548,26 @@ def test_paused_decline_never_counts_or_blocks() -> None:
         assert decision.notify_kinds == ()
     disk = _result(O.DECLINED, detail="guard failed: disk_free: 2 GB free")
     assert _decide(disk, declines=4).outcome is O.INFRA_FAILURE
+
+
+def test_host_pause_declines_never_add_up_and_never_loop_fast() -> None:
+    retry = RetryConfig()
+    host_paused = _result(
+        O.DECLINED, decline_reason=DECLINE_PAUSED, decline_scope=DECLINE_SCOPE_HOST
+    )
+    for declines in range(50):  # however many came before, it is never an infra failure
+        d = _decide(host_paused, _item(attempts=99, infra=99), retry=retry, declines=declines)
+        assert (d.outcome, d.target, d.counted) == (O.DECLINED, S.RETRY, Counted.NONE)
+        assert d.requeue is True
+        assert d.notify_kinds == ()
+        # The next run waits decline_delay_s (± jitter): never offered again at once.
+        assert d.backoff_s is not None
+        assert d.backoff_s >= retry.decline_delay_s * (1 - DECLINE_JITTER)
+    # Other declines still add up; an older worker's host-pause decline has no reason and counts.
+    disk = _result(O.DECLINED, detail="guard failed: disk_free: 2 GB free")
+    older = _result(O.DECLINED, detail="guard failed: pause: paused (host:worker-1): manual")
+    for counted in (disk, older):
+        assert _decide(counted, declines=retry.max_declines - 1).outcome is O.INFRA_FAILURE
 
 
 def test_decline_backoff_is_jittered_and_stable() -> None:

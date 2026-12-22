@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from torca.config.schema import QuotaConfig, RetryConfig
-from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
+from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
 from torca.model import (
@@ -264,6 +264,24 @@ def decide(
         edge = _edge(src, ItemState.IN_REVIEW, "T4", "merge run ended: the result waits again")
         comment_kind: CommentKind | None = "summary" if outcome is Outcome.SUCCESS else None
         return Decision(outcome, edge, None, Counted.NONE, comment_kind=comment_kind)
+
+    # A pause of the host alone: nothing counts either, but intake does not know host pauses, so
+    # the next run is submitted here after `decline_delay_s`, like a decline. Another host of the
+    # route may take it; the paused host takes no new run (HOST-PAUSE-SAFE). The report skips
+    # these declines when it counts the row, so they never add up to `max_declines`.
+    if (
+        outcome is Outcome.DECLINED
+        and result.decline_reason == DECLINE_PAUSED
+        and result.decline_scope == DECLINE_SCOPE_HOST
+    ):
+        return Decision(
+            outcome=outcome,
+            transition=_edge(src, ItemState.RETRY, "T7", "declined, host paused: next run number"),
+            release_to="retry",
+            counted=Counted.NONE,
+            requeue=True,
+            backoff_s=decline_backoff(result.job_key, retry_cfg.decline_delay_s),
+        )
 
     # A pause is an operator decision: nothing counts, and no next run is submitted here. The
     # ticket is `ready` again, and intake leaves it there while the pause holds.
