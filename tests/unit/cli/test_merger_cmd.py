@@ -3,6 +3,7 @@ red lane; ``pass --dry-run`` writes nothing; errors give the right exit codes.""
 
 from __future__ import annotations
 
+import fcntl
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +20,7 @@ from torca.contracts.jobspec import RepoRef
 from torca.control import pauses
 from torca.core.reconcile import ReconcileDeps
 from torca.core.report import FINISHED_EVENT
+from torca.core.steps import merger as merger_step
 from torca.merger_model import EntryKind, EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.model import ItemState
@@ -415,3 +417,58 @@ def test_pass_merges_and_pause_stops_the_next_pass(
     view = as_json("pass")
     assert "merge_at" in _writes(forge)
     assert any("merged" in a for a in view["actions"]), view
+
+
+def test_pass_is_refused_while_another_runs(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    forge = setup_pass(store, monkeypatch)
+    with (store.path.parent / merger_step.LOCK_NAME).open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # as the reconcile pass of the Bridge holds it
+        result = invoke("pass")
+        assert result.exit_code == 1
+        assert "another merger pass is running" in result.output
+        assert _writes(forge) == []
+        assert merger_store.lanes(store) == []
+        assert as_json("pass", "--dry-run")["skipped"] == []
+    assert invoke("pass").exit_code == 0
+    assert "merge_at" in _writes(forge)
+
+
+def test_run_output_is_safe_for_a_terminal(store: Store) -> None:
+    lane(store)
+    run = Run(
+        project="app",
+        kind=RunKind.HEAD,
+        sha=SHA,
+        state=RunState.QUEUED,
+        queued_at=now(),
+        job_key="merger-app-head",
+    )
+    saved = merger_store.save_run(store, run, MergerEvent(MergerEventType.RUN_QUEUED, "seed")).row
+    output = "\x1b[31mFAIL\x1b[0m one\r\n    \x1b]0;title\x07two\n"
+    done = {"state": RunState.FAILED, "output_tail": output, "finished_at": now()}
+    failed = Run(**{**_fields(saved), **done})
+    merger_store.save_run(store, failed, MergerEvent(MergerEventType.RUN_FINISHED, "seed"))
+    assert as_json("run", str(saved.id))["output_tail"] == "FAIL one\n    ]0;titletwo\n"
+    text = invoke("run", str(saved.id)).stdout
+    assert "\x1b" not in text
+    assert "    FAIL one\n" in text
+
+
+def test_views_read_only_what_they_show(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tables keep every entry and run: no view may read a whole one."""
+    lane(store)
+    entry(store, 7)
+    real_entries, real_runs = merger_store.entries, merger_store.runs
+
+    def entries(store: Store, project: str, states: Any = None) -> Any:
+        assert states, "every entry is read"
+        return real_entries(store, project, states)
+
+    def runs(store: Store, project: str, states: Any = None) -> Any:
+        assert states, "every run is read"
+        return real_runs(store, project, states)
+
+    monkeypatch.setattr(merger_store, "entries", entries)
+    monkeypatch.setattr(merger_store, "runs", runs)
+    for command in ("status", "list", "runs"):
+        assert invoke(command).exit_code == 0

@@ -164,7 +164,7 @@ def _merger_metrics(cfg: TorcaConfig, store: Store, now: datetime) -> list[Metri
     oldest: dict[tuple[str, ...], float] = {}
     lane_state: dict[tuple[str, ...], float] = {}
     red: dict[tuple[str, ...], float] = {}
-    run_count: Counter[tuple[str, ...]] = Counter()
+    run_count: dict[tuple[str, ...], float] = {}
     merges: dict[tuple[str, ...], float] = {}
     remaining: dict[tuple[str, ...], float] = {}
     lanes = {lane.project: lane for lane in merger_store.lanes(store)}
@@ -172,18 +172,19 @@ def _merger_metrics(cfg: TorcaConfig, store: Store, now: datetime) -> list[Metri
     finished = set(RunState) - {RunState.QUEUED, RunState.RUNNING}
     for name in names:
         lane = lanes.get(name)
-        rows = merger_store.entries(store, name)
+        counts = merger_store.entry_counts(store, name)
         for state in EntryState:
-            entries[name, state.value] = sum(e.state is state for e in rows)
-        ready = [e.ready_at for e in rows if e.state is EntryState.READY and e.ready_at]
+            entries[name, state.value] = counts.get(state, 0)
+        waiting = merger_store.entries(store, name, [EntryState.READY])
+        ready = [e.ready_at for e in waiting if e.ready_at]
         oldest[(name,)] = max(((now - min(ready)).total_seconds(), 0.0)) if ready else 0.0
         for lane_kind in LaneState:
             lane_state[name, lane_kind.value] = float(lane is not None and lane.state is lane_kind)
-        changes = merger_stats.lane_changes(store, name)
-        red[(name,)] = merger_stats.red_seconds(merger_stats.red_periods(changes, now))
-        for run in merger_store.runs(store, name, sorted(finished)):
-            run_count[name, run.kind.value, run.state.value] += 1
-        merges[(name,)] = sum(e.merged_at is not None for e in rows)
+        red[(name,)] = merger_stats.red_total(store, name, now)
+        for (kind, result), n in merger_store.run_counts(store, name).items():
+            if result in finished:
+                run_count[name, kind.value, result.value] = n
+        merges[(name,)] = merger_store.merged_count(store, name)
         if lane is not None and lane.api_remaining is not None:
             remaining[(name,)] = lane.api_remaining
     return [

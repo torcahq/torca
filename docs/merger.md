@@ -320,9 +320,15 @@ Nothing of this is shown, read or exported while no project has the merger on.
 `list` and `show` say why a pull request waits in words, for example `waiting · checks pending`:
 "its checks on GitHub are still running". While its lane is paused it shows `waiting · paused`.
 
-`pass` runs one merger pass now, as the reconcile pass would. `pass --dry-run` runs it on a copy
+`pass` runs one merger pass now, as the reconcile pass would. Only one runs at a time (a lock file
+`merger.lock` beside the store, freed when its process ends): while the reconcile pass runs the
+merger, `pass` is refused with exit 1; while `pass` runs, the reconcile pass leaves the merger to
+its next pass. `pass --dry-run` runs it on a copy
 of the store, with every lane in a dry run and a forge that refuses every write, and prints what
 it would have done; it reads the forge (the open pull requests) but writes nothing to the store,
 the forge or Prefect, and sends no notice.
+
+Every command also works through `torca --on`: whoever can log in to the Bridge's host can pause,
+hold, test and run a pass.
 
 The metrics are in [metrics.md](metrics.md).

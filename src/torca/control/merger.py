@@ -31,8 +31,8 @@ from torca.contracts.jobspec import RepoRef
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.merger import Reason
 from torca.core.merger_runs import ACTIVE, TESTS, next_tries, queue_run, run_job_key
-from torca.core.steps.merger import REFUSED
-from torca.forges import MergedPull, MergerForge, is_merger_forge
+from torca.core.steps.merger import BUSY, REFUSED
+from torca.forges import MergedPull, MergerForge, is_merger_forge, outside_text
 from torca.merger_model import EntryState, LaneState, MergerEventType, RunKind, RunState
 from torca.merger_store import Entry, Lane, MergerEvent, Run
 from torca.notify import notify
@@ -488,17 +488,14 @@ def lane_view(config: TorcaConfig, store: Store, project: str, now: datetime) ->
     """The merger of ``project`` as ``torca merger status`` shows it."""
     settings = config.merger_of(project)
     lane = merger_store.get_lane(store, project)
-    entries = merger_store.entries(store, project)
-    runs = merger_store.runs(store, project)
-    counter: dict[str, int] = {}
-    for state in EntryState:
-        n = sum(e.state is state for e in entries)
-        if n and state in ACTIVE_ENTRY_STATES:
-            counter[state.value] = n
-    running = _running(runs)
-    periods = merger_stats.red_periods(
-        merger_stats.lane_changes(store, project), now, now - merger_stats.DAY
-    )
+    # Only what the view shows is read: the tables keep every entry and run there ever was.
+    since = now - merger_stats.DAY
+    entries = merger_store.merged_since(store, project, since)
+    runs = merger_store.runs_since(store, project, since)
+    counts = merger_store.entry_counts(store, project)
+    counter = {s.value: counts[s] for s in EntryState if s in counts and s in ACTIVE_ENTRY_STATES}
+    running = _running(merger_store.runs(store, project, sorted(ACTIVE)))
+    periods = merger_stats.red_periods(merger_stats.lane_changes(store, project, since), now, since)
     numbers = [
         merger_stats.wait_to_merge(entries, now).text,
         merger_stats.red_time(periods).text,
@@ -670,9 +667,20 @@ def list_runs(
     """The newest ``limit`` test runs of every lane (or of ``project``), newest first."""
     found: list[Run] = []
     for name in lane_names(config, store, project):
-        found += merger_store.runs(store, name)
+        found += merger_store.newest_runs(store, name, limit)
     found.sort(key=lambda r: (r.queued_at, r.id or 0), reverse=True)
     return redact_model(RunsView(runs=[_run_line(r) for r in found[: max(limit, 0)]]))
+
+
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _terminal_safe(text: str | None) -> str | None:
+    """Test output without colour codes and control characters; its line breaks stay."""
+    if text is None:
+        return None
+    text = _ANSI.sub("", text).replace("\r\n", "\n")
+    return outside_text(text, max(len(text), 1) * 2, one_line=False)
 
 
 def show_run(store: Store, run_id: int) -> RunDetail:
@@ -683,9 +691,9 @@ def show_run(store: Store, run_id: int) -> RunDetail:
     detail = RunDetail(
         **_run_line(run).model_dump(),
         green_sha=run.green_sha,
-        signature=run.signature,
-        failing=list(run.failing or ()),
-        output_tail=run.output_tail,
+        signature=_terminal_safe(run.signature),
+        failing=[outside_text(name, 300) for name in run.failing or ()],
+        output_tail=_terminal_safe(run.output_tail),
         cause_id=run.cause_id,
     )
     return redact_model(detail)
@@ -869,7 +877,8 @@ def _action(event: Event) -> str:
 def run_pass(deps: ReconcileDeps, *, dry_run: bool) -> PassView:
     """Run one merger pass now. ``dry_run``: run it on a copy of the store, with every lane in
     a dry run and a forge that refuses every write, and tell what it would have done; nothing
-    is written to the store, the forge or Prefect, and no notice is sent."""
+    is written to the store, the forge or Prefect, and no notice is sent. Refused while the
+    reconcile pass runs the merger (a dry run, on its own copy, is not)."""
     config = deps.config
     projects = config.merger_projects()
     if not projects:
@@ -880,6 +889,8 @@ def run_pass(deps: ReconcileDeps, *, dry_run: bool) -> PassView:
     if not dry_run:
         before = _last_event_id(deps.store)
         outcome = run_steps(deps, [STEP], notice=_sent(deps, notices))
+        if any(BUSY in reason for reason in outcome.skipped):
+            raise ControlError(f"{BUSY} (the Bridge's own): try again in a moment")
         return _pass_view(deps.store, before, dry_run, projects, notices, outcome.skipped)
     build = deps.publisher or (lambda n: bridge_publisher(config, n))
     with tempfile.TemporaryDirectory(prefix="torca-merger-dry-") as folder:

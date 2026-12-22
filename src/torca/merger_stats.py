@@ -7,14 +7,14 @@ two pull requests is not a median of two hundred.
 
 from __future__ import annotations
 
-import json
 import statistics
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from torca import merger_store
 from torca.core.merger import RED_STATES
-from torca.merger_model import EVENT_PREFIX, RunState
+from torca.merger_model import LaneState, RunState
 from torca.merger_store import Entry, Run
 from torca.store import Store
 
@@ -27,6 +27,7 @@ __all__ = [
     "red_periods",
     "red_seconds",
     "red_time",
+    "red_total",
     "test_runs",
     "wait_to_merge",
 ]
@@ -58,23 +59,46 @@ def _key_range(prefix: str) -> tuple[str, str]:
     return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-def lane_changes(store: Store, project: str) -> list[LaneChange]:
-    """The states the lane of ``project`` went through, oldest first (from its events)."""
-    low, high = _key_range(f"merger:{project}:lane:")
+_LANE_STATES = tuple(s.value for s in LaneState)
+_RED = tuple(sorted(s.value for s in RED_STATES))
+_CHANGES = (
+    "SELECT id, ts, json_extract(data_json, '$.state') AS state FROM events"  # noqa: S608 - placeholders only
+    " WHERE dedup_key >= ? AND dedup_key < ?"
+    f" AND json_extract(data_json, '$.state') IN ({', '.join('?' for _ in _LANE_STATES)})"
+)
+
+
+def _changes_of(project: str) -> tuple[str, ...]:
+    return (*_key_range(f"merger:{project}:lane:"), *_LANE_STATES)
+
+
+def lane_changes(store: Store, project: str, since: datetime) -> list[LaneChange]:
+    """The states the lane of ``project`` went through since ``since``, oldest first, after the
+    one it was in then (from its events)."""
+    at = merger_store.stamp(since)
+    key = _changes_of(project)
     with store.read() as db:
-        rows = db.execute(
-            "SELECT ts, type, data_json FROM events WHERE dedup_key >= ? AND dedup_key < ?"
-            " ORDER BY id",
-            (low, high),
+        before = db.execute(
+            f"{_CHANGES} AND ts < ? ORDER BY id DESC LIMIT 1", (*key, at)
         ).fetchall()
-    changes: list[LaneChange] = []
-    for row in rows:
-        if not str(row["type"]).startswith(EVENT_PREFIX):
-            continue
-        state = json.loads(row["data_json"] or "{}").get("state")
-        if isinstance(state, str):
-            changes.append(LaneChange(datetime.fromisoformat(row["ts"]), state))
-    return changes
+        after = db.execute(f"{_CHANGES} AND ts >= ? ORDER BY id", (*key, at)).fetchall()
+    return [
+        LaneChange(datetime.fromisoformat(row["ts"]), str(row["state"]))
+        for row in (*before, *after)
+    ]
+
+
+def red_total(store: Store, project: str, now: datetime) -> float:
+    """The seconds the lane of ``project`` was ever red, summed by the store."""
+    marks = ", ".join("?" for _ in _RED)
+    with store.read() as db:
+        row = db.execute(
+            "SELECT SUM((julianday(until) - julianday(ts)) * 86400.0) AS seconds FROM"  # noqa: S608 - fixed text, placeholders only
+            f" (SELECT ts, state, LEAD(ts, 1, ?) OVER (ORDER BY id) AS until FROM ({_CHANGES}))"
+            f" WHERE state IN ({marks})",
+            (merger_store.stamp(now), *_changes_of(project), *_RED),
+        ).fetchone()
+    return max(round(float(row["seconds"] or 0.0), 2), 0.0)
 
 
 def red_periods(

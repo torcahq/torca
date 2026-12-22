@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from torca import doctor, merger_store, metrics
+from torca import doctor, merger_stats, merger_store, metrics
 from torca.config.schema import TorcaConfig
 from torca.merger_model import EntryKind, EntryState, LaneState, MergerEventType
 from torca.merger_store import Entry, Lane, MergerEvent
@@ -110,6 +110,20 @@ def test_merger_metrics(tmp_path: Path) -> None:
     assert value("torca_merger_merges_total", project="app") == 0
     assert value("torca_merger_api_remaining", project="app") == 4200
     assert found["torca_merger_runs_total"].samples == ()
+    # An event of the lane that is no change of its state ends no red period.
+    store.append_event(
+        "merger.needs_you",
+        dedup_key="merger:app:lane:not_testable:day",
+        data={"project": "app", "state": "not_testable"},
+    )
+    assert merger_stats.red_total(store, "app", now) == 1800
+    for since, seen in ((T0, 4), (T0 + timedelta(minutes=25), 2), (now, 1)):
+        changes = merger_stats.lane_changes(store, "app", since)
+        assert len(changes) == seen
+        assert changes[-1].state == "red"
+    late = T0 + timedelta(minutes=45)
+    periods = merger_stats.red_periods(merger_stats.lane_changes(store, "app", late), now, late)
+    assert merger_stats.red_seconds(periods) == 900
     assert "torca_merger_red_seconds_total" in metrics.render(found.values())
 
 
