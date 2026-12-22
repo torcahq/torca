@@ -81,6 +81,8 @@ GOLDEN = [
     "sync_ticket_results",
     "sync_answer_queues",
     "sync_queue_results",
+    "sync_answer_projects",
+    "sync_project_results",
     "logs",
     "logs_answer",
     "rotate",
@@ -389,6 +391,7 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     assert set(registry.handlers()) == set(all_requests()) == {
         "pause_host", "resume_host",
         "ticket.approve", "ticket.hold", "ticket.set_priority", "ticket.move",
+        "project.set",
         "queue.add", "queue.set", "queue.rename", "queue.delete", "queue.restore",
         "queue.assign", "queue.pause", "queue.resume",
     }  # fmt: skip
@@ -449,3 +452,20 @@ def test_duplicate_member_names_are_refused() -> None:
         loads_strict('{"args":{"ticket_id":1,"ticket_id":2},"signature":"x"}')
     with pytest.raises(DuplicateMemberError):
         loads_strict('{"signature":"x","signature":"y"}')
+
+
+def test_project_request_examples_verify_and_fit_their_arguments() -> None:
+    for raw in _load("sync_answer_projects")["requests"]:
+        _verify(raw["signature"], signed_bytes(raw))
+        model = all_requests()[raw["name"]]
+        assert raw["name"] == "project.set"
+        assert model.SCOPE == raw["scope"] == "tickets"
+        model.model_validate(raw["args"])
+    results = Sync.model_validate(_load("sync_project_results")).results
+    assert [r.state for r in results] == ["done", "done", "refused"]
+    # Undo is built from the result alone: ``old`` set again, ``old_unset`` reset.
+    undo = results[0].result
+    assert undo["old"] == {"weight": 2}
+    assert undo["old_unset"] == ["max_running"]
+    model = all_requests()["project.set"]
+    model.model_validate({"project": "api", **undo["old"], "reset": undo["old_unset"]})

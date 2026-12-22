@@ -34,10 +34,12 @@ __all__ = [
     "QueueListView",
     "QueueShowView",
     "QueueView",
+    "actor_here",
     "add_queue",
     "assign",
     "delete_queue",
     "list_queues",
+    "open_queues",
     "read_queues",
     "rename_queue",
     "restore_queue",
@@ -383,3 +385,8 @@ def assign(
             config=config,
         )
         return _change(store, config, "assign", change)
+
+
+#: Shared with :mod:`torca.control.projects`.
+actor_here = _actor
+open_queues = _open

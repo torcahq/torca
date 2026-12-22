@@ -440,8 +440,9 @@ def test_queue_actions_alone_runs_no_ticket_or_host_request(env: Env) -> None:
 
     assert env.policy()["queue_actions"] is True
     assert env.policy()["ticket_actions"] is False
-    assert env.policy()["requests"] == sorted(n for n in env.policy()["requests"] if "queue." in n)
-    assert len(env.policy()["requests"]) == 8
+    listed = env.policy()["requests"]
+    assert listed == sorted(n for n in listed if "queue." in n or n == "project.set")
+    assert len(listed) == 9
     assert env.result(hold)["refusal"]["code"] == "unknown_request"
     assert env.result(pause)["refusal"]["code"] == "unknown_request"
 

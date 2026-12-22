@@ -14,12 +14,12 @@ whose answer is lost is sent again as it was; the service ignores what it alread
 It runs the signed requests whose handler (:mod:`torca.cloud.commands`) is turned on: the host
 actions (``pause_host``, ``resume_host``) with ``[cloud] host_actions``, the ticket requests
 (``ticket.approve``, ``ticket.hold``, ``ticket.set_priority``, ``ticket.move``) with ``[cloud]
-ticket_actions``, the queue requests (``queue.*``) with ``[cloud] queue_actions``, each only with
-``tickets`` accepted (:func:`.actions.enabled`). Each request is checked (signature, Bridge, epoch,
-expiry, scope), written to the ledger in ``cloud-state.json`` before it runs, and its result goes
-into the next ``sync``. With every setting off, requests and ``rotate`` in an answer are logged once
-and dropped. Topics are answered after each sync pass by the discovered topic sources
-(:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
+ticket_actions``, the queue requests (``queue.*``) and ``project.set`` with ``[cloud]
+queue_actions``, each only with ``tickets`` accepted (:func:`.actions.enabled`). Each request is
+checked (signature, Bridge, epoch, expiry, scope), written to the ledger in ``cloud-state.json``
+before it runs, and its result goes into the next ``sync``. With every setting off, requests and
+``rotate`` in an answer are logged once and dropped. Topics are answered after each sync pass by
+the discovered topic sources (:func:`torca.cloud.registry.topic_sources`): today ``log:<run key>``
 (:mod:`torca.cloud.topics.log`), only with ``logs`` shared and only for this installation's runs,
 with a bounded number of ``logs`` calls per topic and pass. With ``logs`` shared the connector also
 sends, once, the last lines of each run that ends badly; the runs sent are kept in the state file.

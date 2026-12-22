@@ -61,9 +61,16 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "repo": CONFIG,
         "publisher": CONFIG,
         "base_branch": CONFIG,
-        "weight": CONFIG,
+        "weight": STATE,
+        "max_running": STATE,
         "limits": CONFIG,
         "queue": STATE,
+        "running": STATE,
+        "ready": STATE,
+        "held": STATE,
+        "set_by": STATE,
+        "set_at": STATE,
+        "digest": STATE,
     },
     "ticket": {
         **dict.fromkeys(

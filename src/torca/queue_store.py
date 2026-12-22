@@ -33,11 +33,13 @@ __all__ = [
     "QueueNotFound",
     "QueueStale",
     "add_queue",
+    "assign_project_in",
     "assign_queue",
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
     "list_queues",
+    "project_queue_in",
     "queue_events",
     "queue_id_of_item",
     "queue_map",
@@ -47,6 +49,8 @@ __all__ = [
     "restore_queue",
     "set_queue",
     "share_pct",
+    "stored_project_queue_in",
+    "unassign_project_in",
 ]
 
 #: Who made the queues of the configured routes.
@@ -821,6 +825,52 @@ def _assign_in(
         return Change(queue, False, alias)
     _event(db, queue.id, now, actor, "assign", old, new)
     return Change(queue, True, alias, detail=detail)
+
+
+def assign_project_in(
+    db: sqlite3.Connection,
+    ref: str,
+    project: str,
+    *,
+    now: datetime,
+    actor: str,
+    config: TorcaConfig,
+) -> Change:
+    """:func:`assign_queue` of one project inside a transaction the caller holds (``torca project
+    set --queue``: the same change as ``torca queue assign <q> --project <p>``)."""
+    queue, alias = _find(db, ref, now)
+    return _assign_in(db, queue, alias, [project], (), now, actor, config)
+
+
+def project_queue_in(db: sqlite3.Connection, config: TorcaConfig, project: str) -> str | None:
+    """The id of the queue of ``project``'s tickets (:meth:`QueueMap.project_queue`), read inside
+    a transaction the caller holds; ``None`` while the store has no queues."""
+    try:
+        return _queue_map(db, config).project_queue(project).id
+    except QueueNotFound:
+        return None
+
+
+def stored_project_queue_in(db: sqlite3.Connection, project: str) -> str | None:
+    """The queue id a person stored for ``project``, or ``None``."""
+    row = db.execute("SELECT queue_id FROM project_queues WHERE project = ?", (project,)).fetchone()
+    return None if row is None else str(row["queue_id"])
+
+
+def unassign_project_in(
+    db: sqlite3.Connection, project: str, *, now: datetime, actor: str
+) -> str | None:
+    """Forget the queue stored for ``project`` (its tickets go by their route again), inside a
+    transaction the caller holds: one ``unassign`` event of the old queue. Returns the old queue
+    id; ``None``, and nothing written, when none was stored."""
+    old = stored_project_queue_in(db, project)
+    if old is None:
+        return None
+    db.execute("DELETE FROM project_queues WHERE project = ?", (project,))
+    _event(
+        db, old, now, actor, "unassign", {"projects": {project: old}}, {"projects": {project: None}}
+    )
+    return old
 
 
 # ----------------------------------------------------------------------------- from config

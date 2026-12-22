@@ -824,7 +824,8 @@ class CloudConfig(_Table):
     #: work on the workers. Off unless the owner turns it on.
     ticket_actions: bool = False
     #: Run the ``queue.*`` requests from the service (needs ``tickets`` in ``accept``): web
-    #: accounts can then make, change, delete and pause ticket queues. Only administrators should;
+    #: accounts can then make, change, delete and pause ticket queues, and set a project's queue,
+    #: share and limit (``project.set``). Only administrators should;
     #: the Bridge cannot see a member's role and trusts the service to check it. Off unless the
     #: owner turns it on.
     queue_actions: bool = False
