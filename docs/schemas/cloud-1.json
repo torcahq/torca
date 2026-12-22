@@ -40,6 +40,10 @@
   "x-torca-kinds": {
     "budget": "#/$defs/BudgetData",
     "host": "#/$defs/HostData",
+    "merge_cause": "#/$defs/MergeCauseData",
+    "merge_entry": "#/$defs/MergeEntryData",
+    "merge_lane": "#/$defs/MergeLaneData",
+    "merge_run": "#/$defs/MergeRunData",
     "notice": "#/$defs/NoticeData",
     "pause": "#/$defs/PauseData",
     "plan": "#/$defs/PlanData",
@@ -1216,6 +1220,974 @@
         }
       },
       "title": "LogsAnswer",
+      "type": "object"
+    },
+    "MergeCauseData": {
+      "description": "A cause. Key: the cause id as a decimal string.\n\n``state`` is ``open``, ``bisecting``, ``fixing``, ``reverting``, ``closed`` or ``needs_you``;\n``closed_as`` (``fixed``, ``reverted``, ``flaky``, ``passed_on_retest``, ``by_person``) is set\nonce it is closed, and a closed cause is sent for 7 days, then as removed. The base was green\nat ``green_sha`` and red at ``red_sha``. ``culprit_sha`` without ``culprit_entry_id`` is a\ncommit the merger did not merge. ``needs_you_reason`` only with ``tickets``;\n``signature`` (made from the test output) only with ``logs``.",
+      "properties": {
+        "id": {
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "project": {
+          "minLength": 1,
+          "title": "Project",
+          "type": "string"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Signature"
+        },
+        "state": {
+          "minLength": 1,
+          "title": "State",
+          "type": "string"
+        },
+        "closed_as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Closed As"
+        },
+        "first_run_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Run Id"
+        },
+        "red_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Red Sha"
+        },
+        "green_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Green Sha"
+        },
+        "culprit_entry_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Culprit Entry Id"
+        },
+        "culprit_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Culprit Sha"
+        },
+        "fix_attempts": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Fix Attempts",
+          "type": "integer"
+        },
+        "fix_ticket_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fix Ticket Id"
+        },
+        "opened_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Opened At"
+        },
+        "closed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Closed At"
+        },
+        "needs_you_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs You Reason"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "state"
+      ],
+      "title": "MergeCauseData",
+      "type": "object"
+    },
+    "MergeEntryData": {
+      "description": "A pull request. Key: ``<project>#<number>``.\n\n``kind`` is ``work``, ``fix``, ``revert`` or ``foreign`` (not opened by torca; then\n``ticket_id`` is ``null``). ``state`` is ``waiting``, ``ready``, ``merging``, ``merged``,\n``landed``, ``conflict``, ``culprit``, ``reverted``, ``closed`` or ``held``; ``landed``,\n``reverted`` and ``closed`` are final, and a final entry is sent for 7 days, then as removed.\n``pr_url``, ``title``, ``author``, ``head_branch``, ``base`` and ``reason`` only with\n``tickets``. ``held_by`` is ``cloud:<member>`` or ``cli``.",
+      "properties": {
+        "id": {
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "project": {
+          "minLength": 1,
+          "title": "Project",
+          "type": "string"
+        },
+        "pr_number": {
+          "minimum": 1,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "pr_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pr Url"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Author"
+        },
+        "ticket_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ticket Id"
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "head_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Branch"
+        },
+        "head_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Sha"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base"
+        },
+        "state": {
+          "minLength": 1,
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "proof": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergeProof"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "first_seen_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Seen At"
+        },
+        "ready_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ready At"
+        },
+        "merged_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merged At"
+        },
+        "merge_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merge Sha"
+        },
+        "landed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landed At"
+        },
+        "held_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held By"
+        },
+        "held_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held At"
+        },
+        "cause_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cause Id"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "pr_number",
+        "kind",
+        "state"
+      ],
+      "title": "MergeEntryData",
+      "type": "object"
+    },
+    "MergeLaneData": {
+      "description": "A project's lane. Key: the project name.\n\n``state`` is ``green``, ``untested``, ``testing``, ``red``, ``bisecting``, ``fixing`` or\n``needs_you``; ``paused`` is a flag beside it. ``paused_by`` is ``cloud:<member>``, or ``cli``\nfor a pause set at the Bridge (the local user and host name are never sent);\n``pause_reason`` only with ``tickets``. ``settings`` are the merger's settings in effect for\nthe project (names of branches and commands are not among them). ``entries`` counts the\nlane's pull requests by state; ``oldest_ready_at`` is when the oldest ``ready`` one became\nready. ``api_*`` come from the last GitHub answer.",
+      "properties": {
+        "project": {
+          "minLength": 1,
+          "title": "Project",
+          "type": "string"
+        },
+        "state": {
+          "minLength": 1,
+          "title": "State",
+          "type": "string"
+        },
+        "paused": {
+          "default": false,
+          "title": "Paused",
+          "type": "boolean"
+        },
+        "paused_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paused By"
+        },
+        "paused_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paused At"
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pause Reason"
+        },
+        "head_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Sha"
+        },
+        "head_seen_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Seen At"
+        },
+        "green_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Green Sha"
+        },
+        "green_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Green At"
+        },
+        "api_remaining": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Remaining"
+        },
+        "api_limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Limit"
+        },
+        "api_resets_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Resets At"
+        },
+        "last_round_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Round At"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "settings": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "title": "Settings",
+          "type": "object"
+        },
+        "entries": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Entries",
+          "type": "object"
+        },
+        "oldest_ready_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Oldest Ready At"
+        },
+        "numbers": {
+          "$ref": "#/$defs/MergeLaneNumbers"
+        }
+      },
+      "required": [
+        "project",
+        "state"
+      ],
+      "title": "MergeLaneData",
+      "type": "object"
+    },
+    "MergeLaneNumbers": {
+      "description": "What the merger did in the last ``period_s`` seconds, each number with its sample size.\n\n``wait_median_s``: the median time from ``ready`` to merged of the ``wait_n`` pull requests\nmerged in the period (``null`` when none). ``red_s``: seconds of the period during which a\ncause was open, over ``red_n`` causes. ``runs_n`` test runs finished, ``runs_failed`` of them\nfailed and ``runs_flaky`` were flaky. ``merged_with_proof`` of the ``merged_n`` pull requests\nmerged carried a test proof of their head commit.",
+      "properties": {
+        "period_s": {
+          "default": 86400,
+          "minimum": 1,
+          "title": "Period S",
+          "type": "integer"
+        },
+        "wait_median_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait Median S"
+        },
+        "wait_n": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Wait N",
+          "type": "integer"
+        },
+        "red_s": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Red S",
+          "type": "integer"
+        },
+        "red_n": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Red N",
+          "type": "integer"
+        },
+        "runs_n": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Runs N",
+          "type": "integer"
+        },
+        "runs_failed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Runs Failed",
+          "type": "integer"
+        },
+        "runs_flaky": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Runs Flaky",
+          "type": "integer"
+        },
+        "merged_n": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Merged N",
+          "type": "integer"
+        },
+        "merged_with_proof": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Merged With Proof",
+          "type": "integer"
+        }
+      },
+      "title": "MergeLaneNumbers",
+      "type": "object"
+    },
+    "MergeProof": {
+      "description": "The test proof of the pull request's head commit: the run (``job_key``), the commit it\ntested, a digest of the test commands, how many passed, and when. The host is not sent.",
+      "properties": {
+        "job_key": {
+          "title": "Job Key",
+          "type": "string"
+        },
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "commands_digest": {
+          "title": "Commands Digest",
+          "type": "string"
+        },
+        "passed": {
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_key",
+        "commit",
+        "commands_digest",
+        "passed",
+        "at"
+      ],
+      "title": "MergeProof",
+      "type": "object"
+    },
+    "MergeRunData": {
+      "description": "A test run of one commit of a lane. Key: the run id as a decimal string.\n\n``kind`` is ``head``, ``retest``, ``bisect``, ``confirm``, ``candidate`` or ``proof``;\n``state`` is ``queued``, ``running``, ``passed``, ``failed``, ``flaky``, ``lost`` or\n``cancelled``. The run tests ``green_sha..sha``, which holds ``covers`` merged pull requests.\n``signature`` (the failure's, made from the output), ``failing`` (up to 50 test names) and\n``output_tail`` (redacted, at most 8 kB) only with ``logs``. A finished run is sent for 7\ndays, then as removed.",
+      "properties": {
+        "id": {
+          "minimum": 1,
+          "title": "Id",
+          "type": "integer"
+        },
+        "project": {
+          "minLength": 1,
+          "title": "Project",
+          "type": "string"
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "sha": {
+          "minLength": 1,
+          "title": "Sha",
+          "type": "string"
+        },
+        "green_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Green Sha"
+        },
+        "covers": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Covers",
+          "type": "integer"
+        },
+        "state": {
+          "minLength": 1,
+          "title": "State",
+          "type": "string"
+        },
+        "job_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Key"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        },
+        "tries": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Tries",
+          "type": "integer"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Signature"
+        },
+        "failing": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failing"
+        },
+        "output_tail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tail"
+        },
+        "cause_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cause Id"
+        },
+        "queued_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queued At"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "sha",
+        "state"
+      ],
+      "title": "MergeRunData",
       "type": "object"
     },
     "MoveTicketArgs": {

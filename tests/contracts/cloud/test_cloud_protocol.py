@@ -67,6 +67,7 @@ R30_KINDS = {
     "sample",
     "plan",
 }
+MERGER_KINDS = {"merge_lane", "merge_entry", "merge_run", "merge_cause"}
 
 # Golden examples that round-trip exactly; the *_forward ones carry fields from the future.
 GOLDEN = [
@@ -129,7 +130,7 @@ def test_golden_examples_cover_every_message_and_kind() -> None:
     seen = {_load(name)["message"] for name in GOLDEN}
     assert seen == set(MESSAGES)
     kinds = {record["kind"] for record in _load("sync")["records"]}
-    assert kinds == R30_KINDS == set(all_kinds())
+    assert kinds == R30_KINDS | MERGER_KINDS == set(all_kinds())
     refusal = RefusalAnswer.model_validate(_load("refusal")).refusal
     assert refusal.code == RefusalCode.UPGRADE_REQUIRED
     refused = Sync.model_validate(_load("sync_refused")).results[0]
@@ -260,6 +261,22 @@ def test_a_service_that_does_not_know_tqueue_ignores_it(monkeypatch: pytest.Monk
     assert set(route.data) == {"route", "unstarted", "running", "hosts", "no_host"}
 
 
+def test_a_service_that_does_not_know_the_merger_kinds_ignores_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from torca.contracts.cloud import kinds
+
+    older = {k: v for k, v in all_kinds().items() if k not in MERGER_KINDS}
+    monkeypatch.setattr(kinds, "all_kinds", lambda: older)
+    message = parse_message(_load("sync"))
+    assert isinstance(message, Sync)
+    merger = [r for r in message.records if r.kind in MERGER_KINDS]
+    assert {r.kind for r in merger} == MERGER_KINDS
+    assert all(kinds.parse_record(r) is None for r in merger)
+    others = [r for r in message.records if r.kind not in MERGER_KINDS]
+    assert all(kinds.parse_record(r) is not None for r in others)
+
+
 def test_a_hello_of_an_older_bridge_still_parses() -> None:
     hello = parse_message(_load("hello_1_5"))
     assert isinstance(hello, Hello)
@@ -378,7 +395,7 @@ _TOPIC = """
 
 def test_registry_discovers_modules(plugin_root: Path) -> None:
     # Record kinds: every R3.0 kind, one module each, found by scanning.
-    assert set(registry.kinds()) == R30_KINDS
+    assert set(registry.kinds()) == R30_KINDS | MERGER_KINDS
     for kind, model in registry.kinds().items():
         assert model.__module__ == f"torca.contracts.cloud.kinds.{kind}"
 
@@ -386,7 +403,7 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
         "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
-        "tqueue",
+        "tqueue", "merge_lane", "merge_entry", "merge_run", "merge_cause",
     }  # fmt: skip
     assert set(registry.handlers()) == set(all_requests()) == {
         "pause_host", "resume_host",

@@ -110,6 +110,8 @@ Settings that are refused with a message that names the key:
 
 The merger's state is in the Bridge store, so it survives a restart and both the command line and
 the web app read it. [Backups](operations.md) keep it, and a restore brings it back.
+A Bridge connected to [torca Cloud](cloud.md#the-merger) sends these rows to the web app, texts only
+as far as it shares them.
 
 | Table | One row per | States |
 |---|---|---|

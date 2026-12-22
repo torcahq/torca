@@ -110,6 +110,10 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `notice` | notice id | state |
 | `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
 | `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
+| `merge_lane` | project name | state (`pause_reason` only with `tickets`) |
+| `merge_entry` | `<project>#<pull request number>` | state (`pr_url`, `title`, `author`, `head_branch`, `base` and `reason` only with `tickets`) |
+| `merge_run` | run id | state (`signature`, `failing` and `output_tail` only with `logs`) |
+| `merge_cause` | cause id | state (`needs_you_reason` only with `tickets`, `signature` only with `logs`) |
 
 `plan` is the forecast of what starts next ([work queues](queues.md#what-starts-next-and-where)): `at` (the pass
 whose picture it is), `horizon_s`, `lookahead`, `placed`, `cut`, `old`, and `tickets`, each with `ticket_id`,
@@ -132,6 +136,38 @@ queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `
 `running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
 `torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
 change made at the Bridge: the local user and host name are never sent. `weight` was listed under `config` before and never filled.
+
+The four `merge_*` kinds are the [merger](merger.md), sent only for a project that has it on: with no
+project that has it on, none is sent. `merge_lane` is one project's lane: `state` (`green`, `untested`,
+`testing`, `red`, `bisecting`, `fixing`, `needs_you`), `paused` with `paused_by`, `paused_at` and
+`pause_reason`, `head_sha` and `head_seen_at` (the base branch's head at the last look), `green_sha` and
+`green_at` (the newest commit with a passed run), `api_remaining`, `api_limit` and `api_resets_at` (from the last
+GitHub answer), `last_round_at`, `updated_at`, `settings` (the merger's settings in effect, without branch and
+command names), `entries` (the sent entries counted by state), `oldest_ready_at`, and `numbers` for the last
+`period_s` (86400) seconds, each with its sample: `wait_median_s` (ready to merged) of `wait_n` pull requests,
+`red_s` (whole minutes) over `red_n` causes, `runs_n` finished runs of which `runs_failed` failed and
+`runs_flaky` were flaky, and `merged_with_proof` of `merged_n` merged pull requests. A lane before its first pass
+is `untested` with no commit. `merge_entry` is one pull request: `id`, `project`, `pr_number`, `pr_url`,
+`title`, `author`, `ticket_id` (`null` for one torca did not open), `kind` (`work`, `fix`, `revert`, `foreign`),
+`head_branch`, `head_sha`, `base`, `state` (`waiting`, `ready`, `merging`, `merged`, `landed`, `conflict`,
+`culprit`, `reverted`, `closed`, `held`), `reason`, `proof` (`job_key`, `commit`, `commands_digest`, `passed`,
+`at`; the host that ran it is not sent), `first_seen_at`, `ready_at`, `merged_at`, `merge_sha`, `landed_at`,
+`held_by`, `held_at`, `cause_id`, `updated_at`. `merge_run` is one test run: `id`, `project`, `kind` (`head`,
+`retest`, `bisect`, `confirm`, `candidate`, `proof`), `sha`, `green_sha` (the range is `green_sha..sha`),
+`covers` (merged pull requests in the range), `state` (`queued`, `running`, `passed`, `failed`, `flaky`, `lost`,
+`cancelled`), `job_key`, `host`, `tries`, `signature`, `failing` (up to 50 test names), `output_tail` (redacted,
+at most 8 kB), `cause_id`, `queued_at`, `started_at`, `finished_at`, `updated_at`. `merge_cause` is one thing
+that broke the base: `id`, `project`, `signature`, `state` (`open`, `bisecting`, `fixing`, `reverting`,
+`closed`, `needs_you`), `closed_as` (`fixed`, `reverted`, `flaky`, `passed_on_retest`, `by_person`),
+`first_run_id`, `red_sha`, `green_sha`, `culprit_entry_id`, `culprit_sha` (without an entry: a commit the merger
+did not merge), `fix_attempts`, `fix_ticket_id`, `opened_at`, `closed_at`, `needs_you_reason`, `updated_at`. An
+entry that is `landed`, `reverted` or `closed`, a finished run and a closed cause are sent for 7 days after they
+became final, then as removed. `paused_by` and `held_by` are `cloud:<member>`, or `cli` for a change made at the
+Bridge. A service that does not know these kinds ignores them. The `merger.*` events, and the `gate.*` and
+`landing.*` events, keep their ids, counts, states and commit ids in `state` and their titles, branch names,
+links and reasons in `tickets`; test output is never in an event, except a `merger.*` event's
+`signature` (the failing command and a line of its output), which is sent only with `logs`. A `merger.*`
+event's `by` is shown the same way as `paused_by`.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
