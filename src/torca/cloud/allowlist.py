@@ -227,60 +227,53 @@ _MERGER: Mapping[str, str] = {
     ),
     **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason", "signature"), TICKETS),
 }
-
-# The merge gate, its train and the landing actions: ticket ids, commits, run numbers and
-# outcomes are state; branch names, pull request links, file paths and the text of a reason or
-# a test result are tickets.
-_GATE_LANDING: Mapping[str, str] = {
+# The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
+# branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),
+# repository addresses and a rebuild's ``previous_attempt`` are never sent.
+_BATCH: Mapping[str, str] = {
     **dict.fromkeys(
-        (
-            "project",
-            "tickets",
-            "key",
-            "run",
-            "commit",
-            "head",
-            "base",
-            "passed",
-            "sha",
-            "method",
-            "since",
-            "runner",
-            "rebuilds",
-            "previous_attempt",
-            "result",
-            "ref",
-            "v",
-        ),
-        STATE,
+        ("project", "tickets", "base", "key", "commit", "run", "passed", "head"), STATE
     ),
+    **dict.fromkeys(("branch", "reason"), TICKETS),
+}
+_LANDING: Mapping[str, str] = {
+    **dict.fromkeys(("base", "run", "runner", "result", "rebuilds"), STATE),
     **dict.fromkeys(
-        ("branch", "pr_url", "paths", "reason", "detail", "failing", "how", "superseded_by"),
-        TICKETS,
+        ("branch", "paths", "pr_url", "superseded_by", "ref", "how", "landed", "skipped"), TICKETS
     ),
 }
-_GATE_LANDING_TYPES = (
-    "gate.merged",
-    "gate.blocked",
-    "gate.denied",
-    "gate.waiting",
-    "gate.batch_started",
-    "gate.batch_landed",
-    "gate.batch_failed",
-    "gate.batch_red",
-    "gate.batch_submitted",
-    "gate.batch_tested",
-    "gate.batch_test_lost",
-    "landing.merge_queued",
-    "landing.rebuild",
-    "landing.blocked",
-    "landing.superseded",
-    "landing.superseded_closed",
-    "landing.checked",
-    "landing.conflict",
-    "landing.landed",
-    "landing.landed_checked",
-)
+_GATE_LANDING: Mapping[str, Mapping[str, str]] = {
+    "gate.merged": {"pr_url": TICKETS, "sha": STATE, "method": STATE},
+    "gate.blocked": {"pr_url": TICKETS, "reason": TICKETS, "failing": TICKETS},
+    "gate.denied": {"pr_url": TICKETS},
+    "gate.waiting": {"pr_url": TICKETS, "since": STATE},
+    **dict.fromkeys(
+        (
+            "gate.batch_started",
+            "gate.batch_landed",
+            "gate.batch_failed",
+            "gate.batch_red",
+            "gate.batch_submitted",
+            "gate.batch_tested",
+            "gate.batch_test_lost",
+        ),
+        _BATCH,
+    ),
+    **dict.fromkeys(
+        (
+            "landing.checked",
+            "landing.conflict",
+            "landing.landed",
+            "landing.landed_checked",
+            "landing.merge_queued",
+            "landing.rebuild",
+            "landing.blocked",
+            "landing.superseded",
+            "landing.superseded_closed",
+        ),
+        _LANDING,
+    ),
+}
 
 EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "job.finished"): _JOB_FINISHED,
@@ -299,8 +292,8 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "watch.route_unserved"): _WATCH,
     ("events", "watch.route_starved"): _WATCH,
     ("events", "reconcile.host_offline"): {"host": STATE, "last_seen": STATE},
+    **{("events", type_): fields for type_, fields in _GATE_LANDING.items()},
     **{("events", what.type): _MERGER for what in MergerEventType},
-    **{("events", type_): _GATE_LANDING for type_ in _GATE_LANDING_TYPES},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,
     # PR link, reset note) and so belongs to ``tickets``.
     ("ticket_events", "state"): {"to": STATE},

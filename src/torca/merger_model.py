@@ -49,6 +49,7 @@ __all__ = [
     "check_run_transition",
     "check_start",
     "dedup_key",
+    "normalize_branch",
     "protected_branch",
 ]
 
@@ -58,15 +59,21 @@ NEVER_MERGE_INTO: tuple[str, ...] = ("main", "master", "production", "release/*"
 EVENT_PREFIX = "merger."
 
 
+def normalize_branch(branch: str) -> str:
+    """``branch`` as the merger compares names: no spaces around it, no ``refs/heads/`` in
+    front, case folded. For comparing only: git tells ``Main`` and ``main`` apart."""
+    return branch.strip().casefold().removeprefix("refs/heads/")
+
+
 def protected_branch(branch: str, extra: Iterable[str] = ()) -> str | None:
     """The pattern of :data:`NEVER_MERGE_INTO` (or of ``extra``) that ``branch`` matches, or None.
 
     A pattern is a branch name or a glob such as ``release/*``. Case, spaces around the name and
     ``refs/heads/`` in front do not matter: a doubtful name is refused, not merged into.
     """
-    name = branch.strip().casefold().removeprefix("refs/heads/")
+    name = normalize_branch(branch)
     for pattern in (*NEVER_MERGE_INTO, *extra):
-        if fnmatch.fnmatchcase(name, pattern.strip().casefold()):
+        if fnmatch.fnmatchcase(name, normalize_branch(pattern)):
             return pattern
     return None
 
@@ -249,8 +256,14 @@ ENTRY_TRANSITIONS: tuple[Transition[EntryState], ...] = (
     _ET("E14", _E.READY, _E.HELD, "a person holds it"),
     _ET("E14", _E.CONFLICT, _E.HELD, "a person holds it"),
     _ET("E15", _E.HELD, _E.WAITING, "a person releases it"),
+    _ET("E16", _E.WAITING, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.READY, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.CONFLICT, _E.MERGED, "a person merged it on the forge"),
+    _ET("E16", _E.HELD, _E.MERGED, "a person merged it on the forge"),
 )
-"""Allowed entry transitions. ``landed``, ``reverted`` and ``closed`` are final."""
+"""Allowed entry transitions. ``landed``, ``reverted`` and ``closed`` are final. The merger's own
+merges pass through ``merging``; ``E16`` only records a merge that is already on the forge, so the
+pull request is tested, and can be named as a culprit, like any other."""
 
 _R = RunState
 _RT = Transition[RunState]

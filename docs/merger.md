@@ -41,6 +41,13 @@ The [merge gate](gate.md) and the merger both merge pull requests; a project use
 project with `[projects.<name>.merger] enabled = true` and `[projects.<name>.gate] enabled = true`
 is refused.
 
+### On for every project
+
+`[merger] enabled = true` turns the merger on for every project that does not say otherwise. A
+project without a `base_branch` has `main`, which the merger refuses, so the whole configuration is
+then refused with that project's name. Give the project an integration branch, or set
+`[projects.<name>.merger] enabled = false`.
+
 ## Settings
 
 `[merger]` holds the defaults; `[projects.<name>.merger]` sets them for one project (unset keys
@@ -113,9 +120,10 @@ Each table allows only the state changes listed in `torca.merger_model`. Every c
 written together with an event `merger.<what>` (for example `merger.merged`, `merger.red`,
 `merger.cause_opened`) in one transaction: a row is never stored without its event. A change made
 from an older copy of a row is refused, so a pass never undoes a pause or a hold that a person set
-while it was working. Titles, branch
-names and test output come from outside; they are redacted and cut before they are stored (a title
-to 300 characters, a test run's output to its last 8 kB).
+while it was working. A pull request
+that a person merges on the forge is recorded as `merged` too, so it is tested like the others.
+Titles, branch names and test output come from outside; they are redacted and cut before they are
+stored (a title to 300 characters, a test run's output to its last 8 kB).
 
 ## What the forge does
 

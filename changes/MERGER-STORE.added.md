@@ -1,1 +1,1 @@
-The merger keeps its state in the store (pull requests, test runs, what broke the base branch) and reads `[merger]` and `[projects.<name>.merger]`; it is not active in this version ([merger](docs/merger.md)). (MERGER-STORE)
+The merger keeps its state in the store (pull requests, those merged by hand included, test runs, what broke the base branch) and reads `[merger]` and `[projects.<name>.merger]`; it is not active in this version ([merger](docs/merger.md)). (MERGER-STORE)

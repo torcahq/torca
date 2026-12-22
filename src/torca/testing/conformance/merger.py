@@ -186,6 +186,20 @@ class MergerForgeConformance(ForgeConformance):
             assert result.outcome == "refused", (base, result)
         assert self.forge.pr_state(self.repo, head) == "open"
 
+    def test_merge_at_never_into_an_added_branch(self) -> None:
+        head, url, sha = self.open_lane("added")
+        result = self.merger.merge_at(
+            self.repo,
+            url,
+            base=self.lane_base,
+            expected_head=sha,
+            method="merge",
+            title="Merge it",
+            never=[self.lane_base.upper()],
+        )
+        assert result.outcome == "refused", result
+        assert self.forge.pr_state(self.repo, head) == "open"
+
     def test_merge_at_refuses_another_base(self) -> None:
         head, url, sha = self.open_lane("other-base")
         result = self.merge(url, sha, base=f"{self.lane_base}-other")
