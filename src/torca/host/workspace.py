@@ -45,7 +45,19 @@ import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import (
@@ -71,6 +83,8 @@ __all__ = [
     "Fenced",
     "GitError",
     "IdentityRefused",
+    "JobMetaError",
+    "JobMetaFile",
     "PushRefused",
     "TransientGitError",
     "Workspace",
@@ -79,9 +93,143 @@ __all__ = [
     "email_allowed",
     "identity_env",
     "job_dir_name",
+    "read_job_meta",
 ]
 
 log = logging.getLogger(__name__)
+
+# ------------------------------------------------------------------------------------ meta.json
+
+
+class JobMetaError(ValueError):
+    """A ``meta.json`` that is not a JSON object.
+
+    A ``ValueError``, so that every reader that skipped a broken file before still skips it. The
+    message names the file, never its content."""
+
+
+def _or_none(value: object, check: ValidatorFunctionWrapHandler) -> object:
+    """A value that does not fit reads as ``None``. One odd field must never hide a job: its agent
+    may be running, and a job nobody counts gets its worker stopped or its memory given away."""
+    try:
+        return check(value)
+    except ValidationError:
+        return None
+
+
+def _or_blank(value: object, check: ValidatorFunctionWrapHandler) -> object:
+    return "" if (known := _or_none(value, check)) is None else known
+
+
+_LENIENT = WrapValidator(_or_none)
+
+
+class _MetaModel(BaseModel):
+    # Older versions wrote fewer fields, newer ones may write more: unknown fields are ignored.
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+
+
+class JobMetaRepo(_MetaModel):
+    """What is read of ``spec.repo``."""
+
+    url: Annotated[StrictStr | None, _LENIENT] = None
+    base_branch: Annotated[StrictStr | None, _LENIENT] = None
+
+
+class JobMetaCleanup(_MetaModel):
+    """What is read of ``spec.cleanup``."""
+
+    keep_failed_h: Annotated[float | None, _LENIENT] = None
+
+
+class JobMetaSpec(_MetaModel):
+    """What is read of the JobSpec kept in ``meta.json`` (the full spec is the worker's own)."""
+
+    project: Annotated[StrictStr | None, _LENIENT] = None
+    repo: Annotated[JobMetaRepo | None, _LENIENT] = None
+    cleanup: Annotated[JobMetaCleanup | None, _LENIENT] = None
+
+
+class JobMetaFile(_MetaModel):
+    """One job's ``<scratch>/jobs/<job>/meta.json``, as written by :class:`Workspace` and the
+    Watchkeeper. Read it with :func:`read_job_meta`.
+
+    Every field is lenient: one that does not fit reads as empty, and the others still count. A
+    phase this version does not know (or none) is an unfinished job; an outcome it does not know
+    ends the job like any other."""
+
+    phase: Annotated[
+        JobPhase | StrictStr, Field(union_mode="left_to_right"), WrapValidator(_or_blank)
+    ] = ""
+    job_key: Annotated[StrictStr | None, _LENIENT] = None
+    pgid: Annotated[StrictInt | None, _LENIENT] = None
+    """The agent's process group (V16); a bool does not fit."""
+    outcome: Annotated[Outcome | StrictStr | None, Field(union_mode="left_to_right"), _LENIENT] = (
+        None
+    )
+    base_commit: Annotated[StrictStr | None, _LENIENT] = None
+    created_at: Annotated[StrictStr | None, _LENIENT] = None
+    updated_at: Annotated[StrictStr | None, _LENIENT] = None
+    slot: Annotated[StrictInt | None, _LENIENT] = None
+    spec: Annotated[JobMetaSpec | None, _LENIENT] = None
+
+    _data: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """A copy of the whole file as read (unknown fields included), for a read-modify-write."""
+        return dict(self._data)
+
+    @property
+    def active(self) -> bool:
+        """Not finished: the phase is not terminal and no outcome is recorded yet."""
+        return self.phase not in (JobPhase.REPORTED, JobPhase.LOST) and not self.outcome
+
+    @property
+    def project(self) -> str | None:
+        """``spec.project``, if recorded."""
+        return self.spec.project if self.spec is not None else None
+
+    @property
+    def repo_url(self) -> str | None:
+        """``spec.repo.url``, if recorded."""
+        repo = self.spec.repo if self.spec is not None else None
+        return repo.url if repo is not None else None
+
+    @property
+    def base_branch(self) -> str | None:
+        """``spec.repo.base_branch``, if recorded and not empty."""
+        repo = self.spec.repo if self.spec is not None else None
+        return repo.base_branch if repo is not None and repo.base_branch else None
+
+    @property
+    def keep_failed_h(self) -> float | None:
+        """``spec.cleanup.keep_failed_h``, if recorded."""
+        cleanup = self.spec.cleanup if self.spec is not None else None
+        return cleanup.keep_failed_h if cleanup is not None else None
+
+
+def _read_object(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise JobMetaError(f"{path} is not JSON") from None
+    if not isinstance(data, dict):
+        raise JobMetaError(f"{path} is not a JSON object")
+    return data
+
+
+def read_job_meta(path: Path) -> JobMetaFile:
+    """Read one ``meta.json``; every reader of single fields goes through here.
+
+    Raises ``OSError`` when it cannot be read and :class:`JobMetaError` (a ``ValueError``) when it
+    is not a JSON object. A field that does not fit is empty, see :class:`JobMetaFile`."""
+    data = _read_object(path)
+    meta = JobMetaFile.model_validate(data)
+    meta._data = data
+    return meta
+
 
 AFTER_JOB_TIMEOUT_S = 60.0
 """Timeout of each ``after_job`` command (R31 F8)."""
@@ -494,9 +642,9 @@ class Workspace:
     # --------------------------------------------------------------------------------------- meta
 
     def read_meta(self) -> dict[str, Any]:
-        """The current content of ``meta.json``."""
-        data: dict[str, Any] = json.loads(self.meta_path.read_text(encoding="utf-8"))
-        return data
+        """The current content of ``meta.json``, as written: only that it is a JSON object is
+        checked, so an odd field never fails the job's own next write."""
+        return _read_object(self.meta_path)
 
     def update_meta(self, **fields: Any) -> None:  # noqa: ANN401 - JSON values of any kind
         """Set top-level fields of ``meta.json`` (atomically) and refresh ``updated_at``."""
@@ -886,7 +1034,7 @@ class Workspace:
 
     def _require_base(self) -> str:
         if self.base_commit is None:
-            base = self.read_meta().get("base_commit") if self.meta_path.exists() else None
+            base = read_job_meta(self.meta_path).base_commit if self.meta_path.exists() else None
             if not base:
                 raise WorkspaceError("no base commit: clone() has not run")
             self.base_commit = str(base)
@@ -1055,7 +1203,7 @@ class Workspace:
         """
         if self.repo.is_dir() and not self.diff_patch.exists():
             try:
-                if self.base_commit or self.read_meta().get("base_commit"):
+                if self.base_commit or read_job_meta(self.meta_path).base_commit:
                     self.write_diff_patch()
             except (WorkspaceError, OSError, ValueError) as e:
                 log.warning("could not write %s: %s", self.diff_patch, e)
