@@ -42,6 +42,7 @@ from torca.forges import (
     MergedPull,
     MergeMethod,
     MergeResult,
+    PullFiles,
     Retarget,
     in_prefix,
     merge_refusal,
@@ -127,6 +128,12 @@ class FakeForge:
         """``(sha, commit)`` pairs for which :meth:`contains` says no; it says yes otherwise."""
         self.can_merge = True
         """False: every guarded merge is ``denied`` and every branch delete too."""
+        self.files: dict[int, list[str]] = {}
+        """Changed files per pull request number, for :meth:`pull_files` (none by default)."""
+        self.files_incomplete: set[int] = set()
+        """Pull requests whose file list :meth:`pull_files` gives as incomplete."""
+        self.files_fail: set[int] = set()
+        """Pull requests whose file list :meth:`pull_files` cannot read."""
 
     # ------------------------------------------------------------------------------- set up
 
@@ -339,6 +346,19 @@ class FakeForge:
         self._heads[(repo.url, base)] = sha
         return GuardedMerge(outcome="merged", sha=sha)
 
+    def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
+        self.calls.append(("pull_files", (repo, pr_url)))
+        self._check_auth()
+        pr = self._by_url(pr_url)
+        if pr.number in self.files_fail:
+            raise PublisherError(f"cannot list the files of {pr_url}")
+        return PullFiles(
+            head_sha=self.head_of(repo, pr.head),
+            base=pr.base,
+            paths=list(self.files.get(pr.number, [])),
+            complete=pr.number not in self.files_incomplete,
+        )
+
     def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
         self.calls.append(("merged_pull", (repo, pr_url)))
         self._check_auth()
@@ -435,3 +455,4 @@ class _PlainFakeForge(FakeForge):
     merge_at = None  # type: ignore[assignment]
     retarget = None  # type: ignore[assignment]
     delete_branch = None  # type: ignore[assignment]
+    pull_files = None  # type: ignore[assignment]
