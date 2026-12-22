@@ -1,1 +1,0 @@
-Forges gain optional merger methods: a merge guarded by the checked head commit, with a commit title and message; retargeting a pull request; deleting a branch. Also `[projects.<p>.merger] enabled` (refused on `main`, `master`, `production` and `release/*`) and a `torca doctor` check that the credential may merge. (MERGER-FORGE)

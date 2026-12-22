@@ -1,1 +1,0 @@
-The Bridge reads the open pull requests of a GitHub repository once per reconcile pass instead of asking about every ticket in review (about 2,600 calls an hour for 22 tickets before), slows down below 500 calls left, and no longer asks about closed, superseded pull requests in every pass. (BRIDGE-GITHUB-READS)
