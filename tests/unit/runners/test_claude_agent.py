@@ -900,3 +900,114 @@ def test_without_subscription_enforcement_only_api_keys_get_a_budget(
     monkeypatch.setattr(options_mod, "BUDGET_ENFORCED_UNDER_SUBSCRIPTION", False)
     assert budget_to_pass(1.0, credentials="host_login", enforce_budget=True) is None
     assert budget_to_pass(1.0, credentials="api_key", enforce_budget=True) == 1.0
+
+
+# ------------------------------------------------------------- 8. leftover background (3230)
+
+
+def _bash_in_background(command: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "message": {
+            "model": "claude-haiku-5-5",
+            "id": "msg_FAKE_bg",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_FAKE_bg",
+                    "name": "Bash",
+                    "input": {"command": command, "run_in_background": True},
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        },
+        "parent_tool_use_id": None,
+        "session_id": "00000000-0000-4000-8000-000000000001",
+    }
+
+
+def _console(h: Harness) -> str:
+    return (h.log_dir / "console.log").read_text()
+
+
+def _evidence(h: Harness) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((h.log_dir / "result.json").read_text())
+    return data
+
+
+def test_silence_after_result_ends_the_run_with_that_result(h: Harness) -> None:
+    stream = write_stream(h.tmp / "s.jsonl", read_stream("success"))
+    started = time.monotonic()
+    res = h.run(stream, fake={"hang": True, "result_quiet_s": 1}, req=h.request(timeout_s=60))
+    assert time.monotonic() - started < 30
+    assert res.outcome is Outcome.SUCCESS, res.detail
+    assert res.usage.cost_usd == pytest.approx(0.00117122)
+    assert _evidence(h)["stopped_after_result"]["quiet_s"] == 1
+    assert "[stopped] background command still running 1 s after the final result" in _console(h)
+
+
+def test_new_turn_within_the_quiet_time_counts(h: Harness) -> None:
+    first = read_stream("success")
+    *head, assistant, result = first
+    second = {**result, "total_cost_usd": 0.5, "result": "second"}
+    stream = write_stream(
+        h.tmp / "s.jsonl", [*head, assistant, result, {"_sleep_s": 1}, assistant, second]
+    )
+    res = h.run(stream, fake={"hang": True, "result_quiet_s": 3})
+    assert res.outcome is Outcome.SUCCESS, res.detail
+    assert res.usage.cost_usd == pytest.approx(0.5)
+    assert _evidence(h)["result"]["result"] == "second"
+    assert _evidence(h)["stopped_after_result"] is not None
+
+
+def test_stream_that_ends_by_itself_stops_nothing(h: Harness) -> None:
+    res = h.run("success", fake={"result_quiet_s": 1})
+    assert res.outcome is Outcome.SUCCESS
+    assert _evidence(h)["stopped_after_result"] is None
+    assert "[stopped]" not in _console(h)
+
+
+def test_error_result_behaves_as_before(h: Harness) -> None:
+    res = h.run("max_turns", fake={"result_quiet_s": 1})
+    assert res.outcome is Outcome.TASK_FAILED
+    assert res.error_kind == "error_max_turns"
+    # An error result does not start the quiet time: a stream left open ends at the timeout only.
+    res = h.run(
+        "max_turns",
+        req=h.request(timeout_s=4),
+        fake={"hang": True, "result_quiet_s": 1, "exit_code": None},
+        process=ProcessHost(term_grace_s=1),
+    )
+    assert res.outcome is Outcome.TIMEOUT
+
+
+def test_leftover_background_sleep_is_stopped(h: Harness) -> None:
+    pid_file = h.tmp / "sleep.pid"
+    first = read_stream("success")
+    *head, assistant, result = first
+    stream = write_stream(
+        h.tmp / "s.jsonl", [*head, _bash_in_background("sleep 300"), assistant, result]
+    )
+    spawn = ["sh", "-c", f'echo $$ > "{pid_file}"; exec sleep 300']
+    res = h.run(stream, fake={"hang": True, "result_quiet_s": 1, "spawn": spawn})
+    assert res.outcome is Outcome.SUCCESS, res.detail
+    pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid)
+    stopped = _evidence(h)["stopped_after_result"]
+    assert stopped["commands"] == ["sleep 300"]
+    assert stopped["processes"] >= 1
+    assert "after the final result: sleep 300\n" in _console(h)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except FileNotFoundError:
+        return False
