@@ -28,7 +28,7 @@ Raw CLI message `type` → SDK class: `system` → `SystemMessage` (subtypes `in
 | Evidence (SDK fields) | Seen in | Outcome |
 |---|---|---|
 | `ResultMessage.subtype == "success"`, `is_error == False`, `permission_denials == []` | `success.jsonl`, `tools_bypass.jsonl` | `success`; usage from `total_cost_usd`, `usage`, `num_turns`, `model_usage`; `session_ref = session_id` |
-| `subtype == "success"`, `is_error == False`, `permission_denials` not empty | `permission_denied.jsonl` | the agent was blocked by a would-be prompt; treat as `task_failed`, `error_kind = "permission_denied"` (never happens under the chosen mode) |
+| `subtype == "success"`, `is_error == False`, `permission_denials` not empty | `permission_denied.jsonl` | the agent was blocked by a would-be prompt; treat as `task_failed`, `error_kind = "permission_denied"`. Under `bypassPermissions` nothing prompts: a refusal then comes from a deny rule or a hook (the repository's own guard), the agent went on, and the result is `success` with the refusals named in `detail` |
 | `subtype == "error_max_turns"`, `is_error`, `terminal_reason == "max_turns"`, `errors == ["Reached maximum number of turns (1)"]` | `max_turns.jsonl` | `task_failed`, `error_kind = "error_max_turns"` |
 | `subtype == "error_max_budget_usd"`, `is_error`, `terminal_reason == "budget_exhausted"` | `budget_stop*.jsonl` | `task_failed`, `error_kind = "error_max_budget_usd"` |
 | `AssistantMessage.error == "authentication_failed"`, then `ResultMessage` with `subtype == "success"`, `is_error == True`, `terminal_reason == "api_error"`; `api_error_status == 401` for an API key, `None` for a subscription login | `invalid_key.jsonl`, `not_logged_in.jsonl`, `auth_expired.jsonl` | `auth_expired`. The text tells the cases apart: `Invalid API key · Fix external API key`, `Not logged in · Please run /login`, `Failed to authenticate: OAuth session expired and could not be refreshed` |
@@ -278,8 +278,9 @@ the prompt asks for).
   in their own session), and set `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the child.
 - **Permission mode:** `bypassPermissions`. It is deterministic and needs no classifier call
   (`auto` also passed every check but decides per call with a model and can refuse); jobs run in a
-  disposable checkout as a dedicated service user. Still read `permission_denials` and treat a
-  non-empty list as `task_failed`.
+  disposable checkout as a dedicated service user. Still read `permission_denials`: in any
+  other mode a non-empty list is `task_failed`; in this one it only names what a deny rule or a
+  hook refused.
 - **instructions_only options:** `setting_sources=[]`, `strict_mcp_config=True`,
   `env={"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}`, and `system_prompt={"type": "preset", "preset":
   "claude_code", "append": <all CLAUDE.md files of the checkout, @ imports expanded, nested files

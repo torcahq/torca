@@ -1,0 +1,1 @@
+A Claude job with `permission_mode = "bypassPermissions"` (the default) no longer fails because a deny rule or a hook of the repository refused one of the agent's commands. The agent went on and finished, so its work is verified and published like any other; the result names the refused tools. In the other modes a refused call still fails the job. (DENIED-CALLS)
