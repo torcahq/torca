@@ -143,7 +143,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
-| `merger` | table | empty | torca merges this project's pull requests into its integration branch; see [merger.md](merger.md) |
+| `merger` | table | empty | torca merges this project's pull requests into its integration branch, not active in this version; see [merger.md](merger.md) |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
 | `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
 
@@ -219,7 +219,8 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 
 See [merger.md](merger.md). **Not active in this version**: the keys are read and checked, but
 nothing merges yet. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
-on, `base_branch` may not be one of `never_merge_into`, and `[projects.<name>.gate]` must be off.
+on, `base_branch` may not be one of `never_merge_into`, `[projects.<name>.gate]` must be off, and
+the forge publisher (`promote_via`, else `publisher`) must have the merger methods.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -252,14 +253,6 @@ See [landing.md](landing.md).
 | `max_rebuilds` | integer | `2` | how often a conflicting result is [rebuilt](landing.md#acting-on-a-conflict) before the ticket is blocked |
 | `keep_both` | list of strings | `[]` | globs of files whose additive conflicts the `merge` runner resolves by keeping both sides |
 | `auto_resolve` | boolean | `true` | act on a detected conflict (merge run, rebuild); `false` only detects |
-
-### torca.toml: `[projects.<name>.merger]`
-
-See [merger.md](merger.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `enabled` | boolean | `false` | turn the merger on; refused when `base_branch` is `main`, `master`, `production` or `release/*`, and when the forge publisher (`promote_via`, else `publisher`) has no merger methods |
 
 ### torca.toml: `[runners.<name>]`
 
