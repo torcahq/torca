@@ -37,6 +37,17 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_state_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """``prefect_io.configure`` leaves ``TORCA_STATE_DIR`` in the process, and it wins over a
+    test's own ``XDG_STATE_HOME``: a later test then marked the login of the machine it ran on as
+    failed. No test starts with it, and the default folder is a temporary one."""
+    monkeypatch.delenv("TORCA_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.getbasetemp() / "xdg-state"))
+
+
+@pytest.fixture(autouse=True)
 def _log_level_again() -> Iterator[None]:
     """The CLI sets the level of the ``torca`` logger; ``-q`` would hide later tests' warnings."""
     logger = logging.getLogger("torca")
