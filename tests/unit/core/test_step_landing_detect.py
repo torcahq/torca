@@ -34,7 +34,7 @@ from torca.plugins import (
 )
 from torca.publishers.github import GithubPublisher
 from torca.store import Store
-from torca.trackers.tickets import TicketsTracker
+from torca.trackers.tickets import NextRun, TicketsTracker
 
 GIT = shutil.which("git") or "git"
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -1443,3 +1443,196 @@ def test_old_histories_are_repaired_over_several_passes(tmp_path: Path, repos: R
     run.run()
     assert repaired() == count
     assert gets == []  # an outcome other than no_changes costs no tracker call
+
+
+# ------------------------- LANDED-WHILE-READY: the old pull request of a waiting rebuild merged
+
+
+class ReadyPass(Pass):
+    """A github project with the real tracker: run 1 left ``BRANCH`` in review with PR_URL, then
+    a conflict queued the rebuild run 2 (``landing.rebuild``) and the ticket waits ``ready``."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.forge = Forge()
+        super().__init__(tmp_path, GITHUB_CONFIG, [], publisher=self.forge)
+        self.snapshots = self.forge
+        self.real = TicketsTracker(store=self.store)
+        self.deps.tracker = self.real
+        ticket, _ = self.store.add_ticket(project="web", title="fix it", created_by="test")
+        self.tid = ticket.id
+        self.ref = ItemRef(tracker="tickets", id=str(ticket.id))
+        waiting, _ = self.store.add_ticket(
+            project="web", title="after it", created_by="test", after=[ticket.id]
+        )
+        self.waiting = waiting.id
+        claim = "claim-1"
+        assert self.real.claim(self.item(), claim, 1).ok
+        self.real.set_state(self.ref, ItemState.RUNNING, "run r1 accepted")
+        self.real.set_state(self.ref, ItemState.IN_REVIEW, "run r1: success")
+        self.real.release(self.ref, claim, "ready", "run r1: success", "attempt")
+        self.real.link_pr(self.ref, PR_URL)
+        prev = {"branch": BRANCH, "base": "x", "paths": ["a.txt"]}
+        self.store.append_event(
+            "landing.rebuild",
+            dedup_key=f"landing.rebuild:{self.tid}:2",
+            ticket_id=self.tid,
+            data={"run": 2, "pr_url": PR_URL, "previous_attempt": prev},
+        )
+        self.real.requeue(
+            self.ref, note="landing: rebuild as run r2", once=NextRun(run=2, previous_attempt=prev)
+        )
+        assert (self.item().state, self.item().runs) == (ItemState.READY, 1)
+
+    def item(self) -> WorkItem:
+        found = self.real.get(self.ref)
+        assert found is not None
+        return found
+
+    def ready_ids(self) -> list[str]:
+        return [i.ref.id for i in self.real.list_ready(10)]
+
+    def merge(self) -> None:
+        """A person resolved the conflict and merged the old pull request."""
+        self.forge.open, self.forge.merged = [], {BRANCH: "c" * 40}
+
+    def quiet(self, *calls: str) -> None:
+        """Two more passes: only ``calls`` to the forge, no new event, the ticket unchanged."""
+        events, history, state = self.store.list_events(), self.history(), self.item()
+        self.forge.calls.clear()
+        self.run()
+        self.run()
+        assert self.forge.calls == [*calls, *calls]
+        assert self.store.list_events() == events
+        assert self.history() == history
+        assert self.item() == state
+
+    def history(self) -> list[tuple[str, str, Any]]:
+        return [(e.kind, e.body, e.data.get("to")) for e in self.store.ticket_events(self.tid)]
+
+
+def test_ready_rebuild_whose_old_pull_request_was_merged_is_done(tmp_path: Path) -> None:
+    run = ReadyPass(tmp_path)
+    assert str(run.waiting) not in run.ready_ids()
+    run.merge()
+
+    run.run()
+
+    item = run.item()
+    assert (item.state, item.runs) == (ItemState.DONE, 1)  # the rebuild run never started
+    assert [e["ref"] for e in run.events("landing.landed")] == ["c" * 40]
+    assert [c for k, c, _ in run.history() if k == "comment" and "Already in the base" in c]
+    assert run.history()[-2][1:] == (f"landed elsewhere: {'c' * 40}", "done")
+    assert str(run.waiting) in run.ready_ids()  # `after` it: may start now
+    assert str(run.tid) not in run.ready_ids()
+    assert [e.get("landed") for e in run.events("landing.ready_checked")] == ["c" * 40]
+    run.quiet()  # settled: no call at all
+
+
+def test_ready_rebuild_with_open_pull_request_costs_no_call(tmp_path: Path) -> None:
+    run = ReadyPass(tmp_path)
+    run.run()
+    assert run.forge.calls == ["open_pulls"]  # the pass's snapshot only
+    assert run.events("landing.ready_checked") == []
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    run.quiet("open_pulls")  # still open: the snapshot read only
+
+    run.merge()  # merged later: noticed while the ticket still waits
+    run.run()
+    assert run.item().state is ItemState.DONE
+
+
+def test_ready_rebuild_closed_without_merge_goes_on_and_is_not_asked_again(
+    tmp_path: Path,
+) -> None:
+    run = ReadyPass(tmp_path)
+    run.forge.open = []  # closed, never merged
+    run.run()
+    assert run.forge.calls == ["open_pulls", f"landed {BRANCH}"]
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    assert run.events("landing.landed") == []
+    assert [e.get("landed", "-") for e in run.events("landing.ready_checked")] == [None]
+    assert str(run.tid) in run.ready_ids()  # the rebuild goes on
+    run.quiet()  # settled: no call at all
+
+
+def test_ready_rebuild_with_failed_snapshot_is_not_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = ReadyPass(tmp_path)
+    run.merge()
+
+    def refused(repo: RepoRef) -> OpenPulls:
+        raise PublisherError("page 2 of the open pull requests could not be read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run.forge, "open_pulls", refused)
+        run.run()
+    assert run.forge.calls == []
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    assert run.events("landing.ready_checked") == []
+    assert run.events("landing.landed") == []
+
+    run.run()  # read again next pass
+    assert run.item().state is ItemState.DONE
+
+
+def test_ready_rebuild_claimed_while_the_proof_is_read_is_left_alone(tmp_path: Path) -> None:
+    run = ReadyPass(tmp_path)
+    run.merge()
+
+    def claim_meanwhile(repo: RepoRef, pr_url: str, ref: str) -> None:
+        assert run.real.claim(run.item(), "intake-2", 2).ok  # intake wins the race
+
+    run.forge.close_landed = claim_meanwhile  # type: ignore[method-assign]
+    run.run()
+
+    item = run.item()
+    assert (item.state, item.runs, item.extra["claim_id"]) == (ItemState.CLAIMED, 2, "intake-2")
+    assert not [c for k, c, _ in run.history() if k == "comment" and "Already in the base" in c]
+    run.run()  # the claimed run goes on: settled, left alone
+    assert (run.item().state, run.item().runs) == (ItemState.CLAIMED, 2)
+    assert [e.get("skipped") for e in run.events("landing.ready_checked")] == [
+        "the rebuild run was claimed"
+    ]
+
+
+@pytest.mark.parametrize("how", ["cancel and requeue", "reset", "held"])
+def test_ready_rebuild_requeued_by_a_person_is_left_alone(tmp_path: Path, how: str) -> None:
+    run = ReadyPass(tmp_path)
+    if how == "cancel and requeue":
+        run.real.cancel(run.ref, "not now")
+        run.real.requeue(run.ref, note="wanted after all")
+    elif how == "reset":
+        run.real.requeue(run.ref, reset=True, note="wanted")
+    else:
+        run.real.set_state(run.ref, ItemState.HELD, "hold")
+        run.real.set_state(run.ref, ItemState.READY, "approve")
+    run.merge()
+
+    run.run()
+
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    assert run.events("landing.landed") == []
+    assert run.forge.calls == []  # not even the snapshot: the ticket is not watched
+    assert [e.get("skipped") for e in run.events("landing.ready_checked")] == [
+        "the ticket moved on"
+    ]
+
+
+def test_ready_rebuild_cancelled_and_requeued_while_the_proof_is_read_is_left_alone(
+    tmp_path: Path,
+) -> None:
+    run = ReadyPass(tmp_path)
+    run.merge()
+
+    def requeued_meanwhile(repo: RepoRef, pr_url: str, ref: str) -> None:
+        run.real.cancel(run.ref, "not now")
+        run.real.requeue(run.ref, note="wanted after all")
+
+    run.forge.close_landed = requeued_meanwhile  # type: ignore[method-assign]
+    run.run()
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    run.forge.close_landed = lambda *a: None  # type: ignore[method-assign]
+    run.run()
+    assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
+    assert not [c for k, c, _ in run.history() if k == "comment" and "Already in the base" in c]

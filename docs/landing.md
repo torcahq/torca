@@ -186,6 +186,21 @@ again once one of them is no longer in the pass's open-pull snapshot (no call pe
 merge then proves it; a pull request closed without a merge leaves no proof and settles it for
 good. A rebuild whose run has not finished yet costs no tracker call.
 
+A conflict sends a ticket back to `ready` for its rebuild, and a person may still resolve the
+conflict and merge the old pull request before the rebuild starts. While the ticket waits (its
+last run-changing event is the `landing.rebuild` that names the old pull request, and the rebuild
+run is not claimed), the pass watches that pull request in its open-pull snapshot: no call while
+it is open, and a snapshot that failed or was cut short never counts as closed. Once it has left
+the snapshot, the same proofs are asked once. Proven, the ticket becomes done as above
+(`landing.landed`, the comment, `ready → done`, also T17) without the run, and tickets that come
+`after` it are free. The change is made in one transaction that compares the ticket with what the
+pass read: if intake claimed it meanwhile, the claimed run goes on. Not proven (closed without a
+merge), the rebuild goes on as before. Either way the event `landing.ready_checked` settles it
+and the pull request is not asked about again. A ticket that a person changed after the rebuild
+was queued (cancelled and requeued, requeued with `--reset`, held) is wanted: it is settled and
+left alone. Only the torca tickets tracker and publishers with an open-pull snapshot (`github`,
+or `repos` with a `github` `promote_via`) are watched.
+
 Rebuilds that a version before LANDED-RECHECK settled (their event has no `v`) and did not prove
 are checked once more with these rules after the upgrade, at most 5 per pass.
 
