@@ -11,7 +11,7 @@ import pytest
 
 from torca.contracts.jobspec import RepoRef
 from torca.forges import MergerForge, merger_support
-from torca.plugins import PublisherUnavailable
+from torca.plugins import PublisherError, PublisherUnavailable
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_snapshot import WRITE_GAP_S
 from torca.redact import get_redactor
@@ -311,3 +311,27 @@ def test_a_branch_outside_the_prefix_is_never_deleted(make: Any, name: str) -> N
         "outside_prefix"
     )
     assert rec.seen == []
+
+
+@pytest.mark.parametrize(
+    ("status", "has"),
+    [("behind", True), ("identical", True), ("ahead", False), ("diverged", False), (None, False)],
+)
+def test_contains_reads_the_comparison(make: Any, status: str | None, has: bool) -> None:
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        if status is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(200, json={"status": status})
+
+    publisher, _ = make(handle)
+    assert publisher.contains(REPO, "b" * 40, "a" * 40) is has
+    assert seen == [f"GET /repos/example-org/web/compare/{'b' * 40}...{'a' * 40}"]
+
+
+def test_contains_without_an_answer_is_an_error(make: Any) -> None:
+    publisher, _ = make(lambda request: httpx.Response(200, json={}))
+    with pytest.raises(PublisherError):
+        publisher.contains(REPO, "b" * 40, "a" * 40)

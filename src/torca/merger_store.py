@@ -63,6 +63,9 @@ from torca.store import Store
 
 __all__ = [
     "BY_PERSON",
+    "FINAL_CAUSE_STATES",
+    "FINAL_ENTRY_STATES",
+    "FINAL_RUN_STATES",
     "MAX_FAILING",
     "MAX_OUTPUT_TAIL",
     "MAX_TITLE",
@@ -73,11 +76,13 @@ __all__ = [
     "MergerEvent",
     "MergerStoreError",
     "Proof",
+    "Recent",
     "Run",
     "Saved",
     "StaleRowError",
     "causes",
     "entries",
+    "entries_in",
     "entry_by_pr",
     "find_cause",
     "find_entry",
@@ -89,8 +94,10 @@ __all__ = [
     "get_run",
     "lanes",
     "open_cause",
+    "recent",
     "run_by_job_key",
     "runs",
+    "runs_in",
     "save_cause",
     "save_entry",
     "save_lane",
@@ -223,6 +230,8 @@ class Run:
     tries: int = 1
     green_sha: str | None = None
     covers: int = 0
+    entry_ids: tuple[int, ...] | None = None
+    """The merged entries whose merge ``sha`` contains: only these are landed by its pass."""
     job_key: str | None = None
     host: str | None = None
     signature: str | None = None
@@ -318,7 +327,7 @@ def _sql(value: object) -> object:
     return value
 
 
-_COLUMN = {"proof": "proof_json", "failing": "failing_json"}
+_COLUMN = {"proof": "proof_json", "failing": "failing_json", "entry_ids": "entry_ids_json"}
 
 
 def _columns(row: Row) -> dict[str, object]:
@@ -388,6 +397,15 @@ def _failing(text: str | None) -> tuple[str, ...] | None:
     return tuple(str(name) for name in names)
 
 
+def _entry_ids(text: str | None) -> tuple[int, ...] | None:
+    if text is None:
+        return None
+    ids = json.loads(text)
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        raise MergerStoreError("entry_ids_json is not a list of ids")
+    return tuple(ids)
+
+
 def _run(r: sqlite3.Row) -> Run:
     return Run(
         id=r["id"],
@@ -396,6 +414,7 @@ def _run(r: sqlite3.Row) -> Run:
         sha=r["sha"],
         green_sha=r["green_sha"],
         covers=r["covers"],
+        entry_ids=_entry_ids(r["entry_ids_json"]),
         state=RunState(r["state"]),
         job_key=r["job_key"],
         host=r["host"],
@@ -529,6 +548,18 @@ def entries(store: Store, project: str, states: Sequence[EntryState] | None = No
     return [_entry(r) for r in rows]
 
 
+def entries_in(
+    db: sqlite3.Connection, project: str, states: Sequence[EntryState] | None = None
+) -> list[Entry]:
+    """:func:`entries` inside an open transaction."""
+    where, params = _states(states)
+    rows = db.execute(
+        f"SELECT * FROM merger_entries WHERE project = ?{where} ORDER BY pr_number",  # noqa: S608 - placeholders only
+        (project, *params),
+    ).fetchall()
+    return [_entry(r) for r in rows]
+
+
 def get_run(store: Store, run_id: int) -> Run | None:
     with store.read() as db:
         return find_run(db, run_id)
@@ -548,6 +579,18 @@ def runs(store: Store, project: str, states: Sequence[RunState] | None = None) -
             f"SELECT * FROM merger_runs WHERE project = ?{where} ORDER BY id",  # noqa: S608 - placeholders only
             (project, *params),
         ).fetchall()
+    return [_run(r) for r in rows]
+
+
+def runs_in(
+    db: sqlite3.Connection, project: str, states: Sequence[RunState] | None = None
+) -> list[Run]:
+    """:func:`runs` inside an open transaction."""
+    where, params = _states(states)
+    rows = db.execute(
+        f"SELECT * FROM merger_runs WHERE project = ?{where} ORDER BY id",  # noqa: S608 - placeholders only
+        (project, *params),
+    ).fetchall()
     return [_run(r) for r in rows]
 
 
@@ -571,6 +614,58 @@ def causes(store: Store, project: str, *, open_only: bool = False) -> list[Cause
             (project,),
         ).fetchall()
     return [_cause(r) for r in rows]
+
+
+FINAL_ENTRY_STATES = frozenset({EntryState.LANDED, EntryState.REVERTED, EntryState.CLOSED})
+FINAL_RUN_STATES = frozenset(set(RunState) - {RunState.QUEUED, RunState.RUNNING})
+FINAL_CAUSE_STATES = frozenset({CauseState.CLOSED})
+
+
+def _recent(
+    db: sqlite3.Connection,
+    table: str,
+    order: str,
+    project: str,
+    final: frozenset[StrEnum],
+    since: datetime,
+) -> list[sqlite3.Row]:
+    marks = ", ".join("?" for _ in final)
+    return db.execute(
+        f"SELECT * FROM {table} WHERE project = ?"  # noqa: S608 - fixed names, placeholders only
+        f" AND (state NOT IN ({marks}) OR updated_at >= ?) ORDER BY {order}",
+        (project, *sorted(s.value for s in final), _stamp(since)),
+    ).fetchall()
+
+
+@dataclass(frozen=True, slots=True)
+class Recent:
+    """The rows of one lane that are not final, and those that became final at or after a time."""
+
+    entries: list[Entry]
+    runs: list[Run]
+    causes: list[Cause]
+
+
+def recent(store: Store, project: str, since: datetime) -> Recent:
+    """The entries, runs and causes of ``project`` that are not final, or were last written at or
+    after ``since``: a row's ``updated_at`` is when it became final, or later (a failed run that
+    turns out flaky). One read transaction, so the three agree."""
+    with store.read() as db:
+        return Recent(
+            entries=[
+                _entry(r)
+                for r in _recent(
+                    db, "merger_entries", "pr_number", project, FINAL_ENTRY_STATES, since
+                )
+            ],
+            runs=[
+                _run(r) for r in _recent(db, "merger_runs", "id", project, FINAL_RUN_STATES, since)
+            ],
+            causes=[
+                _cause(r)
+                for r in _recent(db, "merger_causes", "id", project, FINAL_CAUSE_STATES, since)
+            ],
+        )
 
 
 # ------------------------------------------------------------------------------------ writes

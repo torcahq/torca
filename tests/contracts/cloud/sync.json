@@ -354,6 +354,156 @@
           }
         ]
       }
+    },
+    {
+      "kind": "merge_lane",
+      "key": "web",
+      "rev": "fc0b90dcb6f06e03af43d890e8526f79e615a37a3edd31443e5c638a10f08522",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "project": "web",
+        "state": "red",
+        "paused": false,
+        "paused_by": null,
+        "paused_at": null,
+        "pause_reason": null,
+        "head_sha": "3f9c2e1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head_seen_at": "2026-12-16T09:58:00Z",
+        "green_sha": "9b1c4d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "green_at": "2026-12-16T08:40:00Z",
+        "api_remaining": 4210,
+        "api_limit": 5000,
+        "api_resets_at": "2026-12-16T10:30:00Z",
+        "last_round_at": "2026-12-16T09:58:00Z",
+        "updated_at": "2026-12-16T09:58:00Z",
+        "settings": {
+          "policy": "merge_first",
+          "batch_size": 12,
+          "interval": 0,
+          "test_delay": 120,
+          "max_untested": 24,
+          "method": "merge",
+          "require": [
+            "proof",
+            "ticket"
+          ],
+          "while_red": "hold",
+          "on_red": "fix",
+          "retest_red": 1,
+          "max_fix_attempts": 2,
+          "on_draft": "rebuild",
+          "delete_branch": true,
+          "dry_run": false,
+          "api_reserve": 1000
+        },
+        "entries": {
+          "merged": 2,
+          "ready": 1,
+          "waiting": 3
+        },
+        "oldest_ready_at": "2026-12-16T09:50:00Z",
+        "numbers": {
+          "period_s": 86400,
+          "wait_median_s": 540,
+          "wait_n": 7,
+          "red_s": 1080,
+          "red_n": 1,
+          "runs_n": 9,
+          "runs_failed": 2,
+          "runs_flaky": 1,
+          "merged_n": 7,
+          "merged_with_proof": 6
+        }
+      }
+    },
+    {
+      "kind": "merge_entry",
+      "key": "web#1482",
+      "rev": "07f01139252a5a4f013012a2a896514e19d374cdcea091efa3996ca0303239c1",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": 18,
+        "project": "web",
+        "pr_number": 1482,
+        "pr_url": "https://github.com/example-org/web/pull/1482",
+        "title": "Add CSV export",
+        "author": "octo",
+        "ticket_id": 42,
+        "kind": "work",
+        "head_branch": "torca/42-csv-export/r1",
+        "head_sha": "c0ffee1ccccccccccccccccccccccccccccccccc",
+        "base": "develop",
+        "state": "ready",
+        "reason": "ready",
+        "proof": {
+          "job_key": "t42-r1",
+          "commit": "c0ffee1ccccccccccccccccccccccccccccccccc",
+          "commands_digest": "5e2a91d0",
+          "passed": 214,
+          "at": "2026-12-16T09:40:00Z"
+        },
+        "first_seen_at": "2026-12-16T09:20:00Z",
+        "ready_at": "2026-12-16T09:50:00Z",
+        "merged_at": null,
+        "merge_sha": null,
+        "landed_at": null,
+        "held_by": null,
+        "held_at": null,
+        "cause_id": null,
+        "updated_at": "2026-12-16T09:50:00Z"
+      }
+    },
+    {
+      "kind": "merge_run",
+      "key": "7",
+      "rev": "086204fc653bed71081c8776b54a7dd8877ac71a7a0cd15d095c51fc72d5ecb1",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": 7,
+        "project": "web",
+        "kind": "head",
+        "sha": "3f9c2e1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "green_sha": "9b1c4d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "covers": 2,
+        "state": "failed",
+        "job_key": "torca:inst01:merger:web:7",
+        "host": "worker-1",
+        "tries": 1,
+        "signature": "tests/test_export.py::test_csv",
+        "failing": [
+          "tests/test_export.py::test_csv"
+        ],
+        "output_tail": "FAILED tests/test_export.py::test_csv - AssertionError\n",
+        "cause_id": 3,
+        "queued_at": "2026-12-16T09:40:00Z",
+        "started_at": "2026-12-16T09:41:00Z",
+        "finished_at": "2026-12-16T09:52:00Z",
+        "updated_at": "2026-12-16T09:52:00Z"
+      }
+    },
+    {
+      "kind": "merge_cause",
+      "key": "3",
+      "rev": "3a111a7a785f18cdd0d65bc9ff5c43e17b392dc40bd18981cebf8dcca920a709",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "id": 3,
+        "project": "web",
+        "signature": "tests/test_export.py::test_csv",
+        "state": "bisecting",
+        "closed_as": null,
+        "first_run_id": 7,
+        "red_sha": "3f9c2e1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "green_sha": "9b1c4d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "culprit_entry_id": null,
+        "culprit_sha": null,
+        "fix_attempts": 0,
+        "fix_ticket_id": null,
+        "opened_at": "2026-12-16T09:52:00Z",
+        "closed_at": null,
+        "needs_you_reason": null,
+        "updated_at": "2026-12-16T09:58:00Z"
+      }
     }
   ],
   "removed": [

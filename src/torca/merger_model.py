@@ -172,6 +172,7 @@ class MergerEventType(StrEnum):
     CLOSED = "closed"
     RETARGETED = "retargeted"
     MERGED = "merged"
+    LANDED = "landed"
     MERGE_REFUSED = "merge_refused"
     CONFLICT = "conflict"
     BRANCH_DELETED = "branch_deleted"
@@ -281,6 +282,8 @@ RUN_TRANSITIONS: tuple[Transition[RunState], ...] = (
     _RT("R3", _R.RUNNING, _R.FAILED, "a test command failed"),
     _RT("R3", _R.QUEUED, _R.FAILED, "the result came before the start"),
     _RT("R4", _R.FAILED, _R.FLAKY, "a retest of the same commit passed"),
+    _RT("R4", _R.RUNNING, _R.FLAKY, "this retest passed; an earlier run of the commit failed"),
+    _RT("R4", _R.QUEUED, _R.FLAKY, "this retest passed; an earlier run of the commit failed"),
     _RT("R5", _R.QUEUED, _R.LOST, "ended without a verdict (declined, host lost, infra failure)"),
     _RT("R5", _R.RUNNING, _R.LOST, "ended without a verdict (declined, host lost, infra failure)"),
     _RT("R6", _R.QUEUED, _R.CANCELLED, "superseded, or a person cancelled it"),

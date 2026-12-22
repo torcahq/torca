@@ -748,6 +748,21 @@ class GithubPublisher:
             return None
         return MergedPull(base=base, sha=data.merge_commit_sha)
 
+    def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
+        """``GET /compare/<sha>...<commit>``: ``behind`` or ``identical`` means that ``sha`` has
+        ``commit``. 404: one of them is not in the repository (any more), so it does not."""
+        if sha == commit:
+            return True
+        owner, name = self._owner_repo(repo)
+        path = f"/repos/{owner}/{name}/compare/{quote(sha, safe='')}...{quote(commit, safe='')}"
+        resp = self._request("GET", path, self._read_secret(repo), ok_statuses=(404,))
+        if resp.status_code == 404:
+            return False
+        status = read(resp, CompareAnswer).status
+        if status not in ("ahead", "behind", "diverged", "identical"):
+            raise PublisherError(f"GitHub did not compare two commits of {owner}/{name}")
+        return status in ("behind", "identical")
+
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         """``PATCH /pulls/<n>`` with ``base`` (write credential); an open pull request only.
         GitHub: the base "should be an existing branch on the current repository"."""
@@ -835,7 +850,7 @@ class GithubPublisher:
 
     def base_head(self, repo: RepoRef, base: str) -> str:
         """The commit ``base`` points at on GitHub (``GET /git/ref/heads/<base>``, read token)."""
-        secret = self._secret(self._read_ref, "read_token")
+        secret = self._read_secret(repo)
         owner, name = self._owner_repo(repo)
         data = read(
             self._request(
@@ -857,7 +872,7 @@ class GithubPublisher:
         up first. ``mergeable`` false or ``mergeable_state`` ``dirty`` is a conflict (GitHub
         names no paths); ``mergeable`` null is ``unknown``, as GitHub computes it lazily.
         """
-        secret = self._secret(self._read_ref, "read_token")
+        secret = self._read_secret(repo)
         owner, name = self._owner_repo(repo)
         found = _PULL_NUMBER.search(pr_url or "")
         if found is not None:
@@ -893,7 +908,7 @@ class GithubPublisher:
         A refused call or an answer of an unexpected shape is ``unknown``. When GitHub cannot answer
         now (unreachable, rate limit), :class:`PublisherUnavailable` is raised: that is no answer.
         """
-        secret = self._secret(self._read_ref, "read_token")
+        secret = self._read_secret(repo)
         owner, name = self._owner_repo(repo)
         root = f"/repos/{owner}/{name}"
         try:
@@ -929,7 +944,7 @@ class GithubPublisher:
         unexpected shape is ``unknown``; :class:`PublisherUnavailable` is raised as in
         :meth:`landed`.
         """
-        secret = self._secret(self._read_ref, "read_token")
+        secret = self._read_secret(repo)
         owner, name = self._owner_repo(repo)
         try:
             return self._merged_pull(f"/repos/{owner}/{name}", sha, base, secret)

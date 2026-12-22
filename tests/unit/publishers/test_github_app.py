@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -25,7 +26,7 @@ from torca.control.promote import promote_target
 from torca.control.repos import _token as repos_token
 from torca.core.code_refresh import BaseRefresher
 from torca.doctor import check_app
-from torca.plugins import PublisherAuthError, PublishRequest, TrackerError
+from torca.plugins import PublisherAuthError, PublisherError, PublishRequest, TrackerError
 from torca.publishers.github import GithubPublisher, origin_auth
 from torca.publishers.github_app import (
     APP_PERMISSIONS,
@@ -354,6 +355,36 @@ def test_publish_with_app_opens_pr_with_installation_token(
     assert len(emulator.minted) == 1  # cached
     assert publisher.healthcheck(REPO).ok
     assert publisher.healthcheck().detail == "GitHub App torca-gh is valid"
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda p: p.base_head(REPO, "main"),
+        lambda p: p.merge_check(REPO, "torca/1", "main"),
+        lambda p: p.landed(REPO, "torca/1", "main"),
+        lambda p: p.landed_commit(REPO, "a" * 40, "main"),
+    ],
+    ids=["base_head", "merge_check", "landed", "landed_commit"],
+)
+def test_landing_reads_use_the_app_token(
+    emulator: GithubEmulator,
+    key_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[GithubPublisher], object],
+) -> None:
+    """A publisher with an app has no read token of its own."""
+    publisher = _publisher_for(key_file)
+    used: list[str] = []
+
+    def request(method: str, path: str, secret: SecretValue, **kwargs: object) -> None:
+        used.append(secret.get_secret_value())
+        raise PublisherError("stop")
+
+    monkeypatch.setattr(publisher, "_request", request)
+    with contextlib.suppress(PublisherError):
+        read(publisher)
+    assert used[:1] == emulator.minted[:1] != []
 
 
 def test_repo_not_selected_gives_install_link(emulator: GithubEmulator, key_file: Path) -> None:

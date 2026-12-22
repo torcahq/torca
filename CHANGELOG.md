@@ -6,6 +6,19 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.6 (2026-12-22)
+
+## Added
+
+- The Bridge sends the merger's lanes, pull requests, test runs and causes to torca Cloud (records `merge_lane`, `merge_entry`, `merge_run`, `merge_cause`) for projects that have the merger on; titles and branch names only with `tickets`, test output only with `logs`. (MERGER-CLOUD) (MERGER-CLOUD)
+- The merger tests the head of its base branch once per burst of merges, without pushing anything (a job with `publish.type = "none"`): passed lands the merged pull requests, a failure is tested again, then holds merges with one notice ([merger](docs/merger.md)). (MERGER-HEAD) (MERGER-HEAD)
+
+## Fixed
+
+- A publisher that logs in as a GitHub App uses the app for every read; the checks for merge conflicts and landed work asked for a separate read token before. (APP-READS)
+- A Claude job with `permission_mode = "bypassPermissions"` (the default) no longer fails because a deny rule or a hook of the repository refused one of the agent's commands. The agent went on and finished, so its work is verified and published like any other; the result names the refused tools. In the other modes a refused call still fails the job. (DENIED-CALLS) (DENIED-CALLS)
+
+
 # torca 1.5.5 (2026-12-22)
 
 ## Added

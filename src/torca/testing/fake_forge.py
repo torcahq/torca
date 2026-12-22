@@ -123,6 +123,8 @@ class FakeForge:
         self._guarded: dict[str, deque[GuardedMerge]] = {}
         self._heads: dict[tuple[str, str], str] = {}
         self._protected: set[tuple[str, str]] = set()
+        self.not_contained: set[tuple[str, str]] = set()
+        """``(sha, commit)`` pairs for which :meth:`contains` says no; it says yes otherwise."""
         self.can_merge = True
         """False: every guarded merge is ``denied`` and every branch delete too."""
 
@@ -344,6 +346,11 @@ class FakeForge:
         if pr.state != "merged":
             return None
         return MergedPull(base=pr.base, sha=pr.merge_sha or _sha(f"{pr.url}:merged"))
+
+    def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
+        self.calls.append(("contains", (repo, sha, commit)))
+        self._check_auth()
+        return (sha, commit) not in self.not_contained
 
     def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
         self.calls.append(("retarget", (repo, pr_url, base)))
