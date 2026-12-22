@@ -10,7 +10,8 @@ therefore counted with its *typical* memory, and on top there is room for the tw
 *bursts* at once:
 
 - The *peak* of a job of a project is :func:`torca.host.usage.expected_peak` (or
-  :data:`DEFAULT_JOB_BYTES` without history), its *typical* use
+  :data:`DEFAULT_JOB_BYTES` without history; a project with too few jobs of its own takes the
+  history of all projects of its repository, :func:`torca.host.usage.expected`), its *typical* use
   :func:`torca.host.usage.expected_typical` (the 80th percentile of the jobs' averages, or half
   the peak while too few jobs have one), never above the peak. A job's *burst* is its peak minus
   what it is counted with. A project without any history counts with its whole default peak and
@@ -115,6 +116,8 @@ class Running:
     project: str | None
     now_bytes: int | None = None
     """What its process tree uses now (without its torca process); ``None`` when unknown."""
+    repo: str | None = None
+    """The repository of its spec (:func:`torca.host.usage.repo_key`); ``None`` when unknown."""
 
 
 @dataclass(frozen=True, slots=True)
