@@ -195,10 +195,35 @@ def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None
     (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
     assert bare.model_dump() == {
-        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": None,
-        "limits": None, "queue": None,
+        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": 1,
+        "limits": None, "queue": None, "max_running": None, "running": 0, "ready": 0,
+        "held": 0, "set_by": None, "set_at": None, "digest": bare.model_dump()["digest"],
     }  # fmt: skip
+    assert len(bare.model_dump()["digest"]) == 64
     assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
+
+
+def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) -> None:
+    from torca.control import projects
+
+    projects.set_project(None, "api", weight=4, max_running=None, actor="cloud:mem_1")
+    Store.in_data_dir().add_ticket(project="api", title="t", created_by="cli:me")
+    (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
+    data = record.model_dump()
+    assert (data["weight"], data["max_running"], data["ready"]) == (4, None, 1)
+    assert data["set_by"] == "cloud:mem_1"
+    assert data["set_at"] is not None
+    assert data["queue"] is not None
+
+
+def test_project_never_sends_the_local_user_or_host(home: Path, prefect: FakePrefectIO) -> None:
+    from torca.control import projects
+
+    projects.set_project(None, "api", weight=4, actor="cli:octo@workstation")
+    (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
+    assert record.model_dump()["set_by"] == "cli"
+    assert "octo" not in record.model_dump_json()
+    assert "workstation" not in record.model_dump_json()
 
 
 # ---------------------------------------------------------------------------------------- events
