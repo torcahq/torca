@@ -249,9 +249,8 @@ def check_merge_right(
 def _merger_rows(config: TorcaConfig) -> list[DoctorRow]:
     """One row per project with the merger on; none (and no call) when no project has it."""
     rows = []
-    for name, project in sorted(config.projects.items()):
-        if not project.merger.enabled:
-            continue
+    for name in config.merger_projects():
+        project = config.projects[name]
         via = config.merger_publisher(project)
         publisher = config.publishers.get(via)
         if publisher is None or publisher.type != "github":

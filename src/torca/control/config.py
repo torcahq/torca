@@ -3,7 +3,7 @@
 import os
 
 from torca.config.load import ConfigError, load_config, load_host_config
-from torca.config.schema import HostConfig, ProjectConfig, TorcaConfig
+from torca.config.schema import HostConfig, ProjectConfig, ProjectMergerConfig, TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.redact import redact, redact_model
 
@@ -56,8 +56,18 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
     return ValidationView(ok=not failures, failures=failures)
 
 
-def _resolve(project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:
-    """Fill the unset job keys of ``project`` from ``[defaults]`` and its runner."""
+def _resolved_merger(name: str, config: TorcaConfig) -> ProjectMergerConfig | None:
+    """The merger settings in effect for project ``name``; None when no file sets any."""
+    if config.merger is None and config.projects[name].merger is None:
+        return None
+    settings = config.merger_of(name)
+    return ProjectMergerConfig.model_validate(
+        {key: getattr(settings, key) for key in ProjectMergerConfig.model_fields}
+    )
+
+
+def _resolve(name: str, project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:
+    """Fill the unset keys of ``project`` from ``[defaults]``, its runner and ``[merger]``."""
     defaults = config.defaults
     runner = project.runner or defaults.runner
     return project.model_copy(
@@ -68,6 +78,7 @@ def _resolve(project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:
             "runner": runner,
             "route": project.route or defaults.route,
             "repo_settings": project.repo_settings or config.runners[runner].repo_settings,
+            "merger": _resolved_merger(name, config),
         }
     )
 
@@ -78,7 +89,7 @@ def show(
     """The whole configuration. With ``resolved``, projects show the values they inherit."""
     config = load_config(config_path)
     if resolved:
-        projects = {name: _resolve(item, config) for name, item in config.projects.items()}
+        projects = {name: _resolve(name, item, config) for name, item in config.projects.items()}
         config = config.model_copy(update={"projects": projects})
     return redact_model(ConfigView(config=config, host=load_host_config(host_config_path)))
 
@@ -90,5 +101,5 @@ def show_project(config_path: StrPath | None, name: str, *, resolved: bool) -> P
     if project is None:
         raise NotFound(f'no project "{name}" in the configuration')
     if resolved:
-        project = _resolve(project, config)
+        project = _resolve(name, project, config)
     return redact_model(ProjectView(name=name, project=project))

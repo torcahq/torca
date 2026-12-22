@@ -1,4 +1,4 @@
-"""``[projects.<p>.merger]``: off by default, never on a production branch."""
+"""The merger keys: ``[merger]`` and ``[projects.<p>.merger]`` (MERGER-STORE)."""
 
 from typing import Any
 
@@ -10,7 +10,7 @@ from torca.config.schema import TorcaConfig
 REPO = "https://github.com/example-org/app.git"
 
 
-def make(project: dict[str, Any]) -> TorcaConfig:
+def make(project: dict[str, Any], **top: Any) -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
             "publishers": {
@@ -19,54 +19,159 @@ def make(project: dict[str, Any]) -> TorcaConfig:
                 "store": {"type": "repos"},
             },
             "projects": {"app": {"repo": REPO, "publisher": "github", **project}},
+            **top,
         }
     )
 
 
-def _errors(error: pytest.ExceptionInfo[ValidationError]) -> list[tuple[str, str]]:
+def errors(project: dict[str, Any], **top: Any) -> list[tuple[str, str]]:
+    with pytest.raises(ValidationError) as error:
+        make(project, **top)
     return [(".".join(map(str, e["loc"])), e["msg"]) for e in error.value.errors()]
 
 
-def test_off_by_default_even_on_main() -> None:
-    assert not make({}).projects["app"].merger.enabled
+ON = {"base_branch": "develop", "merger": {"enabled": True}}
 
 
-def test_on_an_integration_branch() -> None:
-    cfg = make({"base_branch": "stage", "merger": {"enabled": True}})
-    assert cfg.projects["app"].merger.enabled
-    assert cfg.merger_publisher(cfg.projects["app"]) == "github"
+def test_off_by_default_and_nothing_to_check() -> None:
+    cfg = make({})
+    assert cfg.merger_projects() == []
+    settings = cfg.merger_of("app")
+    assert (settings.policy, settings.batch_size, settings.test_delay, settings.method) == (
+        "merge_first",
+        12,
+        120,
+        "merge",
+    )
+    assert settings.require == ["proof", "ticket"]
+    assert settings.never_merge_into == ["main", "master", "production", "release/*"]
 
 
-@pytest.mark.parametrize("base", ["main", "master", "production", "release/2.1", "Main"])
-def test_never_on_a_production_branch(base: str) -> None:
-    with pytest.raises(ValidationError) as error:
-        make({"base_branch": base, "merger": {"enabled": True}})
-    [(loc, msg)] = _errors(error)
-    assert loc == "projects.app.merger"
-    assert "never merges into" in msg
+def test_project_keys_override_the_defaults() -> None:
+    cfg = make(
+        {"base_branch": "develop", "merger": {"enabled": True, "batch_size": 3}},
+        merger={"interval": "30m", "batch_size": 12, "method": "squash"},
+    )
+    assert cfg.merger_projects() == ["app"]
+    settings = cfg.merger_of("app")
+    assert (settings.batch_size, settings.interval, settings.method) == (3, 1800, "squash")
+    # [merger] enabled turns it on for every project that does not say otherwise.
+    cfg = make({"base_branch": "develop"}, merger={"enabled": True})
+    assert cfg.merger_projects() == ["app"]
+    cfg = make({"merger": {"enabled": False}}, merger={"enabled": True})
+    assert cfg.merger_projects() == []
 
 
-def test_no_key_allows_it() -> None:
-    with pytest.raises(ValidationError):
-        make({"merger": {"enabled": True, "never_merge_into": []}})
+@pytest.mark.parametrize("base", ["main", "master", "production", "release/2.0", "Main"])
+def test_never_merges_into_a_protected_base(base: str) -> None:
+    ((loc, msg),) = errors({**ON, "base_branch": base})
+    assert loc == "projects.app.base_branch"
+    assert f'never merges into "{base}"' in msg
+    assert "set base_branch to an integration branch" in msg
 
 
-def test_a_publisher_without_the_merger_methods_says_so() -> None:
-    with pytest.raises(ValidationError) as error:
-        make({"publisher": "gitea", "base_branch": "stage", "merger": {"enabled": True}})
-    [(loc, msg)] = _errors(error)
+def test_never_merge_into_adds_branches_but_keeps_the_builtin_ones() -> None:
+    ((loc, msg),) = errors(
+        {**ON},
+        merger={"never_merge_into": ["main", "master", "production", "release/*", "develop"]},
+    )
+    assert loc == "projects.app.base_branch"
+    assert '"develop"' in msg
+    ((loc, msg),) = errors({}, merger={"never_merge_into": ["develop", "main"]})
+    assert loc == "merger"
+    assert "never_merge_into must keep" in msg
+    assert '"master"' in msg
+    assert "do not take these out" in msg
+
+
+def test_not_together_with_the_gate() -> None:
+    project = {**ON, "publisher": "store", "promote_via": "github", "gate": {"enabled": True}}
+    ((loc, msg),) = errors(project)
+    assert loc == "projects.app.gate.enabled"
+    assert "turn one off" in msg
+    # The gate alone, or the merger off, is fine.
+    make({**project, "merger": {"enabled": False}})
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "advice"),
+    [
+        ("policy", "test_first", 'use "merge_first"'),
+        ("on_red", "revert", 'use "fix"'),
+        ("method", "rebase", 'use "merge" or "squash"'),
+    ],
+)
+@pytest.mark.parametrize("where", ["project", "defaults"])
+def test_refused_values_name_the_key(key: str, value: str, advice: str, where: str) -> None:
+    if where == "project":
+        ((loc, msg),) = errors({"merger": {key: value}})
+        assert loc == f"projects.app.merger.{key}"
+    else:
+        ((loc, msg),) = errors({}, merger={key: value})
+        assert loc == f"merger.{key}"
+    assert f'{key} = "{value}"' in msg
+    assert advice in msg
+
+
+@pytest.mark.parametrize("key", ["promote_to", "may_promote"])
+def test_promote_keys_are_not_available_yet(key: str) -> None:
+    value: object = "production" if key == "promote_to" else ["cli:octo"]
+    for project, top in (({"merger": {key: value}}, {}), ({}, {"merger": {key: value}})):
+        ((_, msg),) = errors(project, **top)
+        assert f"{key} is not available yet" in msg
+        assert "take it out" in msg
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("batch_size", 0),
+        ("batch_size", 101),
+        ("retest_red", 3),
+        ("max_fix_attempts", 6),
+        ("require", ["proof", "luck"]),
+        ("while_red", "maybe"),
+        ("on_draft", "close"),
+        ("interval", "soon"),
+    ],
+)
+def test_out_of_range_values(key: str, value: object) -> None:
+    ((loc, _),) = errors({"merger": {key: value}})
+    assert loc.startswith(f"projects.app.merger.{key}")
+
+
+@pytest.mark.parametrize("name", ["develop", "Develop", " develop", "refs/heads/develop"])
+def test_retarget_from_the_base_itself(name: str) -> None:
+    ((loc, msg),) = errors({**ON, "merger": {"enabled": True, "retarget_from": [name]}})
+    assert loc == "projects.app.merger.retarget_from"
+    assert "take it out of retarget_from" in msg
+
+
+def test_a_project_cannot_set_the_protected_branches() -> None:
+    ((loc, _),) = errors({**ON, "merger": {"enabled": True, "never_merge_into": []}})
+    assert loc == "projects.app.merger.never_merge_into"
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_a_publisher_without_the_merger_methods_says_so(inherited: bool) -> None:
+    project: dict[str, Any] = {"publisher": "gitea", "base_branch": "stage"}
+    if inherited:
+        ((loc, msg),) = errors(project, merger={"enabled": True})
+    else:
+        ((loc, msg),) = errors({**project, "merger": {"enabled": True}})
     assert loc == "projects.app.merger"
     assert 'publisher "gitea"' in msg
     assert "merge_at" in msg
 
 
 def test_a_repos_project_merges_through_promote_via() -> None:
-    cfg = make(
-        {
-            "publisher": "store",
-            "promote_via": "github",
-            "base_branch": "stage",
-            "merger": {"enabled": True},
-        }
-    )
+    cfg = make({**ON, "publisher": "store", "promote_via": "github"})
     assert cfg.merger_publisher(cfg.projects["app"]) == "github"
+    cfg = make(ON)
+    assert cfg.merger_publisher(cfg.projects["app"]) == "github"
+
+
+def test_a_merger_nobody_set_is_not_shown() -> None:
+    shown = make({}).model_dump(mode="json", exclude_none=True)
+    assert "merger" not in shown
+    assert "merger" not in shown["projects"]["app"]
