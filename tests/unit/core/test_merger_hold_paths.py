@@ -190,6 +190,26 @@ def test_a_head_that_came_meanwhile_is_not_released_unseen(tmp_path: Path) -> No
     assert env.forge.merged() == [number]
 
 
+def test_a_head_that_comes_back_can_be_released_again(tmp_path: Path) -> None:
+    env = held_env(tmp_path, require=["ticket"], dry_run=True)
+    number = env.pr(1)
+    env.forge.files[number] = ["src/db/schema/users.sql"]
+    env.run()
+    first = env.entry(number).head_sha
+    let_go(env, number)
+    env.forge.push(REPO, "torca/1-fix/r1")
+    env.run()
+    let_go(env, number)
+    assert env.entry(number).paths_released_sha != first
+    env.forge._heads[(REPO.url, "torca/1-fix/r1")] = first  # a force-push back to the first
+    env.run()
+    assert (env.entry(number).head_sha, env.entry(number).reason) == (first, Reason.HELD_PATHS)
+    let_go(env, number)
+    assert env.entry(number).paths_released_sha == first
+    env.run()
+    assert env.entry(number).state is EntryState.READY
+
+
 def test_a_hold_by_hand_is_not_lifted_by_the_paths_release(tmp_path: Path) -> None:
     env = held_env(tmp_path)
     number = env.pr(1)

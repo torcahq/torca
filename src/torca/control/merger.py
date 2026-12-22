@@ -198,7 +198,7 @@ def release(
             "paths": True,
             "head_sha": entry.head_sha,
         }
-        event = MergerEvent(MergerEventType.RELEASED, f"paths:{entry.head_sha}", data)
+        event = MergerEvent(MergerEventType.RELEASED, f"paths:{_stamp(store)}", data)
         return merger_store.save_entry(store, freed, event).row
     return entry
 
