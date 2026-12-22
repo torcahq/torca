@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from torca.model import Outcome
 from torca.plugins import RunnerResult
-from torca.runners.claude_agent.child import _misfit
+from torca.runners.claude_agent.child import _misfit, _Recorder
 from torca.runners.claude_agent.mapping import ClaudeEvidence, ClaudeResult, map_evidence
 from torca.runners.claude_agent.runner import ClaudeAgentRunner
 from torca.runners.codex_cli import CodexCliRunner
@@ -139,6 +139,41 @@ def test_a_rejected_limit_with_an_odd_number_is_still_a_limit() -> None:
     limit = {"status": "rejected", "rate_limit_type": "five_hour", "utilization": "all"}
     res = map_evidence(ClaudeEvidence.model_validate({"rate_limit": limit}))
     assert res.outcome is Outcome.QUOTA_EXHAUSTED
+
+
+def test_one_malformed_window_does_not_hide_a_rejected_limit(tmp_path: Path) -> None:
+    """The child keeps the rest of the event, and an old file with such a window still reads."""
+    sdk = pytest.importorskip("claude_agent_sdk")
+    windows = {
+        "five_hour": {"status": "rejected", "utilization": 1.0, "resetsAt": 1_800_000_000},
+        "seven_day": {"status": "allowed", "utilization": "high", "resetsAt": "2027-01-15"},
+    }
+    recorder = _Recorder(tmp_path)
+    info = sdk.RateLimitInfo(
+        status="rejected", rate_limit_type="five_hour", raw={"unifiedWindows": windows}
+    )
+    recorder.on_message(sdk.RateLimitEvent(rate_limit_info=info, uuid="u", session_id="s"))
+    path = tmp_path / "read.json"
+    limit = {"status": "rejected", "rate_limit_type": "five_hour"}
+    path.write_text(
+        json.dumps(
+            {
+                "rate_limit": {**limit, "raw": {"unifiedWindows": windows}},
+                "result": {"subtype": "success", "is_error": False},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for evidence in (recorder.evidence, read_evidence(path, ClaudeEvidence)):
+        assert evidence is not None
+        assert evidence.exception is None
+        res = map_evidence(evidence)
+        assert res.outcome is Outcome.QUOTA_EXHAUSTED, res.detail
+        assert res.quota is not None
+        assert res.quota.scope == "five_hour"
+        assert res.quota.resets_at is not None
+        assert [w.window for w in res.windows] == ["five_hour"]
 
 
 def test_unknown_fields_are_ignored_and_missing_ones_get_defaults(tmp_path: Path) -> None:
