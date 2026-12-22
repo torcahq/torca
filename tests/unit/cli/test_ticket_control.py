@@ -263,6 +263,31 @@ def test_move_top_and_before_in_the_own_line(store: Store) -> None:
     assert changes(store, a) == []  # renumbered, but not moved: no event
 
 
+def line(store: Store, project: str = "api") -> list[int]:
+    return [t.id for t in store.list_tickets() if t.project == project]
+
+
+def test_a_ticket_added_after_a_move_goes_last(store: Store) -> None:
+    a, b, c = add(store), add(store), add(store)
+    ok_json("move", str(c), "--before", str(a))
+    d = add(store)
+    assert line(store) == [c, a, b, d]
+    ok_json("move", str(d), "--before", str(b))
+    e = add(store)
+    assert line(store) == [c, a, d, b, e]
+    ok_json("move", str(e), "--top")
+    f = add(store)
+    assert line(store) == [e, c, a, d, b, f]
+
+
+def test_a_ticket_set_to_a_moved_group_waits_by_age(store: Store) -> None:
+    a, b = add(store), add(store)
+    late = add(store, priority=10)
+    ok_json("move", str(b), "--top")
+    ok_json("set", str(late), "--priority", "50")
+    assert line(store) == [b, a, late]
+
+
 def test_move_above_a_higher_band_raises_it(store: Store) -> None:
     high = add(store, priority=80)
     low = add(store, priority=20)

@@ -1011,7 +1011,16 @@ def move(
         group = [t for t in others if t.priority == priority]
         group.insert(group.index(target), ticket)
         now = ctx.store.clock()
-        for place, t in enumerate(group):
+        # The end of the group that is in order of age keeps place 0, as every new ticket has, and
+        # what comes before it counts up to -1: a ticket added later goes last, not ahead of these.
+        tail = len(group) - 1
+        while tail > 0 and (group[tail - 1].created_at, group[tail - 1].id) < (
+            group[tail].created_at,
+            group[tail].id,
+        ):
+            tail -= 1
+        for i, t in enumerate(group):
+            place = min(0, i - tail)
             if t.id == ticket.id:
                 ctx.store.set_priority(db, t.id, priority, place=place, by=who, at=now)
             elif t.place != place:
