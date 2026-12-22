@@ -177,7 +177,8 @@ For each project with the merger on, the reconcile step `merger`:
 3. gives every pull request into the base branch an entry and sets its state. A pull request
    that waits says why, with the first requirement it does not meet, in this order: `paused`,
    `draft` (`draft: verify failed`), `verify failed for this head`, `no ticket`,
-   `no test proof for this head`, `checks pending` or `checks failed`, `not approved`, a
+   `no test proof for this head` (or `the last verify names no commit (older torca): run the
+   ticket again`), `checks pending` or `checks failed`, `not approved`, a
    conflict, `commit by an unknown author` (with `[projects.<p>.git] allowed_emails`; the commits
    are read from the torca repos entry, and a pull request whose commits are not there waits
    with `commit authors not known`), `base is red`, `waits for the next round` (`interval`);
@@ -190,8 +191,9 @@ For each project with the merger on, the reconcile step `merger`:
 
 Then:
 
-- **A pull request that left the open list** is read once: merged by a person (recorded as
-  `merged`, so it is tested like the others) or closed (`closed`).
+- **A pull request that left the open list** is read once: merged by a person into this base
+  (recorded as `merged`, so it is tested like the others), or closed or merged elsewhere
+  (`closed`). This only reads, also in a dry run.
 - **A conflict** is the state `conflict`; for a torca ticket the merger writes
   `landing.conflict` once per head branch and base commit, and the
   [landing actions](landing.md) take over (a merge run, rebuilds, then `blocked`). A new head
@@ -211,7 +213,16 @@ answer after; a pass that finds `merging` asks the forge again with the same hea
 merged pull request answers "already merged". The ticket of a merged pull request becomes `done`
 through the reconcile pass, as before, in the next pass.
 
+The commands named in the merge message are counted from the project's `verify` commands at the
+time of the merge.
+
+**A merge GitHub refuses** for a cause that may pass (a branch rule, a review it wants) waits with
+`merge refused: ...` and is asked again after 15 minutes, or at once for a new head.
+
 ### Pause and hold
+
+A pause also stops the merges of a running pass that have not started. One that had started
+(`merging`, for example before a crash) is finished.
 
 A lane's `paused` flag stops merges, retargets and rebuild requests; its pull requests show
 `waiting · paused`. The pool is not paused: tickets keep being built. A held pull request is
@@ -221,5 +232,6 @@ left alone until it is released. The commands that set them come in a later vers
 
 With `dry_run = true` (in `[merger]` or `[projects.<name>.merger]`) the merger keeps its rows as
 usual and writes a `merger.ready` event with `dry_run` for each pull request it would merge, once
-per head commit; it calls nothing that writes to the forge and hands nothing to the landing
+per head commit, with the same `batch_size` and `interval`. A conflict stays `waiting`, and goes to
+the landing actions in the first pass without `dry_run`. The merger calls nothing that writes to the forge and hands nothing to the landing
 actions. This is how to switch the merger on for the first time.

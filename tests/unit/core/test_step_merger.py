@@ -299,6 +299,94 @@ def test_merged_by_a_person(tmp_path: Path) -> None:
     env.run()
     entry = env.entry(number)
     assert (entry.state, entry.merge_sha) == (EntryState.MERGED, "f" * 40)
+    assert "merge_at" not in env.forge.names()
+
+
+def test_merged_by_a_person_into_another_branch_is_closed(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config({"require": ["approved"]}))
+    number = env.pr(1)
+    env.run()
+    pr = env.forge.prs[number - 1]
+    pr.base, pr.state, pr.merge_sha = "other", "merged", "f" * 40
+    env.run()
+    assert env.entry(number).state is EntryState.CLOSED
+
+
+def test_reading_a_merge_never_merges_a_pull_request_that_was_reopened(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config({"require": ["approved"]}))
+    number = env.pr(1)
+    env.run()
+    pr = env.forge.prs[number - 1]
+    real = env.forge.pr_state
+
+    def merged_then_open(repo: RepoRef, head: str) -> Any:
+        state = real(repo, head)
+        pr.state = "open"
+        return state
+
+    pr.state = "merged"
+    env.forge.pr_state = merged_then_open  # type: ignore[method-assign]
+    env.run()
+    assert env.entry(number).state is EntryState.WAITING
+    assert "merge_at" not in env.forge.names()
+
+
+@pytest.mark.parametrize("require", [["proof"], ["ticket"]])
+@pytest.mark.parametrize("passed", [True, False])
+def test_a_verify_that_names_no_commit(tmp_path: Path, passed: bool, require: list[str]) -> None:
+    """A result stored before torca kept the commit: a failed one is never merged, a passed one
+    proves nothing."""
+    env = Env(tmp_path, make_config({"require": require}))
+    number = env.pr(1, ticket=False)
+    branch = "torca/1-fix/r1"
+    t, _ = env.store.add_ticket(project="app", title="Fix 1", created_by="cli:t")
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ?, branch = ? WHERE id = ?",
+            (ItemState.IN_REVIEW.value, branch, t.id),
+        )
+    data = {"branch": branch, "verify_ran": True, "verify_passed": passed}
+    env.store.append_event(FINISHED_EVENT, job_key="job:r1", ticket_id=t.id, data=data)
+    env.run()
+    if passed and require == ["ticket"]:
+        assert env.entry(number).state is EntryState.MERGED
+        return
+    assert env.forge.merged() == []
+    assert "run the ticket again" in env.entry(number).reason
+
+
+def test_a_draft_whose_failed_verify_names_no_commit_is_not_rebuilt(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    number = env.pr(1, passed=False)
+    env.forge.prs[number - 1].draft = True
+    tid = next(t.id for t in env.store.list_tickets([ItemState.IN_REVIEW]))
+    env.finished(tid, "torca/1-fix/r1", "", passed=False)
+    for _ in range(3):
+        env.run()
+    assert env.entry(number).reason == "draft"
+    assert not [e for e in env.store.list_events() if e.type == REBUILD_WANTED]
+
+
+def test_a_refused_merge_is_asked_again_only_after_a_while(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    number = env.pr(1)
+    refuse = GuardedMerge(outcome="branch_rule", detail="a review is required")
+    asked: list[str] = []
+
+    def merge_at(*args: Any, **kwargs: Any) -> GuardedMerge:
+        asked.append(str(args[1]))
+        return refuse
+
+    env.forge.merge_at = merge_at  # type: ignore[method-assign]
+    env.run()
+    events = env.event_count()
+    for _ in range(10):
+        env.run()
+    assert (len(asked), env.event_count()) == (1, events)
+    assert env.entry(number).reason == "merge refused: branch_rule"
+    env.clock[0] += timedelta(minutes=15)
+    env.run()
+    assert len(asked) == 2
 
 
 def test_conflict_goes_to_the_landing_actions_once(tmp_path: Path) -> None:
@@ -389,8 +477,9 @@ def test_a_ready_pull_request_that_left_the_base_is_not_ready_any_more(tmp_path:
     events = env.event_count()
     env.run()
     assert env.event_count() == events
-    for n in (moved, merged):
-        assert (env.entry(n).state, env.entry(n).reason) == (EntryState.WAITING, "no longer open")
+    left = env.entry(moved)
+    assert (left.state, left.reason) == (EntryState.WAITING, "no longer open")
+    assert env.entry(merged).state is EntryState.MERGED
     assert env.writes() == []
 
 
@@ -480,13 +569,51 @@ def test_dry_run_writes_rows_and_calls_no_write(tmp_path: Path) -> None:
     conflict = env.pr(4)
     env.forge.conflicts.add(conflict)
     env.run()
+    assert would(env) == numbers[:2]
+    env.run()
     env.run()
     assert env.writes() == []
     assert env.forge.merged() == []
-    would = [e for e in env.store.list_events() if e.data.get("dry_run")]
-    assert sorted(int(e.data["pr_number"]) for e in would) == numbers[:2]
+    assert would(env) == numbers
     assert all(env.entry(n).state is EntryState.READY for n in numbers)
     assert not [e for e in env.store.list_events() if e.type == CONFLICT]
+
+
+def would(env: Env) -> list[int]:
+    found = [e for e in env.store.list_events() if e.data.get("would") == "merge"]
+    return sorted(int(e.data["pr_number"]) for e in found)
+
+
+def test_dry_run_keeps_the_interval_and_then_stays_quiet(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config({"dry_run": True, "batch_size": 2, "interval": "10m"}))
+    numbers = [env.pr(n) for n in range(1, 4)]
+    env.run()
+    env.run()
+    assert would(env) == numbers[:2]
+    assert env.entry(numbers[2]).reason == "waits for the next round"
+    env.clock[0] += timedelta(minutes=10)
+    env.run()
+    assert would(env) == numbers
+    events = env.event_count()
+    for _ in range(12):
+        env.run()
+    assert env.event_count() == events
+
+
+def test_after_a_dry_run_the_live_pass_merges_and_hands_over_the_conflict(tmp_path: Path) -> None:
+    env = Env(tmp_path, make_config({"dry_run": True}))
+    good, conflict = env.pr(1), env.pr(2)
+    env.forge.conflicts.add(conflict)
+    env.run()
+    assert (env.entry(conflict).state, env.entry(conflict).reason) == (
+        EntryState.WAITING,
+        "conflict",
+    )
+    env.config = make_config()
+    env.run()
+    assert env.forge.merged() == [good]
+    assert env.entry(conflict).state is EntryState.CONFLICT
+    assert len([e for e in env.store.list_events() if e.type == CONFLICT]) == 1
 
 
 def test_dry_run_sends_no_writing_request_to_github(

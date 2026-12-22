@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Protocol, runtime_checkable
 
 from torca import merger_store
@@ -89,6 +90,10 @@ _E = EntryState
 _LEFT_STATES = frozenset({_E.WAITING, _E.READY, _E.CONFLICT, _E.HELD})
 """Entries whose pull request is read once when it leaves the open list."""
 _DONE_STATES = frozenset({_E.MERGED, _E.LANDED, _E.CULPRIT, _E.REVERTED, _E.CLOSED})
+REFUSED = "merge refused: "
+"""Start of the reason of a merge the forge refused for a cause that may pass (a branch rule)."""
+REFUSED_RETRY = timedelta(minutes=15)
+"""How long such a pull request of the same head waits before the forge is asked again."""
 _SAME = ("state", "reason", "kind", "ticket_id", "proof", "head_sha")
 
 
@@ -294,31 +299,18 @@ class _Lane:
         state = forge.pr_state(self.repo, entry.head_branch)
         if state == "closed":
             self._change(entry, replace(entry, state=_E.CLOSED, reason=""), _W.CLOSED)
-        elif state == "merged" and not self.dry:
-            # A read: the pull request is merged, so the forge answers without merging.
-            answer = forge.merge_at(
-                self.repo,
-                entry.pr_url,
-                base=self.base,
-                expected_head=entry.head_sha,
-                method=self.settings.method,
-                title="",
-                never=self.never,
+            return
+        # Reads only, so a dry run records the same; never ``merge_at`` without ``merging``.
+        found = forge.merged_pull(self.repo, entry.pr_url) if state == "merged" else None
+        if found is not None and found.base != self.base:
+            other = replace(entry, state=_E.CLOSED, reason="")
+            self._change(entry, other, _W.CLOSED, merged_into=found.base)
+        elif found is not None:
+            merged = replace(
+                entry, state=_E.MERGED, reason="", merge_sha=found.sha, merged_at=self.now
             )
-            sha = answer.sha if answer.outcome in ("already_merged", "merged") else None
-            if sha:
-                merged = replace(
-                    entry, state=_E.MERGED, reason="", merge_sha=sha, merged_at=self.now
-                )
-                self._change(entry, merged, _W.MERGED, by=BY_PERSON, merge_sha=sha)
-            else:
-                waiting = replace(
-                    entry,
-                    state=_E.WAITING if entry.state is not _E.HELD else entry.state,
-                    reason=Reason.LEFT,
-                )
-                self._change(entry, waiting, _W.WAITING)
-        else:  # still open on another base, or merged in a dry run: not asked again
+            self._change(entry, merged, _W.MERGED, by=BY_PERSON, merge_sha=found.sha)
+        else:  # still open on another base (or its merge commit is not known): not asked again
             # and never ``ready``, or the round would still ask for its merge.
             kept = entry.state if entry.state is _E.HELD else _E.WAITING
             left = replace(entry, state=kept, reason=Reason.LEFT, ready_at=None)
@@ -383,6 +375,9 @@ class _Lane:
             entry = changed
         if entry.reason == Reason.WORKFLOW and not new_head:
             return  # merged by hand only; never tried again for this head
+        refused_at = entry.updated_at if entry.reason.startswith(REFUSED) else None
+        if refused_at is not None and not new_head and self.now - refused_at < REFUSED_RETRY:
+            return
         ticket = self._ticket(tickets, pull)
         judged = judge(
             pull,
@@ -392,8 +387,12 @@ class _Lane:
             ticket=ticket,
             authors_ok=None if self.git is None else lambda: self._authors_ok(pull, base_sha),
             untested_count=count,
-            round_is_open=is_open,
+            # A dry run merges nothing: what it reported stays ready between its rounds.
+            round_is_open=is_open or (self.dry and self._reported(pull.number, pull.head_sha)),
         )
+        if self.dry and judged.state is _E.CONFLICT:
+            # Not handed over in a dry run: it stays ``waiting``, so the first live pass does it.
+            judged = replace(judged, state=_E.WAITING)
         self._rebuild_draft(lane, entry, pull, judged)
         target = replace(
             entry,
@@ -468,6 +467,8 @@ class _Lane:
         if lane.paused:
             return
         ready = merge_order(merger_store.entries(self.store, self.name, [_E.READY]))
+        if self.dry:
+            ready = [e for e in ready if not self._reported(e.pr_number, e.head_sha)]
         for entry in ready[: self.settings.batch_size]:
             if self.round.stopped or self._paused():
                 break
@@ -475,21 +476,26 @@ class _Lane:
                 self._save(
                     entry, _W.READY, f"dry_run:{entry.head_sha}", dry_run=True, would="merge"
                 )
+                self.round.merged += 1
                 continue
             self._merge(forge, entry)
-        if self.round.merged and not self.dry:
+        if self.round.merged:
             lane = merger_store.get_lane(self.store, self.name) or lane
             stamped = replace(lane, last_round_at=self.now)
             event = MergerEvent(
-                _W.MERGED,
+                _W.READY if self.dry else _W.MERGED,
                 f"round:{self.now.isoformat()}",
-                {"merged": self.round.merged},
+                {"would_merge" if self.dry else "merged": self.round.merged},
                 subject="lane",
             )
             try:
                 merger_store.save_lane(self.store, stamped, event)
             except merger_store.StaleRowError as exc:
                 _log.info("merger %s: %s", self.name, exc)
+
+    def _reported(self, number: int, head_sha: str) -> bool:
+        """Whether a dry run already said it would merge this head."""
+        return self._used(dedup_key(self.name, f"pr:{number}", _W.READY, f"dry_run:{head_sha}"))
 
     def _paused(self) -> bool:
         """Whether the lane is paused now: a pause set during the pass stops the merges that
@@ -556,7 +562,7 @@ class _Lane:
         elif outcome == "workflow_refused":
             reason, proof = Reason.WORKFLOW, entry.proof
         else:
-            reason, proof = f"merge refused: {outcome}", entry.proof
+            reason, proof = f"{REFUSED}{outcome}", entry.proof
         if outcome == "denied":
             self.round.stopped = True
         waiting = replace(entry, state=_E.WAITING, reason=reason, proof=proof)

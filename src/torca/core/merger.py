@@ -62,6 +62,7 @@ class Reason:
     VERIFY_FAILED = "verify failed for this head"
     NO_TICKET = "no ticket"
     NO_PROOF = "no test proof for this head"
+    OLD_PROOF = "the last verify names no commit (older torca): run the ticket again"
     CHECKS_PENDING = "checks pending"
     CHECKS_FAILED = "checks failed"
     CHECKS_UNKNOWN = "checks unknown"
@@ -91,10 +92,13 @@ class ProofCheck:
     """What the newest ``job.finished`` of a branch says about one head commit.
 
     ``proof`` set: verify ran and passed on exactly that commit. ``failed``: verify ran and
-    failed on it (never merged). Neither: no run of this commit, or verify did not run."""
+    failed on it (never merged). Neither: no run of this commit, or verify did not run.
+    ``unnamed``: the newest run does not say which commit it tested (torca before the merger); a
+    failed one still counts as failed, a passed one proves nothing."""
 
     proof: Proof | None = None
     failed: bool = False
+    unnamed: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,8 @@ def find_proof(
     if newest is None:
         return ProofCheck()
     job_key, ts, data = newest
+    if not data.get("commit") and data.get("verify_ran"):
+        return ProofCheck(failed=not data.get("verify_passed"), unnamed=True)
     if not head_sha or data.get("commit") != head_sha or not data.get("verify_ran"):
         return ProofCheck()
     if not data.get("verify_passed"):
@@ -188,13 +194,15 @@ def judge(
     if lane is not None and lane.paused:
         return waiting(Reason.PAUSED)
     if pull.draft:
-        return waiting(Reason.DRAFT_FAILED if check.failed else Reason.DRAFT)
+        # A result that names no commit may be of an older head: no reason to rebuild for it.
+        failed = check.failed and not check.unnamed
+        return waiting(Reason.DRAFT_FAILED if failed else Reason.DRAFT)
     if check.failed:
-        return waiting(Reason.VERIFY_FAILED)
+        return waiting(Reason.OLD_PROOF if check.unnamed else Reason.VERIFY_FAILED)
     if "ticket" in require and tid is None:
         return waiting(Reason.NO_TICKET)
     if "proof" in require and check.proof is None:
-        return waiting(Reason.NO_PROOF)
+        return waiting(Reason.OLD_PROOF if check.unnamed else Reason.NO_PROOF)
     if "checks" in require and pull.checks != "green":
         reason = {
             "red": Reason.CHECKS_FAILED,
