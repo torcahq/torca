@@ -42,7 +42,7 @@ def spread(gate: str) -> str:
 
 
 @flow(name="torca-it-burst")
-def burst(marks: str, seconds: float, fill: int = 0, fill_wait_s: float = 120.0) -> str:
+def burst(marks: str, seconds: float, fill: int = 0, fill_wait_s: float = 60.0) -> str:
     """Stand-in for a job run of a burst (LOAD-SHOW): tags itself with its host, holds a marker
     file in ``<marks>/running/<host>/`` while it runs (the test turns the markers into the
     host's load reading) and leaves its start and end time in ``<marks>/done/<run id>.json``.

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import threading
 import uuid
@@ -31,6 +32,8 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from prefect.client.orchestration import PrefectClient
+from prefect.exceptions import PrefectHTTPStatusError
 
 from tests.integration.test_spread import (
     _accepting,
@@ -54,6 +57,7 @@ BURST = 30
 BUSY_ABOVE = 70.0
 RESUME_BELOW = 50.0
 STEP = 2
+RAMP_MARGIN_S = 30.0
 
 NEW_JOB_GB = (DEFAULT_JOB_BYTES + TORCA_PROCESS_BYTES) / GIB
 """What SLOTS-AUTO counts a new job with on a host without usage records."""
@@ -192,15 +196,33 @@ async def _submit(
 ) -> list[str]:
     async with server.client() as client:
         # One after another: the test server's SQLite answers 503 to many writes at once.
-        runs = [
-            await client.create_flow_run_from_deployment(
+        return [
+            await _create(
+                client,
                 deployment,
-                parameters={"marks": str(marks), "seconds": seconds, "fill": fill},
-                tags=["torca"],
+                {"marks": str(marks), "seconds": seconds, "fill": fill},
+                key=f"{marks}:{i}",
             )
-            for _ in range(n)
+            for i in range(n)
         ]
-    return [str(r.id) for r in runs]
+
+
+async def _create(
+    client: PrefectClient, deployment: uuid.UUID, parameters: dict[str, object], *, key: str
+) -> str:
+    """Create one run. A busy test server may answer 503 (seen in CI); the idempotency key makes
+    asking again safe, also when the run was created and only the answer was lost."""
+    for attempt in range(5):
+        try:
+            run = await client.create_flow_run_from_deployment(
+                deployment, parameters=parameters, tags=["torca"], idempotency_key=key
+            )
+            return str(run.id)
+        except PrefectHTTPStatusError as error:
+            if error.response.status_code != 503 or attempt == 4:
+                raise
+            await asyncio.sleep(2)
+    raise AssertionError("unreachable")
 
 
 async def _histories(server: PrefectServer, ids: list[str]) -> dict[str, list[tuple[str, float]]]:
@@ -337,6 +359,10 @@ def test_a_burst_of_light_jobs_fills_every_slot(
     limit = 4
     settle_s = 5
     expected = free.slots(limit)
+    # How long after its first run a host may take its last one: a settling time per step, plus a
+    # margin for the runs both workers reach for (the copy that loses still settles) and a busy
+    # machine. Measured on when the worker takes a run, not on when its process is up.
+    ramp_s = math.ceil(expected / STEP) * settle_s + RAMP_MARGIN_S
     # The first runs on a host keep their slot until it has had `expected` runs at once: whether
     # the 4th run starts before the 1st one's 20 s are over depends on how fast the machine
     # starts processes and the API answers, not on what the worker takes (CI-FLAKY-APPLY).
@@ -348,9 +374,12 @@ def test_a_burst_of_light_jobs_fills_every_slot(
     for host in HOSTS:
         mine = sorted((r for r in runs if r.host == host), key=lambda r: r.taken)
         peak = _peak(runs, host)
-        print(f"LOAD-SHOW light {host}: {len(mine)} runs, peak {peak} of {expected}")
+        ramp = mine[expected - 1].taken - mine[0].taken if len(mine) >= expected else math.inf
+        print(f"LOAD-SHOW light {host}: {len(mine)} runs, peak {peak} of {expected}, {ramp:.1f} s")
         full = (tmp_path / "marks" / "full" / host).exists()
         assert peak == expected, (host, peak, expected, f"host had {expected} at once: {full}")
+        # The hold above must not hide a worker that fills its slots far too slowly.
+        assert ramp <= ramp_s, (host, ramp, ramp_s, [r.taken for r in mine[:expected]])
         # Gradually: no more than a step of runs taken within one settling time.
         for i, run in enumerate(mine):
             window = [r for r in mine[i:] if r.taken < run.taken + settle_s - 1]
