@@ -88,6 +88,7 @@ require = ["proof", "ticket", "checks"]
 | `on_draft` | `rebuild` | a draft pull request (its verify failed): rebuild its ticket, or `leave` it and only list it |
 | `retarget_from` | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
 | `delete_branch` | `true` | delete the head branch after the merge (only branches under `branch_prefix`) |
+| `hold_paths` | `[]` | globs of files whose change makes a pull request wait for a person ([below](#paths-that-wait-for-a-person)) |
 
 `[projects.<name>.merger]` only:
 
@@ -194,7 +195,8 @@ For each project with the merger on, the reconcile step `merger`:
    ticket again`), `checks pending` or `checks failed`, `not approved`, a
    conflict, `commit by an unknown author` (with `[projects.<p>.git] allowed_emails`; the commits
    are read from the torca repos entry, and a pull request whose commits are not there waits
-   with `commit authors not known`), `base is red`, `waits for the next round` (`interval`);
+   with `commit authors not known`), `base is red`, `waits for the next round` (`interval`),
+   and last `changes held paths` or `changed files not known` (`hold_paths`);
 4. merges the `ready` ones, oldest first, at most `batch_size` in a pass. The merge names the
    head commit that was checked, and its message carries the proof, for example
    `Verified by torca: 2 commands passed at 3f9c2e1 (job …:r1, 2026-12-21 14:02 UTC)`;
@@ -338,6 +340,41 @@ A lane's `paused` flag stops merges, retargets and rebuild requests; its pull re
 left alone until it is released. `torca merger pause`, `resume`, `hold` and `release` set them
 ([Commands](#commands)).
 
+### Paths that wait for a person
+
+Some pull requests need a step by a person before they may be merged, for example a table that
+must exist in the database before the base branch is deployed. `hold_paths` names their files:
+
+```toml
+[projects.api.merger]
+hold_paths = ["src/db/schema/**", "migrations/", "!**/*.test.ts"]
+```
+
+- The globs are those of [landing](landing.md) (`torca.landing.glob_matches`): relative to the
+  repository root, `*` and `?` inside one path segment, `**` across segments, a pattern ending in
+  `/` is a folder. A pattern that starts with `!` takes files out again; for each file the last
+  pattern that matches it decides.
+- A pull request that would be `ready` and changes such a file waits with `changes held paths`;
+  its detail (in `list`, `show` and `--json`) names the first five. Deleted files count, and so
+  do both names of a renamed file.
+- The file list is read only for a pull request that meets every other requirement, once per head
+  commit, and kept in the store (`merger_pull_files`). On GitHub that is `GET /pulls/<n>/files`
+  (100 per page) and one `GET /pulls/<n>`: 2 calls for up to 99 files, at most 31.
+- Unknown is not free: when the list cannot be read (asked again after 15 minutes), when GitHub
+  cut it (it lists at most 3,000 files), or when the publisher cannot list files at all, the
+  pull request waits with `changed files not known`.
+- When it starts to wait for a person (`changes held paths`, a cut list, or a
+  publisher that cannot list files; not a read that is tried again), one notice
+  `merger_needs_you` is sent per pull request and head commit.
+- `torca merger release PROJECT#N --head SHA` lets it go **for that head commit**, the one the
+  person looked at (its whole id; `show` and the notice print the exact command). When a new head came
+  meanwhile, nothing is released. Who and when are kept (`show`); a new head waits again. The
+  release of a head also covers patterns that are added to `hold_paths` later. A hold by hand (`torca merger
+  hold`) is separate and needs no `--head`: the release of paths does not lift it, and releasing a hold by hand does not
+  release the paths.
+- In a dry run the reason shows the same way; nothing is written to the forge.
+- Without `hold_paths` nothing changes and no call is added.
+
 ### Dry run
 
 With `dry_run = true` (in `[merger]` or `[projects.<name>.merger]`) the merger keeps its rows as
@@ -366,6 +403,7 @@ torca merger pause [PROJECT] --reason "release freeze"
 torca merger resume [PROJECT]
 torca merger hold app#1482
 torca merger release app#1482
+torca merger release app#1482 --head <commit>   # one that waits because of hold_paths
 torca merger test app                      # test the head of the base branch now
 torca merger pass --dry-run                # what one pass would do; writes and calls nothing
 ```

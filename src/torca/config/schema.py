@@ -135,6 +135,19 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
 
 
+def _hold_path(value: str) -> str:
+    glob = value.strip().removeprefix("!").removeprefix("./").lstrip("/")
+    if not glob:
+        raise ValueError(f"hold_paths entry {value!r} names no path")
+    if value != value.strip():
+        raise ValueError(f"hold_paths entry {value!r} has spaces around it")
+    return value
+
+
+HoldPath = Annotated[str, Field(min_length=1), AfterValidator(_hold_path)]
+"""A ``hold_paths`` glob (``torca.landing.glob_matches``); ``!`` in front takes files out."""
+
+
 def _title_template(value: str) -> str:
     if not value.strip() or not value.isprintable():
         raise ValueError("must be one line of text")
@@ -392,6 +405,8 @@ class ProjectMergerConfig(_Table):
     delete_branch: bool | None = None
     #: Write what would be merged as rows and events; call nothing that writes to the forge.
     dry_run: bool | None = None
+    #: Globs of files whose change makes a pull request wait for a person; ``!`` takes out.
+    hold_paths: list[HoldPath] | None = None
     #: The ``[publishers.<name>]`` the merger works through, before ``promote_via`` and the
     #: project's own publisher. Only here, not in ``[merger]``: it is no default of every project.
     publisher: Name | None = None
@@ -427,6 +442,9 @@ class MergerConfig(_Table):
     on_draft: Literal["leave", "rebuild"] = "rebuild"
     retarget_from: list[Name] = []
     delete_branch: bool = True
+    #: Globs of files whose change makes a pull request wait for a person (``!`` takes files
+    #: out again, the last match wins).
+    hold_paths: list[HoldPath] = []
     #: Write what would be merged as rows and events; call nothing that writes to the forge.
     dry_run: bool = False
     #: Calls per hour the merger leaves to the rest of torca.

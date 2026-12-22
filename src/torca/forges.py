@@ -60,6 +60,8 @@ __all__ = [
     "MergeResult",
     "MergedPull",
     "MergerForge",
+    "PullFiles",
+    "PullFilesReader",
     "Retarget",
     "RetargetOutcome",
     "in_prefix",
@@ -292,6 +294,32 @@ class MergedPull(BaseModel):
 
     base: str
     sha: str
+
+
+class PullFiles(BaseModel):
+    """The files a pull request changes, as the forge lists them for one head commit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    head_sha: str
+    """The head commit the list is of."""
+    base: str
+    """The branch the pull request goes into: what a file list is compared with."""
+    paths: list[str] = Field(default_factory=list)
+    """Every changed path: added, changed and deleted files, and both names of a renamed one."""
+    complete: bool = True
+    """False when the forge listed fewer files than the pull request changes (GitHub lists at
+    most 3,000)."""
+
+
+@runtime_checkable
+class PullFilesReader(Protocol):
+    """The optional read of a pull request's changed files (the merger's ``hold_paths``)."""
+
+    def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
+        """The changed files of the open pull request ``pr_url`` at its current head. An answer
+        that does not fit raises :class:`~torca.plugins.PublisherError`."""
+        ...
 
 
 @runtime_checkable
