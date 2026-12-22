@@ -1,0 +1,1 @@
+After every intake pass the Bridge forecasts what starts next and on which host by running the planner forward on a copy of its state; `torca plan` shows the line with positions, likely hosts and times, and the cloud gets one `plan` record when the picture changes ([work queues](docs/queues.md#what-starts-next-and-where)). (QUEUES-FORECAST)
