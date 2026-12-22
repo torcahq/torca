@@ -872,19 +872,38 @@ class Store:
     ) -> bool:
         """Append a lifecycle event with ``data`` redacted; False if ``dedup_key`` was used."""
         with self.transaction() as db:
-            cursor = db.execute(
-                "INSERT INTO events (ts, type, job_key, ticket_id, dedup_key, data_json)"
-                " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING",
-                (
-                    _stamp(self.clock()),
-                    type,
-                    job_key,
-                    ticket_id,
-                    dedup_key,
-                    json.dumps(_redacted(data or {})),
-                ),
+            return (
+                self.insert_event(
+                    db, type, dedup_key=dedup_key, job_key=job_key, ticket_id=ticket_id, data=data
+                )
+                is not None
             )
-            return cursor.rowcount == 1
+
+    def insert_event(
+        self,
+        db: sqlite3.Connection,
+        type: str,
+        *,
+        dedup_key: str | None = None,
+        job_key: str | None = None,
+        ticket_id: int | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> int | None:
+        """:meth:`append_event` inside an open transaction: the new event's id, or None if
+        ``dedup_key`` was used."""
+        cursor = db.execute(
+            "INSERT INTO events (ts, type, job_key, ticket_id, dedup_key, data_json)"
+            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING",
+            (
+                _stamp(self.clock()),
+                type,
+                job_key,
+                ticket_id,
+                dedup_key,
+                json.dumps(_redacted(data or {})),
+            ),
+        )
+        return cursor.lastrowid if cursor.rowcount == 1 else None
 
     def list_events(self, ticket_id: int | None = None) -> list[Event]:
         """Lifecycle events, oldest first; all of them or those of one ticket."""

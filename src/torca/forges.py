@@ -22,7 +22,6 @@ in-memory one.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from typing import Literal, Protocol, runtime_checkable
 
@@ -30,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
+from torca.merger_model import NEVER_MERGE_INTO, protected_branch
 from torca.plugins import (
     CheckResult,
     OpenPulls,
@@ -165,10 +165,6 @@ def is_forge(obj: object) -> bool:
 
 # ---------------------------------------------------------------------------------- merger
 
-NEVER_MERGE_INTO: tuple[str, ...] = ("main", "master", "production", "release/*")
-"""Base branches torca never merges into by itself (``fnmatch`` patterns, case-insensitive).
-Not configurable: gating such a branch is the ``[gate]``'s separate, deliberate choice."""
-
 TITLE_MAX = 200
 """Longest title (of a pull request or a merge commit) kept from outside text."""
 MESSAGE_MAX = 4000
@@ -180,8 +176,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 def never_merge_into(branch: str) -> bool:
     """True when ``branch`` matches :data:`NEVER_MERGE_INTO`."""
-    folded = branch.strip().casefold()
-    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_MERGE_INTO)
+    return protected_branch(branch) is not None
 
 
 def in_prefix(branch: str, prefix: str) -> bool:
