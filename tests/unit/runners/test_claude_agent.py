@@ -963,6 +963,19 @@ def test_new_turn_within_the_quiet_time_counts(h: Harness) -> None:
     assert _evidence(h)["stopped_after_result"] is not None
 
 
+def test_an_agent_that_works_again_is_not_stopped_while_a_command_is_silent(h: Harness) -> None:
+    *head, assistant, result = read_stream("success")
+    second = {**result, "total_cost_usd": 0.5, "result": "second"}
+    # The second turn is silent for longer than the quiet time, as during a long test run.
+    turns = [*head, assistant, result, {"_sleep_s": 0.2}, assistant, {"_sleep_s": 3}, second]
+    stream = write_stream(h.tmp / "s.jsonl", turns)
+    res = h.run(stream, fake={"hang": True, "result_quiet_s": 1}, req=h.request(timeout_s=60))
+    assert res.outcome is Outcome.SUCCESS, res.detail
+    assert _evidence(h)["result"]["result"] == "second"
+    # The limit is back after the second result.
+    assert _evidence(h)["stopped_after_result"] is not None
+
+
 def test_stream_that_ends_by_itself_stops_nothing(h: Harness) -> None:
     res = h.run("success", fake={"result_quiet_s": 1})
     assert res.outcome is Outcome.SUCCESS

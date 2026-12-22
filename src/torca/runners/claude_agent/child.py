@@ -14,7 +14,8 @@ whose ``options`` are :class:`~torca.runners.claude_agent.options.ChildOptions`,
   (the last ``ResultMessage``, the last assistant error, the last rate-limit event, any exception).
 
 After a successful result the session waits for more messages only :data:`RESULT_QUIET_S` seconds
-(any new message starts the wait again): a background command the agent left running keeps the
+(any new message starts the wait again, and an agent that goes on working has no limit until its
+next successful result): a background command the agent left running keeps the
 Claude process, and with it the stream, open. When the wait is over, every process below this one
 is stopped and the run ends with the result it had (a success; ``evidence["stopped_after_result"]``
 says what was stopped, and ``console.log`` gets one ``[stopped]`` line).
@@ -424,6 +425,10 @@ async def _consume(messages: AsyncIterator[Any], rec: _Recorder, quiet_s: float)
             rec.on_message(item)
             if _is_success(item):
                 wait = quiet_s
+            elif type(item).__name__ == "AssistantMessage":
+                # A background command woke the agent: it works again, and a long command of this
+                # turn is silent too. No limit until its next successful result.
+                wait = None
     finally:
         if not task.done():
             task.cancel()
