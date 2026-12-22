@@ -228,3 +228,12 @@ def test_share_never_exceeds_max_running(
     assert len(p.selected) <= slots
     # Every candidate is either selected or has a reason.
     assert {c.item.ref for c in candidates} == {c.item.ref for c in p.selected} | set(p.waiting)
+
+
+def test_a_tie_goes_to_the_heavier_project() -> None:
+    # Both have a load of 1; "a" is older, which decides only between equal weights.
+    candidates = tickets("a", 2, start=0) + tickets("b", 2, start=100)
+    p = run(candidates, slots=1, weights={"a": 1, "b": 2}, running_by_project={"a": 1, "b": 2})
+    assert projects(p) == ["b"]
+    p = run(candidates, slots=1, weights={"a": 2, "b": 2}, running_by_project={"a": 1, "b": 1})
+    assert projects(p) == ["a"]

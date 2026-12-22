@@ -883,7 +883,8 @@ urgent_priority = 90
 
 Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
 age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
-lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes by priority and age.
+lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes to the
+project with the larger `weight`, then by priority and age.
 Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
 
 Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the

@@ -236,7 +236,16 @@ class _Picker:
             return self.urgent.popleft(), True
         if not self.queues:
             return None
-        key = min(self.queues, key=lambda p: (self._load(p), self.rank[id(self.queues[p][0])]))
+        # Between projects that are equally far behind, the heavier one goes first: by age alone, a
+        # lighter project with older tickets would win every tie, and few slots are mostly ties.
+        key = min(
+            self.queues,
+            key=lambda p: (
+                self._load(p),
+                -self.inputs.weights.get(p, 1),
+                self.rank[id(self.queues[p][0])],
+            ),
+        )
         queue = self.queues[key]
         c = queue.popleft()
         if not queue:
