@@ -20,7 +20,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
 from torca.core.job import run_job
 from torca.host.guards import GuardResult
-from torca.host.usage import UsageStore
+from torca.host.usage import UsageStore, repo_key
 from torca.model import JobPhase, Outcome
 from torca.plugins import CredentialPlan, RunContext, RunnerProbe, RunnerRequest, RunnerResult
 from torca.testing.fake_publisher import FakePublisher
@@ -222,6 +222,8 @@ def test_agent_and_verify_are_measured(
     assert 0 < rec.avg_bytes <= rec.peak_bytes
     assert rec.cpu_seconds > 0
     assert rec.duration_s >= 1.5
+    # SLOTS-REPO-HISTORY: and the repository of the job.
+    assert rec.repo == repo_key(publisher.remote_url(SLUG))
 
 
 def test_failed_verify_is_recorded(publisher: FakePublisher, hold: Path, tmp_path: Path) -> None:
