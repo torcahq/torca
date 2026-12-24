@@ -637,6 +637,17 @@ earlier version still count as ordinary declines.
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
 Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
+The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
+an older worker without them they are read from the end of its verify log.
+
+**A report that cannot replay its decision** (a `GAP: report … cannot replay the stored decision` flag on the
+ticket). The `job.finished` event of the run holds a value this version does not know (a newer Bridge wrote it) or is
+damaged; the error names the event and the fields. Nothing more is done for that run and the flow is not retried. Run
+the Bridge version that wrote it, or set the ticket's state by hand (`torca ticket requeue <id>`).
+
+**A landing step error `event N (landing.…): field branch is missing`**. A landing event of that ticket lacks its
+result branch or base commit, so the step does not act on it; the other tickets go on. Requeue or block the ticket by
+hand.
 
 **The forge is down** (`feeder_down`, `forge_down`): [nothing is lost or paused](outages.md).
 
@@ -801,8 +812,9 @@ Keep the same order: the Bridge first, because its `min_worker_version` must dro
 needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
 
 A worker checks it at `worker join`, at `worker check` (the row `version`) and, from the Release 2 Watchkeeper on,
-once a minute while it runs. A worker that is too old stops its Prefect worker child, so it takes no new jobs, and
-reports the failed host check `version` with the reason in its host report: `torca status` on the Bridge shows the
+once a minute while it runs. A worker that is too old takes no new jobs from that minute on (the `hold` file), stops
+its Prefect worker child once nothing it took is still starting or running, and reports the failed host check
+`version` with the reason in its host report at once, also while the child still waits: `torca status` on the Bridge shows the
 host as ``too old: <its version> < <minimum>; run `torca worker upgrade` ``, and `torca worker check` on it fails with
 the same command. Jobs already running carry on. Upgrade the worker as above; it
 starts the child again once the check passes. If Prefect cannot be reached, the worker keeps its last verdict. Workers

@@ -13,6 +13,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_PAUSED, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
@@ -394,6 +395,7 @@ def test_decline_scope_of_a_host_pause(
     result = run(spec, ports, state=state, scratch=scratch, env=env, host_cfg=host())
 
     assert (result.decline_reason, result.decline_scope) == (DECLINE_PAUSED, scope)
+    assert result.cause is Cause.PAUSED
     assert [r.decline_scope for r in ports.reports] == [scope]
 
 
@@ -615,6 +617,28 @@ def test_auth_expired_sets_sticky_flag(remote: str, state: Path, scratch: Path, 
     assert result.outcome is Outcome.AUTH_EXPIRED
     assert auth_failed_at(state, "fake") is not None  # the guards' flag
     assert flag.exists()  # and the runner's own flag file
+
+
+class ForgeAuthFake(FakeRunner):
+    """A runner plug-in that sets no ``cause``: only its text says that the forge refused."""
+
+    def run(self, req: RunnerRequest, ctx: RunContext) -> RunnerResult:
+        return RunnerResult(outcome=Outcome.AUTH_EXPIRED, detail="publisher auth: 401 for the push")
+
+
+def test_a_forge_refusal_without_a_cause_sets_no_auth_flag(
+    remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    result = run(
+        make_spec(remote, "success"),
+        Ports(),
+        state=state,
+        scratch=scratch,
+        env=env,
+        runner_factory=lambda setup: ForgeAuthFake(),
+    )
+    assert (result.outcome, result.cause) == (Outcome.AUTH_EXPIRED, None)
+    assert auth_failed_at(state, "fake") is None  # the agent's login is fine
 
 
 def test_other_outcomes_set_no_auth_flag(

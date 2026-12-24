@@ -6,6 +6,25 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.10 (2026-12-23)
+
+## Added
+
+- The merger's identity guard (`allowed_emails`) works for a project that publishes straight to GitHub: without a torca repos entry, the author and committer e-mails of a pull request's commits are read from GitHub with one GraphQL query of 1 point, only for a merger project with `allowed_emails`, only for a pull request that passes every earlier requirement, and once per head commit. The snapshot query does not change. A pull request still waits with `commit authors not known` when the token may not read the commits, there are more than 100 of them, or an e-mail is empty. The e-mails are never written to an event, a log line, a reason or a cloud record. With a torca repos entry nothing changes. (MERGER-AUTHORS) (MERGER-AUTHORS)
+- See, retry and close what broke the base branch: `torca merger causes [PROJECT] [--all]`, `torca merger cause ID`, `torca merger retry ID` (one more fix attempt; refused while the merger is off, in a dry run or paused) and `torca merger close ID [--reason TEXT]`, each with `--json` and through `torca --on`. The notice `merger_needs_you` and `torca merger status` name the command to run next; `list` and `show` mark fix pull requests; every stored reason has words; text from outside is shown without control characters, also U+0080 to U+009F ([merger](docs/merger.md#a-red-head)). (MERGER-CAUSES-CLI) (MERGER-CAUSES-CLI)
+
+## Changed
+
+- The lifecycle events the report, the verify-failure pause and the landing step write and read have typed kinds and payloads (`torca.events`); rows already stored load as before. A stored row that does not fit is logged once with its id, kind and fields and no decision is made from it: a `job.finished` whose stored decision does not fit (a value a newer version wrote) ends that ticket's report with an error and a `GAP:` flag on the ticket instead of being replayed unchecked or retried, and a landing event without its branch or base stops that ticket's landing step with an error that names the event and the field (it used to act on the branch `None`). A verify result now carries the failed command and its status (`failed_command`, `failed_status`, added within contract major 1); the broken-base pause reads them, and the log tail only for results of older workers. (EVENT-TYPES) (EVENT-TYPES)
+- A job's `meta.json` is now read through one typed model by the Watchkeeper, the slot count, the job flow and the merge runner. A field that does not fit is ignored on its own, so a job with a phase or a field that this version does not know still counts as running. `torca worker upgrade` now says to upgrade by hand when it cannot read the uv receipt, instead of failing with a `KeyError`, and names the folder of an editable install. Bad `TORCA_SLOTS` or `TORCA_LOAD_GATE` settings are reported by field name, without the value. Files written by older versions still load. (JOB-META) (JOB-META)
+- A job result now says why it ended in a typed field, `cause` (`publisher_auth`, `workflow_push_refused`, `merge_conflict`, `budget_stop`, `host_lost` or `paused`), with the files of a merge conflict or a refused workflow push in `cause_paths`. The outcome policy, the report and the landing step decide on it, no longer on how `detail` begins; `detail` is for people, and a runner plug-in can set `cause` on its `RunnerResult`. Nothing changes in what happens to a ticket. The fields are added within contract major 1: a result of an older worker without them is read from its old `detail` prefixes as before, an unknown cause reads as none, and an older Bridge ignores the fields (the sentences keep their prefixes). (RESULT-CAUSE) (RESULT-CAUSE)
+
+## Fixed
+
+- A worker that restarts its Prefect worker for a runner that was installed or removed, or that stops it because it is too old for the Bridge, no longer does so while that Prefect worker may be starting a run: it takes no new run, and stops once nothing it took is still Pending, so such a run no longer waits for `pending_timeout_s` with its ticket `claimed`. A too-old worker reports it at once and lets its running jobs end first. A busy host restarts for new runner queues once it is idle, or after at most 15 minutes by taking no new work until its jobs end ([queues](docs/queues.md)). (CHILD-STOP-GUARD) (CHILD-STOP-GUARD)
+- `torca merger pass --dry-run` reads the changed files for `hold_paths`: it said `changed files not known` for every pull request ([merger](docs/merger.md)). (MERGER-PREVIEW-FILES)
+
+
 # torca 1.5.9 (2026-12-22)
 
 ## Added

@@ -29,7 +29,9 @@ on the machine (the runner's probe, cached for `[guards] probe_ttl_s`). A runner
 the auth guard declines its jobs, as before, until you log in again.
 
 When a runner is installed or removed, the Watchkeeper notices at its next check and restarts its Prefect worker on
-the new list of queues. It waits until no job is running on the machine, so a job is never cut short by the restart.
+the new list of queues. Until no job is running on the machine the worker keeps taking work on its old queues, for
+at most 15 minutes; then it takes nothing new until its jobs end. A run it may be starting at that moment (Pending,
+no job folder yet) is waited for too, so neither a job nor a run being started is cut short by the restart.
 
 With no runner available the worker does not start, and the host report says it is not accepting.
 

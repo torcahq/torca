@@ -14,9 +14,10 @@ DRAIN_FILE = "drain"
 """``<state_dir>/drain``: while it exists the host takes no new jobs (who and when inside)."""
 
 HOLD_FILE = "hold"
-"""``<state_dir>/hold``: the Watchkeeper's note to its worker child that a hard host check fails,
-so the child takes no new run until the Watchkeeper stops it (it is not stopped while it may be
-starting a run) or the checks pass again and the file is removed."""
+"""``<state_dir>/hold``: the Watchkeeper's note to its worker child to take no new run, one reason
+a line (a hard host check fails, this torca is too old for the Bridge, a restart for new runner
+queues). It stays until the Watchkeeper stops the child (never while it may be starting a run) or
+no reason is left."""
 
 #: An installation id is part of every job key, so it must not contain the key's separator.
 INSTALLATION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,32}")

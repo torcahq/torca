@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_core import InitErrorDetails
 
 from torca.config.secrets import SecretResolver, SecretValue
+from torca.contracts.cause import Cause
 from torca.contracts.jobspec import RepoRef
 from torca.contracts.parts import ItemRef, Limits, QuotaSignal, QuotaWindow, Usage
 from torca.host.process import ProcessHost
@@ -49,6 +50,7 @@ __all__ = [
     "PUBLISHERS",
     "RUNNERS",
     "TRACKERS",
+    "Cause",
     "CheckResult",
     "ClaimResult",
     "Counted",
@@ -266,6 +268,11 @@ class RunnerResult(BaseModel):
 
     outcome: Outcome
     detail: str
+    cause: Cause | None = None
+    """Why the run ended, where torca decides on it (``JobResult.cause``); ``detail`` is for people.
+    A runner that sets none is read from its ``detail`` as an older worker's result would be."""
+    cause_paths: list[str] = Field(default_factory=list)
+    """The files of :attr:`Cause.MERGE_CONFLICT` (``JobResult.cause_paths``)."""
     summary_md: str = ""
     usage: Usage = Field(default_factory=Usage)
     quota: QuotaSignal | None = None

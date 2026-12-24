@@ -15,6 +15,7 @@ import pytest
 from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
+from torca.contracts.cause import Cause
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import RepoRef
@@ -230,6 +231,7 @@ def _lease(env: Env) -> Callable[[], None]:
         assert result is not None
         assert result.outcome is Outcome.INFRA_FAILURE
         assert result.detail.startswith(HOST_LOST_DETAIL)
+        assert result.cause is Cause.HOST_LOST
         assert result.host == "host-a"
         assert [n.kind for n in env.notifier.sent()] == ["host_offline"]
 
@@ -331,6 +333,7 @@ def test_crashed_run_without_report_reads_as_host_lost(env: Env) -> None:
     assert result is not None
     assert result.outcome is Outcome.INFRA_FAILURE
     assert result.detail.startswith(HOST_LOST_DETAIL)
+    assert result.cause is Cause.HOST_LOST
     assert result.host == "host-a"
 
 

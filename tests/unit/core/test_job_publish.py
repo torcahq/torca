@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.jobspec import JobSpec
 from torca.core import job as job_mod
@@ -465,6 +466,8 @@ def test_verify_timeout_fails(
     result = run(spec, ports, publisher, tmp_path, env)
     assert result.outcome is Outcome.TASK_FAILED
     assert "timed out" in result.verify.tail
+    assert (result.verify.failed_command, result.verify.failed_status) == ("sleep 30", "timed out")
+    assert signature(result.verify) is None
 
 
 def test_long_verify_output_keeps_failing_command(
@@ -478,6 +481,20 @@ def test_long_verify_output_keeps_failing_command(
     assert f"$ {cmd}" in result.verify.tail
     assert result.verify.tail.rstrip().endswith("[torca] exit 3")
     assert signature(result.verify) == f"$ {cmd}\n[torca] exit 3"
+    assert (result.verify.failed_command, result.verify.failed_status) == (cmd, "exit 3")
+    # A result without the fields (an older worker's) gives the same signature from its tail.
+    old = result.verify.model_copy(update={"failed_command": None, "failed_status": None})
+    assert signature(old) == signature(result.verify)
+
+
+def test_multi_line_verify_command_gives_one_signature(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    spec = make_spec(publisher, verify={"commands": ["echo one\nexit 3"], "on_fail": "fail"})
+    result = run(spec, Ports(), publisher, tmp_path, env)
+    assert result.verify.failed_command == "echo one\nexit 3"
+    old = result.verify.model_copy(update={"failed_command": None, "failed_status": None})
+    assert signature(result.verify) == signature(old) == "$ echo one\n[torca] exit 3"
 
 
 class AuthFailingPublisher(FakePublisher):
@@ -495,6 +512,7 @@ def test_publisher_auth_error_is_auth_expired(
 
     assert result.outcome is Outcome.AUTH_EXPIRED
     assert result.detail.startswith(PUBLISHER_AUTH_DETAIL)
+    assert result.cause is Cause.PUBLISHER_AUTH
     # A rejected forge token is not the runner's login: no sticky runner flag.
     assert auth_failed_at(tmp_path / "state", "fake") is None
 
@@ -647,6 +665,8 @@ def test_workflow_push_refused_is_task_failed_and_keeps_the_branch(
 
     assert result.outcome is Outcome.TASK_FAILED
     assert result.detail == "workflow_push_refused: .github/workflows/ci.yml"
+    assert result.cause is Cause.WORKFLOW_PUSH_REFUSED
+    assert result.cause_paths == [".github/workflows/ci.yml"]
     assert (job_root(tmp_path, spec) / "repo" / ".git").is_dir()
 
 

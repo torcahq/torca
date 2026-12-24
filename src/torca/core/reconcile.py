@@ -11,8 +11,8 @@ One pass makes these repairs, in this order:
 (a) **Lease** (J10, §9.2): a Running or Pending job run tagged ``torca-host:<host>`` whose host's
     worker heartbeat **and** host report ``ts`` are both older than ``lease_timeout_s`` (or
     missing) is forced to ``Crashed``, and its report run is created with an ``infra_failure``
-    result whose detail starts with :data:`~torca.policy.HOST_LOST_DETAIL`. The operator gets one
-    ``host_offline`` notice per host and outage.
+    result with cause ``host_lost`` (its detail still starts with ``HOST_LOST_DETAIL``). The
+    operator gets one ``host_offline`` notice per host and outage.
 (b) **Running on a live host but not in its report** (the V11 fallback) is **not built**: V11 was
     confirmed in the M0 spike (``docs/prefect-notes.md``), so Prefect itself marks a killed
     flow-run process Crashed, and (c) reports for it.
@@ -80,6 +80,7 @@ from torca import paths, plugins
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
+from torca.contracts.cause import Cause
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
@@ -434,13 +435,16 @@ class _Pass:
         state = self.deps.prefect.get_run(run.id).state
         return state is not None and state.type in kinds
 
-    def _report(self, key: str, run: RunInfo, host: str, detail: str) -> None:
+    def _report(
+        self, key: str, run: RunInfo, host: str, detail: str, cause: Cause | None = None
+    ) -> None:
         """Create the report run of ``key`` with a synthesised ``infra_failure`` result."""
         result = JobResult(
             job_key=key,
             run_ref=run.id,
             outcome=Outcome.INFRA_FAILURE,
             detail=detail,
+            cause=cause,
             host=host,
             ended_at=self.now,
         )
@@ -562,7 +566,7 @@ class _Pass:
                     continue
                 if not self.deps.prefect.set_run_state(run.id, _CRASHED, True, message=detail):
                     continue
-                self._report(key, run, host, detail)
+                self._report(key, run, host, detail, Cause.HOST_LOST)
             except PrefectError as exc:
                 self._skip(f"lease of {key}", exc)
                 continue
@@ -797,13 +801,15 @@ class _Pass:
         host = _tag_value(run, HOST_TAG_PREFIX) or ""
         kind = state.type.value.title()
         ended = kind if state.name == kind else f"{kind} ({state.name})"
+        cause: Cause | None = None
         if state.type is StateType.CRASHED:
             # A fenced run, or one whose process died: the host lost the job (M1-E7-S5).
             where = host or "its host"
             detail = f"{HOST_LOST_DETAIL} the run ended {ended} on {where} without a report"
+            cause = Cause.HOST_LOST
         else:
             detail = f"{REPORT_MISSING_DETAIL} the run ended {ended} without a report"
-        self._report(key, run, host, detail)
+        self._report(key, run, host, detail, cause)
         self._repair(
             RepairKind.REPORT_MISSING,
             key,
