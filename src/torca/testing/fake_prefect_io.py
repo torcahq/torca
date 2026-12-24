@@ -218,14 +218,19 @@ class FakePrefectIO:
     # ------------------------------------------------------------------------- job runs
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo:
         return self._create(
             _io.JOB_DEPLOYMENT,
             parameters={"spec": spec.model_dump(mode="json", by_alias=True)},
             idempotency_key=spec.job_key,
             name=_io.job_run_name(spec),
-            tags=_io.job_tags(spec, queue),
+            tags=_io.job_tags(spec, queue, machines=machines),
             work_queue_name=_io.queue_for(spec.route, spec.runner.name),
             scheduled_time=scheduled_time,
         )

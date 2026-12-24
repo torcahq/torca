@@ -65,6 +65,16 @@ class TicketData(KindData):
         default=None, description="Who last set the priority by hand, e.g. `cli:…` or `cloud:…`."
     )
     priority_set_at: datetime | None = None
+    tracker_priority: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The tracker's own priority word, such as `P1`, as the tracker gave it.",
+    )
+    follows_tracker: bool = Field(
+        default=False,
+        description="`priority` follows `tracker_priority` through the project's "
+        "`tracker_priorities`; false once a person set it.",
+    )
 
     def record_key(self) -> str:
         return str(self.id)

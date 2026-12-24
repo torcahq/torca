@@ -19,6 +19,7 @@ A **route** says what a machine must have; a **queue** says in which order and h
 | priority | `high`, `normal`, `low` | `normal` |
 | weight | 1 or more; the queue's share is its weight against the weights of the queues of the same priority | `1` |
 | max running | a number, or `none` for no limit | `none` |
+| machines | `any`, or a list of `host:<name>` and `label:<label>` (see [Which machines a queue may use](#which-machines-a-queue-may-use)) | `any` |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
@@ -142,6 +143,70 @@ id, so it holds after a rename; `torca status` shows it with the queue's present
 pause: it is kept apart from the other pauses (`queue_pauses` in `torca_pauses`), so no newer `min_worker_version`
 is needed.
 
+## Which machines a queue may use
+
+```
+torca hosts label add worker-2 gpu big
+torca hosts label rm worker-2 big
+torca hosts label list
+torca queue set gpu-work --machines host:worker-1,label:gpu
+torca queue add nightly --machines label:big
+torca queue set gpu-work --machines any
+```
+
+A queue takes any machine unless a person gives it a list. A host matches when its name or one of its
+labels is in the list; a list needs at least one entry. Labels are lower-case letters, digits and single
+hyphens (at most 32), set by a person and kept in the Bridge's store; a label of a host that is offline
+or was forgotten is kept. Every change of a host's labels is one host event (who, when, the old and the
+new labels); `queue set --machines` is one queue event like the other settings. The same value again
+writes nothing. All of it takes `--json` and works through the [remote CLI](remote-cli.md).
+
+**Setting machines does not switch on the queue order**: tickets still start by the rule in force
+([When the queue rule starts](#when-the-queue-rule-starts)); only where they may run changes.
+
+**The workers keep the binding.** Workers pull their runs ([queues](queues.md#how-waiting-jobs-are-shared)),
+so the Bridge cannot place a run itself:
+
+- Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
+  the first run from intake, the next run of a ticket (retry, next tier step) and the run the
+  reconciler submits for a claim without a run. Runs submitted without a ticket queue (the merger's
+  and a train's jobs) are never marked.
+- The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they
+  change and again at every intake pass, as it publishes the pauses. Workers read it at every poll that
+  finds runs, so a change needs no restart and stops no running job. A run already submitted but not
+  started follows the new binding (also one submitted before its queue was bound).
+- A worker never takes a run of a bound queue that it does not match, not even an overdue one. A host
+  that does not match is not a peer for that run, so no worker waits for it.
+- The variable lists every queue: a bound one with its selectors, the others (and deleted ones) with
+  `null`. A worker that cannot read `torca_machines`, or finds no such variable, leaves every marked
+  run in its queue and takes the other runs as before. A marked run of a queue the variable does not
+  list (bound after the variable was last written) is left alone too: "not published yet" is not "no
+  longer bound".
+- When an intake pass cannot publish (or confirm) the variable, the tickets of bound queues are not
+  started in that pass; they wait with code `machines` (argument `published: false`) and the text
+  `queue <name>: which machines it may use could not be published to the workers; tried again next
+  pass`. The other queues start as before.
+
+**Planning.** Intake and the forecast count, for a ticket of a bound queue, only the free slots of the
+matching hosts, and its likely host is one of them. Each bound queue has a look-ahead of its own
+(`[intake] lookahead`), so it neither uses up nor is kept from the look-ahead of the other queues.
+So the runs waiting in all can be up to `lookahead` more for each bound queue than without bindings. Runs
+of other queues are counted on other hosts where they can, so no free slot is left unused or counted
+twice.
+
+**No machine.** When no matching host takes work (offline, paused, draining, on other routes, or the
+list matches no host), the queue's tickets wait with code `machines` and a text such as
+`queue gpu-work: no machine of host:worker-1 takes work (worker-1 offline)`. Nothing moves to another
+machine by itself: change the list or bring a machine back.
+
+**Old workers.** A worker of a torca before 1.5.12 (1.5.11 and older) does not know bindings and would take such runs
+anywhere. So `--machines` with a list is refused while any worker with a fresh host report (90 s) runs
+an older torca; the error names it and its version: upgrade it first (`torca worker upgrade`). A
+worker that was offline and comes back old after a queue was bound takes the queue's runs like any
+other run until it is upgraded; the Bridge does not stop it (`min_worker_version` is not raised for
+this, because the binding lives in the store, not in the config). Upgrade every worker, also the ones
+that are offline, before you bind a queue.
+
 ## Running jobs and restarts
 
 Every job run gets the tag `torca-queue:<id>`. After the Bridge restarts, the running and submitted jobs count for
@@ -232,6 +297,54 @@ are not touched.
 `torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
 the default queue, and the moved tickets that have not started. The name stays reserved in that time.
 
+## The tracker's priority
+
+A tracker's priority says how much the work matters; torca's `priority` says when a ticket gets a machine. A ticket
+keeps them apart: `tracker_priority` is the tracker's own word (such as `P1` or `High`, at most 64 characters),
+stored exactly as given and never changed by torca, and torca never writes its priority back to a tracker.
+
+Each project maps the tracker's words to torca's 0 to 100 in `torca.toml`:
+
+```toml
+[projects.api]
+# The tracker's word (matched ignoring case and surrounding spaces) -> torca's priority.
+tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest = 10 }
+```
+
+A word not in the map gives 50. **A mapped value never reaches Urgent:** it is cut to one below
+`[intake] urgent_priority`, so with the default 100 the word mapped to 100 gives 99. Only a person makes a ticket
+urgent. When `urgent_priority` or the map changes later, every held or ready ticket that follows its tracker takes
+the new value at the next intake pass, with one ticket event each. The pass reads those tickets first and takes
+the store's write lock only when one of them is to change.
+
+**Follow or override.** A ticket added without `priority` follows the map (`follows_tracker`), also when the tracker gives
+its first word later; until then its priority is 50. An explicit `priority` given when the ticket is added stands as before. Once a person sets the
+priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
+`tracker_priority` only. That holds also when the person picks the priority or place the ticket has already: on a
+following ticket that ends following, with one event naming who chose; the same call again changes nothing.
+Before the tracker's first word such a choice writes nothing, and a later word is stored but not followed.
+`torca ticket set <id> --follow-tracker` gives the priority back to the tracker. A tracker or map change that gives a
+following ticket another priority puts it among the tickets of that priority by age, as a new ticket.
+
+```sh
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P1
+# The tracker sends the ticket again with a new word: the update path.
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P0
+torca ticket set 12 --tracker-priority P2        # the same, by ticket id
+torca ticket set 12 --follow-tracker             # follow the tracker again after a person's choice
+```
+
+`--tracker-priority` is also a key of `ticket add --json -` lines and of story files. A tracker change to a held or
+ready ticket writes one ticket event with who, the old and the new word and priority; on a claimed or later ticket
+it is stored and has no effect on that run. The same word again writes nothing. A person's change and a tracker
+sync at the same moment each run in one store transaction: the person's priority stands either way.
+`ticket show` and `ticket list --json` give `tracker_priority`, `follows_tracker` and `tracker_differs` (torca's
+priority is not what the map gives for the word).
+
+**After the upgrade nothing changes:** tickets from before have no tracker priority and do not follow one, and a
+ticket without a tracker's word is added, ordered and started exactly as before. A ticket from before does
+not start following when a tracker word arrives later; `--follow-tracker` makes it.
+
 ## From the web app
 
 A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
@@ -240,9 +353,12 @@ queue, and each project's share and limit in effect. With `[cloud] queue_actions
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue, share and limit
 (`project.set`); each request runs the same code as the command and the history names
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
-it: see [cloud](cloud.md#queue-actions).
+it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
+`ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker
+([protocol](cloud-protocol.md)).
 
 ## Backups
 
-`torca backup` and `torca restore` keep the queues and the values set with `torca project set`: they are part of
-the store.
+`torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
+`torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
+`host_events`).

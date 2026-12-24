@@ -136,6 +136,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `context_repos` | list of tables | `[]` | extra repositories cloned into the workspace |
 | `repo_settings` | `ignore`, `instructions_only` or `allow` | from the runner | what of the repository's agent settings is loaded; `instructions_only` is its `CLAUDE.md` files |
 | `cleanup` | table | empty | what is deleted from a finished job's workspace |
+| `tracker_priorities` | table of word = 0-100 | empty | torca's priority for each tracker priority word, such as `P1 = 80`, for tickets that follow their tracker; a word not in it gives 50, and no value reaches Urgent. See [ticket queues](ticket-queues.md#the-trackers-priority) |
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
 | `budget` | table | empty | this project's caps per day and month |

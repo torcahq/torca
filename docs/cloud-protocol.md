@@ -131,7 +131,10 @@ place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `dele
 be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
 service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
-`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`. `project` carries `queue`, and in section
+`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`, `tracker_priority` (the tracker's own
+word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tracker` (`priority` follows that
+word through the project's `tracker_priorities`; `false` once a person set it, and for every ticket of an older
+Bridge). `project` carries `queue`, and in section
 `state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
 `running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
 `torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
@@ -350,7 +353,7 @@ above, with `scope: "tickets"`; `args` is strict (an unknown member, a string fo
 |---|---|---|
 | `ticket.approve` | `{"tickets": [{"id": 42, "digest": "<64 hex>"}]}`, 1 to 50 tickets; an id twice only with the same digest | `torca ticket approve` |
 | `ticket.hold` | `{"ticket_ids": [42]}`, 1 to 50 | `torca ticket hold` |
-| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100 | `torca ticket set --priority` |
+| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100; or `{"ticket_id": 42, "follow_tracker": true}` instead of `priority` | `torca ticket set --priority`, `--follow-tracker` |
 | `ticket.move` | `{"ticket_id": 42, "to": "top"}`, `"to": "bottom"`, or `{"ticket_id": 42, "before": 9}`; exactly one of `to` and `before` | `torca ticket move --top / --bottom / --before` |
 
 **Approve names the text.** An approval starts an agent on the ticket's text, so each ticket carries
@@ -381,14 +384,17 @@ there changes and records nothing.
 |---|---|
 | `ticket.approve` | `{"approved": [ids], "unchanged": [ids already ready], "skipped": [{"id", "reason"}]}` |
 | `ticket.hold` | `{"held": [ids], "unchanged": [ids already held], "skipped": [{"id", "reason"}]}` |
-| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes"}` |
+| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes", "old_follows_tracker", "follows_tracker"}` |
 
 `state` is `done` when at least one ticket is now as asked (approved or ready already; held or held
 already; at the priority or place asked), else `refused` with code `changed` (the result still lists
 what was skipped and why). Positions count from 1 in the project's line of held and ready tickets.
 `old_before` is the ticket of the **same priority** the ticket stood right before, or `null` when it
 was the last of its priority. **Undo** of either request: `ticket.set_priority` with `old_priority`,
-then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`.
+then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`. When the
+result has `old_follows_tracker: true`, the undo is `ticket.set_priority` with `follow_tracker: true` alone, with no
+move after it: a move is a person's choice and ends following. The ticket then stands by age in its priority. Send `follow_tracker` only to a Bridge whose ticket records carry
+`follows_tracker`; an older Bridge refuses it as a bad request and keeps working.
 Undo of an approval is `ticket.hold`, of a hold a new `ticket.approve`.
 
 The ticket's history names who asked as the request's `created_by` (`cloud:<member>`) and the
@@ -419,8 +425,8 @@ letters and digits), never by its name: a name, an old name, or anything else th
 
 | `name` | `args` | Same as |
 |---|---|---|
-| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": []}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
-| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`) | `torca queue set` |
+| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
+| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set` |
 | `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
 | `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
@@ -460,6 +466,25 @@ Each request that ran writes one Bridge event with `queue_id`, `changed`, the re
 
 Examples (signed with the public test key): `tests/contracts/cloud/sync_answer_queues.json` and the
 results in `tests/contracts/cloud/sync_queue_results.json`.
+
+### Machines and labels
+
+`machines` is optional in `queue.add` and `queue.set` (default and "left out": as before). A malformed
+selector, an empty list or `null` is `unknown_request`. Binding a queue while a worker with a fresh
+report runs a torca without bindings is `refused`, code `changed`, and the reason names the worker.
+The result of `queue.set` has `machines` in `old` and `new` for Undo.
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `host.labels` | `{"host": "worker-1", "labels": ["gpu"]}`: every label the host has after the change, at most 50 | `torca hosts label add` / `rm` |
+
+`host.labels` runs under the same `[cloud] queue_actions` setting, for administrators only (the service
+checks the role). `expect.changed_at`, when given, is the time of the host's last label change (the
+`changed_at` of an earlier result); another one, or a host never changed, is `refused`, code `changed`.
+The result has `host`, `labels`, `old` (for Undo: `host.labels` with `old`), `changed` and
+`changed_at`; the Bridge event is `cloud.host_labels`. The record `tqueue` carries `machines` (`null`:
+any), `machine_hosts` (the hosts with a fresh report that match now) and `machines_ok` (whether one of
+them takes work); the record `host` carries `labels`. All are new optional fields.
 
 ### `project.set`
 

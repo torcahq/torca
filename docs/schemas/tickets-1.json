@@ -131,6 +131,21 @@
           "description": "Higher runs first.",
           "title": "Priority"
         },
+        "tracker_priority": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own priority word, such as P1. Without priority, torca's priority follows it through the project's tracker_priorities.",
+          "title": "Tracker Priority"
+        },
         "labels": {
           "default": [],
           "items": {

@@ -8,8 +8,9 @@ the last records of the kind are kept (:class:`~torca.cloud.collect._common.Sour
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from torca import machine_store
 from torca import queues as rules
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import (
@@ -20,15 +21,49 @@ from torca.cloud.collect._common import (
     prefect_for,
 )
 from torca.cloud.registry import Collector, Context
+from torca.config.schema import TorcaConfig
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.tqueue import TicketQueueData
+from torca.contracts.hostreport import HostReport
 from torca.control import ControlError, NotFound
 from torca.control import queues as control
+from torca.control.machines import FRESH_S
 from torca.control.queues import QueueView
+from torca.machines import matches
+
+
+def _labels(config: TorcaConfig) -> dict[str, tuple[str, ...]]:
+    try:
+        return {h: v.labels for h, v in machine_store.host_labels(open_store(config)).items()}
+    except Exception as error:
+        raise SourceUnavailable(f"store: {error}") from error
+
+
+def _machines(
+    view: QueueView,
+    reports: list[HostReport],
+    labels: dict[str, tuple[str, ...]],
+    now: datetime,
+) -> tuple[list[str] | None, bool | None]:
+    """The hosts with a fresh report that match a bound queue now, and whether one takes work."""
+    if view.machines is None:
+        return None, None
+    fresh = timedelta(seconds=FRESH_S)
+    hosts = [
+        r
+        for r in reports
+        if abs(now - r.ts) <= fresh and matches(view.machines, r.host, labels.get(r.host, ()))
+    ]
+    return sorted(r.host for r in hosts), any(r.accepting and not r.draining for r in hosts)
 
 
 def tqueue_data(
-    view: QueueView, *, paused: bool = False, old_names: dict[str, datetime] | None = None
+    view: QueueView,
+    *,
+    paused: bool = False,
+    old_names: dict[str, datetime] | None = None,
+    machine_hosts: list[str] | None = None,
+    machines_ok: bool | None = None,
 ) -> TicketQueueData:
     return TicketQueueData(
         id=view.id,
@@ -48,6 +83,9 @@ def tqueue_data(
         changed_by=view.changed_by,
         deleted_at=view.deleted_at,
         old_names=old_names or {},
+        machines=view.machines,
+        machine_hosts=machine_hosts or [],
+        machines_ok=machines_ok,
     )
 
 
@@ -71,8 +109,24 @@ class TicketQueueCollector(Collector):
             for p in held
             if p.scope.kind == "queue" and p.scope.value is not None and p.active_at(now)
         }
-        return [
-            restrict(tqueue_data(v, paused=v.id in paused, old_names=names.get(v.id)), ctx.shared)
-            for v in views
-            if v.deleted_at is None or v.deleted_at > now - rules.RESTORE_KEEP
-        ]
+        with prefect_errors():
+            reports = (
+                list(prefect.read_host_reports().values())
+                if any(v.machines is not None for v in views)
+                else []
+            )
+        labels = _labels(config)
+        out: list[KindData] = []
+        for v in views:
+            if not (v.deleted_at is None or v.deleted_at > now - rules.RESTORE_KEEP):
+                continue
+            hosts, ok = _machines(v, reports, labels, now)
+            data = tqueue_data(
+                v,
+                paused=v.id in paused,
+                old_names=names.get(v.id),
+                machine_hosts=hosts,
+                machines_ok=ok,
+            )
+            out.append(restrict(data, ctx.shared))
+        return out

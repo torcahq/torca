@@ -16,6 +16,12 @@ from torca.contracts.cloud.requests.queues import SetQueueArgs
 from torca.control import queues as control
 
 
+def _machines(args: SetQueueArgs) -> list[str] | str | None:
+    if "machines" not in args.model_fields_set:
+        return "keep"
+    return None if args.machines == "any" else list(args.machines or ())
+
+
 class SetQueue(RequestHandler[SetQueueArgs]):
     NAME = SetQueueArgs.NAME
     SCOPE = SetQueueArgs.SCOPE
@@ -31,6 +37,7 @@ class SetQueue(RequestHandler[SetQueueArgs]):
                 weight=args.weight,
                 max_running="keep" if args.keeps_max_running else args.max_running,
                 default=bool(args.default),
+                machines=_machines(args),
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
             )

@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
     ValidationError,
 )
 
@@ -32,12 +33,20 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
 from torca.core.work_stuck import hold_up
-from torca.model import ItemState, ShortText, TicketOverrides, TicketSource, Touches
+from torca.model import (
+    ItemState,
+    ShortText,
+    TicketOverrides,
+    TicketSource,
+    Touches,
+    TrackerPriority,
+)
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
+from torca.tracker_priority import tracker_value
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 #: Budget of one Prefect call for ``show``, which works without the server.
@@ -91,6 +100,7 @@ def _git_ref(value: str) -> str:
 
 Filled = Annotated[str, AfterValidator(_filled)]
 GitRef = Annotated[str, AfterValidator(_git_ref)]
+_TRACKER_WORD: TypeAdapter[str] = TypeAdapter(TrackerPriority)
 
 
 class LineInput(BaseModel):
@@ -102,6 +112,9 @@ class LineInput(BaseModel):
     repo: Filled
     body: str | None = None
     priority: Annotated[int, Field(ge=0, le=100)] | None = None
+    #: The tracker's own priority word. Without ``priority`` the ticket follows it through the
+    #: project's ``tracker_priorities``; with it, the given ``priority`` stands.
+    tracker_priority: TrackerPriority | None = None
     model: Filled | None = None
     timeout_s: Annotated[int, Field(gt=0)] | None = None
     max_turns: Annotated[int, Field(gt=0)] | None = None
@@ -153,6 +166,8 @@ class AddView(ViewModel):
 
     id: int
     created: bool
+    #: For an existing ``external_ref``: the tracker priority given was new and was stored.
+    tracker_changed: bool = False
 
 
 class LineResult(ViewModel):
@@ -188,6 +203,12 @@ class TicketView(ViewModel):
     flags: list[str]
     created_at: datetime
     updated_at: datetime
+    #: The tracker's own priority word, ``None`` when it gave none (docs/ticket-queues.md).
+    tracker_priority: str | None = None
+    #: ``priority`` follows the project's ``tracker_priorities`` map; False once a person set it.
+    follows_tracker: bool = False
+    #: ``priority`` is not what the map gives for ``tracker_priority``; ``None`` without one.
+    tracker_differs: bool | None = None
 
 
 class TicketListView(ViewModel):
@@ -372,6 +393,14 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         raise NotFound(f'no route "{route}" in the configuration')
     _check_choice("tier", ticket.tier, ctx.config.tiers)
     _check_choice("size", ticket.size, ctx.config.sizes)
+    # An explicit priority stands as before; a ticket without one follows the tracker, also when
+    # the tracker's first word comes later.
+    if ticket.priority is not None:
+        priority = ticket.priority
+    elif ticket.tracker_priority is not None:
+        priority = tracker_value(ctx.config, ticket.repo, ticket.tracker_priority)
+    else:
+        priority = 50
     row, created = ctx.store.add_ticket(
         project=ticket.repo,
         title=ticket.title,
@@ -379,7 +408,9 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         body=ticket.body or "",
         labels=ticket.labels or (),
         touches=ticket.touches or (),
-        priority=50 if ticket.priority is None else ticket.priority,
+        priority=priority,
+        tracker_priority=ticket.tracker_priority,
+        follows_tracker=ticket.priority is None,
         external_ref=ticket.external_ref,
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,
@@ -397,7 +428,12 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
             size=ticket.size,
         ),
     )
-    return AddView(id=row.id, created=created)
+    word = ticket.tracker_priority
+    if created or word is None or word == row.tracker_priority:
+        return AddView(id=row.id, created=created)
+    # The ticket exists: a tracker that sends it again with a new priority word (the update path).
+    change = _tracker_change(ctx, row.id, word, created_by or _creator())
+    return AddView(id=row.id, created=False, tracker_changed=change.changed)
 
 
 def add(config_path: str | None, ticket: NewTicket) -> AddView:
@@ -467,7 +503,13 @@ def _current_flags(state: ItemState, events: Sequence[TicketEvent]) -> list[str]
     return flags
 
 
-def _fields(ticket: Ticket, flags: list[str]) -> dict[str, Any]:
+def _differs(config: TorcaConfig, ticket: Ticket) -> bool | None:
+    if ticket.tracker_priority is None:
+        return None
+    return ticket.priority != tracker_value(config, ticket.project, ticket.tracker_priority)
+
+
+def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, Any]:
     return {
         "id": ticket.id,
         "state": ticket.state,
@@ -489,6 +531,9 @@ def _fields(ticket: Ticket, flags: list[str]) -> dict[str, Any]:
         "flags": flags,
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
+        "tracker_priority": ticket.tracker_priority,
+        "follows_tracker": ticket.following,
+        "tracker_differs": _differs(config, ticket),
     }
 
 
@@ -541,7 +586,8 @@ def list_tickets(
         # The flags of all listed tickets in one read, not one read per ticket.
         events = ctx.store.flag_events([t.id for t in tickets])
         views = [
-            TicketView(**_fields(t, _current_flags(t.state, events.get(t.id, ())))) for t in tickets
+            TicketView(**_fields(t, _current_flags(t.state, events.get(t.id, ())), ctx.config))
+            for t in tickets
         ]
     return redact_model(TicketListView(tickets=views))
 
@@ -665,7 +711,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
                 waiting = f"{waiting} (held up by {held_up_by}, {root.what})"
     return redact_model(
         TicketDetailView(
-            **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
+            **_fields(ticket, [e.body for e in events if e.kind == "flag"], ctx.config),
             body=ticket.body,
             labels=list(ticket.labels),
             touches=list(ticket.touches),
@@ -721,7 +767,7 @@ def approval_plan(config_path: str | None, ticket_ids: Sequence[int]) -> Approva
             if reason := _not_held(ticket_id, ticket):
                 skipped.append(reason)
             elif ticket is not None:
-                held.append(TicketView(**_fields(ticket, [])))
+                held.append(TicketView(**_fields(ticket, [], ctx.config)))
     return redact_model(ApprovalPlanView(held=held, skipped=skipped))
 
 
@@ -905,6 +951,25 @@ class LineChangeView(ViewModel):
     old_before: int | None = None
     #: What a person should know, such as a band that changed with the move.
     notes: list[str] = Field(default_factory=list)
+    #: Whether the priority followed the tracker before and after; an undo of a change that
+    #: ended following asks to follow again (``ticket set --follow-tracker``).
+    old_follows_tracker: bool = False
+    follows_tracker: bool = False
+    tracker_priority: str | None = None
+
+
+class TrackerChangeView(ViewModel):
+    """The result of a tracker priority change. ``changed`` is False for the same word again."""
+
+    id: int
+    changed: bool
+    old_tracker_priority: str | None
+    tracker_priority: str
+    follows_tracker: bool
+    old_priority: int
+    priority: int
+    #: False for a ticket that was already claimed or later: stored, no effect on that run.
+    in_line: bool
 
 
 def _not_in_line(ticket: Ticket) -> TicketError:
@@ -1010,6 +1075,11 @@ def _record_change(
     new = f"{view.priority} ({view.band})"
     if change == "priority":
         body = f"priority {old} -> {new}, set by {_signed(who, request_id)}"
+    elif change == "follow":
+        body = (
+            f"priority {old} -> {new}, follows the tracker's {view.tracker_priority!r} again, "
+            f"set by {_signed(who, request_id)}"
+        )
     else:
         body = (
             f"moved from place {view.old_position} to {view.position} in the line of "
@@ -1025,6 +1095,9 @@ def _record_change(
         "old_position": view.old_position,
         "new_position": view.position,
     }
+    if view.old_follows_tracker != view.follows_tracker:
+        data["old_follows_tracker"] = view.old_follows_tracker
+        data["follows_tracker"] = view.follows_tracker
     if view.before is not None:
         data["before"] = view.before
     ctx.store.record(db, view.id, "comment", body=body, data=data)
@@ -1044,12 +1117,46 @@ def _change_view(
         "priority": ticket.priority,
         "old_position": old_position,
         "position": old_position,
+        "old_follows_tracker": ticket.following,
+        "tracker_priority": ticket.tracker_priority,
     } | changes
+    # A person's change ends following; nothing changed leaves it as it was.
+    values.setdefault("follows_tracker", ticket.following and not values["changed"])
     return LineChangeView(
         **values,
         old_band=band(ticket.priority, urgent),
         band=band(values["priority"], urgent),
     )
+
+
+def _unchanged(
+    ctx: _Context,
+    db: sqlite3.Connection,
+    ticket: Ticket,
+    urgent: int,
+    old_position: int,
+    change: str,
+    who: str,
+    request_id: str | None,
+    **changes: Any,  # noqa: ANN401
+) -> LineChangeView:
+    """A person's change that gives the ticket the priority and place it has already.
+
+    That changes nothing, unless the ticket follows its tracker: a person's choice always wins,
+    so it ends following there (priority and place stay), records who chose and writes one event.
+    The same call again then changes nothing. Before the tracker's first word there is nothing to
+    record; the choice only keeps a later word from being followed.
+    """
+    if not ticket.following:
+        if ticket.follows_tracker:
+            ctx.store.stop_following(db, ticket.id)
+        return _change_view(ticket, urgent, old_position, **changes)
+    ctx.store.set_priority(
+        db, ticket.id, ticket.priority, place=ticket.place, by=who, at=ctx.store.clock()
+    )
+    view = _change_view(ticket, urgent, old_position, changed=True, **changes)
+    _record_change(ctx, db, view, change, who, request_id)
+    return view
 
 
 def set_priority(
@@ -1064,8 +1171,9 @@ def set_priority(
     """Set a ``held`` or ``ready`` ticket's priority to a word or a number (see
     :func:`priority_value`). Its place starts afresh, at its age among that priority.
 
-    The same priority again changes and records nothing. ``guard`` sees the ticket inside the
-    transaction, before anything else is checked.
+    The same priority again changes and records nothing, except on a ticket that follows its
+    tracker: that ends following (a person's choice always wins) with one event. ``guard`` sees
+    the ticket inside the transaction, before anything else is checked.
     """
     ctx = _open(config_path)
     who = by or _creator()
@@ -1077,7 +1185,17 @@ def set_priority(
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if number == ticket.priority:
-            return _change_view(ticket, urgent, old_position, old_before=old_before)
+            return _unchanged(
+                ctx,
+                db,
+                ticket,
+                urgent,
+                old_position,
+                "priority",
+                who,
+                request_id,
+                old_before=old_before,
+            )
         ctx.store.set_priority(db, ticket.id, number, place=0, by=who, at=ctx.store.clock())
         view = _change_view(
             ticket,
@@ -1090,6 +1208,134 @@ def set_priority(
         )
         _record_change(ctx, db, view, "priority", who, request_id)
     return view
+
+
+def follow_tracker(
+    config_path: str | None,
+    ticket_id: int,
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+    guard: Guard | None = None,
+) -> LineChangeView:
+    """Give a ``held`` or ``ready`` ticket's priority back to its tracker: from now on it is
+    what ``tracker_priorities`` gives for its ``tracker_priority`` (``ticket set
+    --follow-tracker``). Its place starts afresh, as with :func:`set_priority`.
+
+    A ticket that follows already changes and records nothing; one without a tracker priority
+    is refused.
+    """
+    ctx = _open(config_path)
+    who = by or _creator()
+    urgent = _urgent_priority(ctx.config)
+    with _errors(), ctx.store.transaction() as db:
+        ticket = _line_ticket(ctx, db, ticket_id, guard)
+        if ticket.tracker_priority is None:
+            raise TicketError(
+                f"ticket {ticket.id} has no tracker priority, so there is nothing to follow"
+            )
+        line = ctx.store.line(db, ticket.project)
+        old_position = _position(line, ticket.id)
+        old_before = _next_same(line, ticket)
+        if ticket.follows_tracker:
+            return _change_view(ticket, urgent, old_position, old_before=old_before)
+        number = tracker_value(ctx.config, ticket.project, ticket.tracker_priority)
+        ctx.store.set_priority(
+            db, ticket.id, number, place=0, by=who, at=ctx.store.clock(), follows=True
+        )
+        view = _change_view(
+            ticket,
+            urgent,
+            old_position,
+            changed=True,
+            priority=number,
+            follows_tracker=True,
+            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            old_before=old_before,
+        )
+        _record_change(ctx, db, view, "follow", who, request_id)
+    return view
+
+
+def _tracker_record(
+    ctx: _Context,
+    db: sqlite3.Connection,
+    ticket: Ticket,
+    view: TrackerChangeView,
+    change: str,
+    body: str,
+    who: str,
+    request_id: str | None,
+) -> None:
+    data: dict[str, Any] = {
+        "change": change,
+        **_who_data(who, request_id),
+        "old_tracker_priority": ticket.tracker_priority,
+        "new_tracker_priority": view.tracker_priority,
+        "old_priority": view.old_priority,
+        "new_priority": view.priority,
+        "follows_tracker": view.follows_tracker,
+    }
+    ctx.store.record(db, ticket.id, "comment", body=body, data=data)
+
+
+def _tracker_change(
+    ctx: _Context, ticket_id: int, word: str, who: str, request_id: str | None = None
+) -> TrackerChangeView:
+    try:
+        word = _TRACKER_WORD.validate_python(word)
+    except ValidationError as error:
+        raise TicketError(f"tracker priority: {_problems(error)}") from error
+    with _errors(), ctx.store.transaction() as db:
+        ticket = _find(ctx.store, db, ticket_id)
+        if ticket is None:
+            raise NotFound(f"no ticket {ticket_id}")
+        view = TrackerChangeView(
+            id=ticket.id,
+            changed=False,
+            old_tracker_priority=ticket.tracker_priority,
+            tracker_priority=word,
+            follows_tracker=ticket.follows_tracker,
+            old_priority=ticket.priority,
+            priority=ticket.priority,
+            in_line=ticket.state in _IN_LINE,
+        )
+        if word == ticket.tracker_priority:
+            return view
+        number = tracker_value(ctx.config, ticket.project, word) if ticket.follows_tracker else None
+        ctx.store.set_tracker_priority(db, ticket.id, word, number)
+        view = view.model_copy(
+            update={"changed": True, "priority": ticket.priority if number is None else number}
+        )
+        old = "none" if ticket.tracker_priority is None else repr(ticket.tracker_priority)
+        body = f"tracker priority {old} -> {word!r}"
+        if ticket.follows_tracker:
+            body += f", priority {view.old_priority} -> {view.priority}"
+        else:
+            body += f", priority stays {view.priority}: it was set by hand"
+        if not view.in_line:
+            body += f"; the ticket is {ticket.state.value}, so it has no effect on that run"
+        _tracker_record(ctx, db, ticket, view, "tracker", f"{body}, by {who}", who, request_id)
+    return view
+
+
+def set_tracker_priority(
+    config_path: str | None,
+    ticket_id: int,
+    word: str,
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+) -> TrackerChangeView:
+    """Store the tracker's new priority ``word`` for a ticket (a tracker sync).
+
+    A ticket that follows its tracker takes the mapped priority as well; one whose priority a
+    person set keeps it. Any state is accepted: on a claimed or later ticket the change is
+    stored and has no effect on that run. The same word again changes and records nothing.
+    torca never writes its priority back to a tracker.
+    """
+    ctx = _open(config_path)
+    return _tracker_change(ctx, ticket_id, word, by or _creator(), request_id)
 
 
 def _move_target(
@@ -1189,10 +1435,15 @@ def move(
             old_position < len(line) and line[old_position].id == target.id
         )
         if target is None or already:
-            return _change_view(
+            return _unchanged(
+                ctx,
+                db,
                 ticket,
                 urgent,
                 old_position,
+                "place",
+                who,
+                request_id,
                 before=None if target is None else target.id,
                 notes=notes,
                 old_before=old_before,
@@ -1235,7 +1486,7 @@ def _to_bottom(
     old_position = _position(line, ticket.id)
     old_before = _next_same(line, ticket)
     if old_before is None:
-        return _change_view(ticket, urgent, old_position)
+        return _unchanged(ctx, db, ticket, urgent, old_position, "place", who, request_id)
     group = [t for t in line if t.priority == ticket.priority and t.id != ticket.id] + [ticket]
     _renumber(ctx, db, group, ticket, ticket.priority, who)
     view = _change_view(
