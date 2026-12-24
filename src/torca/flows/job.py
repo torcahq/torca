@@ -32,7 +32,6 @@ state folder from ``XDG_STATE_HOME``, as for every torca process on the host.
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import os
 import sys
@@ -64,7 +63,7 @@ from torca.core.job import (
 )
 from torca.host.guards import GuardContext, GuardResult, default_guards, run_guards
 from torca.host.process import kill_group
-from torca.host.workspace import job_dir_name
+from torca.host.workspace import job_dir_name, read_job_meta
 from torca.model import JobPhase, Outcome, Pause
 from torca.plugins import Publisher, PublisherError, RunnerProbe, load
 from torca.policy import decline_backoff
@@ -345,7 +344,7 @@ def _kill_agent(scratch: Path, job_key: str | None) -> None:
         return
     meta = scratch / "jobs" / job_dir_name(job_key) / "meta.json"
     try:
-        pgid = json.loads(meta.read_text(encoding="utf-8")).get("pgid")
+        pgid = read_job_meta(meta).pgid
     except (OSError, ValueError):
         return
     if isinstance(pgid, int) and pgid > 1:

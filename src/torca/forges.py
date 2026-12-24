@@ -60,6 +60,8 @@ __all__ = [
     "MergeResult",
     "MergedPull",
     "MergerForge",
+    "PullCommits",
+    "PullCommitsReader",
     "PullFiles",
     "PullFilesReader",
     "Retarget",
@@ -175,7 +177,8 @@ MESSAGE_MAX = 4000
 """Longest merge commit message sent."""
 LABEL_MAX = 50
 LOGIN_MAX = 100
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+"""Control characters, the 8-bit ones (C1, U+0080 to U+009F) too; tab and line feed stay."""
 
 
 def never_merge_into(branch: str) -> bool:
@@ -189,6 +192,11 @@ def in_prefix(branch: str, prefix: str) -> bool:
     return bool(prefix) and branch.startswith(f"{prefix}/") and len(branch) > len(prefix) + 1
 
 
+def strip_control(text: str) -> str:
+    """``text`` without control characters (also U+0080 to U+009F); tab and line feed stay."""
+    return _CONTROL.sub("", text)
+
+
 def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) -> str:
     """Text from outside (a title, a branch name, a login, test output), made safe to store and
     show: secrets redacted, control characters removed, at most ``limit`` characters.
@@ -196,7 +204,7 @@ def outside_text(text: str, limit: int = TITLE_MAX, *, one_line: bool = True) ->
     text = redact(text)
     if one_line:
         text = " ".join(text.split())
-    text = _CONTROL.sub("", text)
+    text = strip_control(text)
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
@@ -318,6 +326,32 @@ class PullFilesReader(Protocol):
 
     def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
         """The changed files of the open pull request ``pr_url`` at its current head. An answer
+        that does not fit raises :class:`~torca.plugins.PublisherError`."""
+        ...
+
+
+class PullCommits(BaseModel):
+    """The author and committer e-mails of a pull request's commits, as the forge lists them for
+    one head commit (the merger's identity guard without a torca repos entry). Never shown: the
+    e-mails are left out of ``repr`` and go to no event, log line or reason."""
+
+    model_config = ConfigDict(frozen=True)
+
+    head_sha: str
+    """The head commit the list is of."""
+    base: str
+    """The branch the pull request goes into."""
+    emails: tuple[str, ...] | None = Field(default=None, repr=False)
+    """The author and the committer e-mail of every commit; None when they are not all known (a
+    field the credential may not read, more commits than were read, an empty e-mail)."""
+
+
+@runtime_checkable
+class PullCommitsReader(Protocol):
+    """The optional read of a pull request's commit e-mails (the merger's ``allowed_emails``)."""
+
+    def pull_commits(self, repo: RepoRef, pr_url: str) -> PullCommits:
+        """The commit e-mails of the open pull request ``pr_url`` at its current head. An answer
         that does not fit raises :class:`~torca.plugins.PublisherError`."""
         ...
 
