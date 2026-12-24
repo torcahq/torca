@@ -214,7 +214,8 @@ class JobFinished(EventPayload):
     an older version (or one with a broken decision) still gives its facts.
     """
 
-    outcome: Outcome | None = None
+    outcome: str | None = None
+    """An :class:`~torca.model.Outcome` value, or one that only a newer version knows."""
     detail: str | None = None
     decided: str | None = None
     decline_reason: str | None = None

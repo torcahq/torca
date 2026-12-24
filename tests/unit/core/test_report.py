@@ -827,3 +827,22 @@ def test_a_broken_finished_row_is_left_out_of_the_declines(tmp_path: Path) -> No
     assert changed_files(env.store, 1) == []
     out = env.report(_result(Outcome.DECLINED, detail="guard disk_free"))
     assert out.state is ItemState.CLAIMED
+
+
+def test_an_outcome_of_a_newer_version_ends_the_row_of_declines(tmp_path: Path) -> None:
+    env = _env(tmp_path, _config(retry={"max_declines": 2}))
+    env.report(_result(Outcome.DECLINED))
+    env.store.append_event(
+        FINISHED_EVENT, ticket_id=1, job_key=_key(9), data={"outcome": "some_future_outcome"}
+    )
+    env.report(_result(Outcome.DECLINED, run=2))
+    assert env.item().infra_failures == 0  # one decline in a row, not two
+
+
+def test_changed_files_of_a_broken_latest_run_are_not_those_of_an_older_one(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env.report(_result(Outcome.INFRA_FAILURE, changed_files=["old.py"]))
+    env.store.append_event(
+        FINISHED_EVENT, ticket_id=1, job_key=_key(9), data={"changed_files": "not a list"}
+    )
+    assert changed_files(env.store, 1) == []

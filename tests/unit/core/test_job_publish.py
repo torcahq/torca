@@ -487,6 +487,16 @@ def test_long_verify_output_keeps_failing_command(
     assert signature(old) == signature(result.verify)
 
 
+def test_multi_line_verify_command_gives_one_signature(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    spec = make_spec(publisher, verify={"commands": ["echo one\nexit 3"], "on_fail": "fail"})
+    result = run(spec, Ports(), publisher, tmp_path, env)
+    assert result.verify.failed_command == "echo one\nexit 3"
+    old = result.verify.model_copy(update={"failed_command": None, "failed_status": None})
+    assert signature(result.verify) == signature(old) == "$ echo one\n[torca] exit 3"
+
+
 class AuthFailingPublisher(FakePublisher):
     def publish(self, req: PublishRequest, *, workspace: Path | None = None) -> PublishResult:
         raise PublisherAuthError(f"{PUBLISHER_AUTH_DETAIL} GitHub answered 401 for POST /pulls")

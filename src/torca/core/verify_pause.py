@@ -68,7 +68,9 @@ def signature(verify: VerifyResult) -> str | None:
         status = f"[torca] {verify.failed_status.strip()}"
         if status in _HOST_STATUSES or verify.failed_status.strip() == "timed out":
             return None
-        return f"$ {verify.failed_command.rstrip()}\n{status}"
+        # The first line of the command only: the tail path finds no more of it.
+        command = f"$ {verify.failed_command}".splitlines()[0].rstrip()
+        return f"{command}\n{status}"
     return _tail_signature(verify.tail)
 
 

@@ -297,7 +297,7 @@ class _Plan:
 
     def to_data(self, result: JobResult) -> JobFinished:
         return JobFinished(
-            outcome=result.outcome,
+            outcome=result.outcome.value,
             detail=result.detail,
             decided=self.outcome.value,
             decline_reason=result.decline_reason,
@@ -364,13 +364,14 @@ def changed_files(store: Store, ticket_id: int) -> list[str]:
     """The files the ticket's latest reported run changed (``JobResult.changed_files``).
 
     The latest run is the one with the highest run number, so a late report of an older run does
-    not replace it. Empty when no run was reported, or when the latest one pushed no commit.
+    not replace it. Empty when no run was reported, when the latest one pushed no commit, or when
+    its event does not fit its model (an older run does not stand in for it).
     """
-    finished = payloads(store.list_events(ticket_id), FINISHED_EVENT, JobFinished)
+    finished = [e for e in store.list_events(ticket_id) if e.type == FINISHED_EVENT]
     if not finished:
         return []
-    _, latest = max(finished, key=lambda found: parse_job_key(found[0].job_key or "").run)
-    return list(latest.changed_files)
+    latest = payload(max(finished, key=lambda e: parse_job_key(e.job_key or "").run), JobFinished)
+    return [] if latest is None else list(latest.changed_files)
 
 
 def _declines_before(events: list[Event], job_key: str) -> int:
@@ -383,7 +384,7 @@ def _declines_before(events: list[Event], job_key: str) -> int:
     for event, data in reversed(payloads(events, FINISHED_EVENT, JobFinished)):
         if event.job_key == job_key or data.decline_reason == DECLINE_PAUSED:
             continue
-        if data.outcome is not Outcome.DECLINED:
+        if data.outcome != Outcome.DECLINED.value:
             break
         count += 1
     return count

@@ -254,6 +254,14 @@ def test_signature_from_the_fields_of_the_result() -> None:
         ran=True, passed=False, tail="…", failed_command="make test", failed_status="exit 2"
     )
     assert verify_pause.signature(cut) == "$ make test\n[torca] exit 2"
+    # A command of several lines: the tail gives its first line only, so the fields do too.
+    lines = "make lint\nmake test"
+    status = "[torca] exit 2"
+    tail = VerifyResult(ran=True, passed=False, tail=f"$ {lines}\nboom\n{status}")
+    fields = tail.model_copy(update={"failed_command": lines, "failed_status": "exit 2"})
+    assert (
+        verify_pause.signature(fields) == verify_pause.signature(tail) == f"$ make lint\n{status}"
+    )
 
 
 @pytest.mark.parametrize("status", ["timed out", "exit 137", "exit 143", "signal 9", "signal 15"])
