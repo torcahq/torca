@@ -726,7 +726,7 @@ def _report(host: str, version: str) -> Any:
 def test_set_machines_and_undo(env: Env, prefect: FakePrefectIO) -> None:
     queue_id = env.make()
     result = done(env.do("queue.set", {"queue": queue_id, "machines": ["host:worker-1"]}))
-    assert result["old"] == {"machines": None}
+    assert result["old"] == {"machines": "any"}
     assert result["new"] == {"machines": ["host:worker-1"]}
     assert env.get(queue_id).machines == ["host:worker-1"]
     published = prefect.read_variable("torca_machines")
@@ -734,9 +734,13 @@ def test_set_machines_and_undo(env: Env, prefect: FakePrefectIO) -> None:
     queues = published["queues"]
     assert isinstance(queues, dict)
     assert queues[queue_id] == ["host:worker-1"]
-    back = done(env.do("queue.set", {"queue": queue_id, "machines": "any"}))
+    # Undo sends ``old`` back as it came, in both directions.
+    back = done(env.do("queue.set", {"queue": queue_id, **result["old"]}))
     assert back["old"] == {"machines": ["host:worker-1"]}
+    assert back["new"] == {"machines": "any"}
     assert env.get(queue_id).machines is None
+    done(env.do("queue.set", {"queue": queue_id, **back["old"]}))
+    assert env.get(queue_id).machines == ["host:worker-1"]
     added = done(env.do("queue.add", {"name": "big", "machines": ["label:big"]}))
     assert env.get(added["queue"]).machines == ["label:big"]
 

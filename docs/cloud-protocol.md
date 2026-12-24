@@ -465,7 +465,7 @@ results in `tests/contracts/cloud/sync_queue_results.json`.
 `machines` is optional in `queue.add` and `queue.set` (default and "left out": as before). A malformed
 selector, an empty list or `null` is `unknown_request`. Binding a queue while a worker with a fresh
 report runs a torca without bindings is `refused`, code `changed`, and the reason names the worker.
-The result of `queue.set` has `machines` in `old` and `new` for Undo.
+The result of `queue.set` has `machines` in `old` and `new` for Undo, with any machine as `"any"`.
 
 | `name` | `args` | Same as |
 |---|---|---|
