@@ -26,14 +26,23 @@ class SetPriority(RequestHandler[SetPriorityArgs]):
     def run(self, ctx: RequestContext, args: SetPriorityArgs, expect: Expect) -> dict[str, Any]:
         request = ctx.request
         with ticket_refusals(), writable_store():
-            view = control.set_priority(
-                ctx.config_path,
-                args.ticket_id,
-                str(args.priority),
-                by=request.created_by,
-                request_id=request.id,
-                guard=expect_guard(expect),
-            )
+            if args.follow_tracker:
+                view = control.follow_tracker(
+                    ctx.config_path,
+                    args.ticket_id,
+                    by=request.created_by,
+                    request_id=request.id,
+                    guard=expect_guard(expect),
+                )
+            else:
+                view = control.set_priority(
+                    ctx.config_path,
+                    args.ticket_id,
+                    str(args.priority),
+                    by=request.created_by,
+                    request_id=request.id,
+                    guard=expect_guard(expect),
+                )
         ctx.record_event(
             "cloud.ticket_priority_set",
             {

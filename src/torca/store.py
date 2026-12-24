@@ -177,6 +177,16 @@ class Ticket:
     priority_set_at: datetime | None = None
     #: The place among tickets of the same priority, lowest first; 0 unless ``ticket move`` set it.
     place: int = 0
+    #: The tracker's own priority word, as the tracker gave it; ``None`` when it gave none.
+    tracker_priority: str | None = None
+    #: ``priority`` follows the project's ``tracker_priorities`` map; a person's choice ends it.
+    follows_tracker: bool = False
+
+    @property
+    def following(self) -> bool:
+        """The priority follows a word the tracker gave. What people and the web app are told: a
+        ticket whose tracker gave none has nothing to follow, though a first word would count."""
+        return self.follows_tracker and self.tracker_priority is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +330,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
     values["touches"] = tuple(json.loads(values.pop("touches_json") or "[]"))
     values["state"] = ItemState(values["state"])
+    values["follows_tracker"] = bool(values["follows_tracker"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
     if values["priority_set_at"] is not None:
@@ -547,6 +558,8 @@ class Store:
         source: TicketSource | None = None,
         group: str | None = None,
         release: str | None = None,
+        tracker_priority: str | None = None,
+        follows_tracker: bool = False,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -565,6 +578,10 @@ class Store:
         ``touches`` is checked and normalised as :data:`~torca.model.Touches`. ``source`` says
         where the ticket came from; it never decides whether a ticket exists already.
         ``group`` and ``release`` name the sets the ticket belongs to; nothing declares a set.
+
+        ``tracker_priority`` is the tracker's own word, stored as given; ``follows_tracker`` says
+        that nobody chose ``priority``: it follows the tracker's word through the project's map,
+        also a first word that comes later.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -598,9 +615,10 @@ class Store:
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
                 " after_json, overrides_json, batch, touches_json, source_system, source_id,"
-                " source_key, source_type, source_parent, source_url, source_rev, grp, release)"
+                " source_key, source_type, source_parent, source_url, source_rev, grp, release,"
+                " tracker_priority, follows_tracker)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -628,6 +646,8 @@ class Store:
                     came.rev,
                     group,
                     release,
+                    tracker_priority,
+                    int(follows_tracker),
                 ),
             )
             if state is ItemState.HELD:
@@ -757,18 +777,60 @@ class Store:
         place: int,
         by: str,
         at: datetime,
+        follows: bool = False,
     ) -> None:
         """Store a ticket's priority, place and who set them, inside a transaction.
 
+        A person set them, so the ticket no longer follows its tracker's priority (``follows``
+        True is :func:`torca.control.tickets.follow_tracker`, which gives it back).
         Records no event: the caller does, with the old and the new value.
         """
         if not 0 <= priority <= 100:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
         db.execute(
-            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?"
-            " WHERE id = ?",
-            (priority, place, by, _stamp(at), ticket_id),
+            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?,"
+            " follows_tracker = ? WHERE id = ?",
+            (priority, place, by, _stamp(at), int(follows), ticket_id),
         )
+
+    @staticmethod
+    def set_tracker_priority(
+        db: sqlite3.Connection, ticket_id: int, word: str, priority: int | None
+    ) -> None:
+        """Store the tracker's word and, for a ticket that follows it, the mapped ``priority``.
+
+        Leaves ``priority_set_by``: nobody set the priority by hand. A changed priority starts
+        the place afresh (0, its age among that priority), so a place a move gave it in its old
+        group never puts it ahead of older tickets in the new one. Records no event: the caller
+        does, with the old and the new value.
+        """
+        if priority is None:
+            db.execute("UPDATE tickets SET tracker_priority = ? WHERE id = ?", (word, ticket_id))
+            return
+        if not 0 <= priority <= 100:
+            raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        db.execute(
+            "UPDATE tickets SET tracker_priority = ?,"
+            " place = CASE WHEN priority = ? THEN place ELSE 0 END, priority = ? WHERE id = ?",
+            (word, priority, priority, ticket_id),
+        )
+
+    @staticmethod
+    def stop_following(db: sqlite3.Connection, ticket_id: int) -> None:
+        """A person chose the priority the ticket has already, before its tracker gave a word: a
+        later word is stored and not followed. Nothing else changes, so there is no event."""
+        db.execute("UPDATE tickets SET follows_tracker = 0 WHERE id = ?", (ticket_id,))
+
+    @staticmethod
+    def following(db: sqlite3.Connection) -> list[Ticket]:
+        """The ``held`` and ``ready`` tickets whose priority follows their tracker's word. Those
+        whose tracker gave no word yet are not read: there is nothing to follow."""
+        rows = db.execute(
+            "SELECT * FROM tickets INDEXED BY tickets_follows WHERE follows_tracker = 1"
+            " AND tracker_priority IS NOT NULL AND state IN (?, ?) ORDER BY id",
+            (ItemState.HELD.value, ItemState.READY.value),
+        )
+        return [_ticket(row) for row in rows]
 
     @staticmethod
     def set_place(db: sqlite3.Connection, ticket_id: int, place: int) -> None:

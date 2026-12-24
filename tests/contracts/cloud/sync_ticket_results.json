@@ -65,7 +65,9 @@
         "position": 1,
         "old_before": 17,
         "before": null,
-        "notes": []
+        "notes": [],
+        "old_follows_tracker": true,
+        "follows_tracker": false
       },
       "finished_at": "2026-12-16T10:00:09Z"
     },
