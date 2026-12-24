@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -17,17 +19,20 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
 from torca.control.pauses import PauseView, pause_view
 from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_usages
+from torca.core.work_stuck import hold_up
 from torca.hoststate import host_state
 from torca.model import Pause
+from torca.paths import data_dir
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import RunInfo, StateType
-from torca.redact import redact_model
-from torca.store import Store
+from torca.redact import redact, redact_model
+from torca.store import DB_NAME, Store, StoreError
 
 __all__ = [
     "RUNS_PER_STATE",
     "BudgetView",
     "BudgetsView",
+    "HeldUpView",
     "HostView",
     "JobView",
     "RouteView",
@@ -37,6 +42,8 @@ __all__ = [
     "budgets",
     "status",
 ]
+
+_log = logging.getLogger(__name__)
 
 RUNS_PER_STATE = 200
 """Most runs read per state: the largest page a Prefect server returns."""
@@ -128,6 +135,24 @@ class HostView(ViewModel):
     """Effective settings and where they come from; ``None`` for an older worker."""
 
 
+HELD_UP_SHOWN = 5
+"""Most roots ``status`` lists under "Held up by"."""
+
+
+class HeldUpView(ViewModel):
+    """A ticket that ready tickets wait behind and that needs a person (WORK-STUCK)."""
+
+    ticket: int
+    project: str
+    title: str
+    state: str
+    what: str
+    """``blocked``, ``cancelled``, ``held``, ``waits for missing ticket N`` or ``in a cycle of
+    waits``."""
+    behind: int
+    """How many ready tickets wait behind it, directly or through others."""
+
+
 class StatusView(ViewModel):
     pauses: list[PauseView]
     routes: list[RouteView]
@@ -138,12 +163,20 @@ class StatusView(ViewModel):
     merger: list[str] | None = None
     """One line per merger lane; left out (also of the JSON) when no project has the merger on
     and the store has no lane."""
+    held_up: list[HeldUpView] | None = None
+    """The first roots that ready tickets wait behind, most waiting first; left out (also of
+    the JSON) when no ready ticket waits for one."""
+    held_up_total: int | None = None
+    """How many such roots there are; left out with ``held_up``."""
 
     @model_serializer(mode="wrap")
     def _without_empty_merger(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         data: dict[str, object] = handler(self)
         if self.merger is None:
             data.pop("merger", None)
+        if not self.held_up:
+            data.pop("held_up", None)
+            data.pop("held_up_total", None)
         return data
 
 
@@ -292,6 +325,7 @@ def status(
     order = {state.value.lower(): rank for rank, state in enumerate(_UNFINISHED)}
     jobs = [_job_view(run, reports, now) for run in runs.values()]
     jobs.sort(key=lambda j: (order.get(j.state, len(order)), -(j.age_s or 0), j.job_key))
+    held_up, held_up_total = _held_up(config)
     return redact_model(
         StatusView(
             pauses=[pause_view(p, now, names) for p in held],
@@ -300,8 +334,41 @@ def status(
             hosts=[_host_view(r, held, now) for r in sorted(reports, key=lambda r: r.host)],
             truncated=truncated,
             merger=_merger_lines(config, now),
+            held_up=held_up,
+            held_up_total=held_up_total,
         )
     )
+
+
+def _held_up(config: TorcaConfig) -> tuple[list[HeldUpView] | None, int | None]:
+    """The first :data:`HELD_UP_SHOWN` roots and their number, from one read of the tickets.
+
+    ``torca status`` never writes or migrates the store, and a store it cannot read (another
+    schema version, a locked or damaged file) only leaves this part out.
+    """
+    path = data_dir(config.bridge.data_dir) / DB_NAME
+    if not path.is_file():  # no store yet, so no tickets
+        return None, None
+    try:
+        store = Store(path, read_only=True)
+        roots = hold_up(store.list_tickets(), store.wait_reasons()).roots()
+    except (StoreError, sqlite3.Error) as error:
+        _log.warning("status: cannot read the store: %s", redact(str(error)))
+        return None, None
+    if not roots:
+        return None, None
+    views = [
+        HeldUpView(
+            ticket=r.ticket.id,
+            project=r.ticket.project,
+            title=r.ticket.title,
+            state=r.ticket.state.value,
+            what=r.what,
+            behind=r.behind,
+        )
+        for r in roots[:HELD_UP_SHOWN]
+    ]
+    return views, len(roots)
 
 
 def _merger_lines(config: TorcaConfig, now: datetime) -> list[str] | None:

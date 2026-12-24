@@ -854,6 +854,9 @@ class ReconcileConfig(_Table):
     api_grace_s: Duration = 600
     #: A host silent this long is forgotten (:mod:`torca.core.host_forget`).
     host_forget_after_s: PositiveDuration = 7 * 24 * 3600
+    #: Every ready ticket waits this long for one that needs a person before ``work_stuck``
+    #: tells someone (:mod:`torca.core.work_stuck`).
+    work_stuck_after_s: PositiveDuration = 1800
 
 
 class ReposConfig(_Table):
