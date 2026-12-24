@@ -5,6 +5,7 @@ For each cause: a new result (``cause`` set, the sentence reworded) and an older
 """
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobRes
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
 from torca.core.steps.landing_act import _paths
+from torca.events import JobFinished
 from torca.model import ItemState, Outcome, WorkItem
 from torca.policy import (
     Decision,
@@ -212,6 +214,9 @@ def test_every_cause_has_a_row() -> None:
 
 
 def test_merge_conflict_paths_from_new_and_old_events() -> None:
+    def _paths_of(data: Mapping[str, object]) -> list[str]:
+        return _paths(JobFinished.model_validate(data))
+
     old = {"outcome": "task_failed", "detail": f"{CONFLICT_PREFIX}x.py, y.py"}
     new = {
         "outcome": "task_failed",
@@ -220,12 +225,12 @@ def test_merge_conflict_paths_from_new_and_old_events() -> None:
         "cause_paths": ["x.py", "y.py"],
     }
     reworded = {**new, "detail": "the merge stopped on two files"}
-    assert _paths(old) == _paths(new) == _paths(reworded) == ["x.py", "y.py"]
+    assert _paths_of(old) == _paths_of(new) == _paths_of(reworded) == ["x.py", "y.py"]
     # A path with a comma survives only as a typed fact.
-    assert _paths({**new, "cause_paths": ["a,b.py"]}) == ["a,b.py"]
-    assert _paths({"outcome": "task_failed", "detail": "git merge failed: boom"}) == []
+    assert _paths_of({**new, "cause_paths": ["a,b.py"]}) == ["a,b.py"]
+    assert _paths_of({"outcome": "task_failed", "detail": "git merge failed: boom"}) == []
     other = {**new, "cause": "host_lost"}
-    assert _paths(other) == []
+    assert _paths_of(other) == []
 
 
 def test_merge_conflict_from_a_job_result() -> None:

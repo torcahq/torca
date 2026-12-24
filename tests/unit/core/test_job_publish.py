@@ -466,6 +466,8 @@ def test_verify_timeout_fails(
     result = run(spec, ports, publisher, tmp_path, env)
     assert result.outcome is Outcome.TASK_FAILED
     assert "timed out" in result.verify.tail
+    assert (result.verify.failed_command, result.verify.failed_status) == ("sleep 30", "timed out")
+    assert signature(result.verify) is None
 
 
 def test_long_verify_output_keeps_failing_command(
@@ -479,6 +481,20 @@ def test_long_verify_output_keeps_failing_command(
     assert f"$ {cmd}" in result.verify.tail
     assert result.verify.tail.rstrip().endswith("[torca] exit 3")
     assert signature(result.verify) == f"$ {cmd}\n[torca] exit 3"
+    assert (result.verify.failed_command, result.verify.failed_status) == (cmd, "exit 3")
+    # A result without the fields (an older worker's) gives the same signature from its tail.
+    old = result.verify.model_copy(update={"failed_command": None, "failed_status": None})
+    assert signature(old) == signature(result.verify)
+
+
+def test_multi_line_verify_command_gives_one_signature(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    spec = make_spec(publisher, verify={"commands": ["echo one\nexit 3"], "on_fail": "fail"})
+    result = run(spec, Ports(), publisher, tmp_path, env)
+    assert result.verify.failed_command == "echo one\nexit 3"
+    old = result.verify.model_copy(update={"failed_command": None, "failed_status": None})
+    assert signature(result.verify) == signature(old) == "$ echo one\n[torca] exit 3"
 
 
 class AuthFailingPublisher(FakePublisher):
