@@ -71,12 +71,13 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
-from torca import paths, plugins
+from torca import pass_time, paths, plugins
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -158,6 +159,13 @@ PENDING_DETAIL = "declined:"
 
 PROMOTE_LIMIT = 10
 """At most this many on_pass promotions are tried in one pass; the rest wait for the next."""
+
+SLOW_PASS_S = 20.0
+"""A pass that takes longer than this logs a warning naming its slowest steps."""
+
+_slow = pass_time.SlowPassWarning()
+"""The throttle of that warning. It lives in this process: when each pass runs in a new process,
+every slow pass warns (``docs/operations.md``, "When a pass is slow")."""
 
 _ACTIVE = (StateType.RUNNING, StateType.PENDING)
 _UNFINISHED = (StateType.SCHEDULED, StateType.PAUSED, *_ACTIVE)
@@ -261,6 +269,8 @@ class ReconcileDeps:
     """Where a project's result branches are promoted to (f0); ``None`` turns (f0) off."""
     code_store: CodeStore | None = None
     """torca repos, to find results merged without a pull request (f2); ``None`` turns (f2) off."""
+    monotonic: Callable[[], float] = time.monotonic
+    """The clock that times the pass and its steps."""
 
     def pool_name(self) -> str:
         """The work pool of this installation's workers."""
@@ -375,26 +385,53 @@ class _Pass:
         self.out = ReconcileOutcome()
         build = deps.publisher or (lambda n: bridge_publisher(deps.config, n))
         self.pulls = PassPulls(build)
+        self.timer = pass_time.PassTimer(deps.monotonic)
 
     def run(self) -> ReconcileOutcome:
-        self._expire_pauses()
-        unfinished = self._unfinished_runs()
+        try:
+            self._run()
+        finally:
+            pass_time.report(
+                _log,
+                "reconcile pass",
+                self.timer,
+                self.timer.elapsed(),
+                SLOW_PASS_S,
+                f"(limit {SLOW_PASS_S:.0f} s)",
+                _slow,
+            )
+        return self.out
+
+    def _run(self) -> None:
+        part = self.timer.part
+        with part("pauses"):
+            self._expire_pauses()
+        with part("runs"):
+            unfinished = self._unfinished_runs()
         if unfinished is not None:
             active = [r for r in unfinished if r.state is not None and r.state.type in _ACTIVE]
-            handled = self._leases(active)
-            handled |= self._cancelled([r for r in unfinished if r.id not in handled])
-            self._pending([r for r in active if r.id not in handled])
-        tickets = self._claimed_tickets()
+            with part("leases"):
+                handled = self._leases(active)
+            with part("cancelled"):
+                handled |= self._cancelled([r for r in unfinished if r.id not in handled])
+            with part("pending"):
+                self._pending([r for r in active if r.id not in handled])
+        with part("tickets"):
+            tickets = self._claimed_tickets()
         if tickets is not None:
-            self._claims(tickets)
-        self._promote_on_pass()
+            with part("claims"):
+                self._claims(tickets)
+        with part("promote"):
+            self._promote_on_pass()
         if tickets is not None:
-            self._pull_requests(tickets)
-            self._merged_without_pr(tickets)
-        self._host_notices()
-        self._extra_steps()
+            with part("pull_requests"):
+                self._pull_requests(tickets)
+            with part("merged"):
+                self._merged_without_pr(tickets)
+        with part("host_notices"):
+            self._host_notices()
+        self._extra_steps()  # times each step itself
         self.pulls.log_calls()
-        return self.out
 
     # ------------------------------------------------------------------------- bookkeeping
 
@@ -486,7 +523,8 @@ class _Pass:
         )
         for module in modules:
             try:
-                reconcile_steps.load_step(module)(ctx)
+                with self.timer.part(f"step {module.rpartition('.')[2]}"):
+                    reconcile_steps.load_step(module)(ctx)
             except Exception as exc:
                 self._skip(f"step {module}", exc)
 

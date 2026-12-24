@@ -57,6 +57,7 @@ __all__ = [
     "StoredPlan",
     "Superseded",
     "SupersededClosed",
+    "WorkStuck",
     "append",
     "payload",
     "payloads",
@@ -116,6 +117,7 @@ class EventKind(StrEnum):
     OUTAGE_STATE = "outage.state"
     REPOS_PRUNE = "repos.prune"
     RECONCILE_DISK_PRESSURE = "reconcile.disk_pressure"
+    RECONCILE_WORK_STUCK = "reconcile.work_stuck"
     WATCH_AUTH_FAILED = "watch.auth_failed"
     WATCH_AUTH_CLEARED = "watch.auth_cleared"
     WATCH_ROUTE_SERVED = "watch.route_served"
@@ -314,6 +316,21 @@ class SupersededClosed(EventPayload):
     superseded_by: str | None = None
 
 
+# ------------------------------------------------------------------------------- reconcile
+
+
+class WorkStuck(EventPayload):
+    """``reconcile.work_stuck``: the ``work_stuck`` notice of one episode was sent
+    (:mod:`torca.core.work_stuck`); the dedup key names the episode."""
+
+    waiting: StrictInt = 0
+    """How many ready tickets wait behind a ticket that needs a person."""
+    roots: list[StrictInt] = []
+    """The tickets the notice listed, most waiting first."""
+    since: str | None = None
+    """When the episode began (ISO 8601)."""
+
+
 PAYLOADS: dict[EventKind, type[EventPayload]] = {
     EventKind.ITEM_CLAIMED: ItemClaimed,
     EventKind.ITEM_RELEASED: ItemChange,
@@ -331,6 +348,7 @@ PAYLOADS: dict[EventKind, type[EventPayload]] = {
     EventKind.LANDING_BLOCKED: Blocked,
     EventKind.LANDING_SUPERSEDED: Superseded,
     EventKind.LANDING_SUPERSEDED_CLOSED: SupersededClosed,
+    EventKind.RECONCILE_WORK_STUCK: WorkStuck,
 }
 """The payload model of each kind that has one."""
 

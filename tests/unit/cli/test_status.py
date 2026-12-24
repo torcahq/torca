@@ -360,3 +360,60 @@ def test_stale_host_takes_no_job(fake: FakePrefectIO) -> None:
         "stale: no report for 10m",
         True,
     )
+
+
+def test_status_shows_what_holds_up_ready_tickets(
+    fake: FakePrefectIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path))
+    store = Store(tmp_path / "torca.db")
+    root, _ = store.add_ticket(project="api", title="Root", created_by="test")
+    gone, _ = store.add_ticket(project="api", title="Gone", created_by="test")
+    middle, _ = store.add_ticket(project="api", title="Middle", created_by="test", after=[root.id])
+    store.add_ticket(project="api", title="Last", created_by="test", after=[middle.id])
+    store.add_ticket(project="api", title="Other", created_by="test", after=[gone.id])
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'blocked' WHERE id = ?", (root.id,))
+        db.execute("UPDATE tickets SET state = 'cancelled' WHERE id = ?", (gone.id,))
+
+    text = _run("status")
+    assert text.exit_code == 0, text.output
+    assert "Held up by:\n  ticket 1 (api) Root: blocked, 2 waiting\n" in text.stdout
+    assert "  ticket 2 (api) Gone: cancelled, 1 waiting" in text.stdout
+
+    view = json.loads(_run("status", "--json").stdout)
+    assert view["held_up_total"] == 2
+    assert [(r["ticket"], r["state"], r["behind"]) for r in view["held_up"]] == [
+        (1, "blocked", 2),
+        (2, "cancelled", 1),
+    ]
+
+
+def test_status_has_no_held_up_block_without_roots(
+    fake: FakePrefectIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path))
+    Store(tmp_path / "torca.db").add_ticket(project="api", title="Free", created_by="test")
+    assert "Held up by" not in _run("status").stdout
+    assert "held_up" not in json.loads(_run("status", "--json").stdout)
+
+
+@pytest.mark.parametrize("version", [1, 9999])
+def test_status_leaves_a_store_of_another_version_alone(
+    fake: FakePrefectIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """An older store is not migrated and a newer one does not break the command."""
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path))
+    store = Store(tmp_path / "torca.db")
+    root, _ = store.add_ticket(project="api", title="Root", created_by="test")
+    store.add_ticket(project="api", title="Behind", created_by="test", after=[root.id])
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'blocked' WHERE id = ?", (root.id,))
+        db.execute("UPDATE schema_version SET version = ?", (version,))
+
+    result = _run("status", "--json")
+    assert result.exit_code == 0, result.output
+    assert "held_up" not in json.loads(result.stdout)
+    with store.read() as db:
+        assert db.execute("SELECT version FROM schema_version").fetchone()["version"] == version
+    assert not list(tmp_path.glob("*.bak-*")), "no migration backup: nothing was migrated"

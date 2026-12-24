@@ -415,6 +415,7 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     ("events", "watch.route_unserved"): _WATCH,
     ("events", "watch.route_starved"): _WATCH,
     ("events", "reconcile.host_offline"): {"host": STATE, "last_seen": STATE},
+    ("events", "reconcile.work_stuck"): {"waiting": STATE, "roots": STATE, "since": STATE},
     **{("events", type_): fields for type_, fields in _GATE_LANDING.items()},
     **{("events", what.type): _MERGER for what in MergerEventType},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,
