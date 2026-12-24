@@ -147,6 +147,15 @@ def render(view: control.StatusView) -> str:
     parts += ["", "Hosts:", _hosts(view) if view.hosts else "  no host reports"]
     if view.hosts:
         parts.append("  (SLOTS U/E/M: used, effective and most slots; - : not reported)")
+    if view.held_up:
+        parts += ["", "Held up by:"]
+        parts += [
+            f"  ticket {r.ticket} ({r.project}) {r.title}: {r.what}, {r.behind} waiting"
+            for r in view.held_up
+        ]
+        more = (view.held_up_total or 0) - len(view.held_up)
+        if more > 0:
+            parts.append(f"  and {more} more")
     if view.merger is not None:
         parts += ["", "Merger:"]
         parts += [f"  {line}" for line in view.merger] or ["  no lane yet"]

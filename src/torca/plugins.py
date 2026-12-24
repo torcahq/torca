@@ -639,6 +639,7 @@ class Notification(BaseModel):
         "merger_needs_you",
         "merger_green",
         "merger_stuck",
+        "work_stuck",
     ]
     severity: Literal["info", "warning", "error"]
     title: str

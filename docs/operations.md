@@ -621,6 +621,30 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
 
+**Every ready ticket waits for one that needs a person** (`work_stuck` notice, a warning). No job runs or waits in
+Prefect, a fresh host accepts work and has a free slot, no pause of `all` and no outage explains it, and every ready
+ticket (those of a paused project left out) has waited longer than `[reconcile] work_stuck_after_s` (30 minutes),
+directly or through a chain of `after` and overlap waits, for a **root**: a ticket that is `blocked`, `cancelled` or
+`held`. A ready ticket whose prerequisite does not exist, and the lowest ticket of a cycle of waits, are roots too. A
+chain that ends at a `claimed` or `running` ticket is not stuck. For the notice a ticket `in_review` counts as a root
+too: when nothing has run or changed for that long, its pull request waits for a review or a merge. The notice says how many tickets wait
+and lists the 10 roots that hold up the most, each with its project, title, state, how many tickets wait behind it
+and the last reason on it (one line), then "and N more". It is sent once per episode: the next one comes only after a
+job has started, also across a restart of the Bridge. `torca status` lists the first 5 roots under "Held up by"
+(`held_up` and `held_up_total` in `--json`) whenever a ready ticket waits for one, also while other jobs run, and
+`torca ticket show` adds the root to the waiting line when it is not the next ticket itself: `waits for ticket 3805
+(held up by 3800, blocked)`. What to do with a root:
+
+- **blocked**: read why (`torca ticket show <id>`), fix the cause (base branch, ticket text, a login) and
+  `torca ticket requeue <id>`. If its result is good as it is, merge its pull request by hand: the landing step then
+  closes it as `done` and the tickets behind it start.
+- **in_review**: review its pull request and merge it, or send the ticket back with `torca ticket requeue <id>`.
+- **cancelled**: if the work is still wanted, `torca ticket requeue <id>`. If it is not, the tickets behind it must
+  stop waiting for it: cancel them too (`torca ticket cancel <id>`), or add them again without it in `after`.
+- **held**: approve it (`torca ticket approve <id>`) or cancel it.
+- **missing prerequisite** or **cycle**: add the ticket named again with an `after` that names only tickets that
+  exist and do not wait for it, and cancel the old one.
+
 **Paused while a run was waiting.** A pause of `all`, a project, a runner or an account: intake starts no new run
 for it, and a worker declines a run that was already waiting. This counts as no attempt, decline or infrastructure
 failure: the ticket goes back to `ready`, and starts when the pause is lifted.
@@ -712,6 +736,32 @@ For other tools and audits, [event sinks](event-sinks.md) push events as they ha
 torca metrics
 torca events export --since 7d
 ```
+
+### When a pass is slow
+
+`torca cloud run` and the reconcile pass time each pass and each of its parts. A pass that is too slow logs one
+warning with its time and its three slowest parts, by name only:
+
+```text
+slow pass: 21.2 s of a 30 s interval; ticket_text 18.0 s, ticket 1.0 s, run 0.7 s
+slow reconcile pass: 24.3 s (limit 20 s); step landing_act 19.1 s, pull_requests 3.0 s, leases 0.8 s
+```
+
+- **`torca cloud run`** warns when collecting takes more than half of the push interval the service set. A
+  connector that keeps going over its interval sends late, and the web app shows its Bridge and workers as offline.
+  The parts are the collectors (the record kinds). After a warning, the next one comes only after an hour, or when
+  a pass takes twice as long as the one last warned about.
+- **Reconcile** warns when a pass takes more than 20 seconds. The parts are its checks (`pauses`, `runs`,
+  `leases`, `cancelled`, `pending`, `tickets`, `claims`, `promote`, `pull_requests`, `merged`, `host_notices`)
+  and its extra steps (`step <name>`); a check or step that failed or was skipped is timed too. `torca bridge run`
+  runs each pass in a new process, so every slow pass warns: there is no hour between them.
+
+With the log at debug level, every pass logs its time and slowest parts, so you can see a creep before it warns.
+
+What to look at: the slowest part first. A collector or step that grew with the data (more tickets, events or
+runs) points at a store or `torca.db` that needs a look (`torca doctor`, its size, a backup and restore); one that
+waits on the network points at Prefect, GitHub or the service. Compare with the log of the days before: the
+warning says how slow, the debug lines say since when.
 
 ## Held tickets
 

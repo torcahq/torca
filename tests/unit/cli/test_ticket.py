@@ -640,3 +640,26 @@ def test_show_prints_why_a_ready_ticket_waits(store: Store) -> None:
 
     ok("hold", "1")
     assert "waiting" not in ok("show", "1")
+
+
+def test_show_names_the_ticket_that_holds_up_a_chain(store: Store) -> None:
+    add("Root")  # 1
+    add("Middle", "--after", "1")  # 2
+    add("Last", "--after", "2")  # 3
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'blocked' WHERE id = 1")
+    since = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
+    store.replace_wait_reasons(
+        {
+            2: ("after", {"tickets": [1]}, "waits for ticket 1"),
+            3: ("after", {"tickets": [2]}, "waits for ticket 2"),
+        },
+        since,
+    )
+    assert "waiting: waits for ticket 2 (held up by 1, blocked) (since" in ok("show", "3")
+    assert json.loads(ok("show", "3", "--json"))["held_up_by"] == 1
+    # The next ticket is the root itself: nothing to add.
+    shown = ok("show", "2")
+    assert "waiting: waits for ticket 1 (since" in shown
+    assert "held up by" not in shown
+    assert json.loads(ok("show", "2", "--json"))["held_up_by"] == 1
