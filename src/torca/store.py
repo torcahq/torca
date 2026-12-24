@@ -4,7 +4,8 @@ It holds the tickets of torca tickets, their history (``ticket_events``), the li
 (``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
 each runner account's quota windows (``quota_windows``) and why each ready ticket waits
 (``wait_reasons``, ``wait_pass``) with the forecast of what starts next (``forecast_slots``,
-``forecast_pass``). Only the Bridge writes it.
+``forecast_pass``) and the first three places of the forecasts of the last days
+(``forecast_tops``). Only the Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -52,6 +53,7 @@ __all__ = [
     "Event",
     "ForecastPass",
     "ForecastRow",
+    "ForecastTop",
     "HostToken",
     "QuotaWindowRow",
     "Store",
@@ -386,6 +388,47 @@ def _prerequisites(
     return list(found)
 
 
+TOP_PLACES = 3
+"""How many first places of a forecast ``forecast_tops`` keeps (``torca plan --check``)."""
+
+TOP_KEEP = timedelta(days=7)
+"""How long a row of ``forecast_tops`` is kept."""
+
+TOP_ROWS = 2000
+"""Most rows ``forecast_tops`` keeps, whatever their age."""
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastTop:
+    """The first places of one forecast, as stored in ``forecast_tops``."""
+
+    at: datetime
+    tickets: tuple[int, ...]
+
+
+def _write_top(db: sqlite3.Connection, at: datetime, rows: Sequence[ForecastRow]) -> None:
+    """Keep the first :data:`TOP_PLACES` of a forecast when they differ from the last kept."""
+    top = [r.ticket_id for r in sorted(rows, key=lambda r: r.position)[:TOP_PLACES]]
+    if not top:
+        return
+    last = db.execute(
+        "SELECT first, second, third FROM forecast_tops ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    padded = (top + [None] * TOP_PLACES)[:TOP_PLACES]
+    if last is not None and list(last) == padded:
+        return
+    db.execute(
+        "INSERT INTO forecast_tops (at, first, second, third) VALUES (?, ?, ?, ?)",
+        (_stamp(at), *padded),
+    )
+    db.execute("DELETE FROM forecast_tops WHERE at < ?", (_stamp(at - TOP_KEEP),))
+    db.execute(
+        "DELETE FROM forecast_tops WHERE id <= (SELECT id FROM forecast_tops"
+        " ORDER BY id DESC LIMIT 1 OFFSET ?)",
+        (TOP_ROWS,),
+    )
+
+
 class Store:
     """Access to one ``torca.db``. Opening it creates or upgrades the schema."""
 
@@ -647,10 +690,18 @@ class Store:
         with self.read() as db:
             return self.find_ticket(db, ticket_id)
 
-    def _select(self, where: str, params: Sequence[object], tail: str) -> list[Ticket]:
+    def _select(
+        self, where: str, params: Sequence[object], tail: str, *, bodies: bool = True
+    ) -> list[Ticket]:
         # `where` and `tail` are constants of this module; values always go through `params`.
-        query = f"SELECT * FROM tickets t WHERE {where} {tail}"  # noqa: S608
         with self.read() as db:
+            columns = "*"
+            if not bodies:  # every column but the body, which comes back empty
+                columns = ", ".join(
+                    "'' AS body" if r["name"] == "body" else f't."{r["name"]}"'
+                    for r in db.execute("PRAGMA table_info(tickets)")
+                )
+            query = f"SELECT {columns} FROM tickets t WHERE {where} {tail}"  # noqa: S608
             return [_ticket(row) for row in db.execute(query, params)]
 
     def list_tickets(
@@ -660,6 +711,7 @@ class Store:
         limit: int | None = None,
         unblocked: bool = False,
         per_project: bool = False,
+        bodies: bool = True,
     ) -> list[Ticket]:
         """Tickets in ``states`` (default: all) in line order: highest priority first, then by
         ``place`` (which ``ticket move`` sets), then oldest first, then by id.
@@ -671,6 +723,8 @@ class Store:
         best, and so on (within a round, in the usual order) until ``limit`` is reached. The
         chosen tickets come back in the usual order. Without it, ``limit`` keeps the first
         tickets overall, so one busy project can fill it alone.
+
+        Without ``bodies``, each ticket's ``body`` is empty and is not read.
         """
         where, params = "1", list[object]()
         if states is not None:
@@ -698,7 +752,7 @@ class Store:
         elif limit is not None:
             tail += " LIMIT ?"
             params.append(max(limit, 0))
-        return self._select(where, params, tail)
+        return self._select(where, params, tail, bodies=bodies)
 
     def tickets_since(self, ts: datetime) -> list[Ticket]:
         """Tickets changed at or after ``ts`` (by ``updated_at``), oldest change first."""
@@ -1113,6 +1167,7 @@ class Store:
                 " placed = excluded.placed, cut = excluded.cut, old = 0",
                 (_stamp(facts.at), facts.horizon_s, facts.lookahead, facts.placed, int(facts.cut)),
             )
+            _write_top(db, facts.at, rows)
         else:
             db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
         found = db.execute("SELECT * FROM forecast_pass WHERE id = 1").fetchone()
@@ -1207,6 +1262,48 @@ class Store:
             )
             for r in rows
         ]
+
+    def forecast_tops(self, since: datetime) -> list[ForecastTop]:
+        """The first places of the forecasts kept since ``since``, oldest first."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM forecast_tops WHERE at >= ? ORDER BY id", (_stamp(since),)
+            ).fetchall()
+        return [
+            ForecastTop(
+                at=datetime.fromisoformat(r["at"]),
+                tickets=tuple(r[c] for c in ("first", "second", "third") if r[c] is not None),
+            )
+            for r in rows
+        ]
+
+    def submits(
+        self, ticket_ids: Collection[int], since: datetime
+    ) -> list[tuple[int, int, datetime]]:
+        """The ``job.submitted`` events of ``ticket_ids`` at or after ``since`` as (ticket id,
+        event id, time), oldest first (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return []
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT ticket_id, id, ts FROM events WHERE type = 'job.submitted'"
+                " AND ticket_id IN (SELECT value FROM json_each(?)) AND ts >= ? ORDER BY id",
+                (json.dumps(ids), _stamp(since)),
+            ).fetchall()
+        return [(int(r["ticket_id"]), int(r["id"]), datetime.fromisoformat(r["ts"])) for r in rows]
+
+    def ticket_states(self, ticket_ids: Collection[int]) -> dict[int, ItemState]:
+        """The present state of each of ``ticket_ids`` that exists (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return {}
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT id, state FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            ).fetchall()
+        return {int(r["id"]): ItemState(r["state"]) for r in rows}
 
     def forecast_record(self) -> dict[str, Any] | None:
         """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""

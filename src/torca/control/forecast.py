@@ -1,8 +1,10 @@
-"""``torca plan``: the forecast of the last intake pass, read out of the Bridge store."""
+"""``torca plan``: the forecast of the last intake pass, read out of the Bridge store, and
+``torca plan --check``: how often the first places of past forecasts started in that order."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from pydantic import Field
@@ -12,7 +14,7 @@ from torca.config.load import load_config
 from torca.control import NotFound, ViewModel
 from torca.model import ItemState
 from torca.redact import redact_model
-from torca.store import DB_NAME, Store
+from torca.store import DB_NAME, TOP_KEEP, TOP_PLACES, ForecastTop, Store
 
 StrPath = str | os.PathLike[str]
 
@@ -103,3 +105,108 @@ def forecast(config_path: StrPath | None) -> ForecastView:
 
 def _seconds(value: float) -> timedelta:
     return timedelta(seconds=value)
+
+
+# -------------------------------------------------------------------------------- the check
+
+
+class CheckedForecast(ViewModel):
+    """The first places of one past forecast and what became of them."""
+
+    at: datetime
+    tickets: list[int]
+    """The tickets at places 1, 2 and 3 (fewer when fewer were placed)."""
+    started: list[int]
+    """Those of ``tickets`` that started since, in the order they did."""
+    verdict: str
+    """``in_order``: all started, in that order; ``out_of_order``: one started before a ticket
+    placed ahead of it (whether or not all started); ``dropped``: those that started did so in
+    order, but another can no longer start (cancelled, held again, finished without a submit,
+    or gone); ``open``: not all of them started yet, and the rest still can."""
+
+
+class ForecastCheck(ViewModel):
+    """How often the first places of the forecasts of the last days started in that order."""
+
+    since: datetime
+    days: int
+    places: int = TOP_PLACES
+    forecasts: int = 0
+    """Forecasts kept since ``since`` (a pass whose first places did not change keeps none)."""
+    in_order: int = 0
+    out_of_order: int = 0
+    dropped: int = 0
+    open: int = 0
+    in_order_pct: float | None = None
+    """``in_order`` of the forecasts that can be judged (all but ``open``); ``None`` without
+    one."""
+    checked: list[CheckedForecast] = Field(default_factory=list)
+
+
+_CAN_START = frozenset({ItemState.READY, ItemState.CLAIMED, ItemState.RUNNING, ItemState.RETRY})
+"""The states of a ticket that may still start (``retry`` waits for its next try)."""
+
+
+def check_tops(
+    tops: Sequence[ForecastTop],
+    submits: Sequence[tuple[int, int, datetime]],
+    *,
+    since: datetime,
+    days: int,
+    states: Mapping[int, ItemState] | None = None,
+) -> ForecastCheck:
+    """Judge each of ``tops`` by the first submit of each of its tickets at or after its time
+    (``submits``: ticket id, event id, time, oldest first); a later submit of the same ticket (a
+    retry) does not count. ``states`` holds each ticket's present state: a ticket missing there,
+    or in a state that cannot start, has dropped out. No I/O."""
+    states = {} if states is None else states
+    checked: list[CheckedForecast] = []
+    for top in tops:
+        first: dict[int, int] = {}
+        for ticket_id, event_id, ts in submits:
+            if ts >= top.at and ticket_id in top.tickets and ticket_id not in first:
+                first[ticket_id] = event_id
+        started = sorted(first, key=first.__getitem__)
+        if started != list(top.tickets[: len(started)]):
+            verdict = "out_of_order"
+        elif len(started) == len(top.tickets):
+            verdict = "in_order"
+        elif any(states.get(t) not in _CAN_START for t in top.tickets if t not in first):
+            verdict = "dropped"
+        else:
+            verdict = "open"
+        checked.append(
+            CheckedForecast(at=top.at, tickets=list(top.tickets), started=started, verdict=verdict)
+        )
+    counts = {
+        v: sum(1 for c in checked if c.verdict == v)
+        for v in ("in_order", "out_of_order", "dropped", "open")
+    }
+    done = counts["in_order"] + counts["out_of_order"] + counts["dropped"]
+    return ForecastCheck(
+        since=since,
+        days=days,
+        forecasts=len(checked),
+        in_order=counts["in_order"],
+        out_of_order=counts["out_of_order"],
+        dropped=counts["dropped"],
+        open=counts["open"],
+        in_order_pct=None if not done else round(100 * counts["in_order"] / done, 1),
+        checked=checked,
+    )
+
+
+def check(config_path: StrPath | None, *, now: datetime | None = None) -> ForecastCheck:
+    """``torca plan --check``: the forecasts of the last 7 days against the starts. Raises
+    :class:`NotFound` when there is no store yet."""
+    cfg = load_config(config_path)
+    path = paths.data_dir(cfg.bridge.data_dir) / DB_NAME
+    if not path.is_file():
+        raise NotFound(f"there is no store at {path}")
+    store = Store(path)
+    since = (now or store.clock()) - TOP_KEEP
+    tops = store.forecast_tops(since)
+    ids = {t for top in tops for t in top.tickets}
+    submits = store.submits(ids, tops[0].at) if tops else []
+    states = store.ticket_states(ids)
+    return check_tops(tops, submits, since=since, days=TOP_KEEP.days, states=states)

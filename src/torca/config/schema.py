@@ -857,6 +857,9 @@ class ReconcileConfig(_Table):
     #: Every ready ticket waits this long for one that needs a person before ``work_stuck``
     #: tells someone (:mod:`torca.core.work_stuck`).
     work_stuck_after_s: PositiveDuration = 1800
+    #: A queue with tickets that could start starts none this long before ``queue_idle`` tells
+    #: someone (:mod:`torca.core.queue_idle`); 0 switches the notice off.
+    queue_idle_after_s: Annotated[Duration, Field(ge=0)] = 6 * 3600
 
 
 class ReposConfig(_Table):

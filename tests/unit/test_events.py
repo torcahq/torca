@@ -95,6 +95,17 @@ ROWS: list[tuple[EventKind, dict[str, Any]]] = [
         EventKind.RECONCILE_WORK_STUCK,
         {"waiting": 3, "roots": [3800], "since": "2026-12-23T08:00:00+00:00"},
     ),
+    (
+        EventKind.RECONCILE_QUEUE_IDLE,
+        {
+            "queue": "q_k3x9ab",
+            "name": "nightly",
+            "waiting": 4,
+            "since": "2026-12-23T02:00:00+00:00",
+            "reason": "limit reached",
+        },
+    ),
+    (EventKind.RECONCILE_QUEUE_IDLE_ENDED, {"queue": "q_k3x9ab"}),
 ]
 
 

@@ -52,6 +52,8 @@ __all__ = [
     "JobSubmitted",
     "MergeQueued",
     "PauseSet",
+    "QueueIdle",
+    "QueueIdleEnded",
     "Rebuild",
     "RebuildWanted",
     "StoredPlan",
@@ -118,6 +120,8 @@ class EventKind(StrEnum):
     REPOS_PRUNE = "repos.prune"
     RECONCILE_DISK_PRESSURE = "reconcile.disk_pressure"
     RECONCILE_WORK_STUCK = "reconcile.work_stuck"
+    RECONCILE_QUEUE_IDLE = "reconcile.queue_idle"
+    RECONCILE_QUEUE_IDLE_ENDED = "reconcile.queue_idle_ended"
     WATCH_AUTH_FAILED = "watch.auth_failed"
     WATCH_AUTH_CLEARED = "watch.auth_cleared"
     WATCH_ROUTE_SERVED = "watch.route_served"
@@ -331,6 +335,34 @@ class WorkStuck(EventPayload):
     """When the episode began (ISO 8601)."""
 
 
+class QueueIdle(EventPayload):
+    """``reconcile.queue_idle``: the ``queue_idle`` notice of one episode of a queue was sent
+    (:mod:`torca.core.queue_idle`); the dedup key names the queue and the episode."""
+
+    queue: str = ""
+    """The queue's id."""
+    name: str = ""
+    """Its name when the notice was sent."""
+    waiting: StrictInt = 0
+    """How many of its tickets could start."""
+    since: str | None = None
+    """Since when it started none (ISO 8601)."""
+    reason: str = ""
+    """The most common stored wait reason of those tickets."""
+
+
+class QueueIdleEnded(EventPayload):
+    """``reconcile.queue_idle_ended``: the wait of a queue ends here, so its next wait is a new
+    episode that starts no earlier than this event (:mod:`torca.core.queue_idle`)."""
+
+    queue: str = ""
+    """The queue's id; ``*`` for every queue (``all`` paused, an outage, a Bridge start)."""
+    why: str = "nothing_to_start"
+    """``nothing_to_start`` (its notice was sent and it has nothing that could start),
+    ``started`` (it started something after its notice), ``held`` (a person paused it, its
+    project or ``all``, or an outage pause holds) or ``resumed`` (that hold ended)."""
+
+
 PAYLOADS: dict[EventKind, type[EventPayload]] = {
     EventKind.ITEM_CLAIMED: ItemClaimed,
     EventKind.ITEM_RELEASED: ItemChange,
@@ -349,6 +381,8 @@ PAYLOADS: dict[EventKind, type[EventPayload]] = {
     EventKind.LANDING_SUPERSEDED: Superseded,
     EventKind.LANDING_SUPERSEDED_CLOSED: SupersededClosed,
     EventKind.RECONCILE_WORK_STUCK: WorkStuck,
+    EventKind.RECONCILE_QUEUE_IDLE: QueueIdle,
+    EventKind.RECONCILE_QUEUE_IDLE_ENDED: QueueIdleEnded,
 }
 """The payload model of each kind that has one."""
 

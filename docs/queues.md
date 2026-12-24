@@ -224,6 +224,37 @@ The cloud connector sends one `plan` record (key `current`) with these facts and
 only when a position, a reason, a host or the minute of an expected start changed, so an idle Bridge sends
 nothing ([cloud protocol](cloud-protocol.md)). On a normal machine, 200 tickets and 16 slots take about 0.2 s.
 
+## How good the forecast is
+
+```console
+$ torca plan --check
+forecasts of the last 7 days: 41
+first 3 places started in that order: 30 of 38 (78.9 %)
+started in another order: 7
+dropped out before all started: 1
+not all started yet: 3
+
+in another order:
+  2026-12-22T10:00:00+00:00  forecast 42, 43, 44  started 43, 42, 44
+```
+
+Of the forecasts of the last 7 days, it counts how often the tickets in the first three places really started
+(their next `job.submitted` event) in that order. Only a ticket's first submit after the forecast counts, so a
+retry does not change the verdict. A forecast is out of order as soon as a ticket started before one placed ahead
+of it, whether or not that one starts later (it may have moved to another queue). It is dropped when those that
+started did so in order but another can no longer start: it was cancelled, held again, finished without a submit
+after the forecast, or is gone. A forecast whose first places have not all started yet, and all still can, counts
+as open, not as wrong; with fewer than three placed, those placed count. The percentage is of the forecasts
+judged (all but the open ones). `--json` gives the counts (`in_order`, `out_of_order`, `dropped`, `open`), the
+percentage (`in_order_pct`, `null` while none could be judged) and each forecast with its `tickets`, the
+`started` ones in the order they started and its `verdict` (`in_order`, `out_of_order`, `dropped`, `open`).
+
+The stored forecast holds the last pass only, so the Bridge keeps a little more for this: table `forecast_tops`
+(store schema 21) with the time and the first three tickets of each forecast whose first three places differ from
+those of the one before. A pass that changes nothing at the top writes nothing; rows older than 7 days, and all but
+the newest 2000, are deleted when a row is added. Forecasts made before the upgrade are not there, so the check
+starts empty. Backups and restores keep the table with the rest of the store.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a
