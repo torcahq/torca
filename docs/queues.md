@@ -137,6 +137,10 @@ is refused rather than changed. It is recorded in the ticket's history (`torca e
 who made it and the old and the new value; `ticket show` prints the band and who set the priority last and when.
 All of them take `--json` and run on the Bridge through the [remote CLI](remote-cli.md) like any other.
 
+A ticket can also carry its tracker's own priority word, which torca's priority follows until a person sets it:
+see [the tracker's priority](ticket-queues.md#the-trackers-priority). `set` and `move` end following;
+`torca ticket set <id> --follow-tracker` gives it back.
+
 ## Why a ready ticket waits
 
 After every pass (not `torca intake --dry-run`, which only prints them), intake stores why each `ready` ticket did

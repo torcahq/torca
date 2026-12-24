@@ -420,7 +420,14 @@ def test_the_previous_store_migrates(tmp_path: Path, monkeypatch: pytest.MonkeyP
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
         old = Store(path, clock=lambda: NOW)
-        old.add_ticket(project="app", title="t", created_by="cli:octo")
+        # Plain SQL: today's add_ticket writes columns that later migrations add.
+        with old.transaction() as db:
+            db.execute(
+                "INSERT INTO tickets (project, title, body, labels_json, priority, state,"
+                " created_by, created_at, updated_at, after_json, overrides_json)"
+                " VALUES ('app', 't', '', '[]', 50, 'ready', 'cli:octo',"
+                " '2026-06-01T12:00:00.000000Z', '2026-06-01T12:00:00.000000Z', '[]', '{}')"
+            )
         with old.read() as db, pytest.raises(sqlite3.OperationalError):
             db.execute("SELECT * FROM merger_lanes")
     new = Store(path, clock=lambda: NOW)

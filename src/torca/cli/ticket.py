@@ -195,6 +195,13 @@ def add(
     priority: Annotated[
         int | None, typer.Option(metavar="N", help="0 to 100, higher first (default 50).")
     ] = None,
+    tracker_priority: Annotated[
+        str | None,
+        typer.Option(
+            metavar="WORD",
+            help="The tracker's own priority, such as P1. Without --priority, torca's follows it.",
+        ),
+    ] = None,
     after: Annotated[
         list[str] | None,
         typer.Option(metavar="ID", help="Wait for this ticket (ID or ref:X). Repeatable."),
@@ -261,6 +268,7 @@ def add(
         "labels": label or None,
         "touches": touches or None,
         "priority": priority,
+        "tracker_priority": tracker_priority,
         "after": _after(after or []) or None,
         "model": model,
         "timeout_s": timeout,
@@ -302,6 +310,8 @@ def add(
         emit_json(view)
     elif view.created:
         typer.echo(f"added ticket {view.id}")
+    elif view.tracker_changed:
+        typer.echo(f"ticket {view.id} already has this external ref; its tracker priority changed")
     else:
         typer.echo(f"ticket {view.id} already has this external ref; nothing added")
 
@@ -413,6 +423,14 @@ def _waiting_text(view: control.TicketDetailView) -> str | None:
     return f"{view.waiting} (since {view.waiting_since.isoformat()})"
 
 
+def _tracker_text(view: control.TicketDetailView) -> str | None:
+    if view.tracker_priority is None:
+        return None
+    how = "followed" if view.follows_tracker else "set by hand"
+    differs = ", differs from the map" if view.tracker_differs else ""
+    return f"{view.tracker_priority!r} ({how}{differs})"
+
+
 @app.command()
 def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
@@ -432,6 +450,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("priority", f"{view.priority} ({view.band})"),
         ("priority set by", view.priority_set_by),
         ("priority set", view.priority_set_at.isoformat() if view.priority_set_at else None),
+        ("tracker priority", _tracker_text(view)),
         ("labels", ", ".join(view.labels) or None),
         ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
@@ -572,20 +591,59 @@ def set_command(
     ctx: typer.Context,
     ticket_id: TicketId,
     priority: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--priority",
             metavar="urgent|high|normal|low|N",
             help="A band, or a number from 0 to 100.",
         ),
-    ],
+    ] = None,
+    follow_tracker: Annotated[
+        bool,
+        typer.Option(
+            "--follow-tracker",
+            help="Let the priority follow the tracker's again, through tracker_priorities.",
+        ),
+    ] = False,
+    tracker_priority: Annotated[
+        str | None,
+        typer.Option(
+            "--tracker-priority",
+            metavar="WORD",
+            help="Store the tracker's new priority word (for a tracker sync); any state.",
+        ),
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
-    """Change the priority of a held or ready ticket."""
+    """Change the priority of a held or ready ticket, or the tracker's priority of a ticket."""
     chosen = options(ctx)
+    as_json = json_output or chosen.json_output
+    if sum((priority is not None, follow_tracker, tracker_priority is not None)) != 1:
+        raise typer.BadParameter(
+            "give exactly one of --priority, --follow-tracker and --tracker-priority"
+        )
+    if tracker_priority is not None:
+        with _failures():
+            change = control.set_tracker_priority(_config(chosen), ticket_id, tracker_priority)
+        if as_json:
+            emit_json(change)
+        elif not change.changed:
+            word = change.tracker_priority
+            typer.echo(f"ticket {change.id} has tracker priority {word!r} already")
+        else:
+            typer.echo(
+                f"tracker priority of ticket {change.id} is {change.tracker_priority!r}; "
+                f"priority {change.old_priority} -> {change.priority}"
+                + ("" if change.follows_tracker else " (set by hand, kept)")
+            )
+        return
     with _failures():
-        view = control.set_priority(_config(chosen), ticket_id, priority)
-    _line_change(view, json_output or chosen.json_output, "changed")
+        if follow_tracker:
+            view = control.follow_tracker(_config(chosen), ticket_id)
+        else:
+            assert priority is not None  # noqa: S101 - one of the three, checked above
+            view = control.set_priority(_config(chosen), ticket_id, priority)
+    _line_change(view, as_json, "changed")
 
 
 @app.command("move")

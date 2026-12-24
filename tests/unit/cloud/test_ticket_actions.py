@@ -253,6 +253,8 @@ def test_set_priority_with_a_matching_expect(env: Env) -> None:
         "old_before": None,
         "before": None,
         "notes": [],
+        "old_follows_tracker": False,
+        "follows_tracker": False,
     }
     assert env.line() == [second, first]
     ticket = env.ticket(second)
@@ -771,3 +773,61 @@ def test_unchanged_host_handlers_are_found_by_name() -> None:
         "pause_host",
         "resume_host",
     }
+
+
+def test_set_priority_can_follow_the_tracker_again_and_undo_it(env: Env) -> None:
+    """QUEUES-TRACKER-PRIORITY: a word not in the (empty) map gives 50."""
+    ticket_id = env.add(held=False, priority=50, tracker_priority="P1", follows_tracker=True)
+    first = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "priority": 65})
+    env.run()
+    done = env.result(first)["result"]
+    assert (done["old_follows_tracker"], done["follows_tracker"]) == (True, False)
+    assert env.ticket(ticket_id).follows_tracker is False
+
+    # Undo of a change that ended following: follow the tracker again.
+    undo = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "follow_tracker": True})
+    env.run()
+    again = env.result(undo)["result"]
+    assert again["changed"] is True
+    assert (again["old_priority"], again["priority"]) == (65, 50)
+    assert (again["old_follows_tracker"], again["follows_tracker"]) == (False, True)
+    ticket = env.ticket(ticket_id)
+    assert (ticket.priority, ticket.follows_tracker, ticket.tracker_priority) == (50, True, "P1")
+
+    # And its undo sets the number by hand again.
+    back = env.ask(
+        "ticket.set_priority", {"ticket_id": ticket_id, "priority": again["old_priority"]}
+    )
+    env.run()
+    assert env.result(back)["state"] == "done"
+    assert (env.ticket(ticket_id).priority, env.ticket(ticket_id).follows_tracker) == (65, False)
+
+
+def test_undo_of_a_move_follows_the_tracker_again(env: Env) -> None:
+    """The undo of docs/cloud-protocol.md: ``follow_tracker`` alone, no move after it."""
+    env.add(held=False, priority=50)
+    ticket_id = env.add(held=False, priority=50, tracker_priority="P1", follows_tracker=True)
+    moved = env.ask("ticket.move", {"ticket_id": ticket_id, "to": "top"})
+    env.run()
+    done = env.result(moved)["result"]
+    assert (done["old_follows_tracker"], done["old_position"], done["position"]) == (True, 2, 1)
+    undo = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "follow_tracker": True})
+    env.run()
+    back = env.result(undo)["result"]
+    assert (back["follows_tracker"], back["priority"], back["position"]) == (True, 50, 2)
+    assert env.ticket(ticket_id).following is True
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{}, {"priority": "high", "follow_tracker": True}, {"follow_tracker": False}],
+)
+def test_set_priority_takes_exactly_one_of_priority_and_follow(args: dict[str, Any]) -> None:
+    from pydantic import ValidationError
+
+    from torca.contracts.cloud.requests.tickets import SetPriorityArgs
+
+    with pytest.raises(ValidationError, match="exactly one"):
+        SetPriorityArgs.model_validate({"ticket_id": 1, **args})
+    # An older web app sends only `priority`, as before.
+    assert SetPriorityArgs.model_validate({"ticket_id": 1, "priority": 65}).follow_tracker is False

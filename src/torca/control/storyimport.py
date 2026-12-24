@@ -23,6 +23,7 @@ from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
 from torca.redact import redact_model
 from torca.store import Store, StoreError
+from torca.tracker_priority import tracker_value
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,13 @@ def _prerequisites_first(tickets: list[PlannedTicket]) -> Iterator[PlannedTicket
         yield ticket
 
 
+def _priority(config: TorcaConfig, project: str, given: int | None, word: str | None) -> int:
+    """An explicit priority stands; without one a tracker word gives the mapped one, else 50."""
+    if given is not None:
+        return given
+    return 50 if word is None else tracker_value(config, project, word)
+
+
 def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) -> ImportView:
     """Add every ticket of ``plan`` in one transaction, ``held``, or ``ready`` with ``approve``.
 
@@ -177,7 +185,11 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 source=story.source,
                 group=story.group,
                 release=story.release,
-                priority=50 if story.priority is None else story.priority,
+                priority=_priority(
+                    plan.config, ticket.project, story.priority, story.tracker_priority
+                ),
+                tracker_priority=story.tracker_priority,
+                follows_tracker=story.priority is None,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
                 overrides=TicketOverrides(tier=story.tier, size=story.size),
                 state=ItemState.READY if approve else ItemState.HELD,
