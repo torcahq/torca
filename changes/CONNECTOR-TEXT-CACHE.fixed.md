@@ -1,1 +1,0 @@
-`torca cloud run` redacts a ticket's text only when it changed, not every ticket at every pass: with thousands of tickets a pass took about 20 seconds, so the web app got its copy late. (CONNECTOR-TEXT-CACHE)

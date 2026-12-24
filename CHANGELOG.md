@@ -6,6 +6,21 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.5.11 (2026-12-23)
+
+## Added
+
+- A slow pass says so: `torca cloud run` logs a warning when collecting takes more than half of the push interval, and the reconcile pass when it takes more than 20 s, each with the pass's time and its three slowest collectors or steps. After a warning the next one comes after an hour, or when the time has doubled; at debug level every pass logs its time. See "When a pass is slow" in `docs/operations.md`. (PERF-PASS-TIME) (PERF-PASS-TIME)
+- When no job runs, a host is free and every ready ticket has waited longer than `[reconcile] work_stuck_after_s` (default 30 minutes), directly or through a chain, for a `blocked`, `cancelled` or `held` ticket or one `in_review`, the Bridge sends one `work_stuck` notice per episode that names the tickets that hold up the most and how many wait behind each. `torca status` shows the blocked, cancelled and held ones under "Held up by" (also in `--json`), and `torca ticket show` adds the root to the waiting line: `waits for ticket 3805 (held up by 3800, blocked)`. (WORK-STUCK) (WORK-STUCK)
+
+## Fixed
+
+- `torca cloud run` redacts a ticket's text only when it changed, not every ticket at every pass: with thousands of tickets a pass took about 20 seconds, so the web app got its copy late. (CONNECTOR-TEXT-CACHE) (CONNECTOR-TEXT-CACHE)
+- `torca cloud run` no longer reads every event of the store at each pass to find ticket summaries and finished runs: the `ticket_text` and `run` collectors keep what they need and read only the events after the last one they saw, starting again from zero when the epoch changes or the store was restored from a backup. The `run` collector keeps the newest 1000 finished runs and the flow run ids of at most 10000 jobs submitted and not yet finished. (PERF-CONNECTOR-EVENTS) (PERF-CONNECTOR-EVENTS)
+- Redaction stays fast on long runs such as `a.a.a…` or `a-a-a…`: 80 kB took 2.5 seconds and now takes about 0.02, so one odd line of agent output no longer holds up a worker's stream, nor one odd ticket text the Bridge. This also holds when the text has a password in a URL (`scheme://user:password@`) as well: that password is found in a separate linear scan and still redacted. (PERF-REDACT-URL) (PERF-REDACT-URL)
+- Reading the lifecycle events of one ticket uses a new index on `events (ticket_id, id)` instead of reading the whole table, and `torca ticket list` reads the flags of all listed tickets in one query instead of one per ticket (and filters by `--state` in the store). The output does not change. The store's schema goes to version 20: a read-only `torca` opening an older store still refuses it until the Bridge upgrades it. (PERF-TICKET-EVENTS) (PERF-TICKET-EVENTS)
+
+
 # torca 1.5.10 (2026-12-23)
 
 ## Added
