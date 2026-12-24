@@ -1,4 +1,4 @@
-"""PERF-REDACT-URL: text that cannot hold a password in a URL is redacted without `_URL_PASSWORD`.
+"""PERF-REDACT-URL: redaction is linear in long runs, also with a password in a URL in the text.
 
 The result must be the one of the full pattern; the reference here is the same redactor made to
 scan every text with :attr:`Redactor.pattern`, the pattern with every alternative.
@@ -63,12 +63,12 @@ _PIECES = [
 
 @contextmanager
 def _full_pattern_only() -> Iterator[None]:
-    saved = Redactor._pattern_for
-    Redactor._pattern_for = lambda self, text: self.pattern  # type: ignore[method-assign]
+    saved = Redactor._finditer
+    Redactor._finditer = lambda self, text, pos=0: self.pattern.finditer(text, pos)  # type: ignore[method-assign]
     try:
         yield
     finally:
-        Redactor._pattern_for = saved  # type: ignore[method-assign]
+        Redactor._finditer = saved  # type: ignore[method-assign]
 
 
 def _redactor() -> Redactor:
@@ -186,6 +186,40 @@ def test_long_run_is_fast(unit: str) -> None:
     t0 = time.perf_counter()
     r.redact(text)
     assert time.perf_counter() - t0 < _LIMIT
+
+
+@pytest.mark.parametrize("unit", ["a.", "a-"])
+@pytest.mark.parametrize("url", ["x://u:pw@h ", "https://bob:hunter2xyz@host.example/r.git "])
+@pytest.mark.parametrize("where", ["before", "after", "glued"])
+def test_long_run_with_a_password_in_a_url_is_fast(unit: str, url: str, where: str) -> None:
+    r = _redactor()
+    run = unit * 40_000
+    text = {"before": url + run, "after": run + url, "glued": run + url.lstrip("hx")}[where]
+    t0 = time.perf_counter()
+    out = r.redact(text)
+    assert time.perf_counter() - t0 < _LIMIT
+    assert out.count(REDACTED) == 1
+    assert f":{REDACTED}@" in out
+    assert out.replace(REDACTED, "pw" if "pw" in url else "hunter2xyz") == text
+
+
+def test_merged_scans_keep_the_order_of_the_full_pattern() -> None:
+    r = _redactor()
+    texts = [
+        # A token shape that begins inside the scheme run, before and after the URL's start.
+        f"x.{GHP}.http://u:pw@h",
+        f"{GHP}http://u:pw@h",
+        # A registered value as the password, and one in the user part.
+        f"a.b.http://u:{VALUE}@h {VALUE}",
+        f"http://{VALUE}:pw@h",
+        # Several URLs, a word char glued before the scheme, and a scheme after a non-ASCII letter.
+        "a.http://u:p@h b+c://v:q@h _http://w:r@h éhttp://x:s@h 9http://y:t@h",
+        "Bearer abcdefgh1234 http://u:pw@h",
+    ]
+    for text in texts:
+        out = r.redact(text)
+        with _full_pattern_only():
+            assert out == r.redact(text), text
 
 
 @pytest.mark.parametrize(

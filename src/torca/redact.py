@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -85,11 +85,17 @@ _URL_PASSWORD = r"(?P<urlpre>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+(?=@
 # and the `@` (no white space or `/` in between). Text without it cannot match `_URL_PASSWORD`, so
 # it is redacted with a pattern that leaves that alternative out: the alternative costs time
 # quadratic in the length of a run such as `a.a.a…` or `a-a-a…` (each word start scans to the end
-# of the run for a `://`), and an alternative that cannot match changes no result. The scheme is
-# not looked at here, so a scheme glued to anything (`1.http://u:p@h`) still takes the full
-# pattern. The search itself is linear: neither class takes `/`, so no character is scanned from
+# of the run for a `://`), and an alternative that cannot match changes no result. Text with it
+# is scanned with that pattern too, and the `_URL_PASSWORD` matches are found apart, from each
+# `_URL_CANDIDATE` back over the scheme before it (see `Redactor._finditer`). The scheme is not
+# bounded and nothing looks behind, so a scheme glued to anything (`1.http://u:p@h`) is still
+# found. The search itself is linear: neither class takes `/`, so no character is scanned from
 # more than one `://`.
 _URL_CANDIDATE = re.compile(r"://[^\s/:@]*:[^\s/@]+@")
+_URL_ONLY = re.compile(_URL_PASSWORD)
+_SCHEME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-")
+# Where a `_URL_PASSWORD` match may begin (its scheme's first character).
+_SCHEME_START = re.compile(r"\b[A-Za-z]")
 # A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
 # into lines).
 _LINE_BREAK = r"(?:\r?\n)?"
@@ -171,12 +177,56 @@ class Redactor:
                 self._pattern = re.compile("|".join(f"(?:{p})" for p in [*parts, _URL_PASSWORD]))
             return self._pattern, self._no_url
 
-    def _pattern_for(self, text: str) -> re.Pattern[str]:
-        """The pattern to scan ``text`` with: the one without `_URL_PASSWORD` when ``text`` cannot
-        match that alternative (same result, but linear on long runs of dots and dashes), else the
-        full one. A match never needs more than ``text``, so checking all of it is safe."""
-        full, no_url = self._patterns()
-        return full if _URL_CANDIDATE.search(text) else no_url
+    def _finditer(self, text: str, pos: int = 0) -> Iterator[re.Match[str]]:
+        """The matches of :attr:`pattern` in ``text`` from ``pos``, as ``finditer`` gives them, but
+        in time linear in long runs of dots and dashes.
+
+        Without a `_URL_CANDIDATE` in ``text`` that is the pattern without `_URL_PASSWORD` (an
+        alternative that cannot match changes nothing). With one, two scans are merged: that
+        pattern, and the `_URL_PASSWORD` matches, each found from a `_URL_CANDIDATE` at its
+        `://` back over the run of scheme characters before it to the leftmost word start. As
+        the scheme cannot hold a `:`, that run belongs to this `://` only. The match that begins
+        first is taken; on a tie the other one, as `_URL_PASSWORD` is the last alternative.
+        """
+        no_url = self._patterns()[1]
+        if _URL_CANDIDATE.search(text, pos) is None:
+            yield from no_url.finditer(text, pos)
+            return
+        cands = _URL_CANDIDATE.finditer(text, pos)
+        cand = next(cands, None)
+        run = -1  # where the run of scheme characters before `cand` begins; -1: not known yet
+        other: re.Match[str] | None = None
+        other_done = False
+        url: re.Match[str] | None = None
+        while True:
+            # A match found earlier is still the first one from `pos` if it begins there or later
+            # (a match does not depend on where the search began), so each is searched for once.
+            if not other_done and (other is None or other.start() < pos):
+                other = no_url.search(text, pos)
+                other_done = other is None
+            if url is not None and url.start() < pos:
+                url = None
+            while url is None and cand is not None:
+                c = cand.start()
+                if c > pos:
+                    if run < 0:
+                        run = c
+                        while run > 0 and text[run - 1] in _SCHEME_CHARS:
+                            run -= 1
+                    start = _SCHEME_START.search(text, max(pos, run), c)
+                    if start is not None:
+                        url = _URL_ONLY.match(text, start.start())
+                if url is None:
+                    cand = next(cands, None)
+                    run = -1
+            if url is not None and (other is None or url.start() < other.start()):
+                m, url = url, None
+            elif other is not None:
+                m, other = other, None
+            else:
+                return
+            yield m
+            pos = m.end()
 
     def redact(self, text: str) -> str:
         """Return ``text`` with every registered value and token shape replaced by :data:`REDACTED`.
@@ -185,7 +235,16 @@ class Redactor:
         """
         if not text:
             return text
-        return self._pattern_for(text).sub(_replacement, text)
+        out: list[str] = []
+        pos = 0
+        for m in self._finditer(text):
+            out.append(text[pos : m.start()])
+            out.append(_replacement(m))
+            pos = m.end()
+        if not out:
+            return text
+        out.append(text[pos:])
+        return "".join(out)
 
     def context_len(self) -> int:
         """How many raw characters already emitted a stream keeps as context: enough for the first
@@ -282,7 +341,7 @@ class Redactor:
         out: list[str] = []
         pos = start
         last = scan_from if from_context else start
-        for m in self._pattern_for(text).finditer(text, last):
+        for m in self._finditer(text, last):
             if m.end() <= start:
                 last = m.end()
                 continue
@@ -293,7 +352,7 @@ class Redactor:
                 break
             last = m.end()
             if m.start() < start:
-                keep = m.end("bearer") if m.group("bearer") else _url_pre_end(m)
+                keep = m.end("bearer") if _bearer(m) else _url_pre_end(m)
                 out.append(
                     f"{text[start:keep] if keep > start else ''}{_block(m, max(start, keep))}"
                 )
@@ -304,6 +363,12 @@ class Redactor:
             pos = m.end()
         out.append(text[pos:end])
         return "".join(out), max(end, start), min(last, max(end, start))
+
+
+def _bearer(m: re.Match[str]) -> str | None:
+    """The kept `Bearer ` of a `_BEARER` match; None for other matches, also from the
+    `_URL_PASSWORD` pattern alone."""
+    return m.group("bearer") if "bearer" in m.re.groupindex else None
 
 
 def _url_pre(m: re.Match[str]) -> str | None:
@@ -317,7 +382,7 @@ def _url_pre_end(m: re.Match[str]) -> int:
 
 
 def _replacement(m: re.Match[str]) -> str:
-    keep = m.group("bearer") or _url_pre(m)
+    keep = _bearer(m) or _url_pre(m)
     return f"{keep}{REDACTED}" if keep else _block(m, m.start())
 
 
