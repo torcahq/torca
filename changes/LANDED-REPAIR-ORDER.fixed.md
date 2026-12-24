@@ -1,0 +1,1 @@
+LANDED-REPAIR-ORDER: an old rebuild that cannot be repaired now (base unreadable, open pull requests not read) no longer uses up one of the pass's repair places, so the other repairs are not held up; it writes no event and is tried again later.
