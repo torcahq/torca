@@ -91,6 +91,10 @@ ROWS: list[tuple[EventKind, dict[str, Any]]] = [
         EventKind.LANDING_SUPERSEDED_CLOSED,
         {"pr_url": "https://e/pull/1", "superseded_by": "https://e/pull/2"},
     ),
+    (
+        EventKind.RECONCILE_WORK_STUCK,
+        {"waiting": 3, "roots": [3800], "since": "2026-12-23T08:00:00+00:00"},
+    ),
 ]
 
 

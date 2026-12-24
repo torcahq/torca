@@ -621,6 +621,30 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
 
+**Every ready ticket waits for one that needs a person** (`work_stuck` notice, a warning). No job runs or waits in
+Prefect, a fresh host accepts work and has a free slot, no pause of `all` and no outage explains it, and every ready
+ticket (those of a paused project left out) has waited longer than `[reconcile] work_stuck_after_s` (30 minutes),
+directly or through a chain of `after` and overlap waits, for a **root**: a ticket that is `blocked`, `cancelled` or
+`held`. A ready ticket whose prerequisite does not exist, and the lowest ticket of a cycle of waits, are roots too. A
+chain that ends at a `claimed` or `running` ticket is not stuck. For the notice a ticket `in_review` counts as a root
+too: when nothing has run or changed for that long, its pull request waits for a review or a merge. The notice says how many tickets wait
+and lists the 10 roots that hold up the most, each with its project, title, state, how many tickets wait behind it
+and the last reason on it (one line), then "and N more". It is sent once per episode: the next one comes only after a
+job has started, also across a restart of the Bridge. `torca status` lists the first 5 roots under "Held up by"
+(`held_up` and `held_up_total` in `--json`) whenever a ready ticket waits for one, also while other jobs run, and
+`torca ticket show` adds the root to the waiting line when it is not the next ticket itself: `waits for ticket 3805
+(held up by 3800, blocked)`. What to do with a root:
+
+- **blocked**: read why (`torca ticket show <id>`), fix the cause (base branch, ticket text, a login) and
+  `torca ticket requeue <id>`. If its result is good as it is, merge its pull request by hand: the landing step then
+  closes it as `done` and the tickets behind it start.
+- **in_review**: review its pull request and merge it, or send the ticket back with `torca ticket requeue <id>`.
+- **cancelled**: if the work is still wanted, `torca ticket requeue <id>`. If it is not, the tickets behind it must
+  stop waiting for it: cancel them too (`torca ticket cancel <id>`), or add them again without it in `after`.
+- **held**: approve it (`torca ticket approve <id>`) or cancel it.
+- **missing prerequisite** or **cycle**: add the ticket named again with an `after` that names only tickets that
+  exist and do not wait for it, and cancel the old one.
+
 **Paused while a run was waiting.** A pause of `all`, a project, a runner or an account: intake starts no new run
 for it, and a worker declines a run that was already waiting. This counts as no attempt, decline or infrastructure
 failure: the ticket goes back to `ready`, and starts when the pause is lifted.
