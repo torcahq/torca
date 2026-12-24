@@ -1,7 +1,7 @@
 """``torca plan``: the stored forecast as a table, and the ready tickets not in line."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -95,3 +95,93 @@ def test_no_forecast_yet(data: Path) -> None:
     result = run()
     assert result.exit_code == 0, result.output
     assert "no forecast yet" in result.stdout
+
+
+# ---------------------------------------------------------------------- plan --check
+
+
+def _forecast(store: Store, at: datetime, order: list[int]) -> None:
+    store.replace_wait_reasons(
+        {t: ("full", {"position": "first"}, "look-ahead full") for t in order},
+        at,
+        forecast=(
+            ForecastPass(at=at, horizon_s=14400, lookahead=2, placed=len(order), cut=False),
+            [ForecastRow(t, i + 1, "worker-1", 1, None) for i, t in enumerate(order)],
+        ),
+    )
+
+
+def _start(store: Store, ticket_id: int) -> None:
+    store.append_event("job.submitted", job_key=f"k{ticket_id}", ticket_id=ticket_id, data={})
+
+
+def test_check_with_no_data(data: Path) -> None:
+    Store.in_data_dir()
+    result = run("--check")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("no forecasts kept in the last 7 days")
+    view = json.loads(run("--check", "--json").stdout)
+    assert (view["forecasts"], view["in_order"], view["out_of_order"], view["open"]) == (0, 0, 0, 0)
+    assert view["in_order_pct"] is None
+
+
+def test_check_counts_forecasts_in_order_changed_and_open(data: Path) -> None:
+    now = datetime.now(UTC)
+    clock = [now - timedelta(hours=3)]
+    store = Store.in_data_dir(clock=lambda: clock[0])
+    for n in range(1, 8):
+        store.add_ticket(project="app", title=f"t{n}", created_by="cli:alice@host-a")
+    _forecast(store, clock[0], [1, 2, 3])
+    _forecast(store, clock[0], [1, 2, 3])  # the same first places: nothing kept
+    clock[0] += timedelta(minutes=1)
+    for t in (1, 2, 3):  # in order
+        _start(store, t)
+    clock[0] += timedelta(minutes=1)
+    _forecast(store, clock[0], [4, 5, 6, 7])  # only the first three count
+    clock[0] += timedelta(minutes=1)
+    for t in (5, 4, 6):  # the order changed
+        _start(store, t)
+    clock[0] += timedelta(minutes=1)
+    _forecast(store, clock[0], [7])  # fewer than three placed; not started yet
+
+    view = json.loads(run("--check", "--json").stdout)
+    assert (view["forecasts"], view["in_order"], view["out_of_order"], view["open"]) == (3, 1, 1, 1)
+    assert view["in_order_pct"] == 50.0
+    assert [c["tickets"] for c in view["checked"]] == [[1, 2, 3], [4, 5, 6], [7]]
+    assert view["checked"][1]["started"] == [5, 4, 6]
+
+    text = run("--check").stdout
+    assert "forecasts of the last 7 days: 3" in text
+    assert "first 3 places started in that order: 1 of 2 (50 %)" in text
+    assert "started in another order: 1" in text
+    assert "not all started yet: 1" in text
+    assert "forecast 4, 5, 6  started 5, 4, 6" in text
+
+
+def test_check_leaves_out_forecasts_older_than_seven_days(data: Path) -> None:
+    now = datetime.now(UTC)
+    clock = [now - timedelta(days=8)]
+    store = Store.in_data_dir(clock=lambda: clock[0])
+    for n in range(1, 3):
+        store.add_ticket(project="app", title=f"t{n}", created_by="cli:alice@host-a")
+    _forecast(store, clock[0], [1])
+    clock[0] = now - timedelta(hours=1)
+    _forecast(store, clock[0], [2])  # writing it deletes the row older than 7 days
+    with store.read() as db:
+        assert db.execute("SELECT count(*) FROM forecast_tops").fetchone()[0] == 1
+    view = json.loads(run("--check", "--json").stdout)
+    assert view["forecasts"] == 1
+
+
+def test_forecast_tops_are_bounded(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from torca import store as store_module
+
+    monkeypatch.setattr(store_module, "TOP_ROWS", 3)
+    store = Store.in_data_dir(clock=lambda: AT)
+    for n in range(1, 7):
+        store.add_ticket(project="app", title=f"t{n}", created_by="cli:alice@host-a")
+    for t in range(1, 7):
+        _forecast(store, AT, [t])
+    with store.read() as db:
+        rows = [r[0] for r in db.execute("SELECT first FROM forecast_tops ORDER BY id")]
+    assert rows == [4, 5, 6]

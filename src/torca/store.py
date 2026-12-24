@@ -4,7 +4,8 @@ It holds the tickets of torca tickets, their history (``ticket_events``), the li
 (``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
 each runner account's quota windows (``quota_windows``) and why each ready ticket waits
 (``wait_reasons``, ``wait_pass``) with the forecast of what starts next (``forecast_slots``,
-``forecast_pass``). Only the Bridge writes it.
+``forecast_pass``) and the first three places of the forecasts of the last days
+(``forecast_tops``). Only the Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -52,6 +53,7 @@ __all__ = [
     "Event",
     "ForecastPass",
     "ForecastRow",
+    "ForecastTop",
     "HostToken",
     "QuotaWindowRow",
     "Store",
@@ -384,6 +386,47 @@ def _prerequisites(
             raise UnknownPrerequisite(f"unknown prerequisite: {wanted!r}")
         found[row["id"]] = None
     return list(found)
+
+
+TOP_PLACES = 3
+"""How many first places of a forecast ``forecast_tops`` keeps (``torca plan --check``)."""
+
+TOP_KEEP = timedelta(days=7)
+"""How long a row of ``forecast_tops`` is kept."""
+
+TOP_ROWS = 2000
+"""Most rows ``forecast_tops`` keeps, whatever their age."""
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastTop:
+    """The first places of one forecast, as stored in ``forecast_tops``."""
+
+    at: datetime
+    tickets: tuple[int, ...]
+
+
+def _write_top(db: sqlite3.Connection, at: datetime, rows: Sequence[ForecastRow]) -> None:
+    """Keep the first :data:`TOP_PLACES` of a forecast when they differ from the last kept."""
+    top = [r.ticket_id for r in sorted(rows, key=lambda r: r.position)[:TOP_PLACES]]
+    if not top:
+        return
+    last = db.execute(
+        "SELECT first, second, third FROM forecast_tops ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    padded = (top + [None] * TOP_PLACES)[:TOP_PLACES]
+    if last is not None and list(last) == padded:
+        return
+    db.execute(
+        "INSERT INTO forecast_tops (at, first, second, third) VALUES (?, ?, ?, ?)",
+        (_stamp(at), *padded),
+    )
+    db.execute("DELETE FROM forecast_tops WHERE at < ?", (_stamp(at - TOP_KEEP),))
+    db.execute(
+        "DELETE FROM forecast_tops WHERE id <= (SELECT id FROM forecast_tops"
+        " ORDER BY id DESC LIMIT 1 OFFSET ?)",
+        (TOP_ROWS,),
+    )
 
 
 class Store:
@@ -1113,6 +1156,7 @@ class Store:
                 " placed = excluded.placed, cut = excluded.cut, old = 0",
                 (_stamp(facts.at), facts.horizon_s, facts.lookahead, facts.placed, int(facts.cut)),
             )
+            _write_top(db, facts.at, rows)
         else:
             db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
         found = db.execute("SELECT * FROM forecast_pass WHERE id = 1").fetchone()
@@ -1207,6 +1251,36 @@ class Store:
             )
             for r in rows
         ]
+
+    def forecast_tops(self, since: datetime) -> list[ForecastTop]:
+        """The first places of the forecasts kept since ``since``, oldest first."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM forecast_tops WHERE at >= ? ORDER BY id", (_stamp(since),)
+            ).fetchall()
+        return [
+            ForecastTop(
+                at=datetime.fromisoformat(r["at"]),
+                tickets=tuple(r[c] for c in ("first", "second", "third") if r[c] is not None),
+            )
+            for r in rows
+        ]
+
+    def submits(
+        self, ticket_ids: Collection[int], since: datetime
+    ) -> list[tuple[int, int, datetime]]:
+        """The ``job.submitted`` events of ``ticket_ids`` at or after ``since`` as (ticket id,
+        event id, time), oldest first (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return []
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT ticket_id, id, ts FROM events WHERE type = 'job.submitted'"
+                " AND ticket_id IN (SELECT value FROM json_each(?)) AND ts >= ? ORDER BY id",
+                (json.dumps(ids), _stamp(since)),
+            ).fetchall()
+        return [(int(r["ticket_id"]), int(r["id"]), datetime.fromisoformat(r["ts"])) for r in rows]
 
     def forecast_record(self) -> dict[str, Any] | None:
         """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""

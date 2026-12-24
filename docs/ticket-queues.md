@@ -93,6 +93,32 @@ A queue's pause holds under either rule.
 | `paused: queue <name> until <time>` | the queue is paused (`torca pause queue:<name>`) |
 | `behind queue <name>` | a ticket of that queue took the last free slot: a queue of higher priority, or one of the same priority that is further behind its share |
 
+## When a queue starts nothing
+
+A queue can wait for hours behind others, or on a limit nobody remembers. The Bridge then sends one `queue_idle`
+notice (a warning) that names the queue, how many of its tickets could start, since when it started none, and the
+most common stored wait reason of those tickets: `limit reached`, `queue paused`, `paused`, `budget reached`,
+`no machine`, `machines full` or `behind queue <name>`.
+
+- A ticket **could start** when it is `ready` and waits for no other ticket: every ticket in its `after` is `done`,
+  and its stored reason is not `after` or an overlap. The tickets that wait for another ticket are those the
+  `work_stuck` notice speaks for ([operations](operations.md)), so the two never name the same tickets; both can
+  come in the same pass.
+- The wait begins at the later of the queue's last start and the time its oldest such ticket could start (its own
+  last change, or when its newest prerequisite was done). The notice comes when that is longer ago than
+  `[reconcile] queue_idle_after_s` (default `6h`; `0` switches it off).
+- One notice per episode, not per pass: the next comes only after the queue started something, or had nothing
+  that could start. The Bridge keeps this in its events (`reconcile.queue_idle`, and
+  `reconcile.queue_idle_ended` when a queue it warned about has nothing left to start), so a restart does not
+  send it again.
+- Nothing is sent while a person paused `all` or the queue, or while a tracker or forge outage pause holds. A
+  ticket of a project a person paused does not count. A pause set by a budget or a quota does not silence it:
+  that is a limit someone may have forgotten. A failed read of Prefect or of the store sends nothing; the next pass
+  looks again.
+- The notice reaches torca Cloud like the other notices, as its event ([cloud protocol](cloud-protocol.md)).
+
+`torca plan --check` tells how well the forecast guesses what starts next ([work queues](queues.md#how-good-the-forecast-is)).
+
 ## Pausing a queue
 
 ```

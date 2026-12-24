@@ -182,6 +182,12 @@ event's `by` is shown the same way as `paused_by`.
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
 
+A notice the Bridge sends travels as the event that records it, as `reconcile.work_stuck` does. The
+`queue_idle` notice ([ticket queues](ticket-queues.md#when-a-queue-starts-nothing)) is the event
+`reconcile.queue_idle` with `queue` (the id), `name`, `waiting`, `since` and `reason` (a short label such as
+`limit reached` or `behind queue nightly`), all in `state`; `reconcile.queue_idle_ended` (`queue`) marks the end of
+an episode in which the queue had nothing to start. A service that does not know these types keeps them untyped.
+
 A **topic** is what someone looks at now, named `<source>:<argument>`, e.g. `log:<run id>`. The
 service lists topics in `sync_answer.topics`; the connector answers `log:` topics with `logs` calls.
 

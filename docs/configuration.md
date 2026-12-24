@@ -378,6 +378,7 @@ See [outages.md](outages.md) and [hosts.md](hosts.md).
 | `route_starved_after_s` | duration | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
 | `api_grace_s` | duration | `10m` | accepted, not passed to workers in Release 1 |
 | `host_forget_after_s` | duration | `7d` | a host silent this long is forgotten |
+| `queue_idle_after_s` | duration | `6h` | a `queue_idle` notice when a queue has had tickets that could start and started none this long; `0` switches it off ([ticket-queues.md](ticket-queues.md#when-a-queue-starts-nothing)) |
 | `work_stuck_after_s` | duration | `30m` | a `work_stuck` notice when every ready ticket has waited this long, with no job running and a host free, for a ticket that needs a person ([operations.md](operations.md)) |
 
 ### torca.toml: `[repos]`

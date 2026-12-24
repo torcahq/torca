@@ -609,6 +609,38 @@ def test_previous_store_migrates_and_intake_selects_the_same(
     assert _intake(new, config) == expected
 
 
+def test_store_of_the_version_before_forecast_tops_selects_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """QUEUES-NOTICE: after the upgrade every ticket starts exactly as before."""
+    from torca.store_migrations import m0021_forecast_tops
+
+    config = _config()
+    path = tmp_path / DB_NAME
+    previous = MIGRATIONS.index(m0021_forecast_tops.STATEMENTS)
+    rows = [("api", 10), ("web", 90), ("api", 50), ("web", 50), ("api", 0)]
+    plain = Store(tmp_path / "plain" / DB_NAME, clock=clock)
+    queue_store.ensure_route_queues(plain, config)
+    for project, priority in rows:
+        plain.add_ticket(project=project, title="t", created_by=ME, priority=priority)
+    expected = _intake(plain, config)
+    assert len(expected) == 5
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
+        old = Store(path, clock=clock)
+        queue_store.ensure_route_queues(old, config)
+        for project, priority in rows:
+            old.add_ticket(project=project, title="t", created_by=ME, priority=priority)
+
+    new = Store(path, clock=clock)
+    with new.read() as db:
+        assert Store._version(db) == len(MIGRATIONS)
+        assert db.execute("SELECT count(*) FROM forecast_tops").fetchone()[0] == 0
+    assert not queue_store.queue_shares_in_effect(new)
+    assert _intake(new, config) == expected
+
+
 def test_bridge_makes_the_route_queues_when_it_reads_its_config(tmp_path: Path) -> None:
     from torca.core.intake import default_deps
 
