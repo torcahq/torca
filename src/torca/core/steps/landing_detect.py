@@ -91,7 +91,10 @@ VERSION = 2
 """The ``v`` of ``landing.landed_checked`` events written by this version (an older version's
 events have none and are checked again once, see :meth:`_Detect.blocked_rebuilds`)."""
 REPAIRS_PER_PASS = 5
-"""At most this many rebuilds settled by an older version are checked again per pass."""
+"""At most this many rebuilds settled by an older version are repaired per pass; one that is put
+off (nothing written) does not count."""
+REPAIR_LOOKAHEAD = 40
+"""At most this many of them are looked at per pass, those put off included: bounds the calls."""
 EVENT_CLAIMED = "item.claimed"  # intake.EVENT_CLAIMED (not imported: intake is heavy)
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
 MERGE_QUEUED = "landing.merge_queued"  # landing_act.MERGE_QUEUED
@@ -695,7 +698,8 @@ class _Detect:
           is checked again once such a pull request has left the pass's open-pull snapshot. No
           call is made while they are all open;
         - a rebuild that an older version settled (no ``v``), at most :data:`REPAIRS_PER_PASS`
-          per pass: it is checked again once with today's rules.
+          per pass: it is checked again once with today's rules. One that is put off does not
+          count; at most :data:`REPAIR_LOOKAHEAD` are looked at.
         """
         with self.deps.store.read() as db:
             pending = db.execute(
@@ -717,17 +721,20 @@ class _Detect:
             old = db.execute(
                 latest + "json_extract(d.data_json, '$.v') IS NULL"
                 " AND json_extract(d.data_json, '$.landed') IS NULL ORDER BY d.ticket_id LIMIT ?",
-                (*args, REPAIRS_PER_PASS),
+                (*args, REPAIR_LOOKAHEAD),
             ).fetchall()
         work: list[tuple[str, int | None, str]] = [(str(t), None, "new") for (t,) in pending]
         work += [(str(t), int(e), "recheck") for t, e in watched]
         work += [(str(t), int(e), "repair") for t, e in old]
+        repaired = 0
         for tid, prev, mode in work:
+            if mode == "repair" and repaired >= REPAIRS_PER_PASS:
+                break
             try:
                 if mode == "recheck":
                     self._recheck(tid, prev or 0)
-                else:
-                    self._blocked(tid, mode=mode, prev=prev)
+                elif self._blocked(tid, mode=mode, prev=prev) and mode == "repair":
+                    repaired += 1
             except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
                 self.failed.append(f"ticket {tid}: {redact(str(exc))}")
 
@@ -855,42 +862,44 @@ class _Detect:
         mode: str = "new",
         prev: int | None = None,
         watch: list[str] | None = None,
-    ) -> None:
+    ) -> bool:
+        """Check the rebuild of ticket ``tid``. ``True``: it was settled (an event was written);
+        ``False``: it was put off, nothing was written and it is asked again next pass."""
         events = self.deps.store.list_events(int(tid))
         rebuild = next((e for e in reversed(events) if e.type == REBUILD), None)
         if rebuild is None:
-            return
+            return False
         start = int(rebuild.data.get("run", -1))
         run, finished, wait = self._last_run(tid, events, start)
         tracker = self.deps.tracker.name
         ref = ItemRef(tracker=tracker, id=tid)
         last = {"last_run": run} if run != start else {}
         if finished is None:
-            return  # the rebuild has not finished yet
+            return False  # the rebuild has not finished yet
         if wait:  # torca requeued the run; its next run is not claimed yet
             item = self.deps.tracker.get(ref)
             if item is not None and item.state is ItemState.RETRY and item.runs == run:
-                return
+                return False
             key = job_key(self.deps.installation_id(), tracker, tid, run)
             if item is not None and item.extra.get("claim_id") == requeue_claim_id(key):
-                return  # claimed since the events were read: the next pass follows it
+                return False  # claimed since the events were read: the next pass follows it
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
-            return
+            return True
         if finished.data.get("outcome") != "no_changes":
             reason = {"skipped": "the rebuild did not end with no_changes", **last}
             self._settle(tid, start, reason, prev)
-            return
+            return True
         item = self.deps.tracker.get(ref)
         if item is not None and item.state is ItemState.RUNNING and item.runs == run:
-            return  # the outcome is recorded, the state change not yet
+            return False  # the outcome is recorded, the state change not yet
         if item is None or item.state is not ItemState.BLOCKED or item.runs != run:
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
-            return
+            return True
         branches = self._branches(tid, events, rebuild, start)
         project = project_for(item, self.deps.config)
         if not branches or project is None:
             self._settle(tid, start, {"skipped": "no old result to check", **last}, prev)
-            return
+            return True
         newest = branches[0][0]
         pr_url = rebuild.data.get("pr_url")
         for branch, _ in branches:
@@ -900,23 +909,23 @@ class _Detect:
                 self._settle(
                     tid, start, {"branch": branch, "landed": done.data.get("ref"), **last}, prev
                 )
-                return
+                return True
         state, repo = None, None
         if self.checkable(project):
             repo = self.repo(item, project)
             state = self.project(project, repo) if repo is not None else None
             if project in self.broken:
-                return  # the base could not be read this pass: asked again next pass
+                return False  # the base could not be read this pass: asked again next pass
         has, snapshot = self._watch(project, repo)
         if has and snapshot is None:
-            return  # the open pull requests could not be read: asked again next pass
+            return False  # the open pull requests could not be read: asked again next pass
         if state is not None and state.head is not None:
             for branch, branch_pr in branches:
                 proof = self._prove(item, project, state, branch, branch_pr)
                 if proof is not None:
                     self._record_landed(item, project, branch, state, proof, pr_url)
                     self._settle(tid, start, {"branch": branch, "landed": proof.ref, **last}, prev)
-                    return
+                    return True
         if mode != "recheck":
             self.deps.tracker.comment(
                 ItemRef(tracker=item.ref.tracker, id=tid),
@@ -945,6 +954,7 @@ class _Detect:
                 repo=repo.url if repo is not None else None,
             )
         self._settle(tid, start, data, prev)
+        return True
 
     # ------------------------------------------------------- a rebuild that has not started yet
 
