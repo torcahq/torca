@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import ShortText, TicketSource, Touches, WorkItem
+from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
 
 SCHEMA_NAME = "torca.tickets/1"
@@ -64,6 +64,11 @@ class StoryTicket(_Model):
     )
     priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
         default=None, description="Higher runs first."
+    )
+    tracker_priority: TrackerPriority | None = Field(
+        default=None,
+        description="The tracker's own priority word, such as P1. Without priority, torca's "
+        "priority follows it through the project's tracker_priorities.",
     )
     labels: list[Text] = []
     touches: Touches = Field(

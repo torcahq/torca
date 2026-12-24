@@ -319,6 +319,16 @@ ShortText = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_
 """One line of printable text."""
 
 
+def _tracker_word(value: str) -> str:
+    if not value.strip() or any(not c.isprintable() for c in value):
+        raise ValueError("expected one line of printable text that is not blank")
+    return value
+
+
+TrackerPriority = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_tracker_word)]
+"""The tracker's own priority word, such as ``P1`` or ``High``; kept exactly as given."""
+
+
 class TicketSource(BaseModel):
     """Where a ticket came from. torca stores and shows it and never interprets it.
 

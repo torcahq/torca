@@ -131,7 +131,10 @@ place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `dele
 be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
 service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
-`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`. `project` carries `queue`, and in section
+`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`, `tracker_priority` (the tracker's own
+word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tracker` (`priority` follows that
+word through the project's `tracker_priorities`; `false` once a person set it, and for every ticket of an older
+Bridge). `project` carries `queue`, and in section
 `state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
 `running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
 `torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
@@ -343,7 +346,7 @@ above, with `scope: "tickets"`; `args` is strict (an unknown member, a string fo
 |---|---|---|
 | `ticket.approve` | `{"tickets": [{"id": 42, "digest": "<64 hex>"}]}`, 1 to 50 tickets; an id twice only with the same digest | `torca ticket approve` |
 | `ticket.hold` | `{"ticket_ids": [42]}`, 1 to 50 | `torca ticket hold` |
-| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100 | `torca ticket set --priority` |
+| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100; or `{"ticket_id": 42, "follow_tracker": true}` instead of `priority` | `torca ticket set --priority`, `--follow-tracker` |
 | `ticket.move` | `{"ticket_id": 42, "to": "top"}`, `"to": "bottom"`, or `{"ticket_id": 42, "before": 9}`; exactly one of `to` and `before` | `torca ticket move --top / --bottom / --before` |
 
 **Approve names the text.** An approval starts an agent on the ticket's text, so each ticket carries
@@ -374,14 +377,17 @@ there changes and records nothing.
 |---|---|
 | `ticket.approve` | `{"approved": [ids], "unchanged": [ids already ready], "skipped": [{"id", "reason"}]}` |
 | `ticket.hold` | `{"held": [ids], "unchanged": [ids already held], "skipped": [{"id", "reason"}]}` |
-| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes"}` |
+| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes", "old_follows_tracker", "follows_tracker"}` |
 
 `state` is `done` when at least one ticket is now as asked (approved or ready already; held or held
 already; at the priority or place asked), else `refused` with code `changed` (the result still lists
 what was skipped and why). Positions count from 1 in the project's line of held and ready tickets.
 `old_before` is the ticket of the **same priority** the ticket stood right before, or `null` when it
 was the last of its priority. **Undo** of either request: `ticket.set_priority` with `old_priority`,
-then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`.
+then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`. When the
+result has `old_follows_tracker: true`, the undo is `ticket.set_priority` with `follow_tracker: true` instead of
+`old_priority` (then the move as above). Send `follow_tracker` only to a Bridge whose ticket records carry
+`follows_tracker`; an older Bridge refuses it as a bad request and keeps working.
 Undo of an approval is `ticket.hold`, of a hold a new `ticket.approve`.
 
 The ticket's history names who asked as the request's `created_by` (`cloud:<member>`) and the

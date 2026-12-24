@@ -551,6 +551,11 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    #: The tracker's priority word (such as ``P1``) -> torca's priority 0-100, for tickets that
+    #: follow it (docs/ticket-queues.md). A word not here gives 50; no value reaches Urgent.
+    tracker_priorities: dict[
+        Annotated[str, Field(min_length=1, max_length=64)], Annotated[int, Field(ge=0, le=100)]
+    ] = {}
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)

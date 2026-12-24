@@ -195,6 +195,49 @@ are not touched.
 `torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
 the default queue, and the moved tickets that have not started. The name stays reserved in that time.
 
+## The tracker's priority
+
+A tracker's priority says how much the work matters; torca's `priority` says when a ticket gets a machine. A ticket
+keeps them apart: `tracker_priority` is the tracker's own word (such as `P1` or `High`, at most 64 characters),
+stored exactly as given and never changed by torca, and torca never writes its priority back to a tracker.
+
+Each project maps the tracker's words to torca's 0 to 100 in `torca.toml`:
+
+```toml
+[projects.api]
+# The tracker's word (matched ignoring case and surrounding spaces) -> torca's priority.
+tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest = 10 }
+```
+
+A word not in the map gives 50. **A mapped value never reaches Urgent:** it is cut to one below
+`[intake] urgent_priority`, so with the default 100 the word mapped to 100 gives 99. Only a person makes a ticket
+urgent. When `urgent_priority` or the map changes later, every held or ready ticket that follows its tracker takes
+the new value at the next intake pass, with one ticket event each.
+
+**Follow or override.** A ticket added with `tracker_priority` and without `priority` follows the map
+(`follows_tracker`). An explicit `priority` given when the ticket is added stands as before. Once a person sets the
+priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
+`tracker_priority` only. `torca ticket set <id> --follow-tracker` gives the priority back to the tracker.
+
+```sh
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P1
+# The tracker sends the ticket again with a new word: the update path.
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P0
+torca ticket set 12 --tracker-priority P2        # the same, by ticket id
+torca ticket set 12 --follow-tracker             # follow the tracker again after a person's choice
+```
+
+`--tracker-priority` is also a key of `ticket add --json -` lines and of story files. A tracker change to a held or
+ready ticket writes one ticket event with who, the old and the new word and priority; on a claimed or later ticket
+it is stored and has no effect on that run. The same word again writes nothing. A person's change and a tracker
+sync at the same moment each run in one store transaction: the person's priority stands either way.
+`ticket show` and `ticket list --json` give `tracker_priority`, `follows_tracker` and `tracker_differs` (torca's
+priority is not what the map gives for the word).
+
+**After the upgrade nothing changes:** tickets from before have no tracker priority and do not follow one, and a
+ticket added without `--tracker-priority` is added, ordered and started exactly as before. A ticket from before does
+not start following when a tracker word arrives later; `--follow-tracker` makes it.
+
 ## From the web app
 
 A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
@@ -203,7 +246,9 @@ queue, and each project's share and limit in effect. With `[cloud] queue_actions
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue, share and limit
 (`project.set`); each request runs the same code as the command and the history names
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
-it: see [cloud](cloud.md#queue-actions).
+it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
+`ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker
+([protocol](cloud-protocol.md)).
 
 ## Backups
 
