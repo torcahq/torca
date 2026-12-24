@@ -182,6 +182,12 @@ class Ticket:
     #: ``priority`` follows the project's ``tracker_priorities`` map; a person's choice ends it.
     follows_tracker: bool = False
 
+    @property
+    def following(self) -> bool:
+        """The priority follows a word the tracker gave. What people and the web app are told: a
+        ticket whose tracker gave none has nothing to follow, though a first word would count."""
+        return self.follows_tracker and self.tracker_priority is not None
+
 
 @dataclass(frozen=True, slots=True)
 class TicketEvent:
@@ -808,6 +814,12 @@ class Store:
             " place = CASE WHEN priority = ? THEN place ELSE 0 END, priority = ? WHERE id = ?",
             (word, priority, priority, ticket_id),
         )
+
+    @staticmethod
+    def stop_following(db: sqlite3.Connection, ticket_id: int) -> None:
+        """A person chose the priority the ticket has already, before its tracker gave a word: a
+        later word is stored and not followed. Nothing else changes, so there is no event."""
+        db.execute("UPDATE tickets SET follows_tracker = 0 WHERE id = ?", (ticket_id,))
 
     @staticmethod
     def following(db: sqlite3.Connection) -> list[Ticket]:

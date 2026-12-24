@@ -532,7 +532,7 @@ def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, 
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "tracker_priority": ticket.tracker_priority,
-        "follows_tracker": ticket.follows_tracker,
+        "follows_tracker": ticket.following,
         "tracker_differs": _differs(config, ticket),
     }
 
@@ -1117,11 +1117,11 @@ def _change_view(
         "priority": ticket.priority,
         "old_position": old_position,
         "position": old_position,
-        "old_follows_tracker": ticket.follows_tracker,
+        "old_follows_tracker": ticket.following,
         "tracker_priority": ticket.tracker_priority,
     } | changes
     # A person's change ends following; nothing changed leaves it as it was.
-    values.setdefault("follows_tracker", ticket.follows_tracker and not values["changed"])
+    values.setdefault("follows_tracker", ticket.following and not values["changed"])
     return LineChangeView(
         **values,
         old_band=band(ticket.priority, urgent),
@@ -1144,9 +1144,12 @@ def _unchanged(
 
     That changes nothing, unless the ticket follows its tracker: a person's choice always wins,
     so it ends following there (priority and place stay), records who chose and writes one event.
-    The same call again then changes nothing.
+    The same call again then changes nothing. Before the tracker's first word there is nothing to
+    record; the choice only keeps a later word from being followed.
     """
-    if not ticket.follows_tracker:
+    if not ticket.following:
+        if ticket.follows_tracker:
+            ctx.store.stop_following(db, ticket.id)
         return _change_view(ticket, urgent, old_position, **changes)
     ctx.store.set_priority(
         db, ticket.id, ticket.priority, place=ticket.place, by=who, at=ctx.store.clock()

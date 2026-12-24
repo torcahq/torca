@@ -385,8 +385,8 @@ what was skipped and why). Positions count from 1 in the project's line of held 
 `old_before` is the ticket of the **same priority** the ticket stood right before, or `null` when it
 was the last of its priority. **Undo** of either request: `ticket.set_priority` with `old_priority`,
 then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`. When the
-result has `old_follows_tracker: true`, the undo is `ticket.set_priority` with `follow_tracker: true` instead of
-`old_priority` (then the move as above). Send `follow_tracker` only to a Bridge whose ticket records carry
+result has `old_follows_tracker: true`, the undo is `ticket.set_priority` with `follow_tracker: true` alone, with no
+move after it: a move is a person's choice and ends following. The ticket then stands by age in its priority. Send `follow_tracker` only to a Bridge whose ticket records carry
 `follows_tracker`; an older Bridge refuses it as a bad request and keeps working.
 Undo of an approval is `ticket.hold`, of a hold a new `ticket.approve`.
 

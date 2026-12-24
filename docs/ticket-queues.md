@@ -220,6 +220,7 @@ its first word later; until then its priority is 50. An explicit `priority` give
 priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
 `tracker_priority` only. That holds also when the person picks the priority or place the ticket has already: on a
 following ticket that ends following, with one event naming who chose; the same call again changes nothing.
+Before the tracker's first word such a choice writes nothing, and a later word is stored but not followed.
 `torca ticket set <id> --follow-tracker` gives the priority back to the tracker. A tracker or map change that gives a
 following ticket another priority puts it among the tickets of that priority by age, as a new ticket.
 

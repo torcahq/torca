@@ -803,6 +803,21 @@ def test_set_priority_can_follow_the_tracker_again_and_undo_it(env: Env) -> None
     assert (env.ticket(ticket_id).priority, env.ticket(ticket_id).follows_tracker) == (65, False)
 
 
+def test_undo_of_a_move_follows_the_tracker_again(env: Env) -> None:
+    """The undo of docs/cloud-protocol.md: ``follow_tracker`` alone, no move after it."""
+    env.add(held=False, priority=50)
+    ticket_id = env.add(held=False, priority=50, tracker_priority="P1", follows_tracker=True)
+    moved = env.ask("ticket.move", {"ticket_id": ticket_id, "to": "top"})
+    env.run()
+    done = env.result(moved)["result"]
+    assert (done["old_follows_tracker"], done["old_position"], done["position"]) == (True, 2, 1)
+    undo = env.ask("ticket.set_priority", {"ticket_id": ticket_id, "follow_tracker": True})
+    env.run()
+    back = env.result(undo)["result"]
+    assert (back["follows_tracker"], back["priority"], back["position"]) == (True, 50, 2)
+    assert env.ticket(ticket_id).following is True
+
+
 @pytest.mark.parametrize(
     "args",
     [{}, {"priority": "high", "follow_tracker": True}, {"follow_tracker": False}],
