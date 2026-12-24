@@ -92,6 +92,7 @@ from torca.prefect_io import (
 )
 from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError
 from torca.testing import faults
+from torca.tracker_priority import follow_map
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 __all__ = [
@@ -940,6 +941,15 @@ def _store_reasons(
 # ------------------------------------------------------------------------------------- pass
 
 
+def _follow_trackers(deps: IntakeDeps) -> None:
+    """Tickets that follow their tracker's priority take what the configuration gives now
+    (:func:`torca.tracker_priority.follow_map`); a store that cannot be written skips it."""
+    try:
+        follow_map(deps.store, deps.config)
+    except (StoreError, sqlite3.Error) as exc:
+        _log.warning("tracker priorities not applied this pass: %s", exc)
+
+
 def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     """Run one intake pass and return what it did (or, with ``dry_run``, would do).
 
@@ -949,6 +959,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     empty plan.
     """
     cfg = deps.config
+    if not dry_run:
+        _follow_trackers(deps)
     try:
         items = deps.tracker.list_ready(READY_LIMIT)
     except TrackerUnavailable as exc:

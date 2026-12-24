@@ -74,6 +74,8 @@ def ticket_data(
         band=None if urgent_priority is None else band(ticket.priority, urgent_priority),
         priority_set_by=ticket.priority_set_by,
         priority_set_at=ticket.priority_set_at,
+        tracker_priority=ticket.tracker_priority,
+        follows_tracker=ticket.following,
     )
 
 

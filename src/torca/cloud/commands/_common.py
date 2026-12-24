@@ -117,4 +117,6 @@ def line_result(view: control.LineChangeView) -> dict[str, Any]:
         "old_before": view.old_before,
         "before": view.before,
         "notes": [sentence(n) for n in view.notes][:3],
+        "old_follows_tracker": view.old_follows_tracker,
+        "follows_tracker": view.follows_tracker,
     }

@@ -3756,7 +3756,7 @@
     },
     "SetPriorityArgs": {
       "additionalProperties": false,
-      "description": "``ticket.set_priority``: the same as ``torca ticket set --priority``.\n\nA word, or a whole number from 0 to 100 (an undo sets the number the ticket had). ``urgent``\nis refused when the Bridge has no ``[intake] urgent_priority``.",
+      "description": "``ticket.set_priority``: the same as ``torca ticket set --priority``, or with\n``follow_tracker`` the same as ``torca ticket set --follow-tracker``.\n\nA word, or a whole number from 0 to 100 (an undo sets the number the ticket had). ``urgent``\nis refused when the Bridge has no ``[intake] urgent_priority``. Exactly one of ``priority``\nand ``follow_tracker``; an undo of a change whose result has ``old_follows_tracker`` asks to\nfollow again, and sends no ``ticket.move`` after it (a move ends following).",
       "properties": {
         "ticket_id": {
           "description": "A ticket id.",
@@ -3780,14 +3780,22 @@
               "maximum": 100,
               "minimum": 0,
               "type": "integer"
+            },
+            {
+              "type": "null"
             }
           ],
+          "default": null,
           "title": "Priority"
+        },
+        "follow_tracker": {
+          "default": false,
+          "title": "Follow Tracker",
+          "type": "boolean"
         }
       },
       "required": [
-        "ticket_id",
-        "priority"
+        "ticket_id"
       ],
       "title": "SetPriorityArgs",
       "type": "object"
@@ -4524,6 +4532,26 @@
           ],
           "default": null,
           "title": "Priority Set At"
+        },
+        "tracker_priority": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own priority word, such as `P1`, as the tracker gave it.",
+          "title": "Tracker Priority"
+        },
+        "follows_tracker": {
+          "default": false,
+          "description": "`priority` follows `tracker_priority` through the project's `tracker_priorities`; false once a person set it.",
+          "title": "Follows Tracker",
+          "type": "boolean"
         }
       },
       "required": [

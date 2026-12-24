@@ -98,9 +98,12 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
                 "band",
                 "priority_set_by",
                 "priority_set_at",
+                "follows_tracker",
             ),
             STATE,
         ),
+        # The tracker's word is text of the tracker, shared as its other fields are.
+        "tracker_priority": TICKETS,
         "title": TICKETS,
         "branch": TICKETS,
         "pr_url": TICKETS,

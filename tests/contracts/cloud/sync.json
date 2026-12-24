@@ -128,7 +128,7 @@
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "e933d73ee00399835d77a9d59c2addb4f873a77fb59d8487a391d7f45962cfa4",
+      "rev": "e8edaa35a8ca2e220494b2ee3259df9263a1676a50de7fd063b972d02b2fd5a7",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -165,7 +165,9 @@
         "queue": "q_7fk2mz",
         "band": "low",
         "priority_set_by": "cloud:mem_3Fq9",
-        "priority_set_at": "2026-12-16T09:50:00Z"
+        "priority_set_at": "2026-12-16T09:50:00Z",
+        "tracker_priority": "P2",
+        "follows_tracker": false
       }
     },
     {
