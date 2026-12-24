@@ -698,7 +698,8 @@ class _Detect:
           is checked again once such a pull request has left the pass's open-pull snapshot. No
           call is made while they are all open;
         - a rebuild that an older version settled (no ``v``), at most :data:`REPAIRS_PER_PASS`
-          per pass: it is checked again once with today's rules.
+          per pass: it is checked again once with today's rules. One that is put off does not
+          count; at most :data:`REPAIR_LOOKAHEAD` are looked at.
         """
         with self.deps.store.read() as db:
             pending = db.execute(

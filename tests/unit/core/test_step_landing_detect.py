@@ -1486,11 +1486,11 @@ def test_repair_of_an_unreadable_project_does_not_hold_up_the_others(
         )
     run.tracker.items = items
 
-    def repaired() -> list[int | None]:
+    def repaired() -> list[int]:
         return sorted(
             e.ticket_id
             for e in run.store.list_events()
-            if e.type == "landing.landed_checked" and e.data.get("v")
+            if e.type == "landing.landed_checked" and e.data.get("v") and e.ticket_id is not None
         )
 
     with pytest.raises(RuntimeError, match="base of bad"):
