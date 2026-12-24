@@ -1,0 +1,1 @@
+Redaction stays fast on long runs such as `a.a.a…` or `a-a-a…`: 80 kB took 2.5 seconds and now takes about 0.02, so one odd line of agent output no longer holds up a worker's stream, nor one odd ticket text the Bridge. Text that holds a password in a URL (`scheme://user:password@`) is redacted as before, with the old speed. (PERF-REDACT-URL)

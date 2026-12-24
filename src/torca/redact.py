@@ -81,6 +81,15 @@ _SHAPES: tuple[str, ...] = (
 _BEARER = r"(?P<bearer>\b[Bb]earer\s+)[A-Za-z0-9._~+/=-]{8,}"
 # `scheme://user:password@host`: the scheme, user and `@host` are kept, the password replaced.
 _URL_PASSWORD = r"(?P<urlpre>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+(?=@)"  # noqa: S105 - a pattern
+# What every `_URL_PASSWORD` match contains: its part from `://` on, the user, `:`, the password
+# and the `@` (no white space or `/` in between). Text without it cannot match `_URL_PASSWORD`, so
+# it is redacted with a pattern that leaves that alternative out: the alternative costs time
+# quadratic in the length of a run such as `a.a.a…` or `a-a-a…` (each word start scans to the end
+# of the run for a `://`), and an alternative that cannot match changes no result. The scheme is
+# not looked at here, so a scheme glued to anything (`1.http://u:p@h`) still takes the full
+# pattern. The search itself is linear: neither class takes `/`, so no character is scanned from
+# more than one `://`.
+_URL_CANDIDATE = re.compile(r"://[^\s/:@]*:[^\s/@]+@")
 # A registered value may be broken by a line break anywhere (wrapped terminal output, a tail cut
 # into lines).
 _LINE_BREAK = r"(?:\r?\n)?"
@@ -113,7 +122,10 @@ class Redactor:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._values: set[str] = set()
+        # The full pattern and the same without `_URL_PASSWORD` (see `_URL_CANDIDATE`), built
+        # together and dropped together.
         self._pattern: re.Pattern[str] | None = None
+        self._no_url: re.Pattern[str] | None = None
 
     def register(self, value: str) -> bool:
         """Remember ``value`` so that :meth:`redact` replaces it from now on.
@@ -127,7 +139,7 @@ class Redactor:
         with self._lock:
             if value not in self._values:
                 self._values.add(value)
-                self._pattern = None
+                self._pattern = self._no_url = None
         return True
 
     def values(self) -> list[str]:
@@ -139,20 +151,32 @@ class Redactor:
         """Forget every registered value (the token shapes stay). Meant for tests."""
         with self._lock:
             self._values.clear()
-            self._pattern = None
+            self._pattern = self._no_url = None
 
     @property
     def pattern(self) -> re.Pattern[str]:
-        """The compiled pattern for the values registered so far and the token shapes."""
+        """The compiled pattern for the values registered so far and the token shapes.
+
+        One object until the registered values change (its identity is a cache key)."""
+        return self._patterns()[0]
+
+    def _patterns(self) -> tuple[re.Pattern[str], re.Pattern[str]]:
+        """The full pattern, and the same without the `_URL_PASSWORD` alternative."""
         with self._lock:
-            if self._pattern is None:
+            if self._pattern is None or self._no_url is None:
                 # Longest first, so that a value that contains another one is replaced as a whole.
                 values = sorted(self._values, key=lambda v: (-len(v), v))
-                parts = (
-                    [_value_pattern(v) for v in values] + list(_SHAPES) + [_BEARER, _URL_PASSWORD]
-                )
-                self._pattern = re.compile("|".join(f"(?:{p})" for p in parts))
-            return self._pattern
+                parts = [_value_pattern(v) for v in values] + list(_SHAPES) + [_BEARER]
+                self._no_url = re.compile("|".join(f"(?:{p})" for p in parts))
+                self._pattern = re.compile("|".join(f"(?:{p})" for p in [*parts, _URL_PASSWORD]))
+            return self._pattern, self._no_url
+
+    def _pattern_for(self, text: str) -> re.Pattern[str]:
+        """The pattern to scan ``text`` with: the one without `_URL_PASSWORD` when ``text`` cannot
+        match that alternative (same result, but linear on long runs of dots and dashes), else the
+        full one. A match never needs more than ``text``, so checking all of it is safe."""
+        full, no_url = self._patterns()
+        return full if _URL_CANDIDATE.search(text) else no_url
 
     def redact(self, text: str) -> str:
         """Return ``text`` with every registered value and token shape replaced by :data:`REDACTED`.
@@ -161,7 +185,7 @@ class Redactor:
         """
         if not text:
             return text
-        return self.pattern.sub(_replacement, text)
+        return self._pattern_for(text).sub(_replacement, text)
 
     def context_len(self) -> int:
         """How many raw characters already emitted a stream keeps as context: enough for the first
@@ -258,7 +282,7 @@ class Redactor:
         out: list[str] = []
         pos = start
         last = scan_from if from_context else start
-        for m in self.pattern.finditer(text, last):
+        for m in self._pattern_for(text).finditer(text, last):
             if m.end() <= start:
                 last = m.end()
                 continue
@@ -269,7 +293,7 @@ class Redactor:
                 break
             last = m.end()
             if m.start() < start:
-                keep = m.end("bearer") if m.group("bearer") else m.end("urlpre")
+                keep = m.end("bearer") if m.group("bearer") else _url_pre_end(m)
                 out.append(
                     f"{text[start:keep] if keep > start else ''}{_block(m, max(start, keep))}"
                 )
@@ -282,8 +306,18 @@ class Redactor:
         return "".join(out), max(end, start), min(last, max(end, start))
 
 
+def _url_pre(m: re.Match[str]) -> str | None:
+    """The kept `scheme://user:` of a `_URL_PASSWORD` match; None for other matches, also from the
+    pattern without that alternative."""
+    return m.group("urlpre") if "urlpre" in m.re.groupindex else None
+
+
+def _url_pre_end(m: re.Match[str]) -> int:
+    return m.end("urlpre") if "urlpre" in m.re.groupindex else -1
+
+
 def _replacement(m: re.Match[str]) -> str:
-    keep = m.group("bearer") or m.group("urlpre")
+    keep = m.group("bearer") or _url_pre(m)
     return f"{keep}{REDACTED}" if keep else _block(m, m.start())
 
 
