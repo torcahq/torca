@@ -523,7 +523,7 @@ def list_tickets(
         elif attention:
             tickets = ctx.store.tickets_needing_attention()
         else:
-            tickets = ctx.store.list_tickets()
+            tickets = ctx.store.list_tickets(states or None)
         if states:
             tickets = [t for t in tickets if t.state in states]
         if project is not None:
@@ -538,9 +538,10 @@ def list_tickets(
             tickets = [t for t in tickets if t.group == group]
         if release is not None:
             tickets = [t for t in tickets if t.release == release]
+        # The flags of all listed tickets in one read, not one read per ticket.
+        events = ctx.store.flag_events([t.id for t in tickets])
         views = [
-            TicketView(**_fields(t, _current_flags(t.state, ctx.store.ticket_events(t.id))))
-            for t in tickets
+            TicketView(**_fields(t, _current_flags(t.state, events.get(t.id, ())))) for t in tickets
         ]
     return redact_model(TicketListView(tickets=views))
 

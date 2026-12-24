@@ -170,10 +170,13 @@ def _stamp(when: datetime) -> str:
 
 
 def _stored_in(db: sqlite3.Connection, project: str | None = None) -> dict[str, dict[str, Stored]]:
-    rows = db.execute(
-        "SELECT * FROM project_settings WHERE ? IS NULL OR project = ? ORDER BY project, name",
-        (project, project),
-    )
+    # Two texts: SQLite cannot use the primary key through `? IS NULL OR`.
+    if project is None:
+        rows = db.execute("SELECT * FROM project_settings ORDER BY project, name")
+    else:
+        rows = db.execute(
+            "SELECT * FROM project_settings WHERE project = ? ORDER BY name", (project,)
+        )
     out: dict[str, dict[str, Stored]] = {}
     for r in rows:
         out.setdefault(r["project"], {})[r["name"]] = Stored(
