@@ -196,6 +196,52 @@ def test_texts_absent_when_not_shared(home: Path, prefect: FakePrefectIO, store:
     assert full.model_dump()["digest"] == text.model_dump()["digest"]
 
 
+def test_unchanged_texts_are_not_redacted_again(
+    home: Path, prefect: FakePrefectIO, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from torca.cloud.collect import ticket_text
+
+    one, _ = store.add_ticket(project="api", title="One", created_by="cli:x", body="first")
+    two, _ = store.add_ticket(project="api", title="Two", created_by="cli:x", body="second")
+    redacted: list[int] = []
+
+    def restrict(data: Any, shared: Any) -> Any:
+        redacted.append(data.ticket_id)
+        return allowlist.restrict(data, shared)
+
+    monkeypatch.setattr(ticket_text, "restrict", restrict)
+    collector = ticket_text.TicketTextCollector()
+    before = list(collector.collect(ctx(home, "tickets")))
+    assert redacted == [one.id, two.id]
+    assert list(collector.collect(ctx(home, "tickets"))) == before
+    assert redacted == [one.id, two.id], "nothing changed: nothing is redacted"
+
+    store.append_event(
+        FINISHED_EVENT, job_key="k", ticket_id=two.id, data={"summary_md": "agent summary"}
+    )
+    after = {r.model_dump()["ticket_id"]: r for r in collector.collect(ctx(home, "tickets"))}
+    assert redacted == [one.id, two.id, two.id], "only the ticket with a new summary"
+    assert after[two.id].model_dump()["summary_md"] == "agent summary"
+    assert after[one.id] == before[0]
+    assert list(collector.collect(ctx(home))) == [], "not shared: nothing, kept or not"
+
+
+def test_a_secret_registered_later_is_redacted_in_kept_texts(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    from torca.cloud.collect.ticket_text import TicketTextCollector
+    from torca.redact import get_redactor
+
+    planted = "planted-value-0123456789"
+    store.add_ticket(project="api", title="t", created_by="cli:x", body=f"use {planted} here")
+    collector = TicketTextCollector()
+    (first,) = collector.collect(ctx(home, "tickets"))
+    assert planted in first.model_dump()["body"]
+    get_redactor().register(planted)
+    (second,) = collector.collect(ctx(home, "tickets"))
+    assert planted not in second.model_dump()["body"]
+
+
 def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None:
     (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
