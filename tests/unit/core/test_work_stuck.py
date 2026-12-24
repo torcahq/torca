@@ -153,7 +153,7 @@ def test_cancelled_root(world: World) -> None:
     assert "Gone: cancelled, 1 waiting behind it" in notice.body_md
 
 
-@pytest.mark.parametrize("state", [ItemState.IN_REVIEW, ItemState.RUNNING, ItemState.CLAIMED])
+@pytest.mark.parametrize("state", [ItemState.RUNNING, ItemState.CLAIMED])
 def test_chain_ending_in_flight_is_not_stuck(world: World, state: ItemState) -> None:
     root = world.add("in flight")
     world.set_state(root, state)
@@ -161,6 +161,31 @@ def test_chain_ending_in_flight_is_not_stuck(world: World, state: ItemState) -> 
     world.later(1900)
     world.host()
     assert world.run() == []
+
+
+def test_a_ticket_behind_a_review_does_not_silence_the_notice(world: World) -> None:
+    # As seen on a real store: 260 tickets behind blocked ones, a few behind an open pull request.
+    root, chain = chain_behind_blocked(world)
+    review = world.add("in review", project="web")
+    world.set_state(review, ItemState.IN_REVIEW)
+    behind = world.add("behind the review", (review,), project="web")
+    world.later(1000)
+    with world.store.transaction() as db:  # the review moved on: wait again
+        stamp = world.clock.now.isoformat()
+        db.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (stamp, review))
+    world.later(1000)
+    world.host()
+    assert world.run() == []
+    world.later(1000)
+    world.host()
+    (notice,) = world.run()
+    assert notice.facts["waiting"] == str(len(chain) + 1)
+    assert f"ticket {root} " in notice.body_md
+    assert f"ticket {review} (web) in review: in_review, 1 waiting" in notice.body_md
+    # `torca status` still lists only what is blocked, cancelled or held.
+    held = hold_up(world.store.list_tickets(), world.store.wait_reasons())
+    assert [r.ticket.id for r in held.roots()] == [root]
+    assert behind not in held.stuck()
 
 
 def test_one_free_ticket_is_not_stuck(world: World) -> None:

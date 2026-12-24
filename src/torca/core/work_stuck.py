@@ -4,12 +4,14 @@
 and for the ticket its stored wait reason names with code ``overlap``. The walk follows those
 waits through ``ready`` tickets until it reaches one that is not ``ready``. That ticket is a
 **root** when it cannot finish without a person: ``blocked``, ``cancelled`` or ``held``
-(:data:`ROOT_STATES`). A wait that ends at a ticket in flight (``claimed``, ``running``,
-``in_review``, ``retry``) or ``done`` is not stuck. A ready ticket whose prerequisite does not exist
-is its own root (``missing``), and so is the lowest ticket of a cycle of ready tickets (``cycle``):
-neither can start until a person changes what it waits for. The graph is walked once, by strongly
-connected components, so cycles cannot hang it and thousands of tickets cost one read each of
-the tickets and of the stored wait reasons (:func:`hold_up`).
+(:data:`ROOT_STATES`); for the notice also ``in_review`` (:data:`NOTICE_STATES`): when nothing has
+run or changed for that long, its pull request waits for someone too. Else a wait that ends at a
+ticket in flight (``claimed``, ``running``, ``in_review``, ``retry``) or ``done`` is not stuck. A
+ready ticket whose prerequisite does not exist is its own root (``missing``), and so is the lowest
+ticket of a cycle of ready tickets (``cycle``): neither can start until a person changes what it
+waits for. The graph is walked once, by strongly connected components, so cycles cannot hang it
+and thousands of tickets cost one read each of the tickets and of the stored wait reasons
+(:func:`hold_up`).
 
 **The notice.** The reconcile step ``work_stuck`` (:func:`check`) sends one ``work_stuck`` notice
 (warning) when nothing runs or waits in Prefect, a fresh host accepts work and has a free slot,
@@ -40,6 +42,7 @@ from torca.store import Store, Ticket, WaitReasonRow
 __all__ = [
     "EVENT",
     "LISTED",
+    "NOTICE_STATES",
     "ROOT_STATES",
     "HoldUp",
     "Root",
@@ -55,6 +58,10 @@ EVENT = EventKind.RECONCILE_WORK_STUCK
 
 ROOT_STATES = frozenset({ItemState.BLOCKED, ItemState.CANCELLED, ItemState.HELD})
 """The states of a ticket that cannot finish without a person."""
+
+NOTICE_STATES = ROOT_STATES | {ItemState.IN_REVIEW}
+"""The states that count for the notice. One ticket behind a pull request nobody merges must not
+silence it for all the others; a merge changes the ticket, so a busy review puts the notice off."""
 
 LISTED = 10
 """Most roots a notice lists."""
@@ -184,8 +191,13 @@ def _components(nodes: Sequence[int], succ: Mapping[int, Sequence[int]]) -> list
     return found
 
 
-def hold_up(tickets: Iterable[Ticket], reasons: Mapping[int, WaitReasonRow]) -> HoldUp:
-    """Work out the roots of every ready ticket from all tickets and the stored wait reasons."""
+def hold_up(
+    tickets: Iterable[Ticket],
+    reasons: Mapping[int, WaitReasonRow],
+    root_states: Collection[ItemState] = ROOT_STATES,
+) -> HoldUp:
+    """Work out the roots of every ready ticket from all tickets and the stored wait reasons; a
+    ticket in one of ``root_states`` is a root."""
     by_id = {t.id: t for t in tickets}
     ready = sorted(i for i, t in by_id.items() if t.state is ItemState.READY)
     succ: dict[int, list[int]] = {}
@@ -206,7 +218,7 @@ def hold_up(tickets: Iterable[Ticket], reasons: Mapping[int, WaitReasonRow]) -> 
                 gone.append(dep)
             elif other.state is ItemState.READY:
                 nexts.append(dep)
-            elif other.state in ROOT_STATES:
+            elif other.state in root_states:
                 own.add(dep)
         if gone:
             own.add(ticket_id)
@@ -266,7 +278,7 @@ def notice_for(
         f"through others, for a ticket that needs a person. {total} hold them up:\n\n"
         + "\n".join(lines)
         + "\n\nRequeue a blocked or cancelled ticket (`torca ticket requeue <id>`), approve a held "
-        "one, merge a good result by hand so it is done, or change what waits for it. "
+        "one, review and merge the pull request of one in review, or change what waits for it. "
         '`torca status` lists them too; see docs/operations.md, "Nothing starts at all".'
     )
     return Notification(
@@ -350,7 +362,7 @@ def check(
     among = {t.id for t in tickets if t.state is ItemState.READY and t.project not in paused}
     if not among or not free_hosts(reports, active, now) or _outage(store):
         return None
-    held = hold_up(tickets, store.wait_reasons())
+    held = hold_up(tickets, store.wait_reasons(), NOTICE_STATES)
     stuck = held.stuck(among)
     if len(stuck) != len(among):
         return None
