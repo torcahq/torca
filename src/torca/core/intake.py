@@ -466,7 +466,7 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
 
     try:
         # QUEUES-MACHINES: a worker that cannot read the bindings leaves a marked run alone.
-        bound = machine_store.is_bound(deps.store, c.queue)
+        bound = machines_control.marker(deps.prefect, deps.store, c.queue)
         run = deps.prefect.submit_job(spec, queue=c.queue or None, machines=bound)
     except PrefectUnavailable as exc:
         # Keep the claim: the reconciler resubmits it with the same key after claim_grace_s.

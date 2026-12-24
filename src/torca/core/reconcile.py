@@ -77,7 +77,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
-from torca import machine_store, pass_time, paths, plugins
+from torca import pass_time, paths, plugins
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -87,6 +87,7 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
+from torca.control import machines as machines_control
 from torca.core import outage, pull_snapshots, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
@@ -822,7 +823,9 @@ class _Pass:
             self.deps.store, self.deps.config, _ticket_id(key), spec.project, spec.route
         )
         run = self.deps.prefect.submit_job(
-            spec, queue=queue, machines=machine_store.is_bound(self.deps.store, queue)
+            spec,
+            queue=queue,
+            machines=machines_control.marker(self.deps.prefect, self.deps.store, queue),
         )
         self._repair(
             RepairKind.ORPHAN_CLAIM,

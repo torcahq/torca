@@ -27,6 +27,7 @@ from torca.core.report import (
     report_pass,
     requeue_claim_id,
 )
+from torca.machines import MACHINES_VARIABLE, MachinesEnvelope
 from torca.model import ItemState, Outcome, PauseReason, WorkItem, job_key
 from torca.plugins import TrackerUnavailable
 from torca.policy import HOST_LOST_DETAIL
@@ -455,10 +456,16 @@ def test_requeued_run_of_a_bound_queue_is_marked(tmp_path: Path) -> None:
     queue_store.ensure_route_queues(env.store, config)
     queue_store.add_queue(env.store, "gpu", actor="cli:octo", machines=["host:worker-1"])
     queue_store.assign_queue(env.store, "gpu", projects=["api"], actor="cli:octo")
+    # The workers still have the bindings from before: the queue on any machine.
+    q, _ = queue_store.find_queue(env.store, "gpu")
+    old = MachinesEnvelope(queues={q.id: None})
+    env.io.write_variable(MACHINES_VARIABLE, old.model_dump(mode="json", by_alias=True))
     env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
     run = env.io.run_by_key(_key(2))
     assert run is not None
     assert "torca-machines" in run.tags
+    published = MachinesEnvelope.model_validate(env.io.read_variable(MACHINES_VARIABLE))
+    assert published.bound() == {q.id: ["host:worker-1"]}
     queue_store.set_queue(env.store, "gpu", machines=None, actor="cli:octo")
     env.report(_result(Outcome.INFRA_FAILURE, run=2))
     again = env.io.run_by_key(_key(3))

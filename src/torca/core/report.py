@@ -34,12 +34,12 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
-from torca import machine_store
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import machines as machines_control
 from torca.core import verify_pause
 from torca.core.merger_runs import MERGER_TRACKER
 from torca.core.merger_runs import record_report as merger_record_report
@@ -742,7 +742,7 @@ def _requeue(
         spec,
         scheduled_time=plan.scheduled_at,
         queue=queue,
-        machines=machine_store.is_bound(deps.store, queue),
+        machines=machines_control.marker(deps.prefect, deps.store, queue),
     )
     _event(
         deps,

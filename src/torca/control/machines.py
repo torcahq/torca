@@ -36,6 +36,7 @@ __all__ = [
     "MachinesRefused",
     "check_workers",
     "list_labels",
+    "marker",
     "publish",
     "set_labels",
 ]
@@ -160,6 +161,18 @@ def publish_to(prefect: MachinesPort, store: Store) -> bool:
     elif not wanted.bound() and not wanted.labels:
         return True  # nothing to publish: no variable is the same as none bound
     prefect.write_variable(MACHINES_VARIABLE, wanted.model_dump(mode="json", by_alias=True))
+    return True
+
+
+def marker(prefect: object, store: Store, queue: str | None) -> bool:
+    """Whether a run submitted now from ``queue`` is marked as bound to machines, with the
+    bindings published first: a worker that still reads the binding from before (any machine)
+    would take the marked run. Every submission from a queue asks here. Raises what the Prefect
+    port raises, as the submission itself would: the run is then not submitted."""
+    if not machine_store.is_bound(store, queue):
+        return False
+    if hasattr(prefect, "read_variable") and hasattr(prefect, "write_variable"):
+        publish_to(prefect, store)  # type: ignore[arg-type]
     return True
 
 
