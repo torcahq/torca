@@ -1,6 +1,6 @@
 """QUEUES-NOTICE: one ``queue_idle`` notice when a queue starts nothing for hours."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,13 +10,14 @@ import pytest
 from tests.unit.core.test_work_stuck import Clock, report
 from torca import queue_store
 from torca.config.schema import TorcaConfig
+from torca.core.queue_idle import reason_label
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import queue_idle as step_module
 from torca.core.steps import work_stuck as stuck_step
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import Notification
 from torca.prefect_io import PrefectError
-from torca.store import Store
+from torca.store import Store, WaitReasonRow
 from torca.testing.fake_prefect_io import FakePrefectIO
 
 HOURS = 3600
@@ -429,3 +430,9 @@ def test_the_first_pass_after_an_upgrade_counts_from_there(tmp_path: Path) -> No
     assert world.run() == []
     world.later(6 * HOURS)
     assert len(world.run()) == 1
+
+
+def test_a_queue_whose_machines_take_no_work_says_so() -> None:
+    since = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    row = WaitReasonRow(1, "machines", {"queue": "gpu"}, "queue gpu: no machine", since)
+    assert reason_label(row) == "none of its machines takes work"

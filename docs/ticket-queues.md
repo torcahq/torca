@@ -99,7 +99,7 @@ A queue's pause holds under either rule.
 A queue can wait for hours behind others, or on a limit nobody remembers. The Bridge then sends one `queue_idle`
 notice (a warning) that names the queue, how many of its tickets could start, since when it started none, and the
 most common stored wait reason of those tickets: `limit reached`, `queue paused`, `paused`, `budget reached`,
-`no machine`, `machines full` or `behind queue <name>`.
+`no machine`, `none of its machines takes work`, `machines full` or `behind queue <name>`.
 
 - A ticket **could start** when it is `ready` and waits for no other ticket: every ticket in its `after` is `done`,
   and its stored reason is not `after` or an overlap. The tickets that wait for another ticket are those the

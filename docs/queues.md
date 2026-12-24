@@ -260,7 +260,7 @@ percentage (`in_order_pct`, `null` while none could be judged) and each forecast
 `started` ones in the order they started and its `verdict` (`in_order`, `out_of_order`, `dropped`, `open`).
 
 The stored forecast holds the last pass only, so the Bridge keeps a little more for this: table `forecast_tops`
-(store schema 21) with the time and the first three tickets of each forecast whose first three places differ from
+(store schema 23) with the time and the first three tickets of each forecast whose first three places differ from
 those of the one before. A pass that changes nothing at the top writes nothing; rows older than 7 days, and all but
 the newest 2000, are deleted when a row is added. Forecasts made before the upgrade are not there, so the check
 starts empty. Backups and restores keep the table with the rest of the store.

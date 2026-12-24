@@ -613,11 +613,11 @@ def test_store_of_the_version_before_forecast_tops_selects_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
     """QUEUES-NOTICE: after the upgrade every ticket starts exactly as before."""
-    from torca.store_migrations import m0021_forecast_tops
+    from torca.store_migrations import m0023_forecast_tops
 
     config = _config()
     path = tmp_path / DB_NAME
-    previous = MIGRATIONS.index(m0021_forecast_tops.STATEMENTS)
+    previous = MIGRATIONS.index(m0023_forecast_tops.STATEMENTS)
     rows = [("api", 10), ("web", 90), ("api", 50), ("web", 50), ("api", 0)]
     plain = Store(tmp_path / "plain" / DB_NAME, clock=clock)
     queue_store.ensure_route_queues(plain, config)

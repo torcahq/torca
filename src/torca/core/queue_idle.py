@@ -93,6 +93,8 @@ def reason_label(reason: WaitReasonRow | None) -> str:
             return "quota reserve reached"
         case "no_machine":
             return "no machine"
+        case "machines":
+            return "none of its machines takes work"
         case "full":
             if args.get("position") == "behind_queue" and args.get("queue"):
                 return f"behind queue {args['queue']}"
