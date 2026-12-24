@@ -323,5 +323,5 @@ it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priori
 ## Backups
 
 `torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
-`torca project set`: they are part of the store (store schema 21 adds `queues.machines`, `host_labels` and
+`torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
 `host_events`).
