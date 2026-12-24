@@ -352,10 +352,15 @@ class QueueIdle(EventPayload):
 
 
 class QueueIdleEnded(EventPayload):
-    """``reconcile.queue_idle_ended``: a queue whose ``queue_idle`` notice was sent had nothing that
-    could start, so its next wait is a new episode."""
+    """``reconcile.queue_idle_ended``: the wait of a queue ends here, so its next wait is a new
+    episode that starts no earlier than this event (:mod:`torca.core.queue_idle`)."""
 
     queue: str = ""
+    """The queue's id; ``*`` for every queue (``all`` paused, an outage, a Bridge start)."""
+    why: str = "nothing_to_start"
+    """``nothing_to_start`` (its notice was sent and it has nothing that could start),
+    ``started`` (it started something after its notice), ``held`` (a person paused it, its
+    project or ``all``, or an outage pause holds) or ``resumed`` (that hold ended)."""
 
 
 PAYLOADS: dict[EventKind, type[EventPayload]] = {

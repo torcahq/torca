@@ -9,6 +9,7 @@ from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
 from torca.cli.plan import about
+from torca.model import ItemState
 from torca.store import ForecastPass, ForecastRow, Store
 
 AT = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
@@ -185,3 +186,53 @@ def test_forecast_tops_are_bounded(data: Path, monkeypatch: pytest.MonkeyPatch) 
     with store.read() as db:
         rows = [r[0] for r in db.execute("SELECT first FROM forecast_tops ORDER BY id")]
     assert rows == [4, 5, 6]
+
+
+def test_check_judges_cancelled_held_overtaken_and_retried_tickets(data: Path) -> None:
+    now = datetime.now(UTC)
+    clock = [now - timedelta(hours=3)]
+    store = Store.in_data_dir(clock=lambda: clock[0])
+    for n in range(1, 13):
+        store.add_ticket(project="app", title=f"t{n}", created_by="cli:alice@host-a")
+
+    def tick() -> None:
+        clock[0] += timedelta(minutes=1)
+
+    def set_state(ticket_id: int, state: ItemState) -> None:
+        with store.transaction() as db:
+            db.execute("UPDATE tickets SET state = ? WHERE id = ?", (state.value, ticket_id))
+
+    _forecast(store, clock[0], [1, 2, 3])
+    tick()
+    set_state(1, ItemState.CANCELLED)  # cancelled; the others started
+    _start(store, 2)
+    _start(store, 3)
+    tick()
+    _forecast(store, clock[0], [4, 5, 6])
+    tick()
+    _start(store, 4)
+    set_state(5, ItemState.HELD)  # held again: it cannot start in its place
+    tick()
+    _forecast(store, clock[0], [7, 8, 9])
+    tick()
+    _start(store, 8)  # 7 (moved to another queue, say) is overtaken before it started
+    tick()
+    _forecast(store, clock[0], [10, 11, 12])
+    tick()
+    for t in (10, 11):
+        _start(store, t)
+    _start(store, 10)  # a retry: only the first submit after the forecast counts
+    _start(store, 12)
+
+    view = json.loads(run("--check", "--json").stdout)
+    assert [c["verdict"] for c in view["checked"]] == [
+        "out_of_order",
+        "dropped",
+        "out_of_order",
+        "in_order",
+    ]
+    assert (view["in_order"], view["out_of_order"], view["dropped"], view["open"]) == (1, 2, 1, 0)
+    assert view["in_order_pct"] == 25.0
+    text = run("--check").stdout
+    assert "first 3 places started in that order: 1 of 4 (25 %)" in text
+    assert "dropped out before all started: 1" in text

@@ -423,7 +423,7 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
         "since": STATE,
         "reason": STATE,
     },
-    ("events", "reconcile.queue_idle_ended"): {"queue": STATE},
+    ("events", "reconcile.queue_idle_ended"): {"queue": STATE, "why": STATE},
     **{("events", type_): fields for type_, fields in _GATE_LANDING.items()},
     **{("events", what.type): _MERGER for what in MergerEventType},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,

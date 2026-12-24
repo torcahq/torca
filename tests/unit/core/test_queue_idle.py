@@ -33,6 +33,7 @@ class World:
         self.config = TorcaConfig.model_validate({"reconcile": reconcile})
         queue_store.ensure_route_queues(self.store, self.config)
         self.queue = queue_store.find_queue(self.store, "default")[0]
+        step_module._first_pass[str(self.path)] = self.clock.now  # the Bridge starts now
 
     def add(self, after: tuple[int, ...] = (), project: str = "api") -> int:
         ticket, _ = self.store.add_ticket(
@@ -73,6 +74,7 @@ class World:
     def run(self, *, restart: bool = False, step: Any = step_module) -> list[Notification]:
         if restart:
             self.store = Store(self.path, clock=self.clock)
+            step_module._first_pass.pop(str(self.path), None)  # a new Bridge process
         deps = SimpleNamespace(config=self.config, store=self.store, prefect=self.prefect)
         before = len(self.notices)
         step.step(
@@ -259,3 +261,109 @@ def test_a_failed_read_sends_nothing(world: World, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(world.store, "list_tickets", broken)
     assert world.run() == []
     assert world.events("reconcile.queue_idle") == []
+
+
+def _resume(world: World) -> None:
+    world.prefect.update_pauses(lambda env: env.model_copy(update={"pauses": []}))
+
+
+@pytest.mark.parametrize(
+    ("scope", "reason"),
+    [
+        ("all", PauseReason.MANUAL),
+        ("queue", PauseReason.MANUAL),
+        ("project:api", PauseReason.MANUAL),
+        ("all", PauseReason.TRACKER_DOWN),
+    ],
+)
+def test_the_wait_starts_again_when_a_hold_ends(
+    world: World, scope: str, reason: PauseReason
+) -> None:
+    a = world.add()
+    world.later(HOURS)
+    assert world.run() == []
+    world.pause(f"queue:{world.queue.id}" if scope == "queue" else scope, reason)
+    paused = ("paused", {"scope": "all", "value": None}, "paused")
+    world.reasons(**{f"t{a}": paused})
+    world.later(8 * HOURS)
+    assert world.run() == []
+    _resume(world)
+    world.later(60)
+    assert world.run() == []  # no intake pass yet, and the old reason is stale: no false alarm
+    world.later(6 * HOURS - 120)
+    assert world.run() == []
+    world.later(120)
+    (notice,) = world.run()
+    assert "since 2026-12-23T17:01:00+00:00" in notice.body_md  # the first pass after the hold
+    held = [e.data["why"] for e in world.events("reconcile.queue_idle_ended")]
+    assert held == ["held", "resumed"]  # each written once
+
+
+def test_a_bridge_that_was_off_counts_from_its_start(world: World) -> None:
+    world.add()
+    world.later(HOURS)
+    assert world.run() == []
+    world.later(24 * HOURS)  # the Bridge was off for a day, or upgraded with old tickets waiting
+    assert world.run(restart=True) == []
+    world.later(6 * HOURS - 60)
+    assert world.run() == []
+    world.later(60)
+    (notice,) = world.run()
+    assert "since 2026-12-24T09:00:00+00:00" in notice.body_md
+
+
+def test_a_short_project_pause_sends_no_second_notice(world: World) -> None:
+    world.add()
+    world.later(7 * HOURS)
+    assert len(world.run()) == 1
+    world.pause("project:api")
+    world.later(60)
+    assert world.run() == []
+    _resume(world)
+    world.later(60)
+    assert world.run() == []
+    world.later(HOURS)
+    assert world.run() == []
+    assert [e.data["why"] for e in world.events("reconcile.queue_idle_ended")] == [
+        "held",
+        "resumed",
+    ]
+
+
+def test_a_start_after_the_notice_ends_the_episode(world: World) -> None:
+    a, b = world.add(), world.add()
+    world.later(7 * HOURS)
+    assert len(world.run()) == 1
+    world.start(a, queue=world.queue.id)
+    world.set_state(a, ItemState.RUNNING)
+    world.later(60)
+    assert world.run() == []
+    (ended,) = world.events("reconcile.queue_idle_ended")
+    assert ended.data["why"] == "started"
+    world.set_state(a, ItemState.DONE)
+    world.later(7 * HOURS)
+    (notice,) = world.run()  # a new episode, though no newer start than the one it ended with
+    assert notice.facts["waiting"] == "1"
+    assert b
+
+
+def test_the_starts_are_not_read_while_no_wait_is_long(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from torca.core import queue_idle
+
+    world.add()
+    calls: list[dict[str, Any]] = []
+    real = queue_idle._starts
+
+    def spy(*args: Any) -> Any:
+        calls.append(dict(args[2]))
+        return real(*args)
+
+    monkeypatch.setattr(queue_idle, "_starts", spy)
+    world.later(HOURS)
+    assert world.run() == []
+    assert calls == [{}]  # nothing to read
+    world.later(6 * HOURS)
+    assert len(world.run()) == 1
+    assert list(calls[-1]) == [world.queue.id]

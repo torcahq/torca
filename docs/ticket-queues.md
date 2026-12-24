@@ -104,17 +104,25 @@ most common stored wait reason of those tickets: `limit reached`, `queue paused`
   and its stored reason is not `after` or an overlap. The tickets that wait for another ticket are those the
   `work_stuck` notice speaks for ([operations](operations.md)), so the two never name the same tickets; both can
   come in the same pass.
-- The wait begins at the later of the queue's last start and the time its oldest such ticket could start (its own
-  last change, or when its newest prerequisite was done). The notice comes when that is longer ago than
-  `[reconcile] queue_idle_after_s` (default `6h`; `0` switches it off).
-- One notice per episode, not per pass: the next comes only after the queue started something, or had nothing
-  that could start. The Bridge keeps this in its events (`reconcile.queue_idle`, and
-  `reconcile.queue_idle_ended` when a queue it warned about has nothing left to start), so a restart does not
-  send it again.
-- Nothing is sent while a person paused `all` or the queue, or while a tracker or forge outage pause holds. A
-  ticket of a project a person paused does not count. A pause set by a budget or a quota does not silence it:
-  that is a limit someone may have forgotten. A failed read of Prefect or of the store sends nothing; the next pass
+- The wait begins at the latest of: the queue's last start, the time its oldest such ticket could start (its own
+  last change, or when its newest prerequisite was done), the end of the queue's last hold (below) and the first
+  pass of the running Bridge. So the time a person held the queue, or the Bridge was off, does not count, and the
+  first start after an upgrade sends nothing at once. A Bridge that restarts more often than the limit therefore
+  never warns. The notice comes when the wait is longer ago than `[reconcile] queue_idle_after_s` (default `6h`;
+  `0` switches it off).
+- One notice per episode, not per pass: the next comes only after the queue started something, had nothing that
+  could start, or was held. The Bridge keeps this in its events (`reconcile.queue_idle`, and
+  `reconcile.queue_idle_ended` when an episode ends), so a restart does not send it again.
+- Nothing is sent while a person paused `all` or the queue, or while a tracker or forge outage pause holds; such a
+  pause is a hold, and the wait starts again at the first pass after it ends. A ticket of a project a person
+  paused does not count; when it leaves the queue with no other ticket that could start, that is a hold too, so a
+  short project pause does not send the notice again. A pause set by a budget or a quota does not silence it: that
+  is a limit someone may have forgotten. A failed read of Prefect or of the store sends nothing; the next pass
   looks again.
+- Each pass reads the ready tickets that wait for no other ticket (without their text), their stored reasons and
+  the few `reconcile.queue_idle*` events; it reads the starts only for a queue whose wait is already long enough,
+  newest first and back to the start of that wait. On a store with 5,000 tickets and 60,000 events a pass with
+  nothing to report takes about 10 ms.
 - The notice reaches torca Cloud like the other notices, as its event ([cloud protocol](cloud-protocol.md)).
 
 `torca plan --check` tells how well the forecast guesses what starts next ([work queues](queues.md#how-good-the-forecast-is)).

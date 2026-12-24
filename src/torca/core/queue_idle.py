@@ -8,19 +8,31 @@ never name the same tickets.
 
 **When.** The reconcile step ``queue_idle`` (:func:`check`) sends one notice (warning) per ticket
 queue that has had a ticket that could start, and started none, for ``[reconcile]
-queue_idle_after_s``. The wait begins at the later of the queue's last start (its newest
-``job.submitted`` event) and the time its oldest ticket that could start became so (its own last
-change, or the last change of its newest prerequisite). Nothing is sent while a person paused
-``all`` or the queue, while an outage pause holds, or when the setting is 0.
+queue_idle_after_s``. The wait begins at the latest of the queue's last start (its newest
+``job.submitted`` event), the time its oldest ticket that could start became so (its own last
+change, or the last change of its newest prerequisite), the end of its last hold and the first
+pass of this Bridge process. Nothing is sent while a person paused ``all`` or the queue, while an
+outage pause holds, or when the setting is 0.
 
-**One per episode.** The dedup key of the event ``reconcile.queue_idle`` names the queue and the
-newest of its last start and its last ``reconcile.queue_idle_ended`` event. The latter is written
-once, when a queue whose notice was sent has nothing that could start; a start ends the episode by
-itself. So neither a second pass nor a Bridge restart sends the notice again.
+**Holds.** Such a pause, or a person-paused project that leaves the queue with nothing else that
+could start, is a hold: the event ``reconcile.queue_idle_ended`` with ``why`` ``held`` marks its
+start and one with ``resumed`` the first pass after it (queue ``*`` for ``all`` and outages), each
+written once. So the time a queue was held does not count, and a stale ``queue paused`` reason
+never makes a notice right after the resume.
+
+**One per episode.** The dedup key of the event ``reconcile.queue_idle`` names the queue and its
+newest ``reconcile.queue_idle_ended`` event (of the queue or of ``*``). An episode whose notice was
+sent ends with such an event: ``nothing_to_start``, ``started`` (a start after the notice), or a
+hold. So neither a second pass nor a Bridge restart sends the notice again.
+
+**Cost.** A pass reads the ready, unblocked tickets without their bodies, the stored reasons and
+the few events above; it reads the starts only for the queues whose wait is long enough or whose
+notice was sent, newest first and only back to the start of that wait.
 """
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -88,63 +100,94 @@ def reason_label(reason: WaitReasonRow | None) -> str:
 
 
 def can_start(
-    ticket: Ticket, by_id: Mapping[int, Ticket], reason: WaitReasonRow | None
+    ticket: Ticket, done_at: Mapping[int, datetime], reason: WaitReasonRow | None
 ) -> datetime | None:
     """When ``ticket`` became a ticket that could start, or ``None`` if it cannot (not ready, or it
-    waits for another ticket)."""
+    waits for another ticket). ``done_at`` holds the last change of each ``done`` prerequisite."""
     if ticket.state is not ItemState.READY:
         return None
     if reason is not None and reason.code in _WAITS_FOR_TICKET:
         return None
     since = ticket.updated_at
     for dep in ticket.after:
-        other = by_id.get(dep)
-        if other is None or other.state is not ItemState.DONE:
+        if dep not in done_at:
             return None
-        since = max(since, other.updated_at)
+        since = max(since, done_at[dep])
     return since
 
 
-def _last_by_queue(
-    store: Store, qmap: QueueMap, by_id: Mapping[int, Ticket]
-) -> dict[str, tuple[int, datetime]]:
-    """Per queue id the newest start: (event id, time). A run submitted before queues had ids
-    counts for its ticket's present queue."""
-    found: dict[str, tuple[int, datetime]] = {}
+@dataclass(frozen=True, slots=True)
+class _Mark:
+    """The newest event of a kind for one queue."""
 
-    def keep(queue_id: str, event_id: int, ts: str) -> None:
-        if queue_id not in found or found[queue_id][0] < event_id:
-            found[queue_id] = (event_id, datetime.fromisoformat(ts))
+    id: int
+    ts: datetime
+    why: str = ""
 
+
+def _marks(store: Store, kind: EventKind) -> dict[str, _Mark]:
+    """Per queue id its newest event of ``kind`` (these events are few: one per episode)."""
     with store.read() as db:
-        tagged = db.execute(
-            "SELECT json_extract(data_json, '$.queue') AS q, MAX(id) AS id, ts FROM events"
-            " WHERE type = ? AND json_extract(data_json, '$.queue') IS NOT NULL GROUP BY q",
-            (_SUBMITTED,),
+        rows = db.execute(
+            "SELECT e.id, e.ts, e.data_json FROM events e JOIN (SELECT"
+            " json_extract(data_json, '$.queue') AS q, MAX(id) AS id FROM events WHERE type = ?"
+            " GROUP BY q) m ON m.id = e.id",
+            (kind.value,),
         ).fetchall()
-        bare = db.execute(
-            "SELECT ticket_id, MAX(id) AS id, ts FROM events WHERE type = ?"
-            " AND json_extract(data_json, '$.queue') IS NULL AND ticket_id IS NOT NULL"
-            " GROUP BY ticket_id",
-            (_SUBMITTED,),
-        ).fetchall()
-    for row in tagged:
-        keep(str(row["q"]), int(row["id"]), row["ts"])
-    for row in bare:
-        ticket = by_id.get(int(row["ticket_id"]))
-        if ticket is not None:
-            keep(qmap.of(ticket).id, int(row["id"]), row["ts"])
+    found: dict[str, _Mark] = {}
+    for row in rows:
+        data = json.loads(row["data_json"])
+        if data.get("queue") is not None:
+            found[str(data["queue"])] = _Mark(
+                int(row["id"]), datetime.fromisoformat(row["ts"]), str(data.get("why") or "")
+            )
     return found
 
 
-def _last_event_by_queue(store: Store, kind: EventKind) -> dict[str, int]:
+def _starts(store: Store, qmap: QueueMap, floors: Mapping[str, datetime]) -> dict[str, _Mark]:
+    """Per queue of ``floors`` its newest start (``job.submitted``) at or after its floor.
+
+    Reads the starts newest first and stops once every queue has one or the floor of every
+    queue left is passed, so it reads only the starts of the window that matters. A run
+    submitted before queues had ids counts for its ticket's present queue."""
+    found: dict[str, _Mark] = {}
+    if not floors:
+        return found
+    lowest = min(floors.values())
+    owners: dict[int, str | None] = {}
     with store.read() as db:
         rows = db.execute(
-            "SELECT json_extract(data_json, '$.queue') AS q, MAX(id) AS id FROM events"
-            " WHERE type = ? GROUP BY q",
-            (kind.value,),
+            "SELECT id, ts, ticket_id, data_json FROM events WHERE type = ? ORDER BY id DESC",
+            (_SUBMITTED,),
+        )
+        for row in rows:
+            ts = datetime.fromisoformat(row["ts"])
+            if ts < lowest or len(found) == len(floors):
+                break
+            queue = json.loads(row["data_json"]).get("queue")
+            if queue is None and row["ticket_id"] is not None:
+                ticket_id = int(row["ticket_id"])
+                if ticket_id not in owners:
+                    ticket = Store.find_ticket(db, ticket_id)
+                    owners[ticket_id] = None if ticket is None else qmap.of(ticket).id
+                queue = owners[ticket_id]
+            if queue is None or queue in found or queue not in floors or ts < floors[queue]:
+                continue
+            found[str(queue)] = _Mark(int(row["id"]), ts)
+    return found
+
+
+def _ready_since(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
+    """The ``updated_at`` of the prerequisites of ``tickets``, by id (one read)."""
+    ids = sorted({dep for t in tickets for dep in t.after})
+    if not ids:
+        return {}
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT id, updated_at FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
         ).fetchall()
-    return {str(r["q"]): int(r["id"]) for r in rows if r["q"] is not None}
+    return {int(r["id"]): datetime.fromisoformat(r["updated_at"]) for r in rows}
 
 
 def notice_for(idle: Idle, key: str) -> Notification:
@@ -179,6 +222,30 @@ def _manual(pause: Pause) -> bool:
     return pause.reason is PauseReason.MANUAL
 
 
+def _hold(store: Store, queue_id: str, held: bool, ends: dict[str, _Mark], now: datetime) -> None:
+    """Mark where a hold of ``queue_id`` began (``held``) or ended, once each: the wait of the
+    queue starts again no earlier than the end of a hold."""
+    last = ends.get(queue_id)
+    was_held = last is not None and last.why == "held"
+    if held == was_held:
+        return
+    why = "held" if held else "resumed"
+    append(
+        store,
+        END_EVENT,
+        QueueIdleEnded(queue=queue_id, why=why),
+        dedup_key=f"queue_idle_{why}:{queue_id}:{0 if last is None else last.id}",
+    )
+    ends[queue_id] = _Mark(_NEW, now, why)
+
+
+_NEW = 2**62
+"""The id that stands for an event written in this pass (newer than any read)."""
+
+_ALL = "*"
+"""The queue id of the marks that hold for every queue."""
+
+
 def check(
     store: Store,
     config: TorcaConfig,
@@ -186,58 +253,95 @@ def check(
     pauses: Sequence[Pause],
     now: datetime,
     after: timedelta,
+    running_since: datetime | None = None,
 ) -> list[Notification]:
     """The ``queue_idle`` notices due now, recorded as sent; also ends the episodes of the queues
-    that have nothing to start. ``after`` of 0 sends nothing."""
+    that have nothing to start or started something, and marks the holds. ``after`` of 0 sends
+    nothing. No wait starts before ``running_since`` (the first pass of this Bridge process)."""
     if after <= timedelta(0):
         return []
     active = [p for p in pauses if p.active_at(now)]
-    if any(p.reason in _OUTAGE_REASONS for p in active):
-        return []
-    if any(p.scope.kind == "all" and _manual(p) for p in active):
+    ends = _marks(store, END_EVENT)
+    held_all = any(p.reason in _OUTAGE_REASONS for p in active) or any(
+        p.scope.kind == "all" and _manual(p) for p in active
+    )
+    _hold(store, _ALL, held_all, ends, now)
+    if held_all:
         return []
     held_queues = {p.scope.value for p in active if p.scope.kind == "queue" and _manual(p)}
     held_projects = {p.scope.value for p in active if p.scope.kind == "project" and _manual(p)}
     qmap = queue_map(store, config)
-    tickets = store.list_tickets()
-    by_id = {t.id: t for t in tickets}
+    tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
+    done_at = _ready_since(store, tickets)
     reasons = store.wait_reasons()
     waiting: dict[str, list[tuple[Ticket, datetime]]] = {}
+    left_out: set[str] = set()  # queues with a ticket of a project a person paused
     for ticket in tickets:
-        if ticket.project in held_projects:
+        since = can_start(ticket, done_at, reasons.get(ticket.id))
+        if since is None:
             continue
-        since = can_start(ticket, by_id, reasons.get(ticket.id))
-        if since is not None:
-            waiting.setdefault(qmap.of(ticket).id, []).append((ticket, since))
-    starts = _last_by_queue(store, qmap, by_id)
-    sent = _last_event_by_queue(store, EVENT)
-    ended = _last_event_by_queue(store, END_EVENT)
-    notices: list[Notification] = []
+        queue_id = qmap.of(ticket).id
+        if ticket.project in held_projects:
+            left_out.add(queue_id)
+        else:
+            waiting.setdefault(queue_id, []).append((ticket, since))
+    sent = _marks(store, EVENT)
+    every = ends.get(_ALL)
+    floors: dict[str, datetime] = {}
+    open_since: dict[str, _Mark] = {}
     for queue in qmap.queues.values():
-        start_id, start_ts = starts.get(queue.id, (0, None))
-        mark = max(start_id, ended.get(queue.id, 0))
         mine = waiting.get(queue.id, [])
-        if not mine:
-            last = sent.get(queue.id, 0)
-            if last > mark:  # the episode of the notice sent ends: nothing to start
+        held = queue.id in held_queues or (not mine and queue.id in left_out)
+        _hold(store, queue.id, held, ends, now)
+        end = ends.get(queue.id)
+        last_end = max((m.id for m in (end, every) if m is not None), default=0)
+        notice = sent.get(queue.id)
+        if notice is not None and notice.id > last_end:
+            open_since[queue.id] = notice
+        if queue.id in held_queues or not mine:
+            if not mine and queue.id in open_since:
+                # the episode of the notice sent ends: nothing to start
                 append(
                     store,
                     END_EVENT,
                     QueueIdleEnded(queue=queue.id),
-                    dedup_key=f"queue_idle_ended:{queue.id}:{last}",
+                    dedup_key=f"queue_idle_ended:{queue.id}:{open_since[queue.id].id}",
                 )
             continue
-        if queue.id in held_queues:
+        bounds = [m.ts for m in (end, every) if m is not None]
+        if running_since is not None:
+            bounds.append(running_since)
+        since = max([min(s for _, s in mine), *bounds])
+        if queue.id in open_since:
+            floors[queue.id] = open_since[queue.id].ts
+        elif now - since >= after:
+            floors[queue.id] = since
+    # The starts are read only for the queues whose wait is long enough or whose notice was sent.
+    starts = _starts(store, qmap, floors)
+    notices: list[Notification] = []
+    for queue_id, since in floors.items():
+        start = starts.get(queue_id)
+        notice = open_since.get(queue_id)
+        if notice is not None:
+            if start is not None and start.id > notice.id:  # it started something: the end
+                append(
+                    store,
+                    END_EVENT,
+                    QueueIdleEnded(queue=queue_id, why="started"),
+                    dedup_key=f"queue_idle_started:{queue_id}:{notice.id}",
+                )
             continue
-        since = min(s for _, s in mine)
-        if start_ts is not None:
-            since = max(since, start_ts)
+        if start is not None:
+            since = start.ts
         if now - since < after:
             continue
+        queue = qmap.queues[queue_id]
+        mine = waiting[queue_id]
         idle = _idle(queue, mine, reasons, since)
-        key = f"queue_idle:{queue.id}:{mark}"
+        last_end = max((m.id for m in (ends.get(queue_id), every) if m is not None), default=0)
+        key = f"queue_idle:{queue_id}:{last_end}"
         data = QueueIdle(
-            queue=queue.id,
+            queue=queue_id,
             name=queue.name,
             waiting=idle.waiting,
             since=since.isoformat(),

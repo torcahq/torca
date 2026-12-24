@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from pydantic import Field
@@ -119,8 +119,10 @@ class CheckedForecast(ViewModel):
     started: list[int]
     """Those of ``tickets`` that started since, in the order they did."""
     verdict: str
-    """``in_order``: all started, in that order; ``out_of_order``: all started, in another
-    order; ``open``: not all of them started yet."""
+    """``in_order``: all started, in that order; ``out_of_order``: one started before a ticket
+    placed ahead of it (whether or not all started); ``dropped``: those that started did so in
+    order, but another can no longer start (cancelled, held again, finished without a submit,
+    or gone); ``open``: not all of them started yet, and the rest still can."""
 
 
 class ForecastCheck(ViewModel):
@@ -133,10 +135,16 @@ class ForecastCheck(ViewModel):
     """Forecasts kept since ``since`` (a pass whose first places did not change keeps none)."""
     in_order: int = 0
     out_of_order: int = 0
+    dropped: int = 0
     open: int = 0
     in_order_pct: float | None = None
-    """``in_order`` of the forecasts whose first places all started; ``None`` without one."""
+    """``in_order`` of the forecasts that can be judged (all but ``open``); ``None`` without
+    one."""
     checked: list[CheckedForecast] = Field(default_factory=list)
+
+
+_CAN_START = frozenset({ItemState.READY, ItemState.CLAIMED, ItemState.RUNNING, ItemState.RETRY})
+"""The states of a ticket that may still start (``retry`` waits for its next try)."""
 
 
 def check_tops(
@@ -145,9 +153,13 @@ def check_tops(
     *,
     since: datetime,
     days: int,
+    states: Mapping[int, ItemState] | None = None,
 ) -> ForecastCheck:
     """Judge each of ``tops`` by the first submit of each of its tickets at or after its time
-    (``submits``: ticket id, event id, time, oldest first). No I/O."""
+    (``submits``: ticket id, event id, time, oldest first); a later submit of the same ticket (a
+    retry) does not count. ``states`` holds each ticket's present state: a ticket missing there,
+    or in a state that cannot start, has dropped out. No I/O."""
+    states = {} if states is None else states
     checked: list[CheckedForecast] = []
     for top in tops:
         first: dict[int, int] = {}
@@ -155,25 +167,29 @@ def check_tops(
             if ts >= top.at and ticket_id in top.tickets and ticket_id not in first:
                 first[ticket_id] = event_id
         started = sorted(first, key=first.__getitem__)
-        if len(started) < len(top.tickets):
-            verdict = "open"
-        elif started == list(top.tickets):
-            verdict = "in_order"
-        else:
+        if started != list(top.tickets[: len(started)]):
             verdict = "out_of_order"
+        elif len(started) == len(top.tickets):
+            verdict = "in_order"
+        elif any(states.get(t) not in _CAN_START for t in top.tickets if t not in first):
+            verdict = "dropped"
+        else:
+            verdict = "open"
         checked.append(
             CheckedForecast(at=top.at, tickets=list(top.tickets), started=started, verdict=verdict)
         )
     counts = {
-        v: sum(1 for c in checked if c.verdict == v) for v in ("in_order", "out_of_order", "open")
+        v: sum(1 for c in checked if c.verdict == v)
+        for v in ("in_order", "out_of_order", "dropped", "open")
     }
-    done = counts["in_order"] + counts["out_of_order"]
+    done = counts["in_order"] + counts["out_of_order"] + counts["dropped"]
     return ForecastCheck(
         since=since,
         days=days,
         forecasts=len(checked),
         in_order=counts["in_order"],
         out_of_order=counts["out_of_order"],
+        dropped=counts["dropped"],
         open=counts["open"],
         in_order_pct=None if not done else round(100 * counts["in_order"] / done, 1),
         checked=checked,
@@ -192,4 +208,5 @@ def check(config_path: StrPath | None, *, now: datetime | None = None) -> Foreca
     tops = store.forecast_tops(since)
     ids = {t for top in tops for t in top.tickets}
     submits = store.submits(ids, tops[0].at) if tops else []
-    return check_tops(tops, submits, since=since, days=TOP_KEEP.days)
+    states = store.ticket_states(ids)
+    return check_tops(tops, submits, since=since, days=TOP_KEEP.days, states=states)

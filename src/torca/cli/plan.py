@@ -77,12 +77,13 @@ def render_check(view: control.ForecastCheck) -> str:
             f"no forecasts kept in the last {view.days} days: the Bridge keeps the first "
             f"{view.places} places of each forecast whose first places changed"
         )
-    done = view.in_order + view.out_of_order
+    done = view.in_order + view.out_of_order + view.dropped
     lines = [
         f"forecasts of the last {view.days} days: {view.forecasts}",
         f"first {view.places} places started in that order: {view.in_order} of {done}"
         + ("" if view.in_order_pct is None else f" ({view.in_order_pct:g} %)"),
         f"started in another order: {view.out_of_order}",
+        f"dropped out before all started: {view.dropped}",
         f"not all started yet: {view.open}",
     ]
     changed = [c for c in view.checked if c.verdict == "out_of_order"]

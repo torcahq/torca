@@ -690,10 +690,18 @@ class Store:
         with self.read() as db:
             return self.find_ticket(db, ticket_id)
 
-    def _select(self, where: str, params: Sequence[object], tail: str) -> list[Ticket]:
+    def _select(
+        self, where: str, params: Sequence[object], tail: str, *, bodies: bool = True
+    ) -> list[Ticket]:
         # `where` and `tail` are constants of this module; values always go through `params`.
-        query = f"SELECT * FROM tickets t WHERE {where} {tail}"  # noqa: S608
         with self.read() as db:
+            columns = "*"
+            if not bodies:  # every column but the body, which comes back empty
+                columns = ", ".join(
+                    "'' AS body" if r["name"] == "body" else f't."{r["name"]}"'
+                    for r in db.execute("PRAGMA table_info(tickets)")
+                )
+            query = f"SELECT {columns} FROM tickets t WHERE {where} {tail}"  # noqa: S608
             return [_ticket(row) for row in db.execute(query, params)]
 
     def list_tickets(
@@ -703,6 +711,7 @@ class Store:
         limit: int | None = None,
         unblocked: bool = False,
         per_project: bool = False,
+        bodies: bool = True,
     ) -> list[Ticket]:
         """Tickets in ``states`` (default: all) in line order: highest priority first, then by
         ``place`` (which ``ticket move`` sets), then oldest first, then by id.
@@ -714,6 +723,8 @@ class Store:
         best, and so on (within a round, in the usual order) until ``limit`` is reached. The
         chosen tickets come back in the usual order. Without it, ``limit`` keeps the first
         tickets overall, so one busy project can fill it alone.
+
+        Without ``bodies``, each ticket's ``body`` is empty and is not read.
         """
         where, params = "1", list[object]()
         if states is not None:
@@ -741,7 +752,7 @@ class Store:
         elif limit is not None:
             tail += " LIMIT ?"
             params.append(max(limit, 0))
-        return self._select(where, params, tail)
+        return self._select(where, params, tail, bodies=bodies)
 
     def tickets_since(self, ts: datetime) -> list[Ticket]:
         """Tickets changed at or after ``ts`` (by ``updated_at``), oldest change first."""
@@ -1281,6 +1292,18 @@ class Store:
                 (json.dumps(ids), _stamp(since)),
             ).fetchall()
         return [(int(r["ticket_id"]), int(r["id"]), datetime.fromisoformat(r["ts"])) for r in rows]
+
+    def ticket_states(self, ticket_ids: Collection[int]) -> dict[int, ItemState]:
+        """The present state of each of ``ticket_ids`` that exists (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return {}
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT id, state FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            ).fetchall()
+        return {int(r["id"]): ItemState(r["state"]) for r in rows}
 
     def forecast_record(self) -> dict[str, Any] | None:
         """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""
