@@ -1445,6 +1445,66 @@ def test_old_histories_are_repaired_over_several_passes(tmp_path: Path, repos: R
     assert gets == []  # an outcome other than no_changes costs no tracker call
 
 
+def test_repair_of_an_unreadable_project_does_not_hold_up_the_others(
+    tmp_path: Path, repos: Repos
+) -> None:
+    count = landing_detect.REPAIRS_PER_PASS
+    gone = f"file://{tmp_path / 'gone.git'}"
+
+    def config(bad_repo: str) -> TorcaConfig:
+        return TorcaConfig.model_validate(
+            {
+                "publishers": {"store": {"type": "repos"}},
+                "projects": {
+                    "app": {"repo": f"file://{repos.origin}", "publisher": "store"},
+                    "bad": {"repo": bad_repo, "publisher": "store"},
+                },
+            }
+        )
+
+    run = Pass(tmp_path, config(gone), [], code_store=repos.code)
+    items = []
+    for tid in range(1, count + 2):
+        project = "bad" if tid <= count else "app"
+        items.append(
+            _blocked_item(project).model_copy(
+                update={"ref": ItemRef(tracker="tickets", id=str(tid))}
+            )
+        )
+        run.store.append_event(
+            "landing.rebuild",
+            dedup_key=f"landing.rebuild:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "previous_attempt": {"branch": BRANCH}},
+        )
+        _finished(run, 2, "no_changes", tid=str(tid))
+        run.store.append_event(
+            "landing.landed_checked",
+            dedup_key=f"landing.landed_checked:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "branch": BRANCH, "base": "x"},
+        )
+    run.tracker.items = items
+
+    def repaired() -> list[int | None]:
+        return sorted(
+            e.ticket_id
+            for e in run.store.list_events()
+            if e.type == "landing.landed_checked" and e.data.get("v")
+        )
+
+    with pytest.raises(RuntimeError, match="base of bad"):
+        run.run()
+    assert repaired() == [count + 1]  # the five of the unreadable project did not take the places
+    before = len(run.store.list_events())
+    with pytest.raises(RuntimeError, match="base of bad"):
+        run.run()
+    assert len(run.store.list_events()) == before  # a put-off repair writes nothing
+    run.deps.config = config(f"file://{repos.origin}")  # the project can be read again
+    run.run()
+    assert repaired() == list(range(1, count + 2))
+
+
 # ------------------------- LANDED-WHILE-READY: the old pull request of a waiting rebuild merged
 
 
