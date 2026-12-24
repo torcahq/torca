@@ -31,12 +31,13 @@ from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
+from torca.core.work_stuck import hold_up
 from torca.model import ItemState, ShortText, TicketOverrides, TicketSource, Touches
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
 from torca.redact import redact, redact_model
-from torca.store import Store, StoreError, Ticket, TicketEvent
+from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
 #: Budget of one Prefect call for ``show``, which works without the server.
@@ -226,6 +227,9 @@ class TicketDetailView(TicketView):
     waiting_args: dict[str, Any] | None = None
     waiting_since: datetime | None = None
     waiting_checked_at: datetime | None = None
+    #: The ticket that holds up a ``ready`` one that waits, directly or through others, for a
+    #: ticket that needs a person (``blocked``, ``cancelled``, ``held``; WORK-STUCK).
+    held_up_by: int | None = None
     #: The name of the ticket's queue (``docs/ticket-queues.md``); ``None`` before the Bridge
     #: made the queues.
     queue: str | None = None
@@ -592,6 +596,19 @@ def _paused(
     return None
 
 
+def _next_tickets(stored: WaitReasonRow | None, own: int) -> set[int]:
+    """The tickets the stored reason names as the next ones waited for, and the ticket itself."""
+    named: set[int] = {own}
+    if stored is None:
+        return named
+    values = stored.args.get("tickets") if stored.code == "after" else [stored.args.get("ticket")]
+    for value in values if isinstance(values, list) else []:
+        text = str(value)
+        if text.isdigit():
+            named.add(int(text))
+    return named
+
+
 def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     """One ticket with its history. An unreachable Prefect only leaves out the run URL."""
     ctx = _open(config_path)
@@ -630,6 +647,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     waiting = None
     stored = None
     checked_at = None
+    held_up_by = None
     if ticket.state is ItemState.READY:
         with _errors():
             stored = ctx.store.wait_reasons(ticket.id).get(ticket.id)
@@ -638,6 +656,12 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             waiting = stored.text
         else:
             waiting = _paused(ctx, ticket.project, resolved.get("runner"), queue)
+        with _errors():
+            root = hold_up(ctx.store.list_tickets(), ctx.store.wait_reasons()).root_of(ticket.id)
+        if root is not None:
+            held_up_by = root.ticket.id
+            if waiting is not None and held_up_by not in _next_tickets(stored, ticket.id):
+                waiting = f"{waiting} (held up by {held_up_by}, {root.what})"
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"]),
@@ -658,6 +682,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             waiting_args=None if stored is None else stored.args,
             waiting_since=None if stored is None else stored.since,
             waiting_checked_at=checked_at,
+            held_up_by=held_up_by,
             queue=None if queue is None else queue.name,
             changed_files=changed,
             resolved=resolved,

@@ -56,6 +56,15 @@ def _never_the_real_state_folder(
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """No test reads (or migrates) the ``torca.db`` of the machine it runs on."""
+    monkeypatch.delenv("TORCA_DATA_DIR", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("xdg-data")))
+
+
+@pytest.fixture(autouse=True)
 def _log_level_again() -> Iterator[None]:
     """The CLI sets the level of the ``torca`` logger; ``-q`` would hide later tests' warnings."""
     logger = logging.getLogger("torca")

@@ -389,10 +389,18 @@ def _prerequisites(
 class Store:
     """Access to one ``torca.db``. Opening it creates or upgrades the schema."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], datetime] = _utc_now,
+        read_only: bool = False,
+    ) -> None:
+        """``read_only`` opens this one store without writing: no migration, no new file; a store
+        of another schema version is refused (:class:`StoreError`)."""
         self.path = Path(path)
         self.clock = clock
-        self.read_only = _read_only
+        self.read_only = read_only or _read_only
         if self.read_only:
             self._check_readable()
             return
@@ -825,6 +833,21 @@ class Store:
             ).fetchall()
         return [_ticket_event(r) for r in rows]
 
+    def last_reasons(self, ticket_ids: Collection[int]) -> dict[int, str]:
+        """The body of the newest ``state`` or ``flag`` ticket event that has one, per ticket of
+        ``ticket_ids`` (one read for all of them); a ticket without one is left out."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return {}
+        marks = ", ".join("?" * len(ids))
+        query = (
+            "SELECT ticket_id, body FROM ticket_events WHERE id IN (SELECT MAX(id)"  # noqa: S608
+            f" FROM ticket_events WHERE ticket_id IN ({marks}) AND kind IN ('state', 'flag')"
+            " AND body != '' GROUP BY ticket_id)"
+        )
+        with self.read() as db:
+            return {int(r["ticket_id"]): str(r["body"]) for r in db.execute(query, ids)}
+
     def ticket_events_after(self, after_id: int, limit: int) -> list[TicketEvent]:
         """At most ``limit`` rows of ``ticket_events`` with an id above ``after_id``, by id."""
         with self.read() as db:
@@ -912,6 +935,18 @@ class Store:
                 "SELECT * FROM events WHERE ?1 IS NULL OR ticket_id = ?1 ORDER BY id", (ticket_id,)
             ).fetchall()
         return [_event(r) for r in rows]
+
+    def last_event(self, types: Iterable[str]) -> Event | None:
+        """The newest lifecycle event of one of ``types``, or ``None`` (one read per type)."""
+        found: list[Event] = []
+        with self.read() as db:
+            for type_ in types:
+                row = db.execute(
+                    "SELECT * FROM events WHERE type = ? ORDER BY id DESC LIMIT 1", (type_,)
+                ).fetchone()
+                if row is not None:
+                    found.append(_event(row))
+        return max(found, key=lambda e: e.id, default=None)
 
     def events_after(self, after_id: int, limit: int) -> list[Event]:
         """At most ``limit`` lifecycle events with an id above ``after_id``, by id (paged reads)."""
