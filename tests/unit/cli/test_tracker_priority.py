@@ -313,6 +313,78 @@ def test_move_ends_following(store: Store) -> None:
     assert get(store, first).follows_tracker is True  # only the moved one
 
 
+def test_a_person_setting_the_priority_it_has_ends_following(store: Store) -> None:
+    """The map gives 80, a person sets 80: the person's choice, so a tracker change keeps it."""
+    ticket = add("--tracker-priority", "P1", ref="T-1")
+    assert get(store, ticket).priority == 80
+    count = len(store.ticket_events(ticket))
+
+    view = ok_json("set", str(ticket), "--priority", "80")
+    assert (view["changed"], view["old_follows_tracker"], view["follows_tracker"]) == (
+        True,
+        True,
+        False,
+    )
+    stored = get(store, ticket)
+    assert (stored.priority, stored.follows_tracker) == (80, False)
+    assert stored.priority_set_by is not None
+    assert len(store.ticket_events(ticket)) == count + 1  # one event
+    event = tracker_events(store, ticket)[-1]
+    assert (event["change"], event["follows_tracker"]) == ("priority", False)
+
+    # The same call again changes nothing.
+    assert ok_json("set", str(ticket), "--priority", "high")["changed"] is False
+    assert len(store.ticket_events(ticket)) == count + 1
+
+    ok_json("set", str(ticket), "--tracker-priority", "P3")
+    assert get(store, ticket).priority == 80
+
+
+@pytest.mark.parametrize("where", ["--top", "--bottom"])
+def test_a_move_to_the_place_it_has_ends_following(store: Store, where: str) -> None:
+    ticket = add("--tracker-priority", "P1")
+    count = len(store.ticket_events(ticket))
+    view = ok_json("move", str(ticket), where)  # the only ticket: top and bottom already
+    assert (view["changed"], view["follows_tracker"]) == (True, False)
+    assert get(store, ticket).follows_tracker is False
+    assert len(store.ticket_events(ticket)) == count + 1
+    assert ok_json("move", str(ticket), where)["changed"] is False
+    assert len(store.ticket_events(ticket)) == count + 1
+
+    ok_json("set", str(ticket), "--tracker-priority", "P3")
+    assert get(store, ticket).priority == 80
+
+
+def test_a_tracker_change_starts_the_place_afresh(store: Store) -> None:
+    """A place a move gave a following ticket in its old group does not travel with it."""
+    older = add("--tracker-priority", "P1")  # 80
+    first = add("--tracker-priority", "P2")  # 50
+    second = add("--tracker-priority", "P2")
+    third = add("--tracker-priority", "P2")
+    ok_json("move", str(third), "--before", str(second))  # first gets a place below 0
+    assert get(store, first).place < 0
+    assert get(store, first).follows_tracker is True
+
+    ok_json("set", str(first), "--tracker-priority", "P1")
+    assert (get(store, first).priority, get(store, first).place) == (80, 0)
+    with store.read() as db:
+        line = [t.id for t in store.line(db, "api")]
+    assert line[:2] == [older, first]  # by age among 80, not ahead of the older ticket
+
+
+def test_the_map_takes_no_write_lock_when_nothing_differs(
+    config_file: Path, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add("--tracker-priority", "P1")
+    add()
+
+    def no_lock() -> None:
+        raise AssertionError("follow_map took the write lock with nothing to change")
+
+    monkeypatch.setattr(store, "transaction", no_lock)
+    assert follow_map(store, load_config(config_file)) == []
+
+
 def test_follow_needs_a_tracker_word(store: Store) -> None:
     result = run("set", str(add()), "--follow-tracker")
     assert result.exit_code != 0

@@ -212,12 +212,16 @@ tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest =
 A word not in the map gives 50. **A mapped value never reaches Urgent:** it is cut to one below
 `[intake] urgent_priority`, so with the default 100 the word mapped to 100 gives 99. Only a person makes a ticket
 urgent. When `urgent_priority` or the map changes later, every held or ready ticket that follows its tracker takes
-the new value at the next intake pass, with one ticket event each.
+the new value at the next intake pass, with one ticket event each. The pass reads those tickets first and takes
+the store's write lock only when one of them is to change.
 
 **Follow or override.** A ticket added with `tracker_priority` and without `priority` follows the map
 (`follows_tracker`). An explicit `priority` given when the ticket is added stands as before. Once a person sets the
 priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
-`tracker_priority` only. `torca ticket set <id> --follow-tracker` gives the priority back to the tracker.
+`tracker_priority` only. That holds also when the person picks the priority or place the ticket has already: on a
+following ticket that ends following, with one event naming who chose; the same call again changes nothing.
+`torca ticket set <id> --follow-tracker` gives the priority back to the tracker. A tracker or map change that gives a
+following ticket another priority puts it among the tickets of that priority by age, as a new ticket.
 
 ```sh
 torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P1

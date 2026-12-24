@@ -1128,6 +1128,33 @@ def _change_view(
     )
 
 
+def _unchanged(
+    ctx: _Context,
+    db: sqlite3.Connection,
+    ticket: Ticket,
+    urgent: int,
+    old_position: int,
+    change: str,
+    who: str,
+    request_id: str | None,
+    **changes: Any,  # noqa: ANN401
+) -> LineChangeView:
+    """A person's change that gives the ticket the priority and place it has already.
+
+    That changes nothing, unless the ticket follows its tracker: a person's choice always wins,
+    so it ends following there (priority and place stay), records who chose and writes one event.
+    The same call again then changes nothing.
+    """
+    if not ticket.follows_tracker:
+        return _change_view(ticket, urgent, old_position, **changes)
+    ctx.store.set_priority(
+        db, ticket.id, ticket.priority, place=ticket.place, by=who, at=ctx.store.clock()
+    )
+    view = _change_view(ticket, urgent, old_position, changed=True, **changes)
+    _record_change(ctx, db, view, change, who, request_id)
+    return view
+
+
 def set_priority(
     config_path: str | None,
     ticket_id: int,
@@ -1140,8 +1167,9 @@ def set_priority(
     """Set a ``held`` or ``ready`` ticket's priority to a word or a number (see
     :func:`priority_value`). Its place starts afresh, at its age among that priority.
 
-    The same priority again changes and records nothing. ``guard`` sees the ticket inside the
-    transaction, before anything else is checked.
+    The same priority again changes and records nothing, except on a ticket that follows its
+    tracker: that ends following (a person's choice always wins) with one event. ``guard`` sees
+    the ticket inside the transaction, before anything else is checked.
     """
     ctx = _open(config_path)
     who = by or _creator()
@@ -1153,7 +1181,17 @@ def set_priority(
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if number == ticket.priority:
-            return _change_view(ticket, urgent, old_position, old_before=old_before)
+            return _unchanged(
+                ctx,
+                db,
+                ticket,
+                urgent,
+                old_position,
+                "priority",
+                who,
+                request_id,
+                old_before=old_before,
+            )
         ctx.store.set_priority(db, ticket.id, number, place=0, by=who, at=ctx.store.clock())
         view = _change_view(
             ticket,
@@ -1393,10 +1431,15 @@ def move(
             old_position < len(line) and line[old_position].id == target.id
         )
         if target is None or already:
-            return _change_view(
+            return _unchanged(
+                ctx,
+                db,
                 ticket,
                 urgent,
                 old_position,
+                "place",
+                who,
+                request_id,
                 before=None if target is None else target.id,
                 notes=notes,
                 old_before=old_before,
@@ -1439,7 +1482,7 @@ def _to_bottom(
     old_position = _position(line, ticket.id)
     old_before = _next_same(line, ticket)
     if old_before is None:
-        return _change_view(ticket, urgent, old_position)
+        return _unchanged(ctx, db, ticket, urgent, old_position, "place", who, request_id)
     group = [t for t in line if t.priority == ticket.priority and t.id != ticket.id] + [ticket]
     _renumber(ctx, db, group, ticket, ticket.priority, who)
     view = _change_view(

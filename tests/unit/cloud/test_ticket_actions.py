@@ -253,6 +253,8 @@ def test_set_priority_with_a_matching_expect(env: Env) -> None:
         "old_before": None,
         "before": None,
         "notes": [],
+        "old_follows_tracker": False,
+        "follows_tracker": False,
     }
     assert env.line() == [second, first]
     ticket = env.ticket(second)

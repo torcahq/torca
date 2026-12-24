@@ -794,8 +794,10 @@ class Store:
     ) -> None:
         """Store the tracker's word and, for a ticket that follows it, the mapped ``priority``.
 
-        Leaves ``priority_set_by`` and the place: nobody set the priority by hand. Records no
-        event: the caller does, with the old and the new value.
+        Leaves ``priority_set_by``: nobody set the priority by hand. A changed priority starts
+        the place afresh (0, its age among that priority), so a place a move gave it in its old
+        group never puts it ahead of older tickets in the new one. Records no event: the caller
+        does, with the old and the new value.
         """
         if priority is None:
             db.execute("UPDATE tickets SET tracker_priority = ? WHERE id = ?", (word, ticket_id))
@@ -803,8 +805,9 @@ class Store:
         if not 0 <= priority <= 100:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
         db.execute(
-            "UPDATE tickets SET tracker_priority = ?, priority = ? WHERE id = ?",
-            (word, priority, ticket_id),
+            "UPDATE tickets SET tracker_priority = ?,"
+            " place = CASE WHEN priority = ? THEN place ELSE 0 END, priority = ? WHERE id = ?",
+            (word, priority, priority, ticket_id),
         )
 
     @staticmethod
