@@ -393,13 +393,14 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         raise NotFound(f'no route "{route}" in the configuration')
     _check_choice("tier", ticket.tier, ctx.config.tiers)
     _check_choice("size", ticket.size, ctx.config.sizes)
-    # An explicit priority stands as before; only a ticket without one follows the tracker.
-    follows = ticket.tracker_priority is not None and ticket.priority is None
-    if follows:
-        assert ticket.tracker_priority is not None  # noqa: S101 - checked just above
+    # An explicit priority stands as before; a ticket without one follows the tracker, also when
+    # the tracker's first word comes later.
+    if ticket.priority is not None:
+        priority = ticket.priority
+    elif ticket.tracker_priority is not None:
         priority = tracker_value(ctx.config, ticket.repo, ticket.tracker_priority)
     else:
-        priority = 50 if ticket.priority is None else ticket.priority
+        priority = 50
     row, created = ctx.store.add_ticket(
         project=ticket.repo,
         title=ticket.title,
@@ -409,7 +410,7 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         touches=ticket.touches or (),
         priority=priority,
         tracker_priority=ticket.tracker_priority,
-        follows_tracker=follows,
+        follows_tracker=ticket.priority is None,
         external_ref=ticket.external_ref,
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,

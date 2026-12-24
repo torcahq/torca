@@ -215,8 +215,8 @@ urgent. When `urgent_priority` or the map changes later, every held or ready tic
 the new value at the next intake pass, with one ticket event each. The pass reads those tickets first and takes
 the store's write lock only when one of them is to change.
 
-**Follow or override.** A ticket added with `tracker_priority` and without `priority` follows the map
-(`follows_tracker`). An explicit `priority` given when the ticket is added stands as before. Once a person sets the
+**Follow or override.** A ticket added without `priority` follows the map (`follows_tracker`), also when the tracker gives
+its first word later; until then its priority is 50. An explicit `priority` given when the ticket is added stands as before. Once a person sets the
 priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
 `tracker_priority` only. That holds also when the person picks the priority or place the ticket has already: on a
 following ticket that ends following, with one event naming who chose; the same call again changes nothing.
@@ -239,7 +239,7 @@ sync at the same moment each run in one store transaction: the person's priority
 priority is not what the map gives for the word).
 
 **After the upgrade nothing changes:** tickets from before have no tracker priority and do not follow one, and a
-ticket added without `--tracker-priority` is added, ordered and started exactly as before. A ticket from before does
+ticket without a tracker's word is added, ordered and started exactly as before. A ticket from before does
 not start following when a tracker word arrives later; `--follow-tracker` makes it.
 
 ## From the web app

@@ -574,7 +574,8 @@ class Store:
         ``group`` and ``release`` name the sets the ticket belongs to; nothing declares a set.
 
         ``tracker_priority`` is the tracker's own word, stored as given; ``follows_tracker`` says
-        that ``priority`` came from the project's map and follows later tracker changes.
+        that nobody chose ``priority``: it follows the tracker's word through the project's map,
+        also a first word that comes later.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -586,8 +587,6 @@ class Store:
             raise ValueError("external_ref must not be empty")
         if not 0 <= priority <= 100:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
-        if follows_tracker and tracker_priority is None:
-            raise ValueError("a ticket can only follow the tracker with a tracker_priority")
         if isinstance(after, str):
             raise ValueError("after must be a list of prerequisites, not one string")
         own = _overrides(overrides)
@@ -812,9 +811,11 @@ class Store:
 
     @staticmethod
     def following(db: sqlite3.Connection) -> list[Ticket]:
-        """The ``held`` and ``ready`` tickets whose priority follows their tracker's."""
+        """The ``held`` and ``ready`` tickets whose priority follows their tracker's word. Those
+        whose tracker gave no word yet are not read: there is nothing to follow."""
         rows = db.execute(
-            "SELECT * FROM tickets WHERE follows_tracker = 1 AND state IN (?, ?) ORDER BY id",
+            "SELECT * FROM tickets INDEXED BY tickets_follows WHERE follows_tracker = 1"
+            " AND tracker_priority IS NOT NULL AND state IN (?, ?) ORDER BY id",
             (ItemState.HELD.value, ItemState.READY.value),
         )
         return [_ticket(row) for row in rows]

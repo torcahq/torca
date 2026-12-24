@@ -104,10 +104,36 @@ def test_an_explicit_priority_at_add_stands(store: Store) -> None:
 
 def test_a_ticket_without_a_tracker_word_is_as_before(store: Store) -> None:
     ticket = get(store, add())
-    assert (ticket.priority, ticket.tracker_priority, ticket.follows_tracker) == (50, None, False)
+    assert (ticket.priority, ticket.tracker_priority, ticket.follows_tracker) == (50, None, True)
     listed = ok_json("list")["tickets"][0]
-    assert (listed["tracker_priority"], listed["follows_tracker"]) == (None, False)
+    assert (listed["tracker_priority"], listed["follows_tracker"]) == (None, True)
     assert listed["tracker_differs"] is None
+
+
+def test_a_first_word_that_comes_later_is_followed(store: Store) -> None:
+    again = add(ref="JIRA:API-7")
+    by_id = add()
+    chosen = add("--priority", "50", ref="JIRA:API-8")
+    assert follow_map(store, load_config(None)) == []
+    assert add("--tracker-priority", "P1", ref="JIRA:API-7") == again
+    assert run("set", str(by_id), "--tracker-priority", "P1").exit_code == 0
+    add("--tracker-priority", "P1", ref="JIRA:API-8")
+    assert [get(store, i).priority for i in (again, by_id, chosen)] == [80, 80, 50]
+
+
+def test_a_person_choosing_50_before_the_first_word_keeps_it(store: Store) -> None:
+    ticket_id = add(ref="JIRA:API-7")
+    assert ok_json("set", str(ticket_id), "--priority", "50")["changed"] is True
+    assert ok_json("set", str(ticket_id), "--priority", "50")["changed"] is False
+    add("--tracker-priority", "P1", ref="JIRA:API-7")
+    assert get(store, ticket_id).priority == 50
+
+
+def test_the_pass_reads_only_tickets_with_a_word(store: Store) -> None:
+    add()
+    with_word = add("--tracker-priority", "P1")
+    with store.read() as db:
+        assert [t.id for t in store.following(db)] == [with_word]
 
 
 def test_add_json_lines_and_story_files_take_it(store: Store, tmp_path: Path) -> None:

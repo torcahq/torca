@@ -189,7 +189,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                     plan.config, ticket.project, story.priority, story.tracker_priority
                 ),
                 tracker_priority=story.tracker_priority,
-                follows_tracker=story.priority is None and story.tracker_priority is not None,
+                follows_tracker=story.priority is None,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
                 overrides=TicketOverrides(tier=story.tier, size=story.size),
                 state=ItemState.READY if approve else ItemState.HELD,
