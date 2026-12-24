@@ -389,10 +389,18 @@ def _prerequisites(
 class Store:
     """Access to one ``torca.db``. Opening it creates or upgrades the schema."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], datetime] = _utc_now,
+        read_only: bool = False,
+    ) -> None:
+        """``read_only`` opens this one store without writing: no migration, no new file; a store
+        of another schema version is refused (:class:`StoreError`)."""
         self.path = Path(path)
         self.clock = clock
-        self.read_only = _read_only
+        self.read_only = read_only or _read_only
         if self.read_only:
             self._check_readable()
             return

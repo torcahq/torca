@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from torca.core.reconcile_steps import StepContext
 from torca.core.work_stuck import check
-from torca.prefect_io import PrefectError, StateType
+from torca.prefect_io import KEY_TAG_PREFIX, PrefectError, StateType
 from torca.redact import redact
 
 _log = logging.getLogger(__name__)
@@ -20,7 +20,6 @@ _UNFINISHED = (
     StateType.PAUSED,
     StateType.CANCELLING,
 )
-_KEY_TAG = "torca-key:"
 
 
 def step(ctx: StepContext) -> None:
@@ -34,7 +33,7 @@ def step(ctx: StepContext) -> None:
         _log.warning("work_stuck: cannot read Prefect: %s", redact(str(error)))
         return
     # Only job runs carry a job key; the intake and report flows do not.
-    jobs = sum(1 for run in runs if any(t.startswith(_KEY_TAG) for t in run.tags))
+    jobs = sum(1 for run in runs if any(t.startswith(KEY_TAG_PREFIX) for t in run.tags))
     notice = check(
         deps.store,
         pauses=pauses,

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -23,8 +25,8 @@ from torca.model import Pause
 from torca.paths import data_dir
 from torca.plan import FRESH_INTERVALS
 from torca.prefect_io import RunInfo, StateType
-from torca.redact import redact_model
-from torca.store import DB_NAME, Store
+from torca.redact import redact, redact_model
+from torca.store import DB_NAME, Store, StoreError
 
 __all__ = [
     "RUNS_PER_STATE",
@@ -40,6 +42,8 @@ __all__ = [
     "budgets",
     "status",
 ]
+
+_log = logging.getLogger(__name__)
 
 RUNS_PER_STATE = 200
 """Most runs read per state: the largest page a Prefect server returns."""
@@ -337,12 +341,20 @@ def status(
 
 
 def _held_up(config: TorcaConfig) -> tuple[list[HeldUpView] | None, int | None]:
-    """The first :data:`HELD_UP_SHOWN` roots and their number, from one read of the tickets."""
+    """The first :data:`HELD_UP_SHOWN` roots and their number, from one read of the tickets.
+
+    ``torca status`` never writes or migrates the store, and a store it cannot read (another
+    schema version, a locked or damaged file) only leaves this part out.
+    """
     path = data_dir(config.bridge.data_dir) / DB_NAME
-    if not path.is_file():  # no store yet, so no tickets: status writes nothing
+    if not path.is_file():  # no store yet, so no tickets
         return None, None
-    store = Store(path)
-    roots = hold_up(store.list_tickets(), store.wait_reasons()).roots()
+    try:
+        store = Store(path, read_only=True)
+        roots = hold_up(store.list_tickets(), store.wait_reasons()).roots()
+    except (StoreError, sqlite3.Error) as error:
+        _log.warning("status: cannot read the store: %s", redact(str(error)))
+        return None, None
     if not roots:
         return None, None
     views = [

@@ -396,3 +396,24 @@ def test_status_has_no_held_up_block_without_roots(
     Store(tmp_path / "torca.db").add_ticket(project="api", title="Free", created_by="test")
     assert "Held up by" not in _run("status").stdout
     assert "held_up" not in json.loads(_run("status", "--json").stdout)
+
+
+@pytest.mark.parametrize("version", [1, 9999])
+def test_status_leaves_a_store_of_another_version_alone(
+    fake: FakePrefectIO, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """An older store is not migrated and a newer one does not break the command."""
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path))
+    store = Store(tmp_path / "torca.db")
+    root, _ = store.add_ticket(project="api", title="Root", created_by="test")
+    store.add_ticket(project="api", title="Behind", created_by="test", after=[root.id])
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'blocked' WHERE id = ?", (root.id,))
+        db.execute("UPDATE schema_version SET version = ?", (version,))
+
+    result = _run("status", "--json")
+    assert result.exit_code == 0, result.output
+    assert "held_up" not in json.loads(result.stdout)
+    with store.read() as db:
+        assert db.execute("SELECT version FROM schema_version").fetchone()["version"] == version
+    assert not list(tmp_path.glob("*.bak-*")), "no migration backup: nothing was migrated"
