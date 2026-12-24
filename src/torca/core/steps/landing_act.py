@@ -30,7 +30,9 @@ event without the requeue (a crash in between) requeues again, so the step is id
 from __future__ import annotations
 
 import logging
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
+
+from pydantic import JsonValue
 
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import ProjectConfig
@@ -39,6 +41,21 @@ from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT
 from torca.core.steps.landing_detect import COMMENT_PATHS, CONFLICT
+from torca.events import (
+    Blocked,
+    Conflict,
+    EventDataError,
+    EventKind,
+    JobFinished,
+    MergeQueued,
+    Rebuild,
+    RebuildWanted,
+    Superseded,
+    SupersededClosed,
+    append,
+    payloads,
+    require,
+)
 from torca.model import ItemState, WorkItem, job_key
 from torca.plugins import (
     ItemRef,
@@ -56,17 +73,17 @@ from torca.trackers.tickets import NextRun, TicketsTracker
 
 _log = logging.getLogger(__name__)
 
-MERGE_QUEUED = "landing.merge_queued"
+MERGE_QUEUED = EventKind.LANDING_MERGE_QUEUED
 """A ``merge`` run was queued for a result branch and base commit."""
-REBUILD = "landing.rebuild"
+REBUILD = EventKind.LANDING_REBUILD
 """A rebuild of the ticket on the current base was queued."""
-BLOCKED = "landing.blocked"
+BLOCKED = EventKind.LANDING_BLOCKED
 """The ticket was blocked after ``max_rebuilds`` rebuilds."""
-SUPERSEDED = "landing.superseded"
+SUPERSEDED = EventKind.LANDING_SUPERSEDED
 """A result branch (and its pull request) was replaced by a rebuild."""
-SUPERSEDED_CLOSED = "landing.superseded_closed"
+SUPERSEDED_CLOSED = EventKind.LANDING_SUPERSEDED_CLOSED
 """The superseded pull request was closed."""
-REBUILD_WANTED = "landing.rebuild_wanted"
+REBUILD_WANTED = EventKind.LANDING_REBUILD_WANTED
 """The merger asks for a rebuild of a draft pull request whose verify failed (``data``: ``branch``,
 ``base``, ``pr_url``); handled like a conflict, without a ``merge`` run and whatever
 ``auto_resolve`` says (the merger's ``on_draft`` decided it)."""
@@ -100,16 +117,28 @@ def _last(events: list[Event], *types: str) -> Event | None:
     return found[-1] if found else None
 
 
-def _paths(data: dict[str, Any]) -> list[str]:
+def _paths(data: JobFinished) -> list[str]:
     """The conflicting files of a merge run's finished event; none unless it was a conflict.
 
     The cause and paths the result carried, else (an event of an older worker's result) worked out
     from its detail.
     """
-    raw = data.get("cause")
-    paths = [str(p) for p in data.get("cause_paths") or []]
-    cause, paths = cause_of(Cause.read(raw), paths, str(data.get("detail") or ""))
+    cause, paths = cause_of(Cause.read(data.cause), list(data.cause_paths), data.detail or "")
     return paths if cause is Cause.MERGE_CONFLICT else []
+
+
+def _branch_base(event: Event, branch: str | None, base: str | None) -> tuple[str, str]:
+    """The result branch and base commit of a landing event; :class:`EventDataError` (naming the
+    event and the field) when one is missing, so nothing is acted on with a made-up name.
+
+    The merger writes an empty base in ``landing.rebuild_wanted`` when it does not know the base
+    branch's head yet. That is not a broken row: a rebuild starts from the current base anyway, and
+    the merger asks only once per head, so stopping here would leave the ticket without one."""
+    if not branch:
+        raise EventDataError(f"event {event.id} ({event.type}): field branch is missing")
+    if base is None or (not base and event.type != REBUILD_WANTED):
+        raise EventDataError(f"event {event.id} ({event.type}): field base is missing")
+    return branch, base
 
 
 def _named(paths: list[str]) -> str:
@@ -156,20 +185,27 @@ class _Act:
             self._new_conflict(item, proj, conflict, events)
         elif last.type == MERGE_QUEUED:
             self._after_merge(item, proj, last, conflict, events)
-        elif last.type == REBUILD and item.runs < int(last.data["run"]):
-            self._requeue(item, NextRun(run=int(last.data["run"]), **_prev(last.data)))
-        elif last.type == BLOCKED and item.runs == int(last.data.get("run", -1)):
-            # Recorded, but the ticket was not blocked. Once the operator requeued it, a new run
-            # was claimed (``runs`` grew), and the block must not be applied again.
-            ref = ItemRef(tracker=item.ref.tracker, id=tid)
-            paths = [str(p) for p in last.data.get("paths") or []]
-            self.tracker.set_state(ref, ItemState.BLOCKED, f"{CONFLICT_PREFIX}{_named(paths)}")
+        elif last.type == REBUILD:
+            rebuild = require(last, Rebuild)
+            if item.runs < rebuild.run:
+                self._requeue(
+                    item, NextRun(run=rebuild.run, previous_attempt=_prev(rebuild.previous_attempt))
+                )
+        elif last.type == BLOCKED:
+            blocked = require(last, Blocked)
+            if item.runs == blocked.run:
+                # Recorded, but the ticket was not blocked. Once the operator requeued it, a new
+                # run was claimed (``runs`` grew), and the block must not be applied again.
+                ref = ItemRef(tracker=item.ref.tracker, id=tid)
+                named = _named(list(blocked.paths))
+                self.tracker.set_state(ref, ItemState.BLOCKED, f"{CONFLICT_PREFIX}{named}")
 
     def _new_conflict(
         self, item: WorkItem, proj: ProjectConfig, conflict: Event, events: list[Event]
     ) -> None:
-        branch, base = str(conflict.data.get("branch")), str(conflict.data.get("base"))
-        paths = [str(p) for p in conflict.data.get("paths") or []]
+        found = require(conflict, RebuildWanted if conflict.type == REBUILD_WANTED else Conflict)
+        branch, base = _branch_base(conflict, found.branch, found.base)
+        paths = list(found.paths)
         if conflict.type == REBUILD_WANTED:
             self._rebuild_or_block(item, proj, branch, base, paths, events, why="verify_failed")
             return
@@ -187,16 +223,18 @@ class _Act:
         conflict: Event,
         events: list[Event],
     ) -> None:
-        run = int(queued.data["run"])
-        branch, base = str(queued.data["branch"]), str(queued.data["base"])
+        merge = require(queued, MergeQueued)
+        run = merge.run
+        branch, base = _branch_base(queued, merge.branch, merge.base)
         if item.runs < run:  # recorded, but the requeue did not happen
-            self._requeue(item, NextRun(run=run, **_merge_overrides(queued.data)))
+            self._requeue(item, _merge_run(merge))
             return
         key = job_key(self.deps.installation_id(), item.ref.tracker, item.ref.id, run)
         finished = next((e for e in events if e.type == FINISHED_EVENT and e.job_key == key), None)
         if finished is None:
             return
-        outcome = str(finished.data.get("outcome"))
+        done = require(finished, JobFinished)
+        outcome = str(done.outcome)
         if outcome == "success":
             return
         runner = self.merge_runner()
@@ -207,18 +245,13 @@ class _Act:
         ):
             self._queue_merge(item, runner, branch, base)
             return
-        paths = _paths(finished.data) or [str(p) for p in conflict.data.get("paths") or []]
+        paths = _paths(done) or list(require(conflict, Conflict).paths)
         self._rebuild_or_block(item, proj, branch, base, paths, events)
 
     @staticmethod
     def _merges(events: list[Event], branch: str, base: str) -> list[Event]:
-        return [
-            e
-            for e in events
-            if e.type == MERGE_QUEUED
-            and e.data.get("branch") == branch
-            and e.data.get("base") == base
-        ]
+        found = [(e, require(e, MergeQueued)) for e in events if e.type == MERGE_QUEUED]
+        return [e for e, data in found if data.branch == branch and data.base == base]
 
     # ---------------------------------------------------------------------------------- actions
 
@@ -229,14 +262,15 @@ class _Act:
 
     def _queue_merge(self, item: WorkItem, runner: str, branch: str, base: str) -> None:
         run = item.runs + 1
-        data = {"run": run, "runner": runner, "branch": branch, "base": base}
-        self.store.append_event(
+        data = MergeQueued(run=run, runner=runner, branch=branch, base=base)
+        append(
+            self.store,
             MERGE_QUEUED,
+            data,
             dedup_key=f"{MERGE_QUEUED}:{item.ref.id}:{run}",
             ticket_id=int(item.ref.id),
-            data=data,
         )
-        self._requeue(item, NextRun(run=run, **_merge_overrides(data)))
+        self._requeue(item, _merge_run(data))
         _log.info("landing: ticket %s: merge run r%d queued for %s", item.ref, run, branch)
 
     def _rebuild_or_block(
@@ -258,20 +292,23 @@ class _Act:
             self._block(item, branch, base, paths, rebuilds)
             return
         run = item.runs + 1
-        prev: dict[str, Any] = {"branch": branch, "base": base, "paths": paths}
+        prev: dict[str, JsonValue] = {"branch": branch, "base": base, "paths": list(paths)}
         if why is not None:
             prev["why"] = why
-        new = self.store.append_event(
+        pr = str(pr_url) if pr_url else None
+        new = append(
+            self.store,
             REBUILD,
+            Rebuild(run=run, pr_url=pr, previous_attempt=prev),
             dedup_key=f"{REBUILD}:{tid}:{run}",
             ticket_id=int(tid),
-            data={"run": run, "pr_url": pr_url, "previous_attempt": prev},
         )
-        self.store.append_event(
+        append(
+            self.store,
             SUPERSEDED,
+            Superseded(branch=branch, pr_url=pr),
             dedup_key=f"{SUPERSEDED}:{tid}:{branch}",
             ticket_id=int(tid),
-            data={"branch": branch, "pr_url": pr_url},
         )
         if new:
             links = {"old pull request": str(pr_url)} if pr_url else {}
@@ -290,7 +327,7 @@ class _Act:
                     facts={"ticket": tid, "run": str(run), "base": base},
                 )
             )
-        self._requeue(item, NextRun(run=run, previous_attempt=prev))
+        self._requeue(item, NextRun(run=run, previous_attempt=_prev(prev)))
         _log.info("landing: ticket %s: rebuild queued as run r%d", item.ref, run)
 
     def _block(
@@ -298,17 +335,12 @@ class _Act:
     ) -> None:
         tid = item.ref.id
         detail = f"{CONFLICT_PREFIX}{_named(paths)}"
-        new = self.store.append_event(
+        new = append(
+            self.store,
             BLOCKED,
+            Blocked(run=item.runs, branch=branch, base=base, paths=paths, rebuilds=rebuilds),
             dedup_key=f"{BLOCKED}:{tid}:{branch}:{base}",
             ticket_id=int(tid),
-            data={
-                "run": item.runs,
-                "branch": branch,
-                "base": base,
-                "paths": paths,
-                "rebuilds": rebuilds,
-            },
         )
         ref = ItemRef(tracker=item.ref.tracker, id=tid)
         self.tracker.comment(
@@ -338,14 +370,13 @@ class _Act:
         current = item.extra.get("pr_url")
         if not current:
             return
-        closed = {e.data.get("pr_url") for e in events if e.type == SUPERSEDED_CLOSED}
+        # Rows that do not fit are left out: at worst a pull request is not closed, or closed
+        # again (closing is idempotent).
+        closed = {d.pr_url for _, d in payloads(events, SUPERSEDED_CLOSED, SupersededClosed)}
         old = [
-            str(e.data["pr_url"])
-            for e in events
-            if e.type == SUPERSEDED
-            and e.data.get("pr_url")
-            and e.data["pr_url"] != current
-            and e.data["pr_url"] not in closed
+            d.pr_url
+            for _, d in payloads(events, SUPERSEDED, Superseded)
+            if d.pr_url and d.pr_url != current and d.pr_url not in closed
         ]
         if not old:
             return
@@ -359,11 +390,12 @@ class _Act:
             except PublisherError as exc:
                 self.failed.append(f"close {pr_url}: {redact(str(exc))}")
                 continue
-            self.store.append_event(
+            append(
+                self.store,
                 SUPERSEDED_CLOSED,
+                SupersededClosed(pr_url=pr_url, superseded_by=str(current)),
                 dedup_key=f"{SUPERSEDED_CLOSED}:{pr_url}",
                 ticket_id=int(item.ref.id),
-                data={"pr_url": pr_url, "superseded_by": str(current)},
             )
 
     def _closer(
@@ -400,14 +432,14 @@ class _Act:
         return publisher, spec.repo
 
 
-def _merge_overrides(data: dict[str, Any]) -> dict[str, Any]:
-    branch = str(data["branch"])
-    return {"runner": str(data["runner"]), "start_ref": branch, "push_to": branch}
+def _merge_run(data: MergeQueued) -> NextRun:
+    """The one-run override of a queued ``merge`` run: its runner, from and to the branch."""
+    return NextRun(run=data.run, runner=data.runner, start_ref=data.branch, push_to=data.branch)
 
 
-def _prev(data: dict[str, Any]) -> dict[str, Any]:
-    prev = data.get("previous_attempt")
-    return {"previous_attempt": dict(prev)} if isinstance(prev, dict) else {}
+def _prev(prev: dict[str, JsonValue] | None) -> dict[str, object] | None:
+    """``NextRun.previous_attempt`` from a stored one (a copy; ``None`` when there is none)."""
+    return None if prev is None else dict(prev)
 
 
 def step(ctx: StepContext) -> None:
@@ -426,7 +458,7 @@ def step(ctx: StepContext) -> None:
     for item in tracker.list_claimed():
         try:
             act.ticket(item)
-        except (PublisherError, TrackerError, TrackerUnavailable) as exc:
+        except (PublisherError, TrackerError, TrackerUnavailable, EventDataError) as exc:
             act.failed.append(f"ticket {item.ref}: {redact(str(exc))}")
     if act.failed:
         raise RuntimeError("; ".join(act.failed))

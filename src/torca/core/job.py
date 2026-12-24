@@ -553,11 +553,13 @@ def run_verify(
     deadline = clock() + spec.verify.timeout_s
     chunks: list[str] = []
     passed = True
+    failed: tuple[str, str] | None = None
     for cmd in commands:
         left = deadline - clock()
         if left <= 0:
             chunks.append(f"$ {cmd}\n[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
+            failed = (cmd, "timed out")
             break
         turn = None
         if turns is not None:
@@ -590,14 +592,25 @@ def run_verify(
         if res.timed_out:
             chunks.append(f"[torca] verify timed out after {spec.verify.timeout_s} s")
             passed = False
+            failed = (cmd, "timed out")
             break
         if res.exit_code != 0:
             how = f"exit {res.exit_code}" if res.exit_code is not None else f"signal {res.signal}"
             chunks.append(f"[torca] {how}")
             passed = False
+            failed = (cmd, how)
             break
-    tail = get_redactor().redact("\n".join(chunks))
-    return VerifyResult(ran=True, passed=passed, tail=tail)
+    redactor = get_redactor()
+    tail = redactor.redact("\n".join(chunks))
+    if failed is None:
+        return VerifyResult(ran=True, passed=passed, tail=tail)
+    return VerifyResult(
+        ran=True,
+        passed=passed,
+        tail=tail,
+        failed_command=redactor.redact(failed[0]),
+        failed_status=failed[1],
+    )
 
 
 def pr_body(spec: JobSpec, summary_md: str, verify: VerifyResult) -> str:

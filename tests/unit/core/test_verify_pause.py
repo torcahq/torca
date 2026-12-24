@@ -237,3 +237,64 @@ def test_signature_parsing() -> None:
     assert sig("", ran=False) is None
     assert sig("...[truncated]... more output\n[torca] exit 1") is None
     assert sig("$ uv run pytest\nno status line") is None
+
+
+# ----------------------------------------------------------------------- EVENT-TYPES
+
+
+def test_signature_from_the_fields_of_the_result() -> None:
+    new = VerifyResult(
+        ran=True, passed=False, tail="", failed_command="uv run pytest", failed_status="exit 1"
+    )
+    old = VerifyResult(ran=True, passed=False, tail=TAIL)
+    # A result of a new worker and one of an older worker count as the same failure.
+    assert verify_pause.signature(new) == verify_pause.signature(old) == SIG
+    # The fields win over a tail that lost its lines.
+    cut = VerifyResult(
+        ran=True, passed=False, tail="…", failed_command="make test", failed_status="exit 2"
+    )
+    assert verify_pause.signature(cut) == "$ make test\n[torca] exit 2"
+    # A command of several lines: the tail gives its first line only, so the fields do too.
+    lines = "make lint\nmake test"
+    status = "[torca] exit 2"
+    tail = VerifyResult(ran=True, passed=False, tail=f"$ {lines}\nboom\n{status}")
+    fields = tail.model_copy(update={"failed_command": lines, "failed_status": "exit 2"})
+    assert (
+        verify_pause.signature(fields) == verify_pause.signature(tail) == f"$ make lint\n{status}"
+    )
+
+
+@pytest.mark.parametrize("status", ["timed out", "exit 137", "exit 143", "signal 9", "signal 15"])
+def test_signature_from_fields_skips_host_trouble(status: str) -> None:
+    verify = VerifyResult(ran=True, passed=False, failed_command="make", failed_status=status)
+    assert verify_pause.signature(verify) is None
+
+
+def test_mixed_old_and_new_worker_results_pause_together(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fail_verify(env.ticket())  # an older worker: the tail only
+    for _ in range(2):
+        ticket = env.ticket()
+        result = JobResult(
+            job_key=job_key(INST, "tickets", str(ticket), 1),
+            outcome=Outcome.SUCCESS,
+            host="worker-1",
+            branch=f"torca/{ticket}-fix-it/r1",
+            base_commit=BASE,
+            verify=VerifyResult(
+                ran=True, passed=False, failed_command="uv run pytest", failed_status="exit 1"
+            ),
+        )
+        report_pass(result, env.deps)
+    assert len(env.pauses()) == 1
+
+
+def test_a_broken_newest_row_does_not_count_nor_lets_an_older_one_count(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.finished(1, base_commit=BASE, verify_signature=SIG)
+    env.finished(1, base_commit=BASE, verify_signature=SIG, changed_files="not a list")
+    env.finished(2, base_commit=BASE, verify_signature=SIG)
+    env.finished(3, base_commit=BASE, verify_signature=SIG)
+    assert env.check() is False  # tickets 2 and 3 only
+    env.finished(4, base_commit=BASE, verify_signature=SIG)
+    assert env.check() is True

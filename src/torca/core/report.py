@@ -43,6 +43,21 @@ from torca.core import verify_pause
 from torca.core.merger_runs import MERGER_TRACKER
 from torca.core.merger_runs import record_report as merger_record_report
 from torca.core.train import TRAIN_TRACKER, record_report
+from torca.events import (
+    EventDataError,
+    EventKind,
+    EventPayload,
+    ItemChange,
+    ItemClaimed,
+    JobFinished,
+    JobSubmitted,
+    PauseSet,
+    StoredPlan,
+    append,
+    payload,
+    payloads,
+    require,
+)
 from torca.model import (
     ITEM_TRANSITIONS,
     LANDED_TRANSITION,
@@ -77,6 +92,7 @@ __all__ = [
     "PrefectPort",
     "ReportDeps",
     "ReportOutcome",
+    "StoredPlanError",
     "changed_files",
     "extract_flags",
     "parse_job_key",
@@ -90,8 +106,16 @@ FLAG_PREFIXES = ("DECIDE:", "GAP:")
 MAX_FLAGS = 10
 """At most this many flags are taken from one result."""
 
-FINISHED_EVENT = "job.finished"
+FINISHED_EVENT = EventKind.JOB_FINISHED
 """The event that records the decision of one job key (its dedup key is ``report:<job_key>``)."""
+
+
+class StoredPlanError(RuntimeError):
+    """The stored decision of a job key does not fit :class:`~torca.events.StoredPlan` (a newer
+    version wrote a value this one does not know, or the row is damaged). Retrying does not help,
+    so :func:`report_pass` does not raise it: it stops for that job key and says why in
+    :attr:`ReportOutcome.error`; the other tickets go on."""
+
 
 _log = logging.getLogger(__name__)
 
@@ -146,6 +170,8 @@ class ReportOutcome:
     flags: tuple[str, ...] = ()
     replayed: bool = False
     notices: tuple[str, ...] = ()
+    error: str | None = None
+    """Why the pass stopped early (:class:`StoredPlanError`); ``None`` when it did its work."""
 
     def as_dict(self) -> dict[str, Any]:
         """A JSON-ready form."""
@@ -157,6 +183,7 @@ class ReportOutcome:
             "flags": list(self.flags),
             "replayed": self.replayed,
             "notices": list(self.notices),
+            "error": self.error,
         }
 
 
@@ -268,60 +295,64 @@ class _Plan:
     account: str = ""
     """The runner's quota account key (``<provider>/<label>``); empty in a spec without one."""
 
-    def to_data(self, result: JobResult) -> dict[str, Any]:
-        return {
-            "outcome": result.outcome.value,
-            "detail": result.detail,
-            "decided": self.outcome.value,
-            "decline_reason": result.decline_reason,
-            "decline_scope": result.decline_scope,
-            "cause": None if result.cause is None else result.cause.value,
-            "cause_paths": list(result.cause_paths),
-            "target": None if self.target is None else self.target.value,
-            "release_to": self.release_to,
-            "counted": self.counted.value,
-            "requeue": self.requeue,
-            "scheduled_at": None if self.scheduled_at is None else self.scheduled_at.isoformat(),
-            "pause": None if self.pause is None else self.pause.model_dump(mode="json"),
-            "notify": list(self.notify_kinds),
-            "comment": self.comment_kind,
-            "decided_at": self.decided_at.isoformat(),
-            "runner": self.runner,
-            "project": self.project,
-            "account": self.account,
-            "host": result.host,
-            "started_at": None if result.started_at is None else result.started_at.isoformat(),
-            "cost_usd": result.usage.cost_usd,
-            "pr_url": result.pr_url,
-            "branch": result.branch,
-            "commit": result.commit,
-            "verify_ran": result.verify.ran,
-            "verify_passed": result.verify.passed,
-            "base_commit": result.base_commit,
-            "changed_files": result.changed_files,
-            "verify_signature": verify_pause.signature(result.verify),
-            "summary_md": result.summary_md,
-        }
+    def to_data(self, result: JobResult) -> JobFinished:
+        return JobFinished(
+            outcome=result.outcome.value,
+            detail=result.detail,
+            decided=self.outcome.value,
+            decline_reason=result.decline_reason,
+            decline_scope=result.decline_scope,
+            cause=None if result.cause is None else result.cause.value,
+            cause_paths=list(result.cause_paths),
+            target=None if self.target is None else self.target.value,
+            release_to=self.release_to,
+            counted=self.counted.value,
+            requeue=self.requeue,
+            scheduled_at=self.scheduled_at,
+            pause=None if self.pause is None else self.pause.model_dump(mode="json"),
+            notify=list(self.notify_kinds),
+            comment=self.comment_kind,
+            decided_at=self.decided_at,
+            runner=self.runner,
+            project=self.project,
+            account=self.account,
+            host=result.host,
+            started_at=result.started_at,
+            cost_usd=result.usage.cost_usd,
+            pr_url=result.pr_url,
+            branch=result.branch,
+            commit=result.commit,
+            verify_ran=result.verify.ran,
+            verify_passed=result.verify.passed,
+            base_commit=result.base_commit,
+            changed_files=result.changed_files,
+            verify_signature=verify_pause.signature(result.verify),
+            summary_md=result.summary_md,
+        )
 
     @classmethod
-    def from_data(cls, data: Mapping[str, Any]) -> _Plan:
-        scheduled = data.get("scheduled_at")
-        pause = data.get("pause")
-        target = data.get("target")
+    def from_event(cls, event: Event) -> _Plan:
+        """The decision stored in ``event``; :class:`StoredPlanError` if it does not fit."""
+        try:
+            data = require(event, StoredPlan)
+        except EventDataError as exc:
+            raise StoredPlanError(
+                f"report {event.job_key}: cannot replay the stored decision: {exc}"
+            ) from None
         return cls(
-            outcome=Outcome(data["decided"]),
-            target=None if target is None else ItemState(target),
-            release_to=cast("ReleaseTo | None", data.get("release_to")),
-            counted=Counted(data["counted"]),
-            requeue=bool(data.get("requeue")),
-            scheduled_at=None if scheduled is None else datetime.fromisoformat(scheduled),
-            pause=None if pause is None else Pause.model_validate(pause),
-            notify_kinds=tuple(cast("list[NoticeKind]", data.get("notify") or [])),
-            comment_kind=cast("CommentKind | None", data.get("comment")),
-            decided_at=datetime.fromisoformat(data["decided_at"]),
-            runner=str(data.get("runner") or ""),
-            project=str(data.get("project") or ""),
-            account=str(data.get("account") or ""),
+            outcome=data.decided,
+            target=data.target,
+            release_to=data.release_to,
+            counted=data.counted,
+            requeue=data.requeue,
+            scheduled_at=data.scheduled_at,
+            pause=data.pause,
+            notify_kinds=data.notify,
+            comment_kind=data.comment,
+            decided_at=data.decided_at,
+            runner=data.runner or "",
+            project=data.project or "",
+            account=data.account or "",
         )
 
 
@@ -333,25 +364,27 @@ def changed_files(store: Store, ticket_id: int) -> list[str]:
     """The files the ticket's latest reported run changed (``JobResult.changed_files``).
 
     The latest run is the one with the highest run number, so a late report of an older run does
-    not replace it. Empty when no run was reported, or when the latest one pushed no commit.
+    not replace it. Empty when no run was reported, when the latest one pushed no commit, or when
+    its event does not fit its model (an older run does not stand in for it).
     """
     finished = [e for e in store.list_events(ticket_id) if e.type == FINISHED_EVENT]
     if not finished:
         return []
-    latest = max(finished, key=lambda e: parse_job_key(e.job_key or "").run)
-    return list(latest.data.get("changed_files") or [])
+    latest = payload(max(finished, key=lambda e: parse_job_key(e.job_key or "").run), JobFinished)
+    return [] if latest is None else list(latest.changed_files)
 
 
 def _declines_before(events: list[Event], job_key: str) -> int:
     """Declines of this ticket in a row just before ``job_key`` (for ``max_declines``).
 
-    Declines because of a pause are skipped: they neither add to the row nor end it.
+    Declines because of a pause are skipped: they neither add to the row nor end it. So is an
+    event that does not fit its model (it is logged once).
     """
     count = 0
-    for event in reversed([e for e in events if e.type == FINISHED_EVENT]):
-        if event.job_key == job_key or event.data.get("decline_reason") == DECLINE_PAUSED:
+    for event, data in reversed(payloads(events, FINISHED_EVENT, JobFinished)):
+        if event.job_key == job_key or data.decline_reason == DECLINE_PAUSED:
             continue
-        if event.data.get("outcome") != Outcome.DECLINED.value:
+        if data.outcome != Outcome.DECLINED.value:
             break
         count += 1
     return count
@@ -432,7 +465,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     found = _recorded(events, record_key)
     replayed = found is not None
     if found is not None:
-        plan = _Plan.from_data(found.data)
+        try:
+            plan = _Plan.from_event(found)
+        except StoredPlanError as exc:
+            return _unreplayable(exc, result, item, ticket_id, deps)
     else:
         now = deps.clock()
         spec = _current_spec(result, item, deps, key, project)
@@ -466,7 +502,8 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             project=spec.project,
             account=spec.runner.account_key or "",
         )
-        if ticket_id is not None and not deps.store.append_event(
+        if ticket_id is not None and not append(
+            deps.store,
             FINISHED_EVENT,
             dedup_key=record_key,
             job_key=result.job_key,
@@ -476,7 +513,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             # A concurrent pass stored its decision first: use that one.
             again = _recorded(deps.store.list_events(ticket_id), record_key)
             if again is not None:
-                plan, replayed = _Plan.from_data(again.data), True
+                try:
+                    plan, replayed = _Plan.from_event(again), True
+                except StoredPlanError as exc:
+                    return _unreplayable(exc, result, item, ticket_id, deps)
 
     # 1b. A broken base: the same verify failure on the same base commit in enough tickets
     # pauses the project (idempotent, so a replay runs it again to finish a crashed pass).
@@ -512,7 +552,9 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         deps.prefect.update_pauses(
             lambda env: env.model_copy(update={"pauses": add_pause(env.pauses, pause)})
         )
-        _event(deps, ticket_id, "pause.set", result.job_key, {"scope": str(pause.scope)})
+        _event(
+            deps, ticket_id, EventKind.PAUSE_SET, result.job_key, PauseSet(scope=str(pause.scope))
+        )
 
     # 4. The ticket's state, while this run's claim still holds it.
     _apply_transition(plan, result, key, deps)
@@ -557,6 +599,37 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
     )
 
 
+def _unreplayable(
+    exc: StoredPlanError,
+    result: JobResult,
+    item: WorkItem,
+    ticket_id: int | None,
+    deps: ReportDeps,
+) -> ReportOutcome:
+    """End the pass of a job key whose stored decision does not fit: nothing more is done for it.
+
+    Not raised, so the flow does not retry (a retry reads the same row); the error is logged and
+    shown on the ticket as a flag for a person, and the other tickets are not affected.
+    """
+    message = str(exc)
+    _log.error("%s", message)
+    if ticket_id is not None:
+        deps.store.add_ticket_event(
+            ticket_id,
+            "flag",
+            body=f"GAP: {message}",
+            dedup_key=f"flag:{result.job_key}:stored-plan",
+            data={"job_key": result.job_key},
+        )
+    return ReportOutcome(
+        job_key=result.job_key,
+        outcome=result.outcome,
+        state=item.state,
+        replayed=True,
+        error=message,
+    )
+
+
 def _holds(item: WorkItem | None, run: int) -> str | None:
     """The claim id if run ``run`` still holds ``item``, else ``None``.
 
@@ -589,17 +662,19 @@ def _apply_transition(plan: _Plan, result: JobResult, key: JobKey, deps: ReportD
                 tracker.set_state(ref, target, note)
             # The state is settled, so the release only ends the claim and counts the run.
             tracker.release(ref, claim, "ready", note, counted)
-            kind = "item.done" if target is ItemState.DONE else "item.in_review"
+            kind = EventKind.ITEM_DONE if target is ItemState.DONE else EventKind.ITEM_IN_REVIEW
         case ItemState.BLOCKED | ItemState.READY | ItemState.RETRY:
             to = cast("Literal['ready', 'blocked', 'retry']", target.value)
             tracker.release(ref, claim, to, note, counted)
-            kind = "item.blocked" if target is ItemState.BLOCKED else "item.released"
+            kind = (
+                EventKind.ITEM_BLOCKED if target is ItemState.BLOCKED else EventKind.ITEM_RELEASED
+            )
         case ItemState.CANCELLED:
             tracker.set_state(ref, ItemState.CANCELLED, note)
-            kind = "item.cancelled"
+            kind = EventKind.ITEM_CANCELLED
         case _:  # pragma: no cover - the policy never asks for another state
             raise AssertionError(f"unexpected target {target}")
-    _event(deps, ticket_id, kind, result.job_key, {"to": target.value, "counted": counted})
+    _event(deps, ticket_id, kind, result.job_key, ItemChange(to=target.value, counted=counted))
 
 
 def _requeue(
@@ -641,11 +716,17 @@ def _requeue(
     failed: int | None = None
     if plan.counted is Counted.ATTEMPT and tier is not None and tier.retry_on_next:
         submitted = next(
-            (e for e in events if e.type == "job.submitted" and e.job_key == result.job_key),
+            (
+                e
+                for e in events
+                if e.type == EventKind.JOB_SUBMITTED and e.job_key == result.job_key
+            ),
             None,
         )
-        step = submitted.data.get("tier_step") if submitted is not None else None
-        failed = step if isinstance(step, int) and not isinstance(step, bool) else 0
+        # A row that does not fit counts as one without a step: the first step failed.
+        found = payload(submitted, JobSubmitted) if submitted is not None else None
+        step = found.tier_step if found is not None else None
+        failed = step if step is not None else 0
         index = failed + 1 if failed + 1 < len(specs) else 0
     else:
         index = first_step(events, len(specs))
@@ -655,20 +736,20 @@ def _requeue(
     _event(
         deps,
         ticket_id,
-        "item.claimed",
+        EventKind.ITEM_CLAIMED,
         next_key,
-        {"claim_id": claim_id, "run": next_run, "project": spec.project},
+        ItemClaimed(claim_id=claim_id, run=next_run, project=spec.project),
     )
-    data: dict[str, Any] = {
-        "run_id": run.id,
-        "scheduled_at": None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),
-        "runner": spec.runner.name,
-        "tier": tiers[index],
-        "tier_step": index,
-    }
+    submit = JobSubmitted(
+        run_id=run.id,
+        scheduled_at=None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),
+        runner=spec.runner.name,
+        tier=tiers[index],
+        tier_step=index,
+    )
     if failed is not None:
-        data["failed_step"] = failed
-    _event(deps, ticket_id, "job.submitted", next_key, data)
+        submit = submit.model_copy(update={"failed_step": failed})
+    _event(deps, ticket_id, EventKind.JOB_SUBMITTED, next_key, submit)
     if downgrade[index]:  # R29: a downgrade is never silent, here as at intake.
         why = (
             f"run {key.run} failed on tier step {failed} and the tier has `retry_on_next`"
@@ -680,14 +761,15 @@ def _requeue(
 
 
 def _event(
-    deps: ReportDeps, ticket_id: int | None, type: str, job_key: str, data: Mapping[str, Any]
+    deps: ReportDeps, ticket_id: int | None, kind: EventKind, job_key: str, data: EventPayload
 ) -> None:
-    deps.store.append_event(
-        type,
-        dedup_key=f"{type}:{job_key}",
+    append(
+        deps.store,
+        kind,
+        data,
+        dedup_key=f"{kind.value}:{job_key}",
         job_key=job_key,
         ticket_id=ticket_id,
-        data=data,
     )
 
 
