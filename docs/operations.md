@@ -737,6 +737,32 @@ torca metrics
 torca events export --since 7d
 ```
 
+### When a pass is slow
+
+`torca cloud run` and the reconcile pass time each pass and each of its parts. A pass that is too slow logs one
+warning with its time and its three slowest parts, by name only:
+
+```text
+slow pass: 21.2 s of a 30 s interval; ticket_text 18.0 s, ticket 1.0 s, run 0.7 s
+slow reconcile pass: 24.3 s (limit 20 s); step landing_act 19.1 s, pull_requests 3.0 s, leases 0.8 s
+```
+
+- **`torca cloud run`** warns when collecting takes more than half of the push interval the service set. A
+  connector that keeps going over its interval sends late, and the web app shows its Bridge and workers as offline.
+  The parts are the collectors (the record kinds). After a warning, the next one comes only after an hour, or when
+  a pass takes twice as long as the one last warned about.
+- **Reconcile** warns when a pass takes more than 20 seconds. The parts are its checks (`pauses`, `runs`,
+  `leases`, `cancelled`, `pending`, `tickets`, `claims`, `promote`, `pull_requests`, `merged`, `host_notices`)
+  and its extra steps (`step <name>`); a check or step that failed or was skipped is timed too. `torca bridge run`
+  runs each pass in a new process, so every slow pass warns: there is no hour between them.
+
+With the log at debug level, every pass logs its time and slowest parts, so you can see a creep before it warns.
+
+What to look at: the slowest part first. A collector or step that grew with the data (more tickets, events or
+runs) points at a store or `torca.db` that needs a look (`torca doctor`, its size, a backup and restore); one that
+waits on the network points at Prefect, GitHub or the service. Compare with the log of the days before: the
+warning says how slow, the debug lines say since when.
+
 ## Held tickets
 
 A `held` ticket is in the queue but does not run until a person approves it. Use it for tickets written in bulk, by

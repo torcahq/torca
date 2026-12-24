@@ -38,13 +38,14 @@ import os
 import random
 import secrets
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, assert_never
 
-from torca import __version__, paths
+from torca import __version__, pass_time, paths
 from torca.cloud import actions, registry
 from torca.cloud.client import (
     CallError,
@@ -126,6 +127,8 @@ MAX_RESULTS = 20
 """Most request results in one ``sync``."""
 ACTION_KEEP = timedelta(minutes=10)
 """How long a reported request stays in the ledger after it expired."""
+SLOW_COLLECT_SHARE = 0.5
+"""Collecting that takes more than this share of the push interval logs a warning."""
 
 
 def _no_event_writer(_type: str, _data: dict[str, Any], _key: str) -> None:
@@ -276,6 +279,7 @@ class Connector:
         wait: Callable[[float], bool] | None = None,
         rng: random.Random | None = None,
         record_event: EventWriter | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.record_event = record_event
@@ -290,6 +294,8 @@ class Connector:
         self._sources = dict(topic_sources) if topic_sources is not None else None
         self.event_filter = event_filter
         self.clock = clock
+        self.monotonic = monotonic
+        self._slow = pass_time.SlowPassWarning()
         self._stop = threading.Event()
         self._wait = wait or self._stop.wait
         self.rng = rng or random.Random()  # noqa: S311 - spread of retry times, not a secret
@@ -531,12 +537,14 @@ class Connector:
             self.state.revs = {}
         current: dict[str, dict[str, Record]] = {}
         failed: set[str] = set()
+        timer = pass_time.PassTimer(self.monotonic)
         for kind, collector in sorted(self.collectors.items()):
             known = kinds.get(kind)
             if known is None or known.SHARE not in ctx.shared:
                 continue
             try:
-                items = list(collector.collect(ctx))
+                with timer.part(kind):
+                    items = list(collector.collect(ctx))
             except PrefectUnavailable as error:
                 log.warning("collector %s: Prefect unreachable: %s", kind, redact(str(error)))
                 changes.prefect = "unreachable"
@@ -553,6 +561,7 @@ class Connector:
                 record = item.to_record(now)
                 records[record.key] = record
             current[kind] = records
+        self._report_time(timer)
         for kind, records in current.items():
             sent = self.state.revs.get(kind, {})
             changes.records += [r for key, r in records.items() if sent.get(key) != r.rev]
@@ -562,6 +571,19 @@ class Connector:
             still = current.get(kind, {})
             changes.removed += [RemovedRecord(kind=kind, key=k) for k in sent if k not in still]
         return changes
+
+    def _report_time(self, timer: pass_time.PassTimer) -> None:
+        """Log the collecting time at DEBUG, and warn (throttled) when it took more than
+        :data:`SLOW_COLLECT_SHARE` of the push interval."""
+        pass_time.report(
+            log,
+            "pass",
+            timer,
+            timer.elapsed(),
+            self.interval_s * SLOW_COLLECT_SHARE,
+            f"of a {self.interval_s} s interval",
+            self._slow,
+        )
 
     def _batch(self, changes: _Changes) -> _Batch:
         max_records = min(self.limits.max_records, self._max_records or self.limits.max_records)
