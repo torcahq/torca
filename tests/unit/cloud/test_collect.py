@@ -7,10 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from torca.cloud import allowlist
+from torca.cloud.collect import _event_tail
+from torca.cloud.collect import run as run_mod
 from torca.cloud.collect._common import SourceUnavailable, collect_all
 from torca.cloud.collect.events import event_row, event_rows
+from torca.cloud.collect.run import RunCollector
+from torca.cloud.collect.ticket_text import TicketTextCollector
 from torca.cloud.registry import Collector, collectors
 from torca.config.load import load_config
 from torca.contracts.cloud.base import EventRow, KindData
@@ -672,3 +678,194 @@ def test_waiting_reason_is_sent_again_only_when_it_changes(
     third = a_pass(10)
     assert third.model_dump()["waiting_reason"] == "paused: project:api until resumed"
     assert third.to_record(NOW).rev != first.to_record(NOW).rev
+
+
+# -------------------------------------------------- reading only new events (PERF-CONNECTOR-EVENTS)
+
+
+def _both(c: Ctx) -> list[KindData]:
+    return [*RunCollector().collect(c), *TicketTextCollector().collect(c)]
+
+
+class _Counting:
+    """Counts the event rows the store hands out."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rows = 0
+        real = Store.events_after
+
+        def events_after(store: Store, after_id: int, limit: int) -> list[Event]:
+            got = real(store, after_id, limit)
+            self.rows += len(got)
+            return got
+
+        def list_events(store: Store, ticket_id: int | None = None) -> list[Event]:
+            raise AssertionError("collectors read events in pages")
+
+        monkeypatch.setattr(Store, "events_after", events_after)
+        monkeypatch.setattr(Store, "list_events", list_events)
+
+
+_EVENT = st.tuples(
+    st.sampled_from(["job.submitted", FINISHED_EVENT, "job.other"]),
+    st.integers(1, 4),  # job / ticket
+    st.sampled_from([None, "s1", "s2", ""]),  # summary
+    st.booleans(),  # with a flow run id
+)
+
+
+def _append(store: Store, events: list[tuple[str, int, str | None, bool]]) -> None:
+    for kind, n, summary, with_run in events:
+        data: dict[str, object] = {"outcome": "success"}
+        if summary is not None:
+            data["summary_md"] = summary
+        if with_run:
+            data["flow_run_id"] = f"flow-{n}-{summary}"
+        store.append_event(kind, job_key=f"torca:inst01:tickets:{n}:r1", ticket_id=n, data=data)
+
+
+@settings(
+    max_examples=15, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(chunks=st.lists(st.lists(_EVENT, max_size=8), min_size=1, max_size=4))
+def test_a_long_lived_collector_gives_what_a_new_one_gives(
+    home: Path,
+    prefect: FakePrefectIO,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    chunks: list[list[tuple[str, int, str | None, bool]]],
+) -> None:
+    monkeypatch.setattr(_event_tail, "PAGE", 3)
+    monkeypatch.setattr(run_mod, "MAX_FINISHED", 3)
+    monkeypatch.setattr(run_mod, "MAX_PENDING", 2)
+    for n in range(1, 5):
+        if store.get_ticket(n) is None:
+            store.add_ticket(project="api", title=f"t{n}", created_by="cli:x", body="b")
+    c = ctx(home, "tickets")
+    run, text = RunCollector(), TicketTextCollector()
+    for chunk in chunks:
+        _append(store, chunk)
+        assert [*run.collect(c), *text.collect(c)] == _both(c)
+
+
+def test_a_second_pass_reads_no_old_events(
+    home: Path, prefect: FakePrefectIO, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_event_tail, "PAGE", 4)
+    _append(store, [(FINISHED_EVENT, 1, "s", True)] * 10)
+    counting = _Counting(monkeypatch)
+    c = ctx(home, "tickets")
+    run, text = RunCollector(), TicketTextCollector()
+    first = [*run.collect(c), *text.collect(c)]
+    assert counting.rows == 2 * 10
+    counting.rows = 0
+    assert [*run.collect(c), *text.collect(c)] == first
+    assert counting.rows == 2, "each reads back only the last event it saw, to check it"
+    _append(store, [(FINISHED_EVENT, 2, "new", True)] * 5)
+    counting.rows = 0
+    run.collect(c)
+    assert counting.rows == 1 + 5
+
+
+def test_a_new_epoch_or_no_tickets_share_reads_from_zero(
+    home: Path, prefect: FakePrefectIO, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _append(store, [(FINISHED_EVENT, 1, "s", True)] * 3)
+    counting = _Counting(monkeypatch)
+    c = ctx(home, "tickets")
+    text = TicketTextCollector()
+    list(text.collect(c))
+    assert text._summaries
+    assert list(text.collect(ctx(home))) == []
+    assert (text._summaries, text._kept) == ({}, {}), "not shared: nothing kept"
+    counting.rows = 0
+    list(text.collect(c))
+    assert counting.rows == 3
+    c.epoch = "e2"
+    counting.rows = 0
+    list(text.collect(c))
+    assert counting.rows == 3
+
+
+def _backup(store: Store, to: Path) -> None:
+    import sqlite3
+
+    with sqlite3.connect(store.path) as src, sqlite3.connect(to) as dst:
+        src.backup(dst)
+
+
+def _restore(store: Store, frm: Path) -> None:
+    import sqlite3
+
+    with sqlite3.connect(frm) as src, sqlite3.connect(store.path) as dst:
+        src.backup(dst)
+
+
+@pytest.mark.parametrize("same_count", [False, True])
+def test_a_restored_store_gives_its_own_records(
+    home: Path, prefect: FakePrefectIO, store: Store, same_count: bool
+) -> None:
+    for n in (1, 2):
+        store.add_ticket(project="api", title=f"t{n}", created_by="cli:x", body="b")
+    _append(store, [(FINISHED_EVENT, 1, "before", True)])
+    saved = home / "saved.db"
+    _backup(store, saved)
+    _append(store, [("job.submitted", 2, None, True), (FINISHED_EVENT, 2, "lost", False)])
+    c = ctx(home, "tickets")
+    run, text = RunCollector(), TicketTextCollector()
+    gone = [*run.collect(c), *text.collect(c)]
+    assert "torca:inst01:tickets:2:r1" in {r.record_key() for r in gone if r.KIND == "run"}
+
+    _restore(store, saved)
+    if same_count:
+        _append(store, [("job.other", 2, None, False), ("job.other", 2, None, False)])
+    assert [*run.collect(c), *text.collect(c)] == _both(c)
+    keys = {r.record_key() for r in run.collect(c)}
+    assert keys == {"torca:inst01:tickets:1:r1"}
+    summaries = {r.model_dump()["ticket_id"]: r.model_dump()["summary_md"] for r in text.collect(c)}
+    assert summaries[2] is None
+
+
+def test_more_finished_runs_than_kept_and_a_run_finished_in_a_later_pass(
+    home: Path, prefect: FakePrefectIO, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_mod, "MAX_FINISHED", 3)
+    monkeypatch.setattr(_event_tail, "PAGE", 2)
+    c = ctx(home)
+    run = RunCollector()
+    key = "torca:inst01:tickets:9:r1"
+    store.append_event("job.submitted", job_key=key, ticket_id=9, data={"flow_run_id": "flow-9"})
+    assert list(run.collect(c)) == []
+    _append(store, [(FINISHED_EVENT, n, None, False) for n in range(1, 6)])
+    assert len(list(run.collect(c))) == 3
+    store.append_event(FINISHED_EVENT, job_key=key, ticket_id=9, data={"outcome": "success"})
+    runs = {r.record_key(): r.model_dump() for r in run.collect(c)}
+    assert len(runs) == 3
+    assert runs[key]["run_id"] == "flow-9", "submitted in an earlier pass"
+    assert set(runs) == {key, "torca:inst01:tickets:4:r1", "torca:inst01:tickets:5:r1"}
+    assert len(run._seen.finished) == 3
+    assert set(run._seen.run_ids) <= {r for r in runs}
+    assert list(run.collect(c)) == list(RunCollector().collect(c))
+
+
+def test_a_pass_that_fails_part_way_loses_no_event(
+    home: Path, prefect: FakePrefectIO, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_event_tail, "PAGE", 2)
+    _append(store, [(FINISHED_EVENT, n, None, False) for n in range(1, 6)])
+    c = ctx(home)
+    run = RunCollector()
+    real = Store.events_after
+    calls = [0]
+
+    def flaky(s: Store, after_id: int, limit: int) -> list[Event]:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise OSError("disk")
+        return real(s, after_id, limit)
+
+    monkeypatch.setattr(Store, "events_after", flaky)
+    with pytest.raises(OSError, match="disk"):
+        run.collect(c)
+    assert list(run.collect(c)) == list(RunCollector().collect(c))
+    assert len(list(run.collect(c))) == 5
