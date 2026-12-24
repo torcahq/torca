@@ -91,10 +91,10 @@ VERSION = 2
 """The ``v`` of ``landing.landed_checked`` events written by this version (an older version's
 events have none and are checked again once, see :meth:`_Detect.blocked_rebuilds`)."""
 REPAIRS_PER_PASS = 5
-"""Old rebuilds repaired at most per pass; one put off (nothing written) does not count."""
+"""At most this many rebuilds settled by an older version are repaired per pass; one that is put
+off (nothing written) does not count."""
 REPAIR_LOOKAHEAD = 40
-"""Old rebuilds looked at at most per pass, put off ones included: bounds the calls."""
-"""At most this many rebuilds settled by an older version are checked again per pass."""
+"""At most this many of them are looked at per pass, those put off included: bounds the calls."""
 EVENT_CLAIMED = "item.claimed"  # intake.EVENT_CLAIMED (not imported: intake is heavy)
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
 MERGE_QUEUED = "landing.merge_queued"  # landing_act.MERGE_QUEUED
