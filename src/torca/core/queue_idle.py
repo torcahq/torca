@@ -10,8 +10,8 @@ never name the same tickets.
 queue that has had a ticket that could start, and started none, for ``[reconcile]
 queue_idle_after_s``. The wait begins at the latest of the queue's last start (its newest
 ``job.submitted`` event), the time its oldest ticket that could start became so (its own last
-change, or the last change of its newest prerequisite), the end of its last hold and the first
-pass of this Bridge process. Nothing is sent while a person paused ``all`` or the queue, while an
+change, or the last change of its newest prerequisite), the end of its last hold and the last
+start of the Bridge. Nothing is sent while a person paused ``all`` or the queue, while an
 outage pause holds, or when the setting is 0.
 
 **Holds.** Such a pause, or a person-paused project that leaves the queue with nothing else that
@@ -19,6 +19,12 @@ could start, is a hold: the event ``reconcile.queue_idle_ended`` with ``why`` ``
 start and one with ``resumed`` the first pass after it (queue ``*`` for ``all`` and outages), each
 written once. So the time a queue was held does not count, and a stale ``queue paused`` reason
 never makes a notice right after the resume.
+
+**Bridge starts.** Each pass runs in a new process, so nothing is kept in memory between passes:
+the time of the last pass is the one row of the table ``queue_idle_pass``. When there was none (a
+fresh upgrade) or it is more than ``gap`` ago (the Bridge was off), the pass writes
+``reconcile.queue_idle_ended`` with queue ``*`` and ``why`` ``bridge_start``, so the time nobody
+looked does not count. A pass in between writes no event.
 
 **One per episode.** The dedup key of the event ``reconcile.queue_idle`` names the queue and its
 newest ``reconcile.queue_idle_ended`` event (of the queue or of ``*``). An episode whose notice was
@@ -253,13 +259,22 @@ def check(
     pauses: Sequence[Pause],
     now: datetime,
     after: timedelta,
-    running_since: datetime | None = None,
+    gap: timedelta,
 ) -> list[Notification]:
     """The ``queue_idle`` notices due now, recorded as sent; also ends the episodes of the queues
     that have nothing to start or started something, and marks the holds. ``after`` of 0 sends
-    nothing. No wait starts before ``running_since`` (the first pass of this Bridge process)."""
+    nothing. When the last pass is more than ``gap`` ago, or there was none, this pass marks a
+    Bridge start: no wait starts before it."""
     if after <= timedelta(0):
         return []
+    last_pass = store.swap_queue_idle_pass(now)
+    if last_pass is None or now - last_pass > gap:
+        append(
+            store,
+            END_EVENT,
+            QueueIdleEnded(queue=_ALL, why="bridge_start"),
+            dedup_key=f"queue_idle_bridge_start:{now.isoformat()}",
+        )
     active = [p for p in pauses if p.active_at(now)]
     ends = _marks(store, END_EVENT)
     held_all = any(p.reason in _OUTAGE_REASONS for p in active) or any(
@@ -309,8 +324,6 @@ def check(
                 )
             continue
         bounds = [m.ts for m in (end, every) if m is not None]
-        if running_since is not None:
-            bounds.append(running_since)
         since = max([min(s for _, s in mine), *bounds])
         if queue.id in open_since:
             floors[queue.id] = open_since[queue.id].ts

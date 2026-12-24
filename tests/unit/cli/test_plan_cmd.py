@@ -226,13 +226,34 @@ def test_check_judges_cancelled_held_overtaken_and_retried_tickets(data: Path) -
 
     view = json.loads(run("--check", "--json").stdout)
     assert [c["verdict"] for c in view["checked"]] == [
-        "out_of_order",
+        "dropped",  # 1 was cancelled by a person; 2 and 3 started in order
         "dropped",
         "out_of_order",
         "in_order",
     ]
-    assert (view["in_order"], view["out_of_order"], view["dropped"], view["open"]) == (1, 2, 1, 0)
+    assert (view["in_order"], view["out_of_order"], view["dropped"], view["open"]) == (1, 1, 2, 0)
     assert view["in_order_pct"] == 25.0
     text = run("--check").stdout
     assert "first 3 places started in that order: 1 of 4 (25 %)" in text
-    assert "dropped out before all started: 1" in text
+    assert "dropped out before all started: 2" in text
+
+
+@pytest.mark.parametrize(
+    ("order", "verdict"),
+    [((2, 3), "dropped"), ((3, 2), "out_of_order"), ((2,), "dropped"), ((3,), "out_of_order")],
+)
+def test_check_leaves_out_a_cancelled_ticket_before_comparing(
+    order: tuple[int, ...], verdict: str
+) -> None:
+    from torca.control.forecast import check_tops
+    from torca.store import ForecastTop
+
+    at = datetime(2026, 12, 23, 8, tzinfo=UTC)
+    submits = [(t, n, at + timedelta(minutes=n)) for n, t in enumerate(order, 1)]
+    states = {1: ItemState.CANCELLED, 2: ItemState.READY, 3: ItemState.READY}
+    for t in order:
+        states[t] = ItemState.RUNNING
+    view = check_tops(
+        [ForecastTop(at=at, tickets=(1, 2, 3))], submits, since=at, days=7, states=states
+    )
+    assert [c.verdict for c in view.checked] == [verdict]

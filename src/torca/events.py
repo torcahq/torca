@@ -360,7 +360,8 @@ class QueueIdleEnded(EventPayload):
     why: str = "nothing_to_start"
     """``nothing_to_start`` (its notice was sent and it has nothing that could start),
     ``started`` (it started something after its notice), ``held`` (a person paused it, its
-    project or ``all``, or an outage pause holds) or ``resumed`` (that hold ended)."""
+    project or ``all``, or an outage pause holds), ``resumed`` (that hold ended) or
+    ``bridge_start`` (queue ``*``: the first pass after an upgrade or after the Bridge was off)."""
 
 
 PAYLOADS: dict[EventKind, type[EventPayload]] = {

@@ -105,10 +105,13 @@ most common stored wait reason of those tickets: `limit reached`, `queue paused`
   `work_stuck` notice speaks for ([operations](operations.md)), so the two never name the same tickets; both can
   come in the same pass.
 - The wait begins at the latest of: the queue's last start, the time its oldest such ticket could start (its own
-  last change, or when its newest prerequisite was done), the end of the queue's last hold (below) and the first
-  pass of the running Bridge. So the time a person held the queue, or the Bridge was off, does not count, and the
-  first start after an upgrade sends nothing at once. A Bridge that restarts more often than the limit therefore
-  never warns. The notice comes when the wait is longer ago than `[reconcile] queue_idle_after_s` (default `6h`;
+  last change, or when its newest prerequisite was done), the end of the queue's last hold (below) and the last
+  start of the Bridge. A pass counts as a start when no pass ran before it (just upgraded) or the last one is more
+  than three `[reconcile] interval_s` ago (the Bridge was off); it is marked with `reconcile.queue_idle_ended`,
+  queue `*`, `why` `bridge_start`. So the time a person held the queue, or the Bridge was off, does not count, and
+  the first pass after an upgrade sends nothing at once; a quick restart does not reset the wait. Each pass runs in
+  a new process, so the time of the last pass is kept in the store (table `queue_idle_pass`, one row; store schema
+  21), not as an event: a pass in between writes no event and sends nothing to torca Cloud. The notice comes when the wait is longer ago than `[reconcile] queue_idle_after_s` (default `6h`;
   `0` switches it off).
 - One notice per episode, not per pass: the next comes only after the queue started something, had nothing that
   could start, or was held. The Bridge keeps this in its events (`reconcile.queue_idle`, and

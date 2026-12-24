@@ -240,10 +240,11 @@ in another order:
 
 Of the forecasts of the last 7 days, it counts how often the tickets in the first three places really started
 (their next `job.submitted` event) in that order. Only a ticket's first submit after the forecast counts, so a
-retry does not change the verdict. A forecast is out of order as soon as a ticket started before one placed ahead
-of it, whether or not that one starts later (it may have moved to another queue). It is dropped when those that
-started did so in order but another can no longer start: it was cancelled, held again, finished without a submit
-after the forecast, or is gone. A forecast whose first places have not all started yet, and all still can, counts
+retry does not change the verdict. A ticket that has not started and can no longer start (it was cancelled, held
+again, finished without a submit after the forecast, or is gone) is a person's doing, not the forecast's: it is
+left out before the order is compared, and the forecast is then dropped if the rest started in order. A forecast
+is out of order as soon as a ticket started before one placed ahead of it that started later or still can (it may
+have moved to another queue). A forecast whose first places have not all started yet, and all still can, counts
 as open, not as wrong; with fewer than three placed, those placed count. The percentage is of the forecasts
 judged (all but the open ones). `--json` gives the counts (`in_order`, `out_of_order`, `dropped`, `open`), the
 percentage (`in_order_pct`, `null` while none could be judged) and each forecast with its `tickets`, the

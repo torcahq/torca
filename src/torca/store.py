@@ -5,7 +5,8 @@ It holds the tickets of torca tickets, their history (``ticket_events``), the li
 each runner account's quota windows (``quota_windows``) and why each ready ticket waits
 (``wait_reasons``, ``wait_pass``) with the forecast of what starts next (``forecast_slots``,
 ``forecast_pass``) and the first three places of the forecasts of the last days
-(``forecast_tops``). Only the Bridge writes it.
+(``forecast_tops``) and the time of the last ``queue_idle`` pass (``queue_idle_pass``). Only the
+Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -1262,6 +1263,18 @@ class Store:
             )
             for r in rows
         ]
+
+    def swap_queue_idle_pass(self, at: datetime) -> datetime | None:
+        """Record ``at`` as the time of the last ``queue_idle`` pass; return the one before (or
+        ``None`` if there was none). One row, rewritten in place."""
+        with self.transaction() as db:
+            found = db.execute("SELECT at FROM queue_idle_pass WHERE id = 1").fetchone()
+            db.execute(
+                "INSERT INTO queue_idle_pass (id, at) VALUES (1, ?)"
+                " ON CONFLICT (id) DO UPDATE SET at = excluded.at",
+                (_stamp(at),),
+            )
+        return None if found is None else datetime.fromisoformat(found["at"])
 
     def forecast_tops(self, since: datetime) -> list[ForecastTop]:
         """The first places of the forecasts kept since ``since``, oldest first."""

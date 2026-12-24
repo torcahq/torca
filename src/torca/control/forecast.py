@@ -120,9 +120,10 @@ class CheckedForecast(ViewModel):
     """Those of ``tickets`` that started since, in the order they did."""
     verdict: str
     """``in_order``: all started, in that order; ``out_of_order``: one started before a ticket
-    placed ahead of it (whether or not all started); ``dropped``: those that started did so in
-    order, but another can no longer start (cancelled, held again, finished without a submit,
-    or gone); ``open``: not all of them started yet, and the rest still can."""
+    placed ahead of it that started later or still can (whether or not all started);
+    ``dropped``: another never started and can no longer start (cancelled, held again,
+    finished without a submit, or gone), and the rest started in order so far; ``open``: not
+    all of them started yet, and the rest still can."""
 
 
 class ForecastCheck(ViewModel):
@@ -157,8 +158,9 @@ def check_tops(
 ) -> ForecastCheck:
     """Judge each of ``tops`` by the first submit of each of its tickets at or after its time
     (``submits``: ticket id, event id, time, oldest first); a later submit of the same ticket (a
-    retry) does not count. ``states`` holds each ticket's present state: a ticket missing there,
-    or in a state that cannot start, has dropped out. No I/O."""
+    retry) does not count. ``states`` holds each ticket's present state: a ticket that did not
+    start and is missing there, or in a state that cannot start, has dropped out and is left
+    out of the order. No I/O."""
     states = {} if states is None else states
     checked: list[CheckedForecast] = []
     for top in tops:
@@ -167,12 +169,16 @@ def check_tops(
             if ts >= top.at and ticket_id in top.tickets and ticket_id not in first:
                 first[ticket_id] = event_id
         started = sorted(first, key=first.__getitem__)
-        if started != list(top.tickets[: len(started)]):
+        # A ticket that never started and no longer can (cancelled, held again, gone) is a
+        # person's doing, not the forecast's: leave it out before comparing the order.
+        gone = {t for t in top.tickets if t not in first and states.get(t) not in _CAN_START}
+        kept = [t for t in top.tickets if t not in gone]
+        if started != kept[: len(started)]:
             verdict = "out_of_order"
+        elif gone:
+            verdict = "dropped"
         elif len(started) == len(top.tickets):
             verdict = "in_order"
-        elif any(states.get(t) not in _CAN_START for t in top.tickets if t not in first):
-            verdict = "dropped"
         else:
             verdict = "open"
         checked.append(

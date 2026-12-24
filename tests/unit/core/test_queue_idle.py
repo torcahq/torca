@@ -33,7 +33,7 @@ class World:
         self.config = TorcaConfig.model_validate({"reconcile": reconcile})
         queue_store.ensure_route_queues(self.store, self.config)
         self.queue = queue_store.find_queue(self.store, "default")[0]
-        step_module._first_pass[str(self.path)] = self.clock.now  # the Bridge starts now
+        assert self.run() == []  # the Bridge starts now: its first pass
 
     def add(self, after: tuple[int, ...] = (), project: str = "api") -> int:
         ticket, _ = self.store.add_ticket(
@@ -68,13 +68,17 @@ class World:
             lambda env: env.model_copy(update={"pauses": [*env.pauses, pause]})
         )
 
-    def later(self, seconds: float) -> None:
+    def later(self, seconds: float, *, off: bool = False) -> None:
+        """Let ``seconds`` pass; unless the Bridge is ``off``, its passes in between ran (the
+        last one an interval ago), as the store's pass mark records."""
         self.clock.now += timedelta(seconds=seconds)
+        if not off:
+            interval = timedelta(seconds=self.config.reconcile.interval_s)
+            self.store.swap_queue_idle_pass(self.clock.now - interval)
 
     def run(self, *, restart: bool = False, step: Any = step_module) -> list[Notification]:
         if restart:
             self.store = Store(self.path, clock=self.clock)
-            step_module._first_pass.pop(str(self.path), None)  # a new Bridge process
         deps = SimpleNamespace(config=self.config, store=self.store, prefect=self.prefect)
         before = len(self.notices)
         step.step(
@@ -88,7 +92,12 @@ class World:
         return self.notices[before:]
 
     def events(self, type_: str) -> list[Any]:
-        return [e for e in self.store.list_events() if e.type == type_]
+        """The events of ``type_``, without the marks of a Bridge start."""
+        return [
+            e
+            for e in self.store.list_events()
+            if e.type == type_ and e.data.get("why") != "bridge_start"
+        ]
 
 
 @pytest.fixture
@@ -303,7 +312,7 @@ def test_a_bridge_that_was_off_counts_from_its_start(world: World) -> None:
     world.add()
     world.later(HOURS)
     assert world.run() == []
-    world.later(24 * HOURS)  # the Bridge was off for a day, or upgraded with old tickets waiting
+    world.later(24 * HOURS, off=True)  # the Bridge was off for a day, or upgraded
     assert world.run(restart=True) == []
     world.later(6 * HOURS - 60)
     assert world.run() == []
@@ -367,3 +376,56 @@ def test_the_starts_are_not_read_while_no_wait_is_long(
     world.later(6 * HOURS)
     assert len(world.run()) == 1
     assert list(calls[-1]) == [world.queue.id]
+
+
+def _fresh_step() -> Any:
+    """The step as a new process sees it: every module of the step imported again, as Prefect
+    runs each reconcile pass in a fresh subprocess."""
+    import importlib
+
+    from torca.core import queue_idle
+
+    importlib.reload(queue_idle)
+    return importlib.reload(step_module)
+
+
+def _passes(world: World, seconds: float) -> list[Notification]:
+    """A pass every reconcile interval for ``seconds``, each in a fresh step."""
+    interval = world.config.reconcile.interval_s
+    found: list[Notification] = []
+    for _ in range(int(seconds // interval)):
+        world.clock.now += timedelta(seconds=interval)
+        found += world.run(step=_fresh_step())
+    return found
+
+
+def test_a_pass_keeps_nothing_in_memory_one_notice_over_seven_hours(tmp_path: Path) -> None:
+    world = World(tmp_path, interval_s=300)
+    world.add()
+    (notice,) = _passes(world, 7 * HOURS)
+    assert "since 2026-12-23T08:00:00+00:00" in notice.body_md
+    assert [e.data["why"] for e in world.store.list_events() if e.data.get("queue") == "*"] == [
+        "bridge_start"  # only the first pass marks a start; the others write no event
+    ]
+
+
+def test_a_day_off_between_passes_counts_from_the_restart(tmp_path: Path) -> None:
+    world = World(tmp_path, interval_s=300)
+    world.add()
+    assert _passes(world, 3 * HOURS) == []
+    world.clock.now += timedelta(days=1)  # the Bridge was off
+    assert world.run(step=_fresh_step()) == []  # waited 27 hours, but nobody looked for 24
+    assert _passes(world, 6 * HOURS - 300) == []
+    (notice,) = _passes(world, 300)
+    assert "since 2026-12-24T11:00:00+00:00" in notice.body_md
+
+
+def test_the_first_pass_after_an_upgrade_counts_from_there(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    with world.store.transaction() as db:
+        db.execute("DELETE FROM queue_idle_pass")  # a store of the version before: no pass yet
+    world.add()
+    world.later(7 * HOURS, off=True)
+    assert world.run() == []
+    world.later(6 * HOURS)
+    assert len(world.run()) == 1

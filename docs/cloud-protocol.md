@@ -186,7 +186,8 @@ A notice the Bridge sends travels as the event that records it, as `reconcile.wo
 `queue_idle` notice ([ticket queues](ticket-queues.md#when-a-queue-starts-nothing)) is the event
 `reconcile.queue_idle` with `queue` (the id), `name`, `waiting`, `since` and `reason` (a short label such as
 `limit reached` or `behind queue nightly`), all in `state`; `reconcile.queue_idle_ended` (`queue`, `*` for every
-queue, and `why`: `nothing_to_start`, `started`, `held` or `resumed`) marks the end of an episode or of a hold. A service that does not know these types keeps them untyped.
+queue, and `why`: `nothing_to_start`, `started`, `held`, `resumed` or `bridge_start`) marks the end of an episode, of a hold
+or a Bridge start. A service that does not know these types keeps them untyped.
 
 A **topic** is what someone looks at now, named `<source>:<argument>`, e.g. `log:<run id>`. The
 service lists topics in `sync_answer.topics`; the connector answers `log:` topics with `logs` calls.

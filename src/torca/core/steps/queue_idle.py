@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from torca.core.queue_idle import check
 from torca.core.reconcile_steps import StepContext
@@ -15,15 +15,14 @@ from torca.redact import redact
 
 _log = logging.getLogger(__name__)
 
-_first_pass: dict[str, datetime] = {}
-"""Per store file the first pass of this Bridge process: no wait starts before it, so a Bridge
-that was off (or just upgraded) does not count the time it did not look."""
+GAP_PASSES = 3
+"""A pass more than this many reconcile intervals after the last one marks a Bridge start (the
+Bridge was off in between). Each pass runs in a new process, so the mark is in the store."""
 
 
 def step(ctx: StepContext) -> None:
     """Send the notices that are due; a failed read of Prefect or the store sends nothing."""
     deps = ctx.deps
-    running_since = _first_pass.setdefault(str(deps.store.path), ctx.now)
     after = timedelta(seconds=deps.config.reconcile.queue_idle_after_s)
     if after <= timedelta(0):
         return
@@ -39,7 +38,7 @@ def step(ctx: StepContext) -> None:
             pauses=pauses,
             now=ctx.now,
             after=after,
-            running_since=running_since,
+            gap=timedelta(seconds=GAP_PASSES * deps.config.reconcile.interval_s),
         )
     except (sqlite3.Error, QueueNotFound) as error:
         _log.warning("queue_idle: cannot read the store: %s", redact(str(error)))
