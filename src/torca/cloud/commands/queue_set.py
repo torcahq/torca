@@ -22,6 +22,14 @@ def _machines(args: SetQueueArgs) -> list[str] | str | None:
     return None if args.machines == "any" else list(args.machines or ())
 
 
+def _settings(found: object) -> dict[str, object]:
+    """``old`` or ``new`` of the change as ``queue.set`` takes it: any machine is ``"any"``."""
+    settings: dict[str, object] = dict(found) if isinstance(found, dict) else {}
+    if "machines" in settings and settings["machines"] is None:
+        settings["machines"] = "any"
+    return settings
+
+
 class SetQueue(RequestHandler[SetQueueArgs]):
     NAME = SetQueueArgs.NAME
     SCOPE = SetQueueArgs.SCOPE
@@ -43,4 +51,8 @@ class SetQueue(RequestHandler[SetQueueArgs]):
             )
         record(ctx, "cloud.queue_set", view.queue.id, view.changed)
         # Undo: ``queue.set`` with ``old`` (and ``default`` true on ``default_was``).
-        return view_result(view, old=view.detail.get("old", {}), new=view.detail.get("new", {}))
+        return view_result(
+            view,
+            old=_settings(view.detail.get("old")),
+            new=_settings(view.detail.get("new")),
+        )
