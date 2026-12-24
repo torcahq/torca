@@ -833,6 +833,26 @@ class Store:
             ).fetchall()
         return [_ticket_event(r) for r in rows]
 
+    def flag_events(self, ticket_ids: Collection[int]) -> dict[int, list[TicketEvent]]:
+        """The ticket events that the flags of ``ticket_ids`` are read from, oldest first, per
+        ticket: ``flag`` and ``claim`` events and those that changed the state (data with a
+        ``to``). One read for any number of tickets; a ticket without one is left out."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return {}
+        # One variable however many tickets there are: SQLite limits the variables of a statement.
+        query = (
+            "SELECT * FROM ticket_events WHERE ticket_id IN (SELECT value FROM json_each(?))"
+            " AND (kind IN ('flag', 'claim') OR json_type(data_json, '$.to') IS NOT NULL)"
+            " ORDER BY id"
+        )
+        out: dict[int, list[TicketEvent]] = {}
+        with self.read() as db:
+            for row in db.execute(query, (json.dumps(ids),)):
+                event = _ticket_event(row)
+                out.setdefault(event.ticket_id, []).append(event)
+        return out
+
     def last_reasons(self, ticket_ids: Collection[int]) -> dict[int, str]:
         """The body of the newest ``state`` or ``flag`` ticket event that has one, per ticket of
         ``ticket_ids`` (one read for all of them); a ticket without one is left out."""
@@ -930,10 +950,14 @@ class Store:
 
     def list_events(self, ticket_id: int | None = None) -> list[Event]:
         """Lifecycle events, oldest first; all of them or those of one ticket."""
+        # Two texts: SQLite cannot use the `events_ticket` index through `? IS NULL OR`.
         with self.read() as db:
-            rows = db.execute(
-                "SELECT * FROM events WHERE ?1 IS NULL OR ticket_id = ?1 ORDER BY id", (ticket_id,)
-            ).fetchall()
+            if ticket_id is None:
+                rows = db.execute("SELECT * FROM events ORDER BY id").fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM events WHERE ticket_id = ? ORDER BY id", (ticket_id,)
+                ).fetchall()
         return [_event(r) for r in rows]
 
     def last_event(self, types: Iterable[str]) -> Event | None:
