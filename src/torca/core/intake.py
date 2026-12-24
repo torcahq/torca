@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from torca import paths, project_store, queue_store
+from torca import machine_store, paths, project_store, queue_store
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -66,6 +66,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import machines as machines_control
 from torca.core.code_refresh import RefreshResult
 from torca.core.report import changed_files
 from torca.forecast import HISTORY, Forecast, ForecastInputs, Job, forecast
@@ -147,7 +148,12 @@ class PrefectPort(Protocol):
     """What intake uses of :mod:`torca.prefect_io` (the module itself, or its double)."""
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def find_runs(
@@ -300,7 +306,12 @@ def _with_queues(
         return candidates, None
     queues = {
         q.id: PlanQueue(
-            id=q.id, name=q.name, priority=q.priority, weight=q.weight, max_running=q.max_running
+            id=q.id,
+            name=q.name,
+            priority=q.priority,
+            weight=q.weight,
+            max_running=q.max_running,
+            machines=q.machines,
         )
         for q in lookup.queues.values()
     }
@@ -429,7 +440,9 @@ def _release(deps: IntakeDeps, c: Candidate, claim_id: str, why: str) -> None:
     )
 
 
-def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
+def _start(
+    deps: IntakeDeps, c: Candidate, bound: Mapping[str, PlanQueue] | None = None
+) -> tuple[bool, str | None, bool]:
     """Claim, confirm and submit one candidate.
 
     Returns ``(submitted, reason it waits, stop the pass)``.
@@ -454,7 +467,12 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     faults.hit(AFTER_CLAIM)
 
     try:
-        run = deps.prefect.submit_job(spec, queue=c.queue or None)
+        queue = (bound or {}).get(c.queue)
+        if queue is not None and queue.machines is not None:
+            # QUEUES-MACHINES: a worker that cannot read the bindings leaves a marked run alone.
+            run = deps.prefect.submit_job(spec, queue=c.queue, machines=True)
+        else:
+            run = deps.prefect.submit_job(spec, queue=c.queue or None)
     except PrefectUnavailable as exc:
         # Keep the claim: the reconciler resubmits it with the same key after claim_grace_s.
         _log.warning("Prefect unavailable, %s stays claimed, pass stopped: %s", ref, exc)
@@ -759,6 +777,36 @@ def _tag(run: RunInfo, prefix: str) -> str:
     return next((t.removeprefix(prefix) for t in run.tags if t.startswith(prefix)), "")
 
 
+def _machine_inputs(
+    deps: IntakeDeps, queues: _Queues | None, unstarted_runs: Sequence[RunInfo]
+) -> dict[str, Any]:
+    """The host labels and the unstarted runs of bound queues (QUEUES-MACHINES); nothing while
+    no queue is bound, so the planner works exactly as before."""
+    if queues is None or not any(q.machines is not None for q in queues.queues.values()):
+        return {}
+    labels = {h: list(v.labels) for h, v in machine_store.host_labels(deps.store).items()}
+    bound: dict[tuple[str, str, str], int] = {}
+    for run in unstarted_runs:
+        queue = _tag(run, _QUEUE_TAG)
+        found = queues.queues.get(queue)
+        route, runner = _tag(run, _ROUTE_TAG), _tag(run, _RUNNER_TAG)
+        if found is not None and found.machines is not None and route and runner:
+            bound[route, runner, queue] = bound.get((route, runner, queue), 0) + 1
+    return {"host_labels": labels, "unstarted_bound": bound}
+
+
+def _publish_machines(deps: IntakeDeps) -> None:
+    """Publish the bindings and labels for the workers again (a write that failed at the change
+    is made up for here). A failure is logged and never stops the pass."""
+    prefect = deps.prefect
+    if not hasattr(prefect, "read_variable") or not hasattr(prefect, "write_variable"):
+        return
+    try:
+        machines_control.publish_to(prefect, deps.store)  # type: ignore[arg-type]
+    except Exception as exc:
+        _log.warning("could not publish which machines the queues may use: %s", exc)
+
+
 def _job(run: RunInfo, *, started: bool) -> Job:
     return Job(
         project=_tag(run, _PROJECT_TAG),
@@ -944,7 +992,10 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         running_by_queue=queues.running if queues else {},
         running_by_queue_project=queues.running_in_queue if queues else {},
         queue_shares=queues.shares if queues else False,
+        **_machine_inputs(deps, queues, unstarted_runs),
     )
+    if not dry_run:
+        _publish_machines(deps)
     decided = plan(inputs)
     reasons = {ref: _other(why) for ref, why in failed.items()} | decided.reasons
     _budget_reasons(reasons, pauses)
@@ -961,7 +1012,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         if stop_reason is not None:
             reasons[c.item.ref] = _other(f"not tried: {stop_reason}")
             continue
-        ok, reason, stop = _start(deps, c)
+        ok, reason, stop = _start(deps, c, inputs.queues)
         if ok:
             submitted.append(c)
             continue

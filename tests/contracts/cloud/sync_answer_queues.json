@@ -188,6 +188,55 @@
       "expires_at": "2026-12-16T10:05:04Z",
       "key_id": "test-2026-1",
       "signature": "vwd3eXyj_okxUv7SHj0OiEJpVnsI6LBbmfA7hw47Yg-8RgUsGscBSRXkk8r0goba5Fh7BVV11aHS0V_uzZs2BA"
+    },
+    {
+      "id": "01JFX9A1TA7J8W9X0Y1Z2A3B5M",
+      "name": "queue.set",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "queue": "q_7fk2mz",
+        "machines": [
+          "host:worker-1",
+          "label:gpu"
+        ]
+      },
+      "expect": {
+        "state": null,
+        "changed_at": "2026-12-16T09:58:00Z",
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "01NWeyREk0dWj7lfoaEG6_2T1C9sBnRXYJia5EjAmwY9tjhyeBr3dgbnYuLBt2LNE_BOm3ffQgqmsBqMV1DMDw"
+    },
+    {
+      "id": "01JFX9A1TA7J8W9X0Y1Z2A3B5N",
+      "name": "host.labels",
+      "scope": "tickets",
+      "bridge_id": "brg_7Kq2",
+      "epoch": "01JFX3Q5ZK0000000000000000",
+      "args": {
+        "host": "worker-1",
+        "labels": [
+          "gpu"
+        ]
+      },
+      "expect": {
+        "state": null,
+        "changed_at": null,
+        "digest": null
+      },
+      "created_by": "cloud:mem_3Fq9",
+      "created_at": "2026-12-16T10:00:04Z",
+      "not_before": null,
+      "expires_at": "2026-12-16T10:05:04Z",
+      "key_id": "test-2026-1",
+      "signature": "6H6yGwccbx9-diFLozwASFAZPfjcMVGqohGyhqGZCaBbKeFrTN2t6aqFn5Bn3JNsn1RFYMOWzpPdLQtz1EDvDw"
     }
   ],
   "topics": [],

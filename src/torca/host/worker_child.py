@@ -49,7 +49,7 @@ import anyio.to_thread
 from prefect.settings import PREFECT_WORKER_QUERY_SECONDS
 from prefect.workers.process import ProcessWorker
 
-from torca import paths, prefect_io
+from torca import machines, paths, prefect_io
 from torca.host import spread
 from torca.host.load import LoadReading, LoadSampler
 from torca.host.load_gate import GateSettings, LoadGate
@@ -116,6 +116,19 @@ def _make_slots(gate: LoadGate | None) -> Slots | None:
         return None
 
 
+def _read_machines() -> machines.MachinesEnvelope | None:
+    """The bindings of the queues and the labels of the hosts (QUEUES-MACHINES); an empty set
+    when the Bridge published none, ``None`` when they cannot be read (blocking)."""
+    try:
+        value = prefect_io.read_variable(machines.MACHINES_VARIABLE)
+        if value is None:
+            return machines.MachinesEnvelope()
+        return machines.MachinesEnvelope.model_validate(value)
+    except Exception as exc:
+        log.warning("cannot read which machines the queues may use, leaving marked runs: %s", exc)
+        return None
+
+
 def _shared_snapshot(me: str) -> tuple[list[spread.Peer], list[prefect_io.RunInfo]]:
     """The peers of ``me`` and, if there are any, the Pending and Running runs (blocking)."""
     now = datetime.now(UTC)
@@ -148,9 +161,12 @@ with warnings.catch_warnings():
             self._torca_slots = _make_slots(self._torca_gate)
             self._torca_effective: int | None = self._torca_limit
             """The effective number of slots at the last poll (SLOTS-AUTO)."""
+            self._torca_machines: machines.MachinesEnvelope | None = None
+            """The bindings read at this poll; ``None`` when they could not be read."""
 
         async def _get_scheduled_flow_runs(self) -> Responses:
             responses = await super()._get_scheduled_flow_runs()
+            responses = await self._torca_bind(responses)
             take = await self._torca_take()
             take = await self._torca_fit(take)
             try:
@@ -158,6 +174,44 @@ with warnings.catch_warnings():
             except Exception as exc:  # fail open: take every run, as before SPREAD
                 log.warning("cannot work out this worker's share, taking every run: %s", exc)
                 return self._torca_fallback(responses, take)
+
+        async def _torca_bind(self, responses: Responses) -> Responses:
+            """Drop the runs of a queue bound to machines that this host does not match
+            (QUEUES-MACHINES). Nothing later (sharing, overdue, the fallback) sees them. When the
+            bindings cannot be read, the marked runs are dropped and the others kept."""
+            if not responses:
+                return responses
+            envelope = await anyio.to_thread.run_sync(_read_machines)
+            self._torca_machines = envelope
+            try:
+                kept = [
+                    r
+                    for r in responses
+                    if machines.allowed(frozenset(r.flow_run.tags or ()), self.name, envelope)
+                ]
+            except Exception as exc:  # never take a run that might be bound elsewhere
+                log.warning("cannot check which machines a run may use: %s", exc)
+                kept = [
+                    r
+                    for r in responses
+                    if machines.BOUND_TAG not in (getattr(r.flow_run, "tags", None) or ())
+                ]
+            left = len(responses) - len(kept)
+            if left:
+                log.debug("leaving %d run(s) of queues bound to other machines", left)
+            return kept
+
+        def _torca_only(
+            self,
+            response: Any,  # noqa: ANN401 - Prefect's response
+            others: Sequence[spread.Peer],
+        ) -> frozenset[str] | None:
+            """The peers that may take a run of a bound queue; ``None`` for any."""
+            envelope = self._torca_machines
+            tags = frozenset(response.flow_run.tags or ())
+            if envelope is None or envelope.machines_of(machines.queue_of_tags(tags)) is None:
+                return None
+            return frozenset(p.name for p in others if machines.allowed(tags, p.name, envelope))
 
         async def _torca_take(self) -> int | None:
             """How many new runs may start now: none while the host drains, else what the load
@@ -261,6 +315,7 @@ with warnings.catch_warnings():
                         i,
                         r.flow_run.work_queue_name,
                         overdue=now - self._torca_seen[i] >= grace,
+                        only=self._torca_only(r, others),
                     )
                     for i, r in zip(ids, responses, strict=True)
                     if i not in self._torca_mine

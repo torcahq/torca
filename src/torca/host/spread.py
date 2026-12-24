@@ -21,6 +21,9 @@ worker child (:mod:`torca.host.worker_child`) asks the same way but passes the a
   is **overdue**: whoever is meant for it did not take it (it died, paused, filled up or is an old
   torca), so this worker takes it like before SPREAD, if it has a free slot. That is the longest
   extra wait SPREAD adds: the grace plus one poll.
+- **Machines.** A run of a queue bound to machines (QUEUES-MACHINES, :mod:`torca.machines`) that
+  this worker does not match never reaches :func:`choose`: the worker child drops it first, so
+  the overdue rule cannot take it either. A peer that does not match is not a peer for it.
 - **Load gate.** The worker child also asks :mod:`torca.host.load_gate` how many new runs its own
   machine may start now (``take``); :func:`choose` takes no more, overdue runs included, so a busy
   worker takes nothing. A busy peer is not a peer, so no run is held back for it.
@@ -84,6 +87,10 @@ class Waiting:
     run_id: str
     queue: str | None
     overdue: bool = False
+    only: frozenset[str] | None = None
+    """The peers that may take it (QUEUES-MACHINES: its queue is bound to machines); ``None``
+    is every peer. A peer that does not match is not waited for. This worker takes only runs it
+    matches: the worker child drops the others before :func:`choose`."""
 
 
 @dataclass(slots=True)
@@ -180,7 +187,11 @@ def choose(
     for run in waiting:
         if own >= limit or (take is not None and len(taken) >= take):
             break
-        able = [x for x in state.values() if x.free and x.peer.serves(run.queue)]
+        able = [
+            x
+            for x in state.values()
+            if x.free and x.peer.serves(run.queue) and (run.only is None or x.peer.name in run.only)
+        ]
         least = min(able, key=lambda x: x.runs) if able else None
         if run.overdue or least is None or own <= least.runs:
             taken.append(run.run_id)

@@ -65,7 +65,7 @@ def test_list_after_first_start() -> None:
     assert "decide nothing yet" in view["note"]
     text = ok("list").stdout
     assert text.splitlines()[0].split() == [
-        "NAME", "PRIORITY", "SHARE", "LIMIT", "PROJECTS", "RUNNING", "READY", "HELD"
+        "NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "PROJECTS", "RUNNING", "READY", "HELD"
     ]  # fmt: skip
 
 

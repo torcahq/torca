@@ -40,6 +40,10 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # Quota pauses of ``account:<provider>/<label>`` (M2-E7-S3): older workers cannot parse the
     # scope. Any configured runner can be paused that way. Released in 1.0.0; minimum as above.
     "account_scope": "0.2.1.dev0",
+    # Queues bound to machines (QUEUES-MACHINES): older workers take a bound queue's runs on any
+    # machine. Not raised through ``min_worker_version`` (the binding is in the store, not the
+    # config): ``torca queue set --machines`` refuses while such a worker serves the route.
+    "queue_machines": "1.5.11.dev0",
 }
 """Feature → the first torca version that understands it."""
 
