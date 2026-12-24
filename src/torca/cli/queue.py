@@ -11,6 +11,7 @@ import typer
 from torca import queues as rules
 from torca.cli.common import CliOptions, emit_json, options
 from torca.control import queues as control
+from torca.machines import MachinesError, format_machines, parse_machines
 from torca.redact import redact
 
 app = typer.Typer(
@@ -32,6 +33,24 @@ MaxRunningOpt = Annotated[
     typer.Option("--max-running", metavar="N|none", help="Most tickets running at once."),
 ]
 DefaultOpt = Annotated[bool, typer.Option("--default", help="Make it the default queue.")]
+MachinesOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--machines",
+        metavar="any|host:H,label:L,...",
+        help="The machines it may use: any, or hosts and labels (a host matches by either).",
+    ),
+]
+
+
+def _machines(value: str | None) -> tuple[str, ...] | str | None:
+    """``"keep"`` when not given, ``None`` for ``any``, else the selectors."""
+    if value is None:
+        return "keep"
+    try:
+        return parse_machines(value)
+    except MachinesError as error:
+        raise typer.BadParameter(str(error), param_hint="--machines") from None
 
 
 @contextlib.contextmanager
@@ -116,13 +135,16 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     if json_output or chosen.json_output:
         emit_json(view)
         return
-    rows = [("NAME", "PRIORITY", "SHARE", "LIMIT", "PROJECTS", "RUNNING", "READY", "HELD")]
+    rows = [
+        ("NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "PROJECTS", "RUNNING", "READY", "HELD")
+    ]
     rows += [
         (
             q.name + (" (default)" if q.default else ""),
             q.priority,
             f"{q.share_pct:g}%",
             _limit(q.max_running),
+            _clean(format_machines(q.machines)),
             _clean(", ".join(q.projects)) or "-",
             str(q.running),
             str(q.ready),
@@ -152,6 +174,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("weight", f"{q.weight} ({q.share_pct:g}% share)"),
         ("max running", _limit(q.max_running)),
         ("route", q.route or "-"),
+        ("machines", _clean(format_machines(q.machines))),
         ("projects", _clean(", ".join(q.projects)) or "-"),
         ("tickets", f"{q.running} running, {q.ready} ready, {q.held} held"),
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
@@ -179,10 +202,12 @@ def add_command(
     weight: WeightOpt = None,
     max_running: MaxRunningOpt = None,
     default: DefaultOpt = False,
+    machines: MachinesOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
     limit = _max_running(max_running)
+    bound = _machines(machines)
     with _failures():
         view = control.add_queue(
             _config(chosen),
@@ -191,6 +216,7 @@ def add_command(
             weight=1 if weight is None else weight,
             max_running=None if limit == "keep" else limit,  # type: ignore[arg-type]
             default=default,
+            machines=None if bound == "keep" else bound,
         )
     _report(chosen, json_output, view)
 
@@ -203,12 +229,22 @@ def set_command(
     weight: WeightOpt = None,
     max_running: MaxRunningOpt = None,
     default: DefaultOpt = False,
+    machines: MachinesOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
-    if priority is None and weight is None and max_running is None and not default:
-        raise typer.BadParameter("give --priority, --weight, --max-running or --default")
+    if (
+        priority is None
+        and weight is None
+        and max_running is None
+        and not default
+        and machines is None
+    ):
+        raise typer.BadParameter(
+            "give --priority, --weight, --max-running, --default or --machines"
+        )
     limit = _max_running(max_running)
+    bound = _machines(machines)
     with _failures():
         view = control.set_queue(
             _config(chosen),
@@ -217,6 +253,7 @@ def set_command(
             weight=weight,
             max_running=limit,  # type: ignore[arg-type]
             default=default,
+            machines=bound,
         )
     _report(chosen, json_output, view)
 

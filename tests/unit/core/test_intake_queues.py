@@ -163,3 +163,40 @@ def test_a_run_without_the_tag_counts_for_its_tickets_queue(tmp_path: Path) -> N
     assert queues.running == {nightly: 2, default: 1}
     assert queues.running_in_queue == {(nightly, "web"): 2, (default, "api"): 1}
     assert queues.shares
+
+
+def test_a_pass_that_cannot_publish_the_bindings_holds_only_bound_queues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QUEUES-MACHINES: a bound queue's runs are not submitted while the workers may not know
+    the binding; the other queues start as before. The next pass publishes and starts them."""
+    from torca.prefect_io import PrefectError
+
+    env = Env(tmp_path)
+    gpu = queue_store.add_queue(
+        env.store, "gpu", actor="cli:octo", machines=["host:host-a"]
+    ).queue.id
+    queue_store.assign_queue(env.store, "gpu", projects=["web"], actor="cli:octo")
+    api = env.add("api", 1)
+    web = env.add("web", 1)
+
+    def fail(name: str, value: object) -> None:
+        raise PrefectError("variables unavailable")
+
+    monkeypatch.setattr(env.prefect, "write_variable", fail)
+    first = intake_pass(env.deps())
+    assert [c.item.ref.id for c in first.selected] == [str(api[0])]
+    why = {ref.id: r for ref, r in first.reasons.items()}[str(web[0])]
+    assert (why.code, why.args["queue"], why.args["published"]) == ("machines", "gpu", False)
+    assert "could not be published" in why.text
+
+    monkeypatch.undo()
+    again = intake_pass(env.deps())
+    assert [c.item.ref.id for c in again.selected] == [str(web[0])]
+    published = env.prefect.variables["torca_machines"]
+    assert isinstance(published, dict)
+    queues = published["queues"]
+    assert isinstance(queues, dict)
+    assert queues[gpu] == ["host:host-a"]
+    tags = _tags(env)["torca-project:web"]
+    assert {f"torca-queue:{gpu}", "torca-machines"} <= tags

@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from torca import machine_store
 from torca.cloud.allowlist import restrict
-from torca.cloud.collect._common import config_of, prefect_errors, prefect_for
+from torca.cloud.collect._common import config_of, open_store, prefect_errors, prefect_for
 from torca.cloud.registry import Collector, Context
+from torca.config.schema import TorcaConfig
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.host import HostData, HostGuard, HostRunner, HostSettingsData
 from torca.contracts.hostreport import HostReport
 
 
-def _data(report: HostReport) -> HostData:
+def _data(report: HostReport, labels: tuple[str, ...] = ()) -> HostData:
     disk, memory = report.scratch, report.memory
     return HostData(
         host=report.host,
@@ -44,6 +46,7 @@ def _data(report: HostReport) -> HostData:
         mem_pct=report.mem_pct,
         busy=report.busy,
         busy_reason=report.busy_reason,
+        labels=list(labels),
         settings=(
             HostSettingsData.model_validate(report.settings.model_dump())
             if report.settings
@@ -56,7 +59,20 @@ class HostCollector(Collector):
     KIND = "host"
 
     def collect(self, ctx: Context) -> Iterable[KindData]:
-        prefect = prefect_for(config_of(ctx))
+        config = config_of(ctx)
+        prefect = prefect_for(config)
         with prefect_errors():
             reports = prefect.read_host_reports()
-        return [restrict(_data(r), ctx.shared) for _, r in sorted(reports.items())]
+        labels = _labels(config)
+        return [
+            restrict(_data(r, labels.get(r.host, ())), ctx.shared)
+            for _, r in sorted(reports.items())
+        ]
+
+
+def _labels(config: TorcaConfig) -> dict[str, tuple[str, ...]]:
+    """The labels of the hosts; none when the store cannot be read (the reports still go)."""
+    try:
+        return {h: v.labels for h, v in machine_store.host_labels(open_store(config)).items()}
+    except Exception:
+        return {}

@@ -87,6 +87,7 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
+from torca.control import machines as machines_control
 from torca.core import outage, pull_snapshots, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
@@ -215,7 +216,12 @@ class PrefectPort(Protocol):
     ) -> bool: ...
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def submit_report(self, result: JobResult) -> RunInfo: ...
@@ -816,7 +822,11 @@ class _Pass:
         queue = queue_id_of_item(
             self.deps.store, self.deps.config, _ticket_id(key), spec.project, spec.route
         )
-        run = self.deps.prefect.submit_job(spec, queue=queue)
+        run = self.deps.prefect.submit_job(
+            spec,
+            queue=queue,
+            machines=machines_control.marker(self.deps.prefect, self.deps.store, queue),
+        )
         self._repair(
             RepairKind.ORPHAN_CLAIM,
             key,

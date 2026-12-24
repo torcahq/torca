@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.contracts.parts import ItemRef
 from torca.landing import InflightItem
+from torca.machines import matches
 from torca.plan import FRESH_INTERVALS, Candidate, PlanInputs, plan
 
 __all__ = [
@@ -250,6 +251,11 @@ class _Copy:
                 continue
             if not any(s.authenticated for n, s in r.runners.items() if job.runner in (None, n)):
                 continue
+            bound = self.base.queues.get(job.queue) if job.queue else None
+            if bound is not None and not matches(
+                bound.machines, name, self.base.host_labels.get(name, ())
+            ):
+                continue
             key = (h.used / max(1, r.slots.limit), h.used, name)
             if best_key is None or key < best_key:
                 best, best_key = h, key
@@ -284,11 +290,16 @@ class _Copy:
     def _inputs(self) -> PlanInputs:
         by_route: dict[str, int] = {}
         by_queue: dict[tuple[str, str], int] = {}
+        bound: dict[tuple[str, str, str], int] = {}
         for p in self.pending:
             by_route[p.job.route] = by_route.get(p.job.route, 0) + 1
             if p.job.runner:
                 key = (p.job.route, p.job.runner)
                 by_queue[key] = by_queue.get(key, 0) + 1
+                q = self.base.queues.get(p.job.queue) if p.job.queue else None
+                if q is not None and q.machines is not None:
+                    bkey = (p.job.route, p.job.runner, p.job.queue)
+                    bound[bkey] = bound.get(bkey, 0) + 1
         reports = [
             h.report.model_copy(
                 update={
@@ -311,6 +322,7 @@ class _Copy:
             host_reports=reports,
             unstarted_by_route=by_route,
             unstarted_by_queue=by_queue,
+            unstarted_bound=bound,
             running_by_project=self.by_project,
             running_by_runner=self.by_runner,
             running_by_queue=self.by_queue,

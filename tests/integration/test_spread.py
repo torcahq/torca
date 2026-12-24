@@ -139,14 +139,19 @@ async def _setup_queue_and_deployment(server: PrefectServer) -> uuid.UUID:
 
 
 async def create_run(
-    client: PrefectClient, deployment: uuid.UUID, parameters: dict[str, object], *, key: str
+    client: PrefectClient,
+    deployment: uuid.UUID,
+    parameters: dict[str, object],
+    *,
+    key: str,
+    tags: tuple[str, ...] = (),
 ) -> str:
     """Create one run. A busy test server answers 503 (its SQLite, seen in CI); the idempotency
     key makes asking again safe, also when the run was created and only the answer was lost."""
     for attempt in range(5):
         try:
             run = await client.create_flow_run_from_deployment(
-                deployment, parameters=parameters, tags=["torca"], idempotency_key=key
+                deployment, parameters=parameters, tags=["torca", *tags], idempotency_key=key
             )
             return str(run.id)
         except PrefectHTTPStatusError as error:
@@ -156,13 +161,19 @@ async def create_run(
     raise AssertionError("unreachable")
 
 
-async def _submit(server: PrefectServer, deployment: uuid.UUID, n: int, gate: Path) -> list[str]:
+async def _submit(
+    server: PrefectServer,
+    deployment: uuid.UUID,
+    n: int,
+    gate: Path,
+    tags: tuple[str, ...] = (),
+) -> list[str]:
     batch = uuid.uuid4()
     async with server.client() as client:
         # All at once: the test is about how two workers share a batch.
         return await asyncio.gather(
             *(
-                create_run(client, deployment, {"gate": str(gate)}, key=f"{batch}:{i}")
+                create_run(client, deployment, {"gate": str(gate)}, key=f"{batch}:{i}", tags=tags)
                 for i in range(n)
             )
         )
@@ -440,3 +451,79 @@ def test_a_paused_host_leaves_the_waiting_runs_to_the_other(
         _set_host_pause(None)
         for keeper in keepers.values():
             _stop(keeper)
+
+
+BOUND = ("torca-queue:q_bound1", "torca-machines")
+"""A run of the ticket queue ``q_bound1``, marked at submission as bound (QUEUES-MACHINES)."""
+
+
+def test_a_bound_queue_never_starts_on_another_worker(
+    configured: PrefectServer, tmp_path: Path
+) -> None:
+    """``q_bound1`` may use host-a only. host-a is full with its runs for longer than the grace
+    of the overdue rule, and host-b idle: the waiting runs of ``q_bound1`` stay Scheduled, while
+    an unbound run starts on host-b. With the bindings missing or unreadable, a marked run stays
+    and an unmarked one is taken; a marked run of a queue they do not list stays too. Once host-a
+    has room, its runs start there."""
+    prefect_io.write_variable("torca_machines", {"queues": {"q_bound1": ["host:host-a"]}})
+    deployment = asyncio.run(_setup_queue_and_deployment(configured))
+    envs = {host: _host_env(tmp_path / host, configured, host) for host in HOSTS}
+    logs = {host: configured.home / f"machines-{host}.log" for host in HOSTS}
+    keepers = {host: _start_keeper(envs[host], logs[host]) for host in HOSTS}
+    gate = tmp_path / "gate"
+    try:
+        wait_until(
+            lambda: all(_accepting(h) for h in HOSTS), timeout=120, interval=1, what="hosts up"
+        )
+        full = asyncio.run(_submit(configured, deployment, SLOTS, gate, BOUND))
+        seen = wait_until(
+            lambda: _all_in(configured, full, "RUNNING"),
+            timeout=120,
+            interval=0.5,
+            what="host-a to fill up with its queue",
+        )
+        assert {h for _, h in seen} == {"host-a"}, seen
+        waiting = asyncio.run(_submit(configured, deployment, 3, gate, BOUND))
+        free = asyncio.run(_submit(configured, deployment, 1, gate))
+        wait_until(
+            lambda: _all_in(configured, free, "RUNNING"),
+            timeout=120,
+            interval=0.5,
+            what="the unbound run to start on host-b",
+        )
+        time.sleep(scaled(45))  # well past the grace of two polls: the runs are overdue
+        states = asyncio.run(_state_names(configured, waiting))
+        assert states <= {"Scheduled", "Late"}, states
+
+        # Bindings missing (a publish that failed) or unreadable: marked runs stay, unmarked
+        # ones are taken.
+        prefect_io.delete_variable("torca_machines")
+        missing = asyncio.run(_submit(configured, deployment, 1, gate, ("torca-machines",)))
+        prefect_io.write_variable("torca_machines", {"queues": "not a map"})
+        marked = asyncio.run(_submit(configured, deployment, 1, gate, ("torca-machines",)))
+        plain = asyncio.run(_submit(configured, deployment, 1, gate))
+        wait_until(
+            lambda: _all_in(configured, plain, "RUNNING"),
+            timeout=120,
+            interval=0.5,
+            what="the unmarked run to start without bindings",
+        )
+        assert asyncio.run(_state_names(configured, marked)) <= {"Scheduled", "Late"}
+
+        # Bindings back, gate open: every run of q_bound1 runs on host-a, none on host-b.
+        prefect_io.write_variable("torca_machines", {"queues": {"q_bound1": ["host:host-a"]}})
+        gate.touch()
+        done = wait_until(
+            lambda: _all_in(configured, [*full, *waiting], "COMPLETED"),
+            timeout=180,
+            interval=0.5,
+            what="the queue's runs to complete on host-a",
+        )
+        assert {h for _, h in done} == {"host-a"}, done
+        # Marked runs of a queue the bindings do not list (bound after they were written) stay.
+        left = asyncio.run(_state_names(configured, [*marked, *missing]))
+        assert left <= {"Scheduled", "Late"}, left
+    finally:
+        for keeper in keepers.values():
+            _stop(keeper)
+        prefect_io.delete_variable("torca_machines")

@@ -42,6 +42,18 @@ class TicketQueueData(KindData):
     changed_by: str | None = None
     deleted_at: datetime | None = None
     old_names: dict[str, datetime] = Field(default_factory=dict)
+    machines: list[str] | None = Field(
+        default=None,
+        description="The machines it may use (`host:<name>`, `label:<label>`); `null`: any.",
+    )
+    machine_hosts: list[str] = Field(
+        default_factory=list,
+        description="The hosts with a fresh report that match `machines` now (empty for any).",
+    )
+    machines_ok: bool | None = Field(
+        default=None,
+        description="Whether one of `machine_hosts` takes work now; `null` for any machine.",
+    )
 
     def record_key(self) -> str:
         return self.id

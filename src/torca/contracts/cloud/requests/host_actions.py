@@ -7,7 +7,7 @@ the Bridge they are the same code as ``torca pause host:H`` and ``torca resume h
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from pydantic import Field
 
@@ -24,6 +24,19 @@ class PauseHostArgs(RequestArgs):
     SCOPE: ClassVar[str] = "tickets"
 
     host: str = Field(pattern=HOST_PATTERN, description="The worker's host name.")
+
+
+class SetHostLabelsArgs(RequestArgs):
+    """``host.labels``: set every label of ``host`` (the same as ``torca hosts label add|rm``).
+    The host need not be online. Runs with ``[cloud] queue_actions``; administrators only."""
+
+    NAME: ClassVar[str] = "host.labels"
+    SCOPE: ClassVar[str] = "tickets"
+
+    host: str = Field(pattern=HOST_PATTERN, description="The worker's host name.")
+    labels: list[Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$", max_length=32)]] = Field(
+        max_length=50, description="Every label the host has after the change."
+    )
 
 
 class ResumeHostArgs(RequestArgs):

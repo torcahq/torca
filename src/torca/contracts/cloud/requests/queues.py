@@ -36,6 +36,21 @@ ProjectName = Annotated[
 Priority = Literal["high", "normal", "low"]
 Weight = Annotated[int, Field(strict=True, ge=1, lt=2**31)]
 MaxRunning = Annotated[int, Field(strict=True, ge=0, lt=2**31)]
+Selector = Annotated[
+    str,
+    Field(
+        pattern=r"^(host:[A-Za-z0-9][A-Za-z0-9._-]{0,62}|label:[a-z0-9]+(-[a-z0-9]+)*)$",
+        max_length=68,
+        description="`host:<name>` or `label:<label>`.",
+    ),
+]
+Machines = Annotated[
+    Literal["any"] | Annotated[list[Selector], Field(min_length=1, max_length=50)],
+    Field(
+        description="The machines the queue may use: `any`, or hosts and labels (a host matches "
+        "when its name or one of its labels is listed)."
+    ),
+]
 
 
 class AddQueueArgs(RequestArgs):
@@ -50,12 +65,14 @@ class AddQueueArgs(RequestArgs):
     weight: Weight = 1
     max_running: MaxRunning | None = None
     projects: list[ProjectName] = Field(default_factory=list, max_length=MAX_NAMED)
+    machines: Machines = "any"
 
 
 class SetQueueArgs(RequestArgs):
     """``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,
-    ``max_running`` and ``default``. Left out keeps a setting; ``max_running`` null is no limit;
-    ``default`` may only be ``true`` (another queue is made the default to undo it)."""
+    ``max_running``, ``default`` and ``machines``. Left out keeps a setting; ``max_running`` null
+    is no limit; ``default`` may only be ``true`` (another queue is made the default to undo it);
+    ``machines`` is ``any`` or a list of selectors."""
 
     NAME: ClassVar[str] = "queue.set"
     SCOPE: ClassVar[str] = "tickets"
@@ -65,13 +82,17 @@ class SetQueueArgs(RequestArgs):
     weight: Weight | None = None
     max_running: MaxRunning | None = None
     default: Literal[True] | None = None
+    machines: Machines | None = None
 
     @model_validator(mode="after")
     def _something(self) -> Self:
-        given = self.model_fields_set & {"priority", "weight", "max_running", "default"}
+        names = {"priority", "weight", "max_running", "default", "machines"}
+        given = self.model_fields_set & names
         if not given:
-            raise ValueError("give one or more of priority, weight, max_running and default")
-        for name in ("priority", "weight", "default"):
+            raise ValueError(
+                "give one or more of priority, weight, max_running, default and machines"
+            )
+        for name in ("priority", "weight", "default", "machines"):
             if name in given and getattr(self, name) is None:
                 raise ValueError(f"{name} may not be null")
         return self

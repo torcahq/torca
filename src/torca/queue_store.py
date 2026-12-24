@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from torca import queues as rules
 from torca.config.schema import TorcaConfig
+from torca.machines import check_selectors
 from torca.model import ItemState
 from torca.store import Store, Ticket
 
@@ -94,15 +95,20 @@ class Queue:
     changed_by: str
     deleted_at: datetime | None = None
     deleted_by: str | None = None
+    machines: tuple[str, ...] | None = None
+    """The selectors of the machines it may use; ``None`` is any machine (QUEUES-MACHINES)."""
 
     def settings(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "priority": self.priority,
             "weight": self.weight,
             "max_running": self.max_running,
             "default": self.is_default,
         }
+        if self.machines is not None:
+            out["machines"] = list(self.machines)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +161,13 @@ def _queue(row: sqlite3.Row) -> Queue:
         changed_by=row["changed_by"],
         deleted_at=_time(row["deleted_at"]),
         deleted_by=row["deleted_by"],
+        machines=_machines(row),
     )
+
+
+def _machines(row: sqlite3.Row) -> tuple[str, ...] | None:
+    text = row["machines"] if "machines" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
+    return None if text is None else tuple(json.loads(text))
 
 
 def _get(db: sqlite3.Connection, queue_id: str) -> Queue:
@@ -513,8 +525,10 @@ def add_queue(
     rng: random.Random | None = None,
     projects: Sequence[str] = (),
     config: TorcaConfig | None = None,
+    machines: Sequence[str] | None = None,
 ) -> Change:
     """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`).
+    ``machines`` ``None`` lets it use any machine.
 
     ``projects`` are stored in the new queue in the same transaction (an ``assign`` event): all of
     it is done, or nothing. The caller checks that they exist."""
@@ -542,6 +556,11 @@ def add_queue(
             now=now,
             actor=actor,
         )
+        if machines is not None:
+            db.execute(
+                "UPDATE queues SET machines = ? WHERE id = ?",
+                (json.dumps(list(check_selectors(machines))), queue_id),
+            )
         old: dict[str, Any] = {}
         if default:
             old["default_was"] = _make_default(db, queue_id, now, actor)
@@ -564,10 +583,12 @@ def set_queue(
     weight: int | None = None,
     max_running: int | Keep | None = "keep",
     default: bool = False,
+    machines: Sequence[str] | Keep | None = "keep",
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
-    """Change a queue's settings; ``default`` moves the default flag to it.
+    """Change a queue's settings; ``default`` moves the default flag to it. ``machines``
+    ``None`` lets the queue use any machine again, a list binds it (``"keep"``: unchanged).
 
     ``detail`` holds ``old`` and ``new``: the settings that changed, before and after
     (``default_was`` is the queue that was the default before)."""
@@ -577,6 +598,8 @@ def set_queue(
         rules.check_weight(weight)
     if max_running != "keep":
         rules.check_max_running(max_running)
+    if machines != "keep" and machines is not None:
+        machines = list(check_selectors(machines))
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
@@ -589,7 +612,10 @@ def set_queue(
             wanted["weight"] = weight
         if max_running != "keep":
             wanted["max_running"] = max_running
+        if machines != "keep":
+            wanted["machines"] = machines
         have = queue.settings()
+        have.setdefault("machines", None)
         new = {k: v for k, v in wanted.items() if have[k] != v}
         old = {k: have[k] for k in new}
         if default and not queue.is_default:
@@ -601,6 +627,9 @@ def set_queue(
         for column, value in columns.items():
             # ``column`` is one of three names above; values go through parameters.
             db.execute(f"UPDATE queues SET {column} = ? WHERE id = ?", (value, queue.id))  # noqa: S608
+        if "machines" in new:
+            text = None if new["machines"] is None else json.dumps(new["machines"])
+            db.execute("UPDATE queues SET machines = ? WHERE id = ?", (text, queue.id))
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
         return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})

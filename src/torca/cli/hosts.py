@@ -10,11 +10,16 @@ import typer
 
 from torca.cli.common import emit_json, options
 from torca.control import hosts as control
+from torca.control import machines as machines_control
 from torca.redact import redact
 
 app = typer.Typer(no_args_is_help=True, help="The worker hosts of the Bridge.")
 token_app = typer.Typer(no_args_is_help=True, help="Per-host gateway tokens.")
 app.add_typer(token_app, name="token")
+label_app = typer.Typer(
+    no_args_is_help=True, help="Labels of hosts, which queues name to choose their machines."
+)
+app.add_typer(label_app, name="label")
 
 _JSON = typer.Option("--json", help="Print JSON.")
 
@@ -23,7 +28,7 @@ _JSON = typer.Option("--json", help="Print JSON.")
 def _reporting() -> Iterator[None]:
     try:
         yield
-    except control.HostsError as error:
+    except (control.HostsError, machines_control.LabelsError) as error:
         typer.echo(redact(f"error: {error}"), err=True)
         raise typer.Exit(1) from None
 
@@ -113,3 +118,65 @@ def revoke(
     elif not chosen.quiet:
         for t in result.revoked:
             typer.echo(f"revoked {t.prefix} ({t.host})")
+
+
+_LABELS = typer.Argument(metavar="LABEL...", help="Lower-case letters, digits and single hyphens.")
+
+
+def _label_report(
+    chosen: object, json_output: bool, view: machines_control.LabelChangeView
+) -> None:
+    if json_output or chosen.json_output:  # type: ignore[attr-defined]
+        emit_json(view)
+        return
+    if chosen.quiet:  # type: ignore[attr-defined]
+        return
+    labels = ", ".join(view.labels) or "none"
+    typer.echo(f"{view.host}: {'labels' if view.changed else 'no change, labels'} {labels}")
+    if not view.published:
+        typer.echo("note: the workers get the change at the next intake pass", err=True)
+
+
+@label_app.command("add")
+def label_add(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Argument(metavar="HOST", help="The worker host's name.")],
+    labels: Annotated[list[str], _LABELS],
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Give HOST labels. The host need not be online."""
+    chosen = options(ctx)
+    with _reporting():
+        view = machines_control.set_labels(chosen.config, host, add=labels)
+    _label_report(chosen, json_output, view)
+
+
+@label_app.command("rm")
+def label_rm(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Argument(metavar="HOST", help="The worker host's name.")],
+    labels: Annotated[list[str], _LABELS],
+    json_output: Annotated[bool, _JSON] = False,
+) -> None:
+    """Take labels away from HOST."""
+    chosen = options(ctx)
+    with _reporting():
+        view = machines_control.set_labels(chosen.config, host, remove=labels)
+    _label_report(chosen, json_output, view)
+
+
+@label_app.command("list")
+def label_list(ctx: typer.Context, json_output: Annotated[bool, _JSON] = False) -> None:
+    """The labels of every host that has any, online or not."""
+    chosen = options(ctx)
+    with _reporting():
+        found = machines_control.list_labels(chosen.config)
+    if json_output or chosen.json_output:
+        emit_json(found)
+        return
+    if not found.hosts:
+        if not chosen.quiet:
+            typer.echo("no labels")
+        return
+    for h in found.hosts:
+        typer.echo(f"{h.host}\t{', '.join(h.labels)}")

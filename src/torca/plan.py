@@ -25,6 +25,7 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.landing import InflightItem, paths_overlap
+from torca.machines import matches
 from torca.model import Pause, WorkItem, queue_key
 from torca.pauses import covers
 from torca.store import QuotaWindowRow
@@ -86,6 +87,8 @@ class PlanQueue:
     weight: int = 1
     max_running: int | None = None
     """Counts the queue's running and submitted jobs; ``None`` means no limit."""
+    machines: tuple[str, ...] | None = None
+    """The machines the queue may use (:mod:`torca.machines`); ``None`` is any."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,11 +143,17 @@ class PlanInputs:
     queue_shares: bool = False
     """Choose by queue priority, queue share, then project share inside the queue. False keeps
     the fair share over all projects (the rule before queues; see ``docs/ticket-queues.md``)."""
+    host_labels: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    """The labels of each host (QUEUES-MACHINES)."""
+    unstarted_bound: Mapping[tuple[str, str, str], int] = field(default_factory=dict)
+    """Of ``unstarted_by_queue``, the runs of a bound queue per ``(route, runner, queue id)``:
+    they hold a slot only on the hosts that match."""
 
 
 REASON_CODES: tuple[str, ...] = (
     "full",
     "no_machine",
+    "machines",
     "paused",
     "cap",
     "budget",
@@ -533,26 +542,47 @@ class _Slots:
         self.used: dict[_Node, int] = dict.fromkeys(self.cap, 0)
         # Runs placed per kind of run (the slot holders it may use) and per slot holder.
         self.held: dict[tuple[_Node, ...], dict[_Node, int]] = {}
+        self.inputs = inputs
+        self.bound_ahead: dict[str, int] = {}
+        """Each bound queue has a look-ahead of its own, so it neither uses up nor is kept from
+        the look-ahead of the other queues."""
 
         # Runs not started yet. ``unstarted_by_queue`` and ``unstarted_by_route`` count the same
         # runs; only those of a route without a runner tag are left over in the per-route count,
-        # and they may use any host of the route with a logged-in runner.
+        # and they may use any host of the route with a logged-in runner. The runs of a bound
+        # queue (``unstarted_bound``, part of ``unstarted_by_queue``) go first: they may use
+        # fewer hosts.
+        bound: dict[tuple[str, str], int] = {}
+        for (route, runner, queue), n in sorted(inputs.unstarted_bound.items()):
+            bound[route, runner] = bound.get((route, runner), 0) + n
+            self._place_all(self._kind(route, runner, queue), n)
         queued: dict[str, int] = {}
         for (route, runner), n in sorted(inputs.unstarted_by_queue.items()):
             queued[route] = queued.get(route, 0) + n
-            self._place_all(self._kind(route, runner), n)
+            self._place_all(self._kind(route, runner), n - bound.get((route, runner), 0))
         for route, n in sorted(inputs.unstarted_by_route.items()):
             self._place_all(self._kind(route, None), n - queued.get(route, 0))
 
-    def _kind(self, route: str, runner: str | None) -> tuple[_Node, ...]:
+    def _kind(self, route: str, runner: str | None, queue: str = "") -> tuple[_Node, ...]:
         """The slot holders a run of ``route`` on ``runner`` may use (any logged-in runner when
-        ``runner`` is ``None``)."""
+        ``runner`` is ``None``), from ticket queue ``queue``: only the matching hosts and the
+        queue's own look-ahead when it is bound."""
+        machines = _machines_of(self.inputs, queue)
+        labels = self.inputs.host_labels
         nodes: list[_Node] = [
             ("host", i)
             for i, h in enumerate(self.hosts)
             if route in h.routes
             and any(s.authenticated for name, s in h.runners.items() if runner in (None, name))
+            and matches(machines, h.host, labels.get(h.host, ()))
         ]
+        if machines is not None:
+            k = self.bound_ahead.setdefault(queue, len(self.bound_ahead))
+            node: _Node = ("bound", k)
+            self.cap.setdefault(node, self.lookahead)
+            self.used.setdefault(node, 0)
+            nodes.append(node)
+            return tuple(nodes)
         if route not in self.group:  # Not expected: every route is known up front.
             self.group[route] = len(self.group) + len(self.hosts)
             self.cap["ahead", self.group[route]] = self.lookahead
@@ -608,14 +638,14 @@ class _Slots:
             if not self._place(kind):
                 return  # More runs than slots: the rest wait for the slots in use.
 
-    def fits(self, route: str, runner: str | None) -> bool:
+    def fits(self, route: str, runner: str | None, queue: str = "") -> bool:
         """Whether one more run of ``route`` on ``runner`` (any logged-in runner when ``None``)
-        can be placed with all runs that hold a slot."""
-        return self._path(self._kind(route, runner)) is not None
+        from ticket queue ``queue`` can be placed with all runs that hold a slot."""
+        return self._path(self._kind(route, runner, queue)) is not None
 
-    def add(self, route: str, runner: str) -> None:
+    def add(self, route: str, runner: str, queue: str = "") -> None:
         """Count a run selected in this pass (it must fit)."""
-        if not self._place(self._kind(route, runner)):
+        if not self._place(self._kind(route, runner, queue)):
             raise RuntimeError(f"no slot for a selected run of {route}@{runner}")
 
     def shares_hosts(self, a: str, b: str) -> bool:
@@ -689,7 +719,13 @@ def _step_reason(
     reason = _paused_reason(c, inputs.pauses, inputs.now, inputs) or _reserve_reason(c, inputs)
     if reason is not None:
         return reason
-    on_route = [h for h in hosts if route in h.routes]
+    machines = _machines_of(inputs, c.queue)
+    labels = inputs.host_labels
+    on_route = [
+        h for h in hosts if route in h.routes and matches(machines, h.host, labels.get(h.host, ()))
+    ]
+    if not on_route and machines is not None:
+        return _machines_reason(c, inputs, machines)
     if not on_route:
         return Reason(
             "no_machine",
@@ -702,9 +738,9 @@ def _step_reason(
             {"route": route, "runner": runner},
             f"runner {runner} logged out on every host for route {route}",
         )
-    if not slots.fits(route, runner):
+    if not slots.fits(route, runner, c.queue):
         position = _position(c, selected, slots.shares_hosts)
-        if slots.fits(route, None):
+        if slots.fits(route, None, c.queue):
             return Reason(
                 "full",
                 {**position, "route": route, "runner": runner},
@@ -713,6 +749,50 @@ def _step_reason(
         behind = _behind_reason(c, inputs, selected, rank, shares=slots.shares_hosts)
         return behind or Reason("full", {**position, "route": route}, "look-ahead full")
     return _account_cap_reason(c, inputs, selected)
+
+
+def _machines_of(inputs: PlanInputs, queue: str) -> tuple[str, ...] | None:
+    """The machines of ticket queue ``queue``; ``None`` (any) when it is not bound or unknown."""
+    found = inputs.queues.get(queue) if queue else None
+    return None if found is None else found.machines
+
+
+def _host_state(h: HostReport, inputs: PlanInputs) -> str:
+    max_age = timedelta(seconds=FRESH_INTERVALS * inputs.report_interval_s)
+    if not timedelta(0) <= inputs.now - h.ts <= max_age:
+        return "offline"
+    if h.draining:
+        return "draining"
+    if not h.accepting:
+        return "paused"
+    return "ok"
+
+
+def _machines_reason(c: Candidate, inputs: PlanInputs, machines: Sequence[str]) -> Reason:
+    """Why no machine that the ticket's queue may use takes work: each matching host is
+    offline, paused, draining or not on the route, or no host matches."""
+    name = _queue(inputs, c.queue).name
+    route = c.spec.route
+    labels = inputs.host_labels
+    states: dict[str, str] = {}
+    for h in sorted(inputs.host_reports, key=lambda r: r.host):
+        if matches(machines, h.host, labels.get(h.host, ())):
+            state = _host_state(h, inputs)
+            states[h.host] = state if state != "ok" or route in h.routes else "other_route"
+    for selector in machines:  # a named host without any report is offline too
+        kind, _, value = selector.partition(":")
+        if kind == "host" and value not in states:
+            states[value] = "offline"
+    args: dict[str, Any] = {"queue": name, "machines": list(machines), "route": route}
+    if not states:
+        args["hosts"] = {}
+        text = f"queue {name}: no machine matches {','.join(machines)}"
+    else:
+        args["hosts"] = states
+        words = {"other_route": f"not on route {route}"}
+        detail = ", ".join(f"{h} {words.get(s, s)}" for h, s in states.items())
+        text = f"queue {name}: no machine of {','.join(machines)} takes work ({detail})"
+    return Reason("machines", args, text)
 
 
 def _named(skipped: Sequence[tuple[Candidate, Reason]]) -> str:
@@ -791,7 +871,7 @@ def plan(inputs: PlanInputs) -> Plan:
         if skipped:
             pick = replace(pick, skipped=_named(skipped))
             picker.rank[id(pick)] = picker.rank[id(c)]
-        slots.add(pick.spec.route, pick.spec.runner.name)
+        slots.add(pick.spec.route, pick.spec.runner.name, pick.queue)
         selected.append(pick)
         chosen.add(id(c))
     queue_of = {c.item.ref: _queue(inputs, c.queue).name for c in inputs.candidates if c.queue}

@@ -86,6 +86,10 @@ and one more poll, about 33 s with Prefect's defaults), and only when the worker
 it. One worker alone takes every run at once, as before. If a worker cannot read the host reports or the runs, it
 takes everything it sees, as before.
 
+A run of a ticket queue bound to machines ([ticket queues](ticket-queues.md#which-machines-a-queue-may-use))
+is taken only by a worker that matches, whatever the overdue rule says, and a worker that does not match
+is not counted for it.
+
 Prefect still lets only one worker move a run to Pending, so a run never starts twice. Routes, runners, pauses, drain,
 guards, slots and intake's limits are unchanged: intake still submits no more runs than the free slots of fresh
 accepting hosts (plus `lookahead`, see [above](#how-many-runs-intake-submits)). Workers of an older torca take every run they see; next to them, a new worker
@@ -162,6 +166,7 @@ Each reason has a code with arguments, set where the reason is found, next to th
 |---|---|---|
 | `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_project` with `project` (fair share), `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
 | `no_machine` | no host online for the route, or the runner logged out on every host | `route`, `runner` (`null` when no host is online) |
+| `machines` | the ticket's queue is bound to machines and none of them takes work ([ticket queues](ticket-queues.md#which-machines-a-queue-may-use)) | `queue`, `machines`, `route`, `hosts` (each matching host → `offline`, `paused`, `draining` or `other_route`; empty when none matches) |
 | `paused` | a pause covers the ticket | `scope`, `value`, `until` (`null` until resumed); `queue` for a queue pause |
 | `budget` | a budget pause covers it | as `paused`, and `budget`, the budget's text |
 | `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
