@@ -34,6 +34,7 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
+from torca import machine_store
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
@@ -135,7 +136,12 @@ class PrefectPort(Protocol):
     """What the report needs from :mod:`torca.prefect_io` (or its double)."""
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
@@ -732,7 +738,12 @@ def _requeue(
         index = first_step(events, len(specs))
     spec = specs[index]
     queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at, queue=queue)
+    run = deps.prefect.submit_job(
+        spec,
+        scheduled_time=plan.scheduled_at,
+        queue=queue,
+        machines=machine_store.is_bound(deps.store, queue),
+    )
     _event(
         deps,
         ticket_id,

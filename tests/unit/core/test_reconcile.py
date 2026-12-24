@@ -387,6 +387,18 @@ def test_resubmitted_orphan_has_the_tag_of_its_tickets_queue(env: Env) -> None:
     assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
+def test_resubmitted_orphan_of_a_bound_queue_is_marked(env: Env) -> None:
+    """QUEUES-MACHINES: a worker that cannot read the bindings leaves the repaired run alone."""
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "gpu", actor="cli:octo", machines=["host:worker-1"])
+    queue_store.assign_queue(env.store, "gpu", projects=["api"], actor="cli:octo")
+    _orphan(env)
+    assert env.reconcile().kinds() == [RepairKind.ORPHAN_CLAIM]
+    run = env.io.run_by_key(_key())
+    assert run is not None
+    assert "torca-machines" in run.tags
+
+
 def test_orphan_of_a_requeue_is_resubmitted_as_the_next_run(env: Env) -> None:
     """A report flow that claimed run 2 and died before submitting leaves an orphan claim."""
     env.add()

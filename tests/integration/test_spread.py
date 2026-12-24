@@ -462,8 +462,9 @@ def test_a_bound_queue_never_starts_on_another_worker(
 ) -> None:
     """``q_bound1`` may use host-a only. host-a is full with its runs for longer than the grace
     of the overdue rule, and host-b idle: the waiting runs of ``q_bound1`` stay Scheduled, while
-    an unbound run starts on host-b. With the bindings unreadable, a marked run stays and an
-    unmarked one is taken. Once host-a has room, its runs start there."""
+    an unbound run starts on host-b. With the bindings missing or unreadable, a marked run stays
+    and an unmarked one is taken; a marked run of a queue they do not list stays too. Once host-a
+    has room, its runs start there."""
     prefect_io.write_variable("torca_machines", {"queues": {"q_bound1": ["host:host-a"]}})
     deployment = asyncio.run(_setup_queue_and_deployment(configured))
     envs = {host: _host_env(tmp_path / host, configured, host) for host in HOSTS}
@@ -494,7 +495,10 @@ def test_a_bound_queue_never_starts_on_another_worker(
         states = asyncio.run(_state_names(configured, waiting))
         assert states <= {"Scheduled", "Late"}, states
 
-        # Bindings unreadable: marked runs stay, unmarked ones are taken.
+        # Bindings missing (a publish that failed) or unreadable: marked runs stay, unmarked
+        # ones are taken.
+        prefect_io.delete_variable("torca_machines")
+        missing = asyncio.run(_submit(configured, deployment, 1, gate, ("torca-machines",)))
         prefect_io.write_variable("torca_machines", {"queues": "not a map"})
         marked = asyncio.run(_submit(configured, deployment, 1, gate, ("torca-machines",)))
         plain = asyncio.run(_submit(configured, deployment, 1, gate))
@@ -516,6 +520,9 @@ def test_a_bound_queue_never_starts_on_another_worker(
             what="the queue's runs to complete on host-a",
         )
         assert {h for _, h in done} == {"host-a"}, done
+        # Marked runs of a queue the bindings do not list (bound after they were written) stay.
+        left = asyncio.run(_state_names(configured, [*marked, *missing]))
+        assert left <= {"Scheduled", "Late"}, left
     finally:
         for keeper in keepers.values():
             _stop(keeper)

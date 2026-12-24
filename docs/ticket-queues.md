@@ -130,19 +130,30 @@ writes nothing. All of it takes `--json` and works through the [remote CLI](remo
 **The workers keep the binding.** Workers pull their runs ([queues](queues.md#how-waiting-jobs-are-shared)),
 so the Bridge cannot place a run itself:
 
-- Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`.
+- Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
+  the first run from intake, the next run of a ticket (retry, next tier step) and the run the
+  reconciler submits for a claim without a run. Runs submitted without a ticket queue (the merger's
+  and a train's jobs) are never marked.
 - The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they
   change and again at every intake pass, as it publishes the pauses. Workers read it at every poll that
   finds runs, so a change needs no restart and stops no running job. A run already submitted but not
   started follows the new binding (also one submitted before its queue was bound).
 - A worker never takes a run of a bound queue that it does not match, not even an overdue one. A host
   that does not match is not a peer for that run, so no worker waits for it.
-- A worker that cannot read `torca_machines` leaves every marked run in its queue and takes the other
-  runs as before.
+- The variable lists every queue: a bound one with its selectors, the others (and deleted ones) with
+  `null`. A worker that cannot read `torca_machines`, or finds no such variable, leaves every marked
+  run in its queue and takes the other runs as before. A marked run of a queue the variable does not
+  list (bound after the variable was last written) is left alone too: "not published yet" is not "no
+  longer bound".
+- When an intake pass cannot publish (or confirm) the variable, the tickets of bound queues are not
+  started in that pass; they wait with code `machines` (argument `published: false`) and the text
+  `queue <name>: which machines it may use could not be published to the workers; tried again next
+  pass`. The other queues start as before.
 
 **Planning.** Intake and the forecast count, for a ticket of a bound queue, only the free slots of the
 matching hosts, and its likely host is one of them. Each bound queue has a look-ahead of its own
-(`[intake] lookahead`), so it neither uses up nor is kept from the look-ahead of the other queues. Runs
+(`[intake] lookahead`), so it neither uses up nor is kept from the look-ahead of the other queues.
+So the runs waiting in all can be up to `lookahead` more for each bound queue than without bindings. Runs
 of other queues are counted on other hosts where they can, so no free slot is left unused or counted
 twice.
 
@@ -151,7 +162,7 @@ list matches no host), the queue's tickets wait with code `machines` and a text 
 `queue gpu-work: no machine of host:worker-1 takes work (worker-1 offline)`. Nothing moves to another
 machine by itself: change the list or bring a machine back.
 
-**Old workers.** A worker of a torca before 1.5.11 does not know bindings and would take such runs
+**Old workers.** A worker of a torca before 1.5.12 (1.5.11 and older) does not know bindings and would take such runs
 anywhere. So `--machines` with a list is refused while any worker with a fresh host report (90 s) runs
 an older torca; the error names it and its version: upgrade it first (`torca worker upgrade`). A
 worker that was offline and comes back old after a queue was bound takes the queue's runs like any

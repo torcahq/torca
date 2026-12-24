@@ -66,7 +66,9 @@ def test_selectors_and_labels() -> None:
 
 
 def test_a_worker_takes_only_runs_it_matches() -> None:
-    env = MachinesEnvelope(queues={"q_bound1": ["host:worker-1"]}, labels={"worker-2": ["big"]})
+    env = MachinesEnvelope(
+        queues={"q_bound1": ["host:worker-1"], "q_free1": None}, labels={"worker-2": ["big"]}
+    )
     marked = {"torca", "torca-queue:q_bound1", BOUND_TAG}
     assert allowed(marked, "worker-1", env)
     assert not allowed(marked, "worker-2", env)
@@ -80,6 +82,27 @@ def test_bindings_unreadable_leave_marked_runs_and_take_the_others() -> None:
     assert not allowed({"torca-queue:q_bound1", BOUND_TAG}, "worker-1", None)
     assert allowed({"torca-queue:q_free1"}, "worker-1", None)
     assert allowed({"torca"}, "worker-1", None)
+
+
+def test_a_marked_run_of_a_queue_the_bindings_do_not_list_is_left_alone() -> None:
+    """The queue was bound after the variable was written (its publish failed): "not published
+    yet" is not "no longer bound", so no worker takes the marked run; an unmarked one is taken."""
+    env = MachinesEnvelope(queues={"q_free1": None})
+    assert not allowed({"torca-queue:q_new", BOUND_TAG}, "worker-1", env)
+    assert allowed({"torca-queue:q_new"}, "worker-1", env)
+    assert allowed({"torca-queue:q_free1", BOUND_TAG}, "worker-1", env)
+
+
+def test_a_missing_variable_counts_as_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No variable can be a publish that failed at bind time: the worker leaves marked runs."""
+    from torca import prefect_io
+    from torca.host import worker_child
+
+    monkeypatch.setattr(prefect_io, "read_variable", lambda name: None)
+    envelope = worker_child._read_machines()
+    assert envelope is None
+    assert not allowed({"torca-queue:q_bound1", BOUND_TAG}, "worker-1", envelope)
+    assert allowed({"torca-queue:q_bound1"}, "worker-1", envelope)
 
 
 def test_a_peer_that_does_not_match_is_not_waited_for() -> None:
@@ -295,6 +318,29 @@ def test_binding_is_refused_while_an_old_worker_reports(monkeypatch: pytest.Monk
     machines_control.check_workers(None, None, now=NOW)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(("version", "refused"), [("1.5.11", True), ("1.5.12", False)])
+def test_a_released_1_5_11_worker_is_refused(
+    monkeypatch: pytest.MonkeyPatch, version: str, refused: bool
+) -> None:
+    """1.5.11 was released without bindings; the first version that has them is 1.5.12."""
+    worker = host("worker-1").model_copy(update={"version": version})
+    monkeypatch.setattr(machines_control, "_port", Port([worker]))
+    if refused:
+        with pytest.raises(machines_control.MachinesRefused, match=r"worker-1 \(1\.5\.11\)"):
+            machines_control.check_workers(None, None, now=NOW)  # type: ignore[arg-type]
+    else:
+        machines_control.check_workers(None, None, now=NOW)  # type: ignore[arg-type]
+
+
+def test_is_bound_decides_the_marker_of_every_submission(store: Store) -> None:
+    q = _queue(store, machines=["host:worker-1"])
+    assert machine_store.is_bound(store, q.id)
+    assert not machine_store.is_bound(store, None)
+    assert not machine_store.is_bound(store, "q_unknown")
+    queue_store.set_queue(store, q.id, machines=None, actor="cli:me")
+    assert not machine_store.is_bound(store, q.id)
+
+
 def test_publish_writes_only_what_changed(store: Store) -> None:
     port = Port([])
     assert machines_control.publish_to(port, store)
@@ -310,16 +356,16 @@ def test_publish_writes_only_what_changed(store: Store) -> None:
 def test_a_store_of_the_previous_version_plans_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A store written before QUEUES-MACHINES (schema 20) gets the new column and tables, every
-    queue takes any machine, nothing is published, and the intake pass gives the planner the
-    same inputs as before (no labels, no bound runs), so tickets start exactly as before."""
+    """A store of the previous schema version (before QUEUES-MACHINES) gets the new column and
+    tables, every queue takes any machine, nothing is published, and the intake pass gives the
+    planner the same inputs as before (no labels, no bound runs), so tickets start as before."""
     import torca.store as store_module
     from torca.config.schema import TorcaConfig
     from torca.core import intake
 
     path = tmp_path / "torca.db"
     with monkeypatch.context() as m:
-        m.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:20])
+        m.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:-1])
         old = Store(path, clock=lambda: NOW)
         queue_store.ensure_route_queues(old, TorcaConfig.model_validate({}))
         queue_store.add_queue(old, "nightly", priority="low", actor="cli:me")
@@ -328,7 +374,10 @@ def test_a_store_of_the_previous_version_plans_as_before(
     queues = queue_store.list_queues(new)
     assert [q.settings() for q in queues] == before
     assert all(q.machines is None for q in queues)
-    assert machine_store.envelope(new) == MachinesEnvelope()
+    published = machine_store.envelope(new)
+    assert published.bound() == {}
+    assert published.labels == {}
+    assert set(published.queues) == {q.id for q in queues}  # each listed, on any machine
     port = Port([])
     machines_control.publish_to(port, new)
     assert port.vars == {}

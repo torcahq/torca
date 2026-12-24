@@ -157,7 +157,7 @@ def publish_to(prefect: MachinesPort, store: Store) -> bool:
         with contextlib.suppress(Exception):
             if MachinesEnvelope.model_validate(have) == wanted:
                 return True
-    elif not wanted.queues and not wanted.labels:
+    elif not wanted.bound() and not wanted.labels:
         return True  # nothing to publish: no variable is the same as none bound
     prefect.write_variable(MACHINES_VARIABLE, wanted.model_dump(mode="json", by_alias=True))
     return True

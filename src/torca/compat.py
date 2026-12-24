@@ -43,7 +43,8 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # Queues bound to machines (QUEUES-MACHINES): older workers take a bound queue's runs on any
     # machine. Not raised through ``min_worker_version`` (the binding is in the store, not the
     # config): ``torca queue set --machines`` refuses while such a worker serves the route.
-    "queue_machines": "1.5.11.dev0",
+    # 1.5.11 is released without it, so the first version that can have it is 1.5.12.
+    "queue_machines": "1.5.12.dev0",
 }
 """Feature → the first torca version that understands it."""
 

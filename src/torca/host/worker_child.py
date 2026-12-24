@@ -117,12 +117,13 @@ def _make_slots(gate: LoadGate | None) -> Slots | None:
 
 
 def _read_machines() -> machines.MachinesEnvelope | None:
-    """The bindings of the queues and the labels of the hosts (QUEUES-MACHINES); an empty set
-    when the Bridge published none, ``None`` when they cannot be read (blocking)."""
+    """The bindings of the queues and the labels of the hosts (QUEUES-MACHINES); ``None`` when
+    they cannot be read or the Bridge published none (blocking): marked runs are then left alone,
+    since a missing variable can be a publish that failed."""
     try:
         value = prefect_io.read_variable(machines.MACHINES_VARIABLE)
         if value is None:
-            return machines.MachinesEnvelope()
+            return None
         return machines.MachinesEnvelope.model_validate(value)
     except Exception as exc:
         log.warning("cannot read which machines the queues may use, leaving marked runs: %s", exc)

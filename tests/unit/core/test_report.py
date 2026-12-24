@@ -447,6 +447,25 @@ def test_requeued_run_has_the_tag_of_its_tickets_queue(tmp_path: Path) -> None:
     assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
+def test_requeued_run_of_a_bound_queue_is_marked(tmp_path: Path) -> None:
+    """QUEUES-MACHINES: the next run of a ticket of a bound queue gets the marker too, so a worker
+    that cannot read the bindings leaves it alone; a queue on any machine gets none."""
+    env = _env(tmp_path)
+    config = env.deps.config
+    queue_store.ensure_route_queues(env.store, config)
+    queue_store.add_queue(env.store, "gpu", actor="cli:octo", machines=["host:worker-1"])
+    queue_store.assign_queue(env.store, "gpu", projects=["api"], actor="cli:octo")
+    env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    assert "torca-machines" in run.tags
+    queue_store.set_queue(env.store, "gpu", machines=None, actor="cli:octo")
+    env.report(_result(Outcome.INFRA_FAILURE, run=2))
+    again = env.io.run_by_key(_key(3))
+    assert again is not None
+    assert "torca-machines" not in again.tags
+
+
 def test_second_infra_failure_uses_second_backoff(tmp_path: Path) -> None:
     env = _env(tmp_path)
     env.report(_result(Outcome.INFRA_FAILURE))

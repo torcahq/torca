@@ -77,7 +77,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
-from torca import pass_time, paths, plugins
+from torca import machine_store, pass_time, paths, plugins
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -215,7 +215,12 @@ class PrefectPort(Protocol):
     ) -> bool: ...
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def submit_report(self, result: JobResult) -> RunInfo: ...
@@ -816,7 +821,9 @@ class _Pass:
         queue = queue_id_of_item(
             self.deps.store, self.deps.config, _ticket_id(key), spec.project, spec.route
         )
-        run = self.deps.prefect.submit_job(spec, queue=queue)
+        run = self.deps.prefect.submit_job(
+            spec, queue=queue, machines=machine_store.is_bound(self.deps.store, queue)
+        )
         self._repair(
             RepairKind.ORPHAN_CLAIM,
             key,

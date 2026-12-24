@@ -440,9 +440,7 @@ def _release(deps: IntakeDeps, c: Candidate, claim_id: str, why: str) -> None:
     )
 
 
-def _start(
-    deps: IntakeDeps, c: Candidate, bound: Mapping[str, PlanQueue] | None = None
-) -> tuple[bool, str | None, bool]:
+def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     """Claim, confirm and submit one candidate.
 
     Returns ``(submitted, reason it waits, stop the pass)``.
@@ -467,12 +465,9 @@ def _start(
     faults.hit(AFTER_CLAIM)
 
     try:
-        queue = (bound or {}).get(c.queue)
-        if queue is not None and queue.machines is not None:
-            # QUEUES-MACHINES: a worker that cannot read the bindings leaves a marked run alone.
-            run = deps.prefect.submit_job(spec, queue=c.queue, machines=True)
-        else:
-            run = deps.prefect.submit_job(spec, queue=c.queue or None)
+        # QUEUES-MACHINES: a worker that cannot read the bindings leaves a marked run alone.
+        bound = machine_store.is_bound(deps.store, c.queue)
+        run = deps.prefect.submit_job(spec, queue=c.queue or None, machines=bound)
     except PrefectUnavailable as exc:
         # Keep the claim: the reconciler resubmits it with the same key after claim_grace_s.
         _log.warning("Prefect unavailable, %s stays claimed, pass stopped: %s", ref, exc)
@@ -795,16 +790,29 @@ def _machine_inputs(
     return {"host_labels": labels, "unstarted_bound": bound}
 
 
-def _publish_machines(deps: IntakeDeps) -> None:
+def _publish_machines(deps: IntakeDeps) -> bool:
     """Publish the bindings and labels for the workers again (a write that failed at the change
-    is made up for here). A failure is logged and never stops the pass."""
+    is made up for here). False when that fails (logged): the tickets of bound queues then wait
+    this pass, since a worker could take their runs before it knows the binding."""
     prefect = deps.prefect
     if not hasattr(prefect, "read_variable") or not hasattr(prefect, "write_variable"):
-        return
+        return True
     try:
-        machines_control.publish_to(prefect, deps.store)  # type: ignore[arg-type]
+        return machines_control.publish_to(prefect, deps.store)  # type: ignore[arg-type]
     except Exception as exc:
         _log.warning("could not publish which machines the queues may use: %s", exc)
+        return False
+
+
+def _unpublished_reason(queue: PlanQueue) -> Reason:
+    """Why a ticket of the bound ``queue`` waits in a pass that could not publish the bindings."""
+    machines = list(queue.machines or ())
+    return Reason(
+        "machines",
+        {"queue": queue.name, "machines": machines, "published": False},
+        f"queue {queue.name}: which machines it may use could not be published to the workers;"
+        " tried again next pass",
+    )
 
 
 def _job(run: RunInfo, *, started: bool) -> Job:
@@ -994,8 +1002,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         queue_shares=queues.shares if queues else False,
         **_machine_inputs(deps, queues, unstarted_runs),
     )
-    if not dry_run:
-        _publish_machines(deps)
+    published = dry_run or _publish_machines(deps)
     decided = plan(inputs)
     reasons = {ref: _other(why) for ref, why in failed.items()} | decided.reasons
     _budget_reasons(reasons, pauses)
@@ -1012,7 +1019,11 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         if stop_reason is not None:
             reasons[c.item.ref] = _other(f"not tried: {stop_reason}")
             continue
-        ok, reason, stop = _start(deps, c, inputs.queues)
+        queue = inputs.queues.get(c.queue) if c.queue else None
+        if not published and queue is not None and queue.machines is not None:
+            reasons[c.item.ref] = _unpublished_reason(queue)
+            continue
+        ok, reason, stop = _start(deps, c)
         if ok:
             submitted.append(c)
             continue

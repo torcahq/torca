@@ -9,7 +9,9 @@ The workers pull their runs, so the Bridge alone cannot bind a run to a machine.
 bindings and the labels in the Prefect variable :data:`MACHINES_VARIABLE` (as the pauses are
 published), and marks every run of a bound queue with :data:`BOUND_TAG` at submission. A worker
 (:func:`allowed`) never takes a run of a bound queue it does not match; one that cannot read the
-variable leaves marked runs alone and takes the others as before.
+variable (or finds none) leaves marked runs alone and takes the others as before. The variable
+lists every queue, bound or not, so a worker tells "no longer bound" (listed with ``None``) from
+"bound after the variable was written" (not listed): it leaves a marked run of the second kind.
 """
 
 from __future__ import annotations
@@ -114,17 +116,20 @@ def matches(machines: Collection[str] | None, host: str, labels: Iterable[str] =
 
 
 class MachinesEnvelope(WireModel):
-    """The value of :data:`MACHINES_VARIABLE`: the queues that are bound (queue id →
-    selectors) and the labels of the hosts (host → labels). A queue not listed takes any
-    machine."""
+    """The value of :data:`MACHINES_VARIABLE`: every queue (queue id → selectors, ``None`` for
+    any machine) and the labels of the hosts (host → labels)."""
 
     schema_: str = Field(default=MACHINES_SCHEMA, alias="schema")
-    queues: dict[str, list[str]] = Field(default_factory=dict)
+    queues: dict[str, list[str] | None] = Field(default_factory=dict)
     labels: dict[str, list[str]] = Field(default_factory=dict)
 
     def machines_of(self, queue_id: str) -> tuple[str, ...] | None:
         found = self.queues.get(queue_id)
         return None if found is None else tuple(found)
+
+    def bound(self) -> dict[str, list[str]]:
+        """The queues that are bound (queue id → selectors)."""
+        return {q: m for q, m in self.queues.items() if m is not None}
 
 
 def queue_of_tags(tags: Iterable[str]) -> str:
@@ -135,14 +140,18 @@ def queue_of_tags(tags: Iterable[str]) -> str:
 def allowed(tags: Collection[str], host: str, envelope: MachinesEnvelope | None) -> bool:
     """Whether the worker on ``host`` may take a run with ``tags``.
 
-    ``envelope`` ``None`` means the bindings could not be read: a marked run is left alone, an
-    unmarked one is taken as before. With the bindings, a run of a bound queue is taken only by
-    a matching host, marked or not (a run submitted before the binding follows it too), and a run
-    of a queue that is no longer bound is taken by anyone.
+    ``envelope`` ``None`` means the bindings could not be read (or none were published): a marked
+    run is left alone, an unmarked one is taken as before. With the bindings, a run of a bound
+    queue is taken only by a matching host, marked or not (a run submitted before the binding
+    follows it too), and a run of a queue that is no longer bound is taken by anyone. A marked run
+    of a queue the bindings do not list (it was bound after they were written) is left alone.
     """
     if envelope is None:
         return BOUND_TAG not in tags
-    machines = envelope.machines_of(queue_of_tags(tags))
+    queue = queue_of_tags(tags)
+    if queue not in envelope.queues:
+        return BOUND_TAG not in tags
+    machines = envelope.machines_of(queue)
     return matches(machines, host, envelope.labels.get(host, ()))
 
 

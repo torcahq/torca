@@ -80,10 +80,15 @@ class LoggedPrefect(FakePrefectIO):
         self.log = log
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo:
         self.log.append(f"submit_job {spec.job_key}")
-        return super().submit_job(spec, scheduled_time, queue=queue)
+        return super().submit_job(spec, scheduled_time, queue=queue, machines=machines)
 
 
 class Env:
@@ -291,10 +296,14 @@ def test_prefect_unavailable_keeps_claim_and_stops_pass(env: Env) -> None:
     real_submit = env.prefect.submit_job
 
     def down(
-        spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo:
         env.prefect.unavailable = True
-        return real_submit(spec, scheduled_time, queue=queue)
+        return real_submit(spec, scheduled_time, queue=queue, machines=machines)
 
     env.prefect.submit_job = down  # type: ignore[method-assign]
 

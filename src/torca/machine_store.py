@@ -21,6 +21,7 @@ __all__ = [
     "LabelsStale",
     "envelope",
     "host_labels",
+    "is_bound",
     "label_events",
     "set_host_labels",
 ]
@@ -148,15 +149,29 @@ def set_host_labels(
         return LabelChange(host, old, new, True, datetime.fromisoformat(_stamp(now)))
 
 
+def is_bound(store: Store, queue: str | None) -> bool:
+    """Whether the runs submitted now from ``queue`` get :data:`torca.machines.BOUND_TAG`: the
+    queue is live and bound to machines. Every submission from a queue (intake, the next run of a
+    ticket, the repair of a claim without a run) asks here."""
+    if not queue:
+        return False
+    with store.read() as db:
+        row = db.execute(
+            "SELECT machines FROM queues WHERE id = ? AND deleted_at IS NULL", (queue,)
+        ).fetchone()
+    return row is not None and row["machines"] is not None
+
+
 def envelope(store: Store) -> MachinesEnvelope:
-    """What the workers read: the bound live queues and every host's labels."""
+    """What the workers read: every queue (its selectors, or ``None`` for any machine; a deleted
+    queue is ``None``) and every host's labels. A worker leaves a marked run of a queue that is not
+    listed: it was bound after this was published."""
     with store.read() as db:
         queues = {
-            r["id"]: json.loads(r["machines"])
-            for r in db.execute(
-                "SELECT id, machines FROM queues WHERE machines IS NOT NULL AND deleted_at IS NULL"
-                " ORDER BY id"
-            )
+            r["id"]: None
+            if r["machines"] is None or r["deleted_at"] is not None
+            else json.loads(r["machines"])
+            for r in db.execute("SELECT id, machines, deleted_at FROM queues ORDER BY id")
         }
         labels = {h: list(v.labels) for h, v in _read(db).items()}
     return MachinesEnvelope(queues=queues, labels=labels)

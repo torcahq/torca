@@ -730,7 +730,10 @@ def test_set_machines_and_undo(env: Env, prefect: FakePrefectIO) -> None:
     assert result["new"] == {"machines": ["host:worker-1"]}
     assert env.get(queue_id).machines == ["host:worker-1"]
     published = prefect.read_variable("torca_machines")
-    assert published["queues"] == {queue_id: ["host:worker-1"]}
+    assert isinstance(published, dict)
+    queues = published["queues"]
+    assert isinstance(queues, dict)
+    assert queues[queue_id] == ["host:worker-1"]
     back = done(env.do("queue.set", {"queue": queue_id, "machines": "any"}))
     assert back["old"] == {"machines": ["host:worker-1"]}
     assert env.get(queue_id).machines is None
@@ -766,7 +769,9 @@ def test_host_labels_signed_run_answered(env: Env, prefect: FakePrefectIO) -> No
     [(kind, data, _)] = env.events
     assert kind == "cloud.host_labels"
     assert data["requested_by"] == MEMBER
-    assert prefect.read_variable("torca_machines")["labels"] == {"worker-1": ["big", "gpu"]}
+    published = prefect.read_variable("torca_machines")
+    assert isinstance(published, dict)
+    assert published["labels"] == {"worker-1": ["big", "gpu"]}
     # Undo with the time it saw; a stale one is refused.
     stale = env.do(
         "host.labels",
