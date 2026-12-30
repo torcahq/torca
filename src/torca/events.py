@@ -352,8 +352,9 @@ class QueueIdle(EventPayload):
 
 
 class QueueIdleEnded(EventPayload):
-    """``reconcile.queue_idle_ended``: the wait of a queue ends here, so its next wait is a new
-    episode that starts no earlier than this event (:mod:`torca.core.queue_idle`)."""
+    """``reconcile.queue_idle_ended``: a new wait of the queue starts no earlier than this event.
+    Only ``nothing_to_start`` and ``started`` also end an episode whose notice was sent
+    (:mod:`torca.core.queue_idle`)."""
 
     queue: str = ""
     """The queue's id; ``*`` for every queue (``all`` paused, an outage, a Bridge start)."""

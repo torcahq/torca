@@ -112,10 +112,10 @@ most common stored wait reason of those tickets: `limit reached`, `queue paused`
   queue `*`, `why` `bridge_start`. So the time a person held the queue, or the Bridge was off, does not count, and
   the first pass after an upgrade sends nothing at once; a quick restart does not reset the wait. Each pass runs in
   a new process, so the time of the last pass is kept in the store (table `queue_idle_pass`, one row; store schema
-  21), not as an event: a pass in between writes no event and sends nothing to torca Cloud. The notice comes when the wait is longer ago than `[reconcile] queue_idle_after_s` (default `6h`;
+  23), not as an event: a pass in between writes no event and sends nothing to torca Cloud. The notice comes when the wait is longer ago than `[reconcile] queue_idle_after_s` (default `6h`;
   `0` switches it off).
-- One notice per episode, not per pass: the next comes only after the queue started something, had nothing that
-  could start, or was held. The Bridge keeps this in its events (`reconcile.queue_idle`, and
+- One notice per episode, not per pass: the next comes only after the queue started something or had nothing that
+  could start. A pause or a restart of the Bridge in between does not send it again. The Bridge keeps this in its events (`reconcile.queue_idle`, and
   `reconcile.queue_idle_ended` when an episode ends), so a restart does not send it again.
 - Nothing is sent while a person paused `all` or the queue, or while a tracker or forge outage pause holds; such a
   pause is a hold, and the wait starts again at the first pass after it ends. A ticket of a project a person

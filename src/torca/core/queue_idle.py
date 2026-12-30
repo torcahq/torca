@@ -28,8 +28,9 @@ looked does not count. A pass in between writes no event.
 
 **One per episode.** The dedup key of the event ``reconcile.queue_idle`` names the queue and its
 newest ``reconcile.queue_idle_ended`` event (of the queue or of ``*``). An episode whose notice was
-sent ends with such an event: ``nothing_to_start``, ``started`` (a start after the notice), or a
-hold. So neither a second pass nor a Bridge restart sends the notice again.
+sent ends only with an event of that queue whose ``why`` is ``nothing_to_start`` or ``started`` (a
+start after the notice). A hold or a Bridge start moves where a new wait begins, but ends no
+episode: the queue still started nothing, so its notice does not come again.
 
 **Cost.** A pass reads the ready, unblocked tickets without their bodies, the stored reasons and
 the few events above; it reads the starts only for the queues whose wait is long enough or whose
@@ -62,6 +63,8 @@ END_EVENT = EventKind.RECONCILE_QUEUE_IDLE_ENDED
 _SUBMITTED = EventKind.JOB_SUBMITTED.value
 _OUTAGE_REASONS = (PauseReason.TRACKER_DOWN, PauseReason.FORGE_DOWN)
 _WAITS_FOR_TICKET = ("after", "overlap")
+_CLOSES = ("nothing_to_start", "started")
+"""The ``why`` of the events that end an episode whose notice was sent."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,14 +136,19 @@ class _Mark:
     why: str = ""
 
 
-def _marks(store: Store, kind: EventKind) -> dict[str, _Mark]:
-    """Per queue id its newest event of ``kind`` (these events are few: one per episode)."""
+def _marks(store: Store, kind: EventKind, *, why: Sequence[str] = ()) -> dict[str, _Mark]:
+    """Per queue id its newest event of ``kind``, of those with one of ``why`` if given (these
+    events are few: one per episode, hold or Bridge start)."""
+    wanted = json.dumps(list(why))
     with store.read() as db:
         rows = db.execute(
             "SELECT e.id, e.ts, e.data_json FROM events e JOIN (SELECT"
             " json_extract(data_json, '$.queue') AS q, MAX(id) AS id FROM events WHERE type = ?"
+            # an event leaves out a field that has its default
+            " AND (? = '[]' OR coalesce(json_extract(data_json, '$.why'), 'nothing_to_start') IN"
+            " (SELECT value FROM json_each(?)))"
             " GROUP BY q) m ON m.id = e.id",
-            (kind.value,),
+            (kind.value, wanted, wanted),
         ).fetchall()
     found: dict[str, _Mark] = {}
     for row in rows:
@@ -303,6 +311,7 @@ def check(
         else:
             waiting.setdefault(queue_id, []).append((ticket, since))
     sent = _marks(store, EVENT)
+    closed = _marks(store, END_EVENT, why=_CLOSES)
     every = ends.get(_ALL)
     floors: dict[str, datetime] = {}
     open_since: dict[str, _Mark] = {}
@@ -311,12 +320,12 @@ def check(
         held = queue.id in held_queues or (not mine and queue.id in left_out)
         _hold(store, queue.id, held, ends, now)
         end = ends.get(queue.id)
-        last_end = max((m.id for m in (end, every) if m is not None), default=0)
         notice = sent.get(queue.id)
-        if notice is not None and notice.id > last_end:
+        close = closed.get(queue.id)
+        if notice is not None and (close is None or notice.id > close.id):
             open_since[queue.id] = notice
         if queue.id in held_queues or not mine:
-            if not mine and queue.id in open_since:
+            if not mine and not held and queue.id in open_since:
                 # the episode of the notice sent ends: nothing to start
                 append(
                     store,

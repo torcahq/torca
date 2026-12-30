@@ -340,6 +340,38 @@ def test_a_short_project_pause_sends_no_second_notice(world: World) -> None:
     ]
 
 
+@pytest.mark.parametrize("scope", ["all", "queue", "project:api"])
+def test_a_hold_after_the_notice_does_not_send_it_again(world: World, scope: str) -> None:
+    a = world.add()
+    world.later(7 * HOURS)
+    assert len(world.run()) == 1
+    world.pause(f"queue:{world.queue.id}" if scope == "queue" else scope)
+    world.later(60)
+    assert world.run() == []
+    _resume(world)
+    world.later(60)
+    assert world.run() == []
+    world.later(7 * HOURS)
+    assert world.run() == []  # it still started nothing: the same episode
+    world.start(a, queue=world.queue.id)
+    world.set_state(a, ItemState.RUNNING)
+    world.add()
+    world.later(60)
+    assert world.run() == []
+    world.later(7 * HOURS)
+    assert len(world.run()) == 1  # it started something: a new episode
+
+
+def test_a_bridge_off_after_the_notice_does_not_send_it_again(world: World) -> None:
+    world.add()
+    world.later(7 * HOURS)
+    assert len(world.run()) == 1
+    world.later(600, off=True)
+    assert world.run(restart=True) == []
+    world.later(7 * HOURS)
+    assert world.run() == []
+
+
 def test_a_start_after_the_notice_ends_the_episode(world: World) -> None:
     a, b = world.add(), world.add()
     world.later(7 * HOURS)
