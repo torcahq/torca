@@ -469,7 +469,7 @@ A Bridge connected to torca Cloud sends its queues to the web app (record `tqueu
 counts, pause, budget windows and their use, old names, `closed_at`, `origin` (how it was made), and a deleted queue while it can be restored), and each ticket's and project's
 queue, and each project's queue. With `[cloud] queue_actions = true` the web app can also
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue
-(`project.set`; `queue.set` also takes the four budget windows, null for none; a `weight` or `max_running` in it is refused like `torca project set --weight`); each request runs the same code as the command and the history names
+(`queue.assign`; `queue.set` takes the weight, limit, base and the four budget windows, null for none; `project.set` of an older web app is refused and says the setting moved to the queue); each request runs the same code as the command and the history names
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
 it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
 `ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker

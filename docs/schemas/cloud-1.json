@@ -50,6 +50,7 @@
     "project": "#/$defs/ProjectData",
     "queue": "#/$defs/QueueData",
     "quota": "#/$defs/QuotaData",
+    "repo": "#/$defs/RepoData",
     "result": "#/$defs/ResultData",
     "run": "#/$defs/RunData",
     "sample": "#/$defs/SampleData",
@@ -2704,7 +2705,7 @@
       "type": "object"
     },
     "ProjectData": {
-      "description": "A project. Key: the project name.\n\nWithout the shared section ``config`` the repo, publisher and branch are ``null``; without\n``state`` the queue, the values in effect and the counts are.",
+      "description": "A project. Key: the project name.\n\nWithout the shared section ``config`` the repo, publisher and branch are ``null``; without\n``state`` the queue and the counts are. Sent beside ``repo`` for this release. The share and\nlimit moved to the queue (``tqueue``): ``weight``, ``max_running``, ``set_by``, ``set_at`` and\n``digest`` are always ``null`` (\"not set\"); a record of an older Bridge may still carry them.",
       "properties": {
         "name": {
           "minLength": 1,
@@ -3153,6 +3154,126 @@
       "title": "RenameQueueArgs",
       "type": "object"
     },
+    "RepoData": {
+      "description": "A repository, as ``torca repo list`` shows it. Key: the profile's name (the same as the\nkey of the ``project`` record, which is sent beside it for this release).\n\nWithout the shared section ``config`` the address, route, base branch and publisher are\n``null``; without ``state`` the counts are. ``address`` never holds a user name or token.\nThe share and limit of the old ``project`` record are not here: they are settings of a queue.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The repository address, without credentials.",
+          "title": "Address"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The route of the profile, if it has one.",
+          "title": "Route"
+        },
+        "base_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch of tickets that name none and whose queue names none.",
+          "title": "Base Branch"
+        },
+        "publisher": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The name of the publisher.",
+          "title": "Publisher"
+        },
+        "publisher_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its type, such as `github`, `gitea` or `gitlab`.",
+          "title": "Publisher Type"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tickets claimed or running.",
+          "title": "Running"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ready"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "RepoData",
+      "type": "object"
+    },
     "Request": {
       "description": "A signed request from the service to one Bridge (SPEC-R3-UI §7.2).\n\nThe signature covers ``signed_bytes(<the request object as received>, \"request\")``; verify\nagainst the raw JSON object, never against this model (it drops unknown fields).",
       "properties": {
@@ -3527,6 +3648,19 @@
           ],
           "default": null,
           "title": "Ticket Id"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The repository profile of the run's ticket.",
+          "title": "Repo"
         },
         "run_number": {
           "anyOf": [
@@ -4292,6 +4426,19 @@
           "default": null,
           "title": "Project"
         },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The repository profile of the ticket: the same value as `project`.",
+          "title": "Repo"
+        },
         "state": {
           "minLength": 1,
           "title": "State",
@@ -4593,6 +4740,19 @@
           "default": null,
           "description": "The base branch the ticket's job clones from and its pull request targets: the ticket's own, else its queue's, else the project's `base_branch`.",
           "title": "Base"
+        },
+        "base_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where `base` came from: `ticket`, `queue:<name>` or `project`.",
+          "title": "Base Source"
         },
         "band": {
           "anyOf": [

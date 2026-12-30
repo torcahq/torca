@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 
-from torca.bases import ticket_base
+from torca.bases import FROM_TICKET, ticket_base
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import config_of, open_store, queue_lookup
 from torca.cloud.collect._tickets import digest, digest_key
@@ -31,15 +31,18 @@ def waiting_text(row: WaitReasonRow, shared: Collection[str]) -> str:
     return "not started"
 
 
-def _base(ticket: Ticket, queues: QueueMap | None) -> str | None:
-    """The base branch the ticket's job uses; just its own where the queues are not known."""
+def _base(ticket: Ticket, queues: QueueMap | None) -> tuple[str | None, str | None]:
+    """The base branch the ticket's job uses and where it came from (`ticket`, `queue:<name>` or
+    `project`); just its own where the queues are not known."""
+    own = (ticket.base, FROM_TICKET if ticket.base else None)
     if queues is None:
-        return ticket.base
+        return own
     project = queues.config.projects.get(ticket.project)
     if project is None:
-        return ticket.base
+        return own
     queue = queues.of(ticket)
-    return ticket_base(ticket, queue.name, queue.base, project.base_branch).name
+    found = ticket_base(ticket, queue.name, queue.base, project.base_branch)
+    return found.name, found.source
 
 
 def ticket_data(
@@ -55,9 +58,11 @@ def ticket_data(
     the reason changes, not at every pass. ``touches`` stays empty. ``queues`` (read once for
     every ticket) gives the ticket's queue, ``urgent_priority`` its band."""
     source = ticket.source or TicketSource()
+    base, base_source = _base(ticket, queues)
     return TicketData(
         id=ticket.id,
         project=ticket.project,
+        repo=ticket.project,
         state=ticket.state.value,
         priority=ticket.priority,
         after=list(ticket.after),
@@ -83,7 +88,8 @@ def ticket_data(
         release=ticket.release,
         waiting_reason=waiting if ticket.state is ItemState.READY else None,
         queue=None if queues is None else queues.of(ticket).id,
-        base=_base(ticket, queues),
+        base=base,
+        base_source=base_source,
         band=None if urgent_priority is None else band(ticket.priority, urgent_priority),
         priority_set_by=ticket.priority_set_by,
         priority_set_at=ticket.priority_set_at,

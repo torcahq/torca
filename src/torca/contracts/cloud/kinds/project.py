@@ -13,7 +13,9 @@ class ProjectData(KindData):
     """A project. Key: the project name.
 
     Without the shared section ``config`` the repo, publisher and branch are ``null``; without
-    ``state`` the queue, the values in effect and the counts are.
+    ``state`` the queue and the counts are. Sent beside ``repo`` for this release. The share and
+    limit moved to the queue (``tqueue``): ``weight``, ``max_running``, ``set_by``, ``set_at`` and
+    ``digest`` are always ``null`` ("not set"); a record of an older Bridge may still carry them.
     """
 
     KIND: ClassVar[str] = "project"
