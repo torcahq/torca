@@ -214,11 +214,19 @@ def refused_changes(t: TicketsTracker) -> None:
     with pytest.raises(TrackerError, match="cannot requeue"):
         t.requeue(item.ref)
     t.set_state(item.ref, ItemState.IN_REVIEW)
-    with pytest.raises(TrackerError, match="no transition"):
-        t.cancel(item.ref)
-    assert now(t, item).state is ItemState.IN_REVIEW
     t.release(item.ref, "c1", "blocked", "review rejected", "attempt")
     assert now(t, item).state is ItemState.BLOCKED
+
+
+def cancel_in_review(t: TicketsTracker) -> None:
+    item = add(t)
+    running(t, item)
+    t.set_state(item.ref, ItemState.IN_REVIEW)
+    t.link_pr(item.ref, "https://example.com/example-org/api/pull/7")
+    t.cancel(item.ref)
+    after = now(t, item)
+    assert after.state is ItemState.CANCELLED
+    assert after.extra.get("pr_url") == "https://example.com/example-org/api/pull/7"
 
 
 @pytest.mark.parametrize(
@@ -237,6 +245,7 @@ def refused_changes(t: TicketsTracker) -> None:
         cancel_and_requeue,
         requeue_reset,
         refused_changes,
+        cancel_in_review,
     ],
 )
 def test_tracker_contract(tracker: TicketsTracker, case: Callable[[TicketsTracker], None]) -> None:
