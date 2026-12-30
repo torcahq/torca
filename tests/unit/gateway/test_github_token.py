@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from torca import repo_store
 from torca.config.schema import PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretValue
 from torca.gateway import github_token
@@ -226,6 +227,28 @@ def test_project_comes_from_the_store_not_the_run(store: Store, tmp_path: Path) 
     lend, _ = lender(other)
     with pytest.raises(Refused):
         lend.lend("worker-1", JOB, REPO)  # api's publisher is a token one, web's repo is foreign
+
+
+def test_a_repository_registered_after_the_start_is_lent_at_once(tmp_path: Path) -> None:
+    """The gateway keeps the configuration it started with; the store decides (LEAN-REPOS-DB)."""
+    cfg = config()
+    cfg.keep_file_projects()
+    store = Store(tmp_path / "new.db")
+    store.append_event("item.claimed", job_key=JOB, data={"project": "new"})
+    store.claim_run(RUN_ID, "worker-1")
+    repo_store.ensure_imported(store, cfg)
+    started = config()  # as the gateway read it
+    lend, app = lender(store, cfg=started)
+    url = "https://github.com/example-org/new"
+    with pytest.raises(Refused, match="not configured"):
+        lend.lend("worker-1", JOB, url)
+    with store.transaction() as db:
+        made = repo_store.register_in(db, cfg, url, actor="me", at=store.clock(), publisher="gh")
+    assert made == ("new", True)
+    assert lend.lend("worker-1", JOB, f"{url}.git").access == "write"
+    assert app.lent == [("example-org", "new", dict(PROJECT_PERMISSIONS))]
+    with pytest.raises(Refused, match="not a repository of"):
+        lend.lend("worker-1", JOB, REPO)
 
 
 def test_token_publisher_project_is_refused(tmp_path: Path) -> None:

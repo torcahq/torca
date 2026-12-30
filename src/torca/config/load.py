@@ -277,7 +277,7 @@ def legacy_tables(path: str | os.PathLike[str] | None = None) -> list[tuple[str,
     return [(str(file), PROJECTS_TABLE_MESSAGE) for file in profiles.legacy_files]
 
 
-def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
+def load_config(path: str | os.PathLike[str] | None = None, *, store: bool = True) -> TorcaConfig:
     """Load ``torca.toml``.
 
     The file is ``path`` (the ``--config`` option), else ``TORCA_CONFIG``, else ``torca.toml``
@@ -285,6 +285,10 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     The profiles (``[repos.<name>]``, and the old ``[projects.<name>]``) of the files of
     ``projects/`` next to it are merged in. Settings of a removed part are ignored
     with a warning in the log (:func:`removed_settings`). Raises :class:`ConfigError`.
+
+    Once the repositories were imported into the Bridge's store, ``projects`` is what the store
+    holds (LEAN-REPOS-DB); ``store=False`` does not look at the store (``torca restore`` must not
+    touch the data folder).
     """
     data, source, profiles = _load_data(path)
     old_repos = data.get("repos")
@@ -304,6 +308,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     except ConfigError as error:
         raise ConfigError(source, _name_files(error.problems, profiles)) from None
     config.keep_profile_sections(profiles.sections)
+    config.keep_file_projects()
+    from torca import repo_store  # Here: it imports the schema.
+
+    if store:
+        repo_store.overlay(config)  # LEAN-REPOS-DB: once imported, the store holds the profiles
     if isinstance(legacy_path, str) and legacy_path:
         config.keep_legacy_repos_path(legacy_path)  # for `torca backup`, which keeps the bundles
     return config

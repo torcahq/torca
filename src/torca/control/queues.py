@@ -18,7 +18,7 @@ from typing import Any
 
 from pydantic import Field
 
-from torca import queue_store
+from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
@@ -180,6 +180,7 @@ def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
         if not store.read_only:
+            repo_store.ensure_imported(store, config, actor=_actor())
             queue_store.ensure_route_queues(store, config)
     return config, store
 

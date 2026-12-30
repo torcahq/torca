@@ -105,7 +105,12 @@ def _text(view: GuideView) -> str:
         *_indented(view.body_template),
         "",
     ]
-    lines += ["", "Projects:" if view.projects else "Projects: none configured."]
+    lines += [
+        "",
+        "Projects:"
+        if view.projects
+        else "Projects: none configured (a ticket may name any repository address).",
+    ]
     for name, project in view.projects.items():
         lines.append(f"  {name}: {project.repo} (base branch {project.base_branch})")
     example = yaml.dump(view.example, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True)
