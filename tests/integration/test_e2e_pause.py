@@ -68,7 +68,7 @@ def test_scheduled_run_of_a_paused_project_waits_e2e(stack: Stack) -> None:
     assert held["infra_failures"] == 1, held  # from the crash only
     # The reason is stored at the end of a pass, which takes longer than 8 s on a busy CI machine.
     held = stack.wait_for(ticket, lambda t: t["waiting_code"] == "paused", "the stored reason")
-    assert held["waiting"] == "paused: project:web until resumed", held
+    assert held["waiting"] == "paused: repo:web until resumed", held
 
     stack.cli("resume", "project:web")
     stack.wait_state([ticket], "in_review")
