@@ -52,7 +52,7 @@ def test_command_argv_keeps_strict_types() -> None:
 
 
 def test_publisher_type_from_table() -> None:
-    for name in ("github", "repos", "fake"):
+    for name in ("github", "fake"):
         assert PublisherConfig.model_validate({"type": name}).type == name
     with pytest.raises(ValidationError, match="unknown publisher type 'nope'; available: fake"):
         PublisherConfig.model_validate({"type": "nope"})
@@ -63,5 +63,5 @@ def test_publisher_type_from_table() -> None:
     assert error["type"] == "extra_forbidden"
     assert error["loc"] == ("publishers", "p", "owner")
     # The rules of Release 1 still hold.
-    with pytest.raises(ValidationError, match="takes no token"):
-        PublisherConfig.model_validate({"type": "repos", "token": "env:TOKEN"})
+    with pytest.raises(ValidationError, match="was removed"):
+        PublisherConfig.model_validate({"type": "repos"})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit.support.legacy_repos import with_legacy_repos
 from torca.config.schema import TorcaConfig
 from torca.core.gate import gate_settings, gated_projects
 from torca.core.train import Build, Candidate, Result
@@ -13,27 +14,30 @@ REPO = "https://github.com/example-org/app.git"
 
 
 def _config(gate: dict[str, object], runners: bool = True) -> TorcaConfig:
-    return TorcaConfig.model_validate(
-        {
-            "runners": {"claude": {"type": "claude_agent"}}
-            | ({"merger": {"type": "merge"}} if runners else {}),
-            "publishers": {"repos": {"type": "repos"}, "gh": {"type": "github"}},
-            "projects": {
-                "app": {
-                    "repo": REPO,
-                    "publisher": "repos",
-                    "promote_via": "gh",
-                    "verify": {"commands": ["make check"]},
-                    "gate": {"enabled": True, **gate},
+    return with_legacy_repos(
+        TorcaConfig.model_validate(
+            {
+                "runners": {"claude": {"type": "claude_agent"}}
+                | ({"merger": {"type": "merge"}} if runners else {}),
+                "publishers": {"repos": {"type": "github"}, "gh": {"type": "github"}},
+                "projects": {
+                    "app": {
+                        "repo": REPO,
+                        "publisher": "repos",
+                        "promote_via": "gh",
+                        "verify": {"commands": ["make check"]},
+                        "gate": {"enabled": True, **gate},
+                    },
+                    "web": {
+                        "repo": "https://github.com/example-org/web.git",
+                        "publisher": "repos",
+                        "promote_via": "gh",
+                        "gate": {"enabled": True},
+                    },
                 },
-                "web": {
-                    "repo": "https://github.com/example-org/web.git",
-                    "publisher": "repos",
-                    "promote_via": "gh",
-                    "gate": {"enabled": True},
-                },
-            },
-        }
+            }
+        ),
+        "repos",
     )
 
 

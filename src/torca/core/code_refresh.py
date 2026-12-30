@@ -108,5 +108,5 @@ def default_refresher(config: TorcaConfig) -> BaseRefresher:
     """The Bridge's refresher: the store at ``[repos].path`` (else ``<data dir>/repos``)."""
     bridge = config.bridge
     installation = bridge.installation or paths.installation_id(paths.data_dir(bridge.data_dir))
-    root = paths.repos_dir(bridge.data_dir, config.repos.path)
+    root = paths.repos_dir(bridge.data_dir, None)
     return BaseRefresher(config, CodeStore(root, installation=installation))

@@ -46,7 +46,7 @@ See [config-migrate.md](config-migrate.md).
 | `retry` | table | empty | retries of failed runs |
 | `intake` | table | empty | the dispatcher |
 | `reconcile` | table | empty | repair passes |
-| `repos` | table | empty | torca repos |
+| `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | empty | the merge gate |
 | `gateway` | table | empty | the gateway |
@@ -103,7 +103,7 @@ See [Commit identity](#commit-identity). A key a project leaves unset comes from
 
 ### torca.toml: `[projects.<name>]`
 
-See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](promote.md). Projects may also live in `projects/*.toml`.
+See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may also live in `projects/*.toml`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -134,8 +134,8 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
 | `budget` | table | empty | this project's caps per day and month |
-| `promote` | `manual` or `on_pass` | `manual` | torca repos only: `on_pass` promotes a passing result; see [below](#torca-repos-and-promote) |
-| `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
+| `promote` | `manual` or `on_pass` | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
+| `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the merge gate and the batch train work through |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
@@ -205,7 +205,7 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 | `ci_timeout_s` | duration | from `[gate]` | how long to wait for pending checks |
 | `method` | `merge`, `squash` or `rebase` | from `[gate]` | how the gate merges |
 | `required_checks` | list of strings | from `[gate]` | checks whose failure blocks |
-| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
+| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) |
 | `max_batch` | integer | `12` | at most this many results in one batch candidate |
 | `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
 
@@ -254,13 +254,13 @@ See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](gi
 
 ### torca.toml: `[publishers.<name>]`
 
-See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md), [repos.md](repos.md) and the [publisher plug-in keys](#plug-in-keys).
+See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md) and the [publisher plug-in keys](#plug-in-keys).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `type` | string | **required** | `github` (the worker opens the pull request), `repos` (the worker pushes to the Bridge's torca repos), `gitea` or `gitlab` (for `promote_via`) |
-| `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. Not for `repos` |
-| `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. Not for `repos` |
+| `type` | string | **required** | `github` (the worker opens the pull request), `gitea` or `gitlab` (for `promote_via` only: they merge for the gate and cannot publish from a worker). `repos` is removed and refused ([removed-repos.md](removed-repos.md)) |
+| `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. |
+| `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. |
 | `api_url` | string | the public server | API address of your own server; used by the Bridge, not yet by workers |
 | `auth` | `token` or `app` | `token` | `app`: the Bridge mints [GitHub App](github-app.md) tokens; no `token` or `read_token`. As `promote_via`, or as a project's own `publisher`: then workers hold no token and the Bridge lends each job one through the gateway ([how](github-app.md#workers-without-a-github-token)) |
 | `app_id` | integer | none | with `auth = "app"`, the GitHub App's id |
@@ -346,16 +346,6 @@ See [outages.md](outages.md) and [hosts.md](hosts.md).
 
 A queue a hand-over made closes at a reconcile pass when its work is done; there is nothing to set
 ([ticket-queues.md](ticket-queues.md#closing-a-queue)).
-
-### torca.toml: `[repos]`
-
-See [repos.md](repos.md) and [repos-ssh.md](repos-ssh.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `ssh_host` | string | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
-| `path` | string | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
-| `keep_days` | integer | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
 
 ### torca.toml: `[budget]`
 
@@ -468,7 +458,7 @@ See [hosts.md](hosts.md) and [worker-service.md](worker-service.md).
 | `pass_env` | list of strings | `[]` | names of environment variables jobs may see |
 | `guards` | table | empty | when this host declines work |
 | `secrets` | table | `{}` | tokens of this host |
-| `repos` | table | empty | SSH access to torca repos |
+| `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `janitor` | table | empty | cleanup of finished job folders |
 | `sandbox` | table | empty | sandboxing of jobs |
 
@@ -504,15 +494,6 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 
 Free names, each a secret ref, default none. The publisher token is the entry named like the publisher, else `github_token`. See [operations.md](operations.md#tokens). Not used for a project whose publisher has `auth = "app"`: its jobs borrow their tokens from the Bridge with `[bridge] token`.
 
-### host.toml: `[repos]`
-
-See [repos-ssh.md](repos-ssh.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `ssh_key` | string | none | private key file this worker uses for the Bridge's torca repos |
-| `ssh_command` | string | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
-
 ### host.toml: `[janitor]`
 
 See [janitor.md](janitor.md).
@@ -542,7 +523,7 @@ See [sandbox.md](sandbox.md). The limits apply to the `systemd` modes only.
 
 A channel or publisher takes these keys in its own table. A runner reads the keys of
 `[runners.<name>]` listed here; keys marked `options.` go in `[runners.<name>.options]`. The types `stdout`
-(channel), `gitlab` and `repos` (publishers) add no keys.
+(channel) and `gitlab` (publisher) add no keys.
 
 ### Channel `command`
 
@@ -726,47 +707,23 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `ticket_actions` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers; default `false` |
 | `[cloud]` | `queue_actions` | run the `queue.*` requests from the service (needs `tickets` in `accept`); lets web accounts change ticket queues; only administrators should, which the service must check; default `false` |
 
-## torca repos and promote
+## How a project publishes
 
-A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
-
-- `type = "github"` (the Release 1 path): the worker clones the project's `repo`, pushes the result branch to GitHub and
-  opens the pull request. The worker needs a GitHub token in `host.toml` `[secrets]`, unless the publisher has
-  `auth = "app"`: then the Bridge lends each job its token through the gateway and the worker needs only its host
-  token ([how](github-app.md#workers-without-a-github-token)).
-- `type = "repos"` (torca repos): the worker clones from and pushes to the project's entry on the Bridge,
-  `<[repos] path>/<project>.git`. The Bridge then promotes the result to GitHub with the publisher named in
-  `promote_via`: by hand (`promote = "manual"`), or as soon as the job passes (`promote = "on_pass"`). **A worker needs no
-  GitHub token for a `repos` project**, and a `repos` publisher takes no `token` or `read_token`.
-
-The worker's clone URL comes from the Bridge: `ssh://<ssh_host><entry path>` when `[repos] ssh_host` is set, else
-`file://<entry path>`, which only a worker on the Bridge machine can open. Tickets still name the project's GitHub
-repository (`repo`), so nothing changes for whoever files them.
-
-`torca config validate` refuses: `promote_via` that is not a `github`, `gitea` or `gitlab` publisher; `promote = "on_pass"` or
-`promote_via` on a project whose publisher is not `type = "repos"`; and `promote = "on_pass"` without `promote_via`.
+A project publishes its results through its `publisher`, of `type = "github"`: the worker clones the project's `repo`,
+pushes the result branch to GitHub and opens the pull request. The worker needs a GitHub token in `host.toml`
+`[secrets]`, unless the publisher has `auth = "app"`: then the Bridge lends each job its token through the gateway and
+the worker needs only its host token ([how](github-app.md#workers-without-a-github-token)). `promote_via` names the
+forge publisher the [merge gate](gate.md) and the batch train merge through. torca repos, `promote` and the `repos`
+publisher are removed ([removed-repos.md](removed-repos.md)).
 
 ```toml
 [publishers.github]
 type = "github"
 token = "env:GITHUB_TOKEN"
 
-[publishers.repos]
-type = "repos"
-
-[repos]
-ssh_host = "bridge.example.org"
-
-# The Release 1 path: the worker opens the pull request.
 [projects.api]
 repo = "https://github.com/example-org/api.git"
 publisher = "github"
-
-# torca repos: the worker pushes to the Bridge, which promotes passing results.
-[projects.web]
-repo = "https://github.com/example-org/web.git"
-publisher = "repos"
-promote = "on_pass"
 promote_via = "github"
 ```
 

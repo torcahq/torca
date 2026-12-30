@@ -1,13 +1,11 @@
 # GitLab
 
-The `gitlab` publisher is a **promote target**: it is named in a project's `promote_via` (see [promote.md](promote.md))
-and runs on the Bridge only. The project's own publisher is `type = "repos"`, so workers hold no GitLab token. Using
-`gitlab` to publish from a worker is refused: `gitlab is a promote target; use a repos publisher`.
+The `gitlab` publisher is a **merge-gate forge only**: it is named in a project's `promote_via` and runs on the
+Bridge only, where the [merge gate](gate.md) and the batch train read and merge through it. It cannot publish from a
+worker, so it is not usable as a project's own `publisher`. (torca repos, which used to push for it, is gone: see
+[removed-repos.md](removed-repos.md).)
 
 ```toml
-[publishers.store]
-type = "repos"
-
 [publishers.gitlab]
 type = "gitlab"
 token = "file:~/.config/torca/gitlab-token"
@@ -15,7 +13,6 @@ token = "file:~/.config/torca/gitlab-token"
 
 [projects.web]
 repo = "https://gitlab.com/example-org/app.git"
-publisher = "store"
 promote_via = "gitlab"
 ```
 

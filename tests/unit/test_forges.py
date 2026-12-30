@@ -5,7 +5,6 @@ from __future__ import annotations
 from torca.forges import FORGE_METHODS, CheckStatus, Forge, MergeResult, is_forge
 from torca.publishers.fake import FakePublisher
 from torca.publishers.github import GithubPublisher
-from torca.publishers.repos import ReposPublisher
 
 
 def test_forge_methods_match_the_protocol() -> None:
@@ -21,7 +20,6 @@ def test_is_forge_names_only_complete_objects() -> None:
     assert not is_forge(Partial)
     assert not is_forge(Partial())
     assert not is_forge(object())
-    assert not is_forge(ReposPublisher)
 
 
 def test_fake_publisher_is_no_forge(tmp_path) -> None:

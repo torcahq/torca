@@ -10,8 +10,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from torca import paths, plugins
-from torca.bases import FROM_PROJECT, item_base
+from torca import plugins
+from torca.bases import item_base
 from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
@@ -169,31 +169,13 @@ def _budget_allowed(runner: RunnerConfig) -> bool:
 
 
 def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfig) -> RepoRef:
-    """Where the worker clones from: the project's repository, or for a project whose publisher
-    has ``type = "repos"`` its torca repos entry on the Bridge (over SSH when ``[repos].ssh_host``
-    is set, else a local path), with ``http_path`` for workers that reach it through the gateway.
-    ``slug`` stays the repository's ``owner/name`` either way."""
+    """Where the worker clones from: the project's repository. ``slug`` is its ``owner/name``.
+
+    ``local_path`` and ``http_path`` of the job spec stay optional and are not filled any more
+    (they were the torca repos entry; workers of the previous version still read them)."""
     slug = _repo_slug(item.repo or proj.repo)
     base = item_base(item, proj.base_branch)
-    publisher = cfg.publishers.get(proj.publisher)
-    if publisher is None or publisher.type != "repos":
-        return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
-    if base.source != FROM_PROJECT and base.name != proj.base_branch:
-        # The torca repos entry keeps the project's base branch only (LEAN-TICKET-BASE, GAP).
-        raise ResolveError(
-            f"base {base.name!r} (from the {base.source.replace(':', ' ')}) cannot be used: "
-            f"project {project!r} publishes to torca repos, which keeps {proj.base_branch!r} only"
-        )
-    entry = paths.repos_entry(cfg.bridge.data_dir, cfg.repos.path, project).as_posix()
-    host = cfg.repos.ssh_host
-    return RepoRef(
-        url=f"ssh://{host}{entry}" if host else f"file://{entry}",
-        base_branch=proj.base_branch,
-        start_ref=item.start_ref,
-        slug=slug,
-        local_path=entry,
-        http_path=f"/git/{project}.git",
-    )
+    return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
 
 
 _CHOICE_KEYS = ("runner", "model", "timeout_s", "max_turns", "budget_usd")

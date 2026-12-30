@@ -265,15 +265,15 @@ def test_failed_bundle_fails_the_backup(data: Path, store: Store) -> None:
     assert last_backup_at(data) is None
 
 
-def test_backup_reads_configured_repos_path(
-    data: Path, config_folder: Path, store: Store, tmp_path: Path
+def test_backup_bundles_the_entries_of_an_old_repos_path(
+    data: Path, store: Store, config_folder: Path, tmp_path: Path
 ) -> None:
-    elsewhere = tmp_path / "elsewhere"
+    custom = tmp_path / "elsewhere" / "code"
+    make_entry(data, "app", root=custom)
     (config_folder / "torca.toml").write_text(
-        f"[prefect]\npool = 'torca'\n\n[repos]\npath = '{elsewhere}'\n", encoding="utf-8"
+        f"[repos]\npath = '{custom}'\nkeep_days = 7\n", encoding="utf-8"
     )
-    make_entry(data, "app", root=elsewhere)
 
     folder = backup()
 
-    assert (folder / "repos" / "app.bundle").is_file()
+    assert [p.name for p in (folder / "repos").iterdir()] == ["app.bundle"]

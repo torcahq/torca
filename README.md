@@ -66,17 +66,16 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 
 | Forge | Publisher `type` | Notes |
 |---|---|---|
-| [GitHub](docs/connect-github.md) | `github` | pull requests from a worker, or [promoted](docs/promote.md) by the Bridge |
-| [GitLab](docs/forge-gitlab.md) | `gitlab` | promote target (merge requests) |
-| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | promote target |
+| [GitHub](docs/connect-github.md) | `github` | pull requests from a worker |
+| [GitLab](docs/forge-gitlab.md) | `gitlab` | merge-gate forge only (merge requests) |
+| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | merge-gate forge only |
 
 ## Documentation
 
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
 - [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
-- [Git over SSH for torca repos](docs/repos-ssh.md): worker keys that can only fetch and push torca repos
-- [Moving a project to torca repos](docs/repos-migration.md): step by step, from worker tokens to promote on the Bridge
+- [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
 - [Release checklist](docs/release-checklist.md)
 
 ## How it works

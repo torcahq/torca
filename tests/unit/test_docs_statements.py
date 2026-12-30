@@ -23,4 +23,4 @@ def test_resume_all_is_not_documented_as_lifting_every_pause() -> None:
 
 def test_a_scraper_token_is_documented_as_a_full_host_token() -> None:
     (text,) = [p for p in _paragraphs("security.md") if "it reads `/metrics`" in p]
-    assert "scraper is a full host token, which can also submit runs and push to repos" in text
+    assert "scraper is a full host token, which can also submit runs" in text

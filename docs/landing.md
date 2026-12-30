@@ -73,14 +73,12 @@ whether the result still merges:
 
 | Publisher | How | Paths |
 |---|---|---|
-| `repos` | `git merge-tree --write-tree` in the torca repos entry, after the base branch is fetched | the conflicted files |
 | `github` | `mergeable` from the pass's one read of the open pull requests (below) | none (GitHub does not name them) |
 | others | not checked | |
 
 On GitHub, `mergeable` `CONFLICTING` is a conflict. `UNKNOWN` means GitHub has not computed it
 yet; the next pass's read tells, never a call of its own. A result whose pull request is not open
-is not checked. The `repos` check needs git 2.38 or newer:
-with an older git the check is skipped, with one warning per pass.
+is not checked.
 
 What a check leaves behind:
 
@@ -144,7 +142,6 @@ acted on, the detect pass asks whether the work is **already in the base**, with
 
 | Publisher | How |
 |---|---|
-| `repos` | `git merge-base --is-ancestor`, then `git diff --quiet` of the changed files, in the torca repos entry; then the `promote_via` publisher is asked about the head commit as for `github` (2) |
 | `github` | `GET /compare/{base}...{head}` (`behind` or `identical`); then `GET /commits/{head sha}/pulls`, which must list a pull request with `merged_at` set and `base.ref` equal to the base branch; then the pull request's file list against `GET /contents/{path}?ref={base}` (read token; at most 30 files) |
 
 A title, a commit message or the agent's own words are never proof. A result that landed only in
@@ -160,7 +157,7 @@ When it is proven, the event `landing.landed` records the commit, the ticket get
 `Already in the base branch: ...`, and the ticket becomes `done` with the note
 `landed elsewhere: <commit>`. No merge run or rebuild is queued, and no `merge_conflict` notice is
 sent. The old pull request is closed with the comment "Superseded: its work is already in the base
-branch (<commit>)." where the publisher can (`github`; for `repos` the `promote_via` publisher);
+branch (<commit>)." where the publisher can (`github`);
 if it cannot, the ticket is still done. The event is recorded before the state change, so a crash
 in between is repaired by the next pass.
 
@@ -198,8 +195,7 @@ pass read: if intake claimed it meanwhile, the claimed run goes on. Not proven (
 merge), the rebuild goes on as before. Either way the event `landing.ready_checked` settles it
 and the pull request is not asked about again. A ticket that a person changed after the rebuild
 was queued (cancelled and requeued, requeued with `--reset`, held) is wanted: it is settled and
-left alone. Only the torca tickets tracker and publishers with an open-pull snapshot (`github`,
-or `repos` with a `github` `promote_via`) are watched.
+left alone. Only the torca tickets tracker and publishers with an open-pull snapshot (`github`) are watched.
 
 A person may also merge an *earlier* pull request of the ticket while torca rebuilds it: the
 newest result then holds the same change in another form and conflicts. Before such a conflict is
@@ -220,7 +216,7 @@ a conflict, and none for a pull request still in the pass's open-pull snapshot; 
 and not merged into the base is settled for a day (as superseded pull requests are), so a waiting
 rebuild does not ask about it every pass. When the forge cannot be read (unreachable, rate limit,
 a failed snapshot) nothing is recorded for the ticket and the next pass asks again. Publishers
-that can tell a merge (`merged_pull`: `github`, or `repos` with a `github` `promote_via`) take
+that can tell a merge (`merged_pull`: `github`) take
 part; others keep the behaviour before this change.
 
 Rebuilds that a version before LANDED-RECHECK settled (their event has no `v`) and did not prove

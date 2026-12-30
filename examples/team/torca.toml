@@ -19,20 +19,15 @@ type = "claude_agent"
 [runners.codex]
 type = "codex_cli"
 
-# torca repos: workers push results to the Bridge and hold no GitHub token.
-[publishers.store]
-type = "repos"
-
-# Used by the Bridge only, to push branches, open pull requests and merge them.
+# Workers push their branches and open pull requests; the Bridge reads pull requests and merges.
 [publishers.gh]
 type  = "github"
 token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca connect github`
 
 [projects.app]
 repo        = "https://github.com/example-org/app.git"
-publisher   = "store"
-promote     = "on_pass"                    # a result that passes verify becomes a pull request
-promote_via = "gh"
+publisher   = "gh"
+promote_via = "gh"                         # the forge the merge gate works through
 weight      = 2                            # two jobs for every job of "site"
 
 [projects.app.verify]
@@ -43,8 +38,7 @@ enabled = true                             # merge pull requests one at a time, 
 
 [projects.site]
 repo        = "https://github.com/example-org/site.git"
-publisher   = "store"
-promote_via = "gh"                         # promote by hand: torca promote <ticket>
+publisher   = "gh"
 weight      = 1
 
 [projects.site.verify]

@@ -117,11 +117,9 @@ def _run_id() -> str | None:
 def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpec], Publisher]:
     """Build the job's publisher from ``publish.type``, ``publish.publisher`` and ``host.toml``.
 
-    ``publish.type`` chooses the kind: ``"repos"`` pushes into the Bridge's torca repos with
-    :class:`~torca.publishers.repos.ReposPublisher` (SSH settings from ``host.toml`` ``[repos]``;
-    with ``[bridge] token`` it reaches the entry through the gateway with that token instead);
-    ``"github"`` publishes with the host-side ``github`` publisher (R31 Q-A), whose
-    token is the ``host.toml`` secret named like the publisher, else ``github_token``. Without
+    ``publish.type`` chooses the kind: ``"github"`` publishes with the host-side ``github``
+    publisher (R31 Q-A), whose token is the ``host.toml`` secret named like the publisher, else
+    ``github_token``. Without
     ``publish.type`` (a JobSpec from an older Bridge) the name decides: ``fake`` selects the test
     publisher on local bare repositories under ``TORCA_FAKE_PUBLISHER_ROOT``, anything else
     ``github``. ``"none"`` builds the publisher of ``publish.clone_type`` (the job pushes nothing,
@@ -137,14 +135,6 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
             kind = spec.publish.clone_type
             spec = spec.model_copy(
                 update={"publish": spec.publish.model_copy(update={"type": kind})}
-            )
-        if kind == "repos":
-            cls = load("publisher", "repos")
-            return cls(  # type: ignore[return-value]
-                ssh_key=host_cfg.repos.ssh_key,
-                ssh_command=host_cfg.repos.ssh_command,
-                installation=spec.installation,
-                **_gateway(host_cfg),
             )
         if kind is None and name == "fake":
             root = os.environ.get(FAKE_PUBLISHER_ROOT_VAR) or str(state_dir / "fake_publisher")
@@ -175,8 +165,8 @@ def bridge_tokens(host_cfg: HostConfig, job_key: str) -> BridgeTokens:
 
 
 def _gateway(host_cfg: HostConfig) -> dict[str, str]:
-    """``gateway_url`` and ``gateway_token`` for the repos publisher when ``[bridge] token`` is
-    set: the gateway is ``[bridge] api_url`` without its ``/api``."""
+    """``gateway_url`` and ``gateway_token`` when ``[bridge] token`` is set: the gateway is
+    ``[bridge] api_url`` without its ``/api``."""
     ref = host_cfg.bridge.token
     if not ref:
         return {}
