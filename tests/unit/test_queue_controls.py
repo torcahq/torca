@@ -208,8 +208,8 @@ def test_the_old_scope_is_read_as_repo_and_shown_as_repo() -> None:
 def test_workers_of_the_previous_version_still_see_a_repository_pause() -> None:
     """The envelope is what a worker reads (``torca_pauses``): its repository scope is written as
     ``project:<name>``, the form every worker knows (``torca.contracts.pauses.WIRE_REPO_KIND``),
-    and a worker that knows only the six old kinds reads it. The real older worker is held to the
-    same by ``tests/integration/test_version_compat.py`` (job ``load``)."""
+    and a worker that knows only the old kinds reads it. No test runs a released worker against a
+    pause; the old kinds are written out below."""
     pauses = [
         Pause(scope="repo:api", reason=PauseReason.MANUAL, since=NOW, set_by=ME),
         Pause(scope="host:worker-1", reason=PauseReason.MANUAL, since=NOW, set_by=ME),
