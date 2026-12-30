@@ -20,7 +20,7 @@ from torca import queue_store, repo_store, storyfile
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import TorcaConfig
-from torca.control import NotFound, ViewModel
+from torca.control import NotFound, ViewModel, waits
 from torca.control.tickets import QueueUse, TicketError, _creator
 from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
@@ -131,6 +131,10 @@ class PreviewTicket(ViewModel):
     id: int | None = None
     created: bool = True
     state: ItemState | None = None
+    #: What the ticket would wait for and why (``docs/writing-tickets.md``); empty for a ticket
+    #: that exists. ``wait_notes`` says what the check cannot tell.
+    would_wait_for: list[waits.Wait] = Field(default_factory=list)
+    wait_notes: list[str] = Field(default_factory=list)
 
 
 class PreviewView(ViewModel):
@@ -349,9 +353,13 @@ def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfi
     return problems
 
 
-def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
-    """What each ticket would run with and wait for."""
+def preview(
+    plan: ImportPlan, *, approve: bool, pauses: waits.PausesReader | None = None
+) -> PreviewView:
+    """What each ticket would run with and wait for. Reads only: ``pauses`` replaces the read of
+    the Bridge's pauses."""
     views = []
+    would = waits.check(plan, pauses)
     state = ItemState.READY if approve else ItemState.HELD
     for ticket in plan.tickets:
         try:
@@ -371,6 +379,7 @@ def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
                 id=None if ticket.existing is None else ticket.existing.id,
                 created=ticket.existing is None,
                 state=state if ticket.existing is None else ticket.existing.state,
+                **would[ticket.ref].model_dump(),
             )
         )
     return redact_model(PreviewView(state=state, tickets=views, warnings=_notes(plan.warnings)))
