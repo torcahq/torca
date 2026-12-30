@@ -12,6 +12,7 @@ from collections.abc import Iterable
 
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import SourceUnavailable, config_of, open_store
+from torca.cloud.collect.repo import public_address
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.project import ProjectData
@@ -36,7 +37,7 @@ class ProjectCollector(Collector):
                 restrict(
                     ProjectData(
                         name=name,
-                        repo=project.repo,
+                        repo=public_address(project.repo),
                         publisher=project.publisher,
                         base_branch=project.base_branch,
                         queue=v.queue,

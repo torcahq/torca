@@ -355,13 +355,22 @@ def test_no_new_record_carries_a_credential_or_a_local_path(
     config = home / "config" / "torca.toml"
     publisher = load_config(str(config)).projects["api"].publisher
     with config.open("a") as file:
-        for name, address in (("local", f"{home}/git/x.git"), ("url", f"file://{home}/y.git")):
+        for name, address in (
+            ("local", f"{home}/git/x.git"),
+            ("url", f"file://{home}/y.git"),
+            ("tok", "https://octo:tok3n@example.org/a/b.git"),
+        ):
             table = "projects" if "[projects." in config.read_text() else "repos"
             file.write(f'\n[{table}.{name}]\nrepo = "{address}"\npublisher = "{publisher}"\n')
             file.flush()
     ensure_route_queues(store, load_config(str(config)))
     records = collect_all(ctx(home, "state", "config", "tickets")).records
-    assert {r.model_dump()["name"] for r in records if r.KIND == "repo"} == {"api", "local", "url"}
+    assert {r.model_dump()["name"] for r in records if r.KIND == "repo"} == {
+        "api",
+        "local",
+        "url",
+        "tok",
+    }
     text = " ".join(
         r.model_dump_json()
         for r in records
