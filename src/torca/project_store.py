@@ -63,7 +63,7 @@ Keep = Literal["keep"]
 KEEP: Keep = "keep"
 #: In an event: no value was stored, the file's value was (or is) in effect.
 FILE = "file"
-_PAUSE = "to stop a project, pause it (torca pause project:<p>) instead of setting 0"
+_PAUSE = "to stop a project, pause it (torca pause repo:<r>) instead of setting 0"
 
 
 class ProjectSettingError(ValueError):

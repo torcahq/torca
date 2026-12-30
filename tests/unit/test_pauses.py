@@ -48,8 +48,8 @@ H1 = timedelta(hours=1)
     ("scope", "host", "expected"),
     [
         ("all", "worker-1", True),
-        ("project:web", "worker-1", True),
-        ("project:api", "worker-1", False),
+        ("repo:web", "worker-1", True),
+        ("repo:api", "worker-1", False),
         ("host:worker-1", "worker-1", True),
         ("host:worker-2", "worker-1", False),
         ("runner:claude", "worker-1", True),
@@ -79,12 +79,12 @@ def test_pause_merge_and_covers(spec: JobSpec, scope: str, host: str, expected: 
 
 def test_add_pause_keeps_other_scopes_in_order() -> None:
     a = _pause("runner:claude", until=NOW + H1)
-    b = _pause("project:web", until=None, auto_resume=False, reason=PauseReason.AUTH)
+    b = _pause("repo:web", until=None, auto_resume=False, reason=PauseReason.AUTH)
     c = _pause("host:worker-1", until=NOW + H1, reason=PauseReason.MANUAL)
     pauses = add_pause(add_pause(add_pause([], a), b), c)
-    assert [str(p.scope) for p in pauses] == ["runner:claude", "project:web", "host:worker-1"]
-    again = add_pause(pauses, _pause("project:web", until=NOW + H1))
-    assert [str(p.scope) for p in again] == ["runner:claude", "project:web", "host:worker-1"]
+    assert [str(p.scope) for p in pauses] == ["runner:claude", "repo:web", "host:worker-1"]
+    again = add_pause(pauses, _pause("repo:web", until=NOW + H1))
+    assert [str(p.scope) for p in again] == ["runner:claude", "repo:web", "host:worker-1"]
     # The input list is not changed.
     assert pauses[1] is b
 
@@ -117,7 +117,7 @@ def test_expire_only_auto_resume_after_until() -> None:
 def test_manual_pause_never_expires() -> None:
     manual = _pause("all", until=None, auto_resume=False, reason=PauseReason.MANUAL)
     timed_manual = _pause("host:worker-1", until=NOW, auto_resume=False, reason=PauseReason.MANUAL)
-    publisher = _pause("project:web", until=None, auto_resume=False, reason=PauseReason.AUTH)
+    publisher = _pause("repo:web", until=None, auto_resume=False, reason=PauseReason.AUTH)
     # An auto_resume pause without an end has nothing to wait for either.
     open_ended = _pause("runner:claude", until=None, auto_resume=True)
     pauses = [manual, timed_manual, publisher, open_ended]

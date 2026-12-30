@@ -128,9 +128,9 @@ def test_guards_table(tmp_path: Path) -> None:
         ("all", None, True),
         ("host:h1", None, True),
         ("host:other", None, False),
-        ("project:web", job(project="web"), True),
-        ("project:web", job(project="api"), False),
-        ("project:web", None, False),
+        ("repo:web", job(project="web"), True),
+        ("repo:web", job(project="api"), False),
+        ("repo:web", None, False),
         ("runner:claude", job(runner="claude"), True),
         ("runner:claude", job(runner="other"), False),
         ("runner:claude", None, True),
@@ -146,7 +146,7 @@ def test_pause_guard_scopes(tmp_path: Path, scope: str, j: JobSpec | None, hit: 
     ("scope", "j", "kind"),
     [
         ("all", None, "all"),
-        ("project:web", job(project="web"), "project"),
+        ("repo:web", job(project="web"), "repo"),
         ("runner:claude", job(runner="claude"), "runner"),
         # A host pause counts nowhere either (HOST-PAUSE-SAFE): the policy submits the next run
         # after decline_delay_s, so it cannot loop fast.
@@ -165,12 +165,12 @@ def test_pause_guard_every_pause_declines_as_paused_with_its_scope(
 
 
 def test_pause_guard_prefers_a_pause_intake_knows_over_a_host_pause(tmp_path: Path) -> None:
-    pauses = [pause("host:h1"), pause("project:web")]
+    pauses = [pause("host:h1"), pause("repo:web")]
     result = PauseGuard(now=lambda: NOW).check(
         ctx(host(), tmp_path, job=job(project="web"), pauses=pauses)
     )
-    assert (result.code, result.scope) == (DECLINE_PAUSED, "project")
-    assert "project:web" in result.detail
+    assert (result.code, result.scope) == (DECLINE_PAUSED, "repo")
+    assert "repo:web" in result.detail
 
 
 def test_pause_guard_account_scope(tmp_path: Path) -> None:

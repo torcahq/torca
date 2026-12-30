@@ -91,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "281c844a3b9577912b2d38d2fdc7f3956c49673699278a2f3e15e5342962fcec",
+      "rev": "6fe9d2b8339efcabc6f3c5409d897becdbfe25243cff323decbf380532e5d56f",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -125,7 +125,16 @@
           "worker-1"
         ],
         "machines_ok": true,
-        "base": "release/2"
+        "base": "release/2",
+        "budget_day_usd": 10.0,
+        "budget_day_jobs": 40,
+        "budget_month_usd": 200.0,
+        "budget_month_jobs": null,
+        "used_day_usd": 3.5,
+        "used_day_jobs": 7,
+        "used_month_usd": 42.0,
+        "used_month_jobs": 90,
+        "budget_resumes_at": null
       }
     },
     {

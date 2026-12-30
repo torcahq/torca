@@ -22,11 +22,11 @@ required_checks = ["build"]
 type = "github"
 token = "env:TORCA_FAKE_TOKEN"
 
-[projects.api]
+[repos.api]
 repo = "https://example.org/example-org/api.git"
 publisher = "gh"
 
-[projects.api.gate]
+[repos.api.gate]
 enabled = true
 mode = "batch"
 max_batch = 4
@@ -45,12 +45,12 @@ def test_a_file_with_gate_settings_loads_with_warnings(
     path = write(config_folder, "torca.toml", OLD)
     config = load_config(path)
     assert "api" in config.projects
-    assert {key for _, key, _ in removed_settings(path)} == {"gate", "projects.api.gate"}
+    assert {key for _, key, _ in removed_settings(path)} == {"gate", "repos.api.gate"}
     assert "no longer part of torca, ignored" in caplog.text
 
 
 def test_a_project_file_with_a_gate_table_is_named(config_folder: Path) -> None:
-    write(config_folder, "torca.toml", OLD.split("[projects.api]")[0])
+    write(config_folder, "torca.toml", OLD.split("[repos.api]")[0])
     folder = config_folder / "projects"
     folder.mkdir()
     write(
@@ -69,8 +69,8 @@ def test_a_gate_without_promote_via_is_no_longer_an_error(config_folder: Path) -
         config_folder,
         "torca.toml",
         '[publishers.gh]\ntype = "github"\ntoken = "env:TORCA_FAKE_TOKEN"\n'
-        '[projects.api]\nrepo = "https://example.org/example-org/api.git"\n'
-        'publisher = "gh"\n[projects.api.gate]\nenabled = true\n',
+        '[repos.api]\nrepo = "https://example.org/example-org/api.git"\n'
+        'publisher = "gh"\n[repos.api.gate]\nenabled = true\n',
     )
     load_config(path)
 
@@ -81,7 +81,7 @@ def test_validate_warns_about_the_gate_and_still_passes(config_folder: Path) -> 
     assert result.exit_code == 0, result.output
     view = json.loads(result.stdout)
     assert view["ok"] is True
-    assert {w["key"] for w in view["warnings"]} == {"gate", "projects.api.gate"}
+    assert {w["key"] for w in view["warnings"]} == {"gate", "repos.api.gate"}
     assert all("docs/removed-gate.md" in w["message"] for w in view["warnings"])
 
 

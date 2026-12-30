@@ -1,4 +1,5 @@
-"""Intake turns a reached budget into a ``budget`` pause and one ``budget_reached`` notice."""
+"""Intake turns a reached budget (``[budget]`` or a queue's) into a ``budget`` pause and one
+``budget_reached`` notice."""
 
 from __future__ import annotations
 
@@ -9,11 +10,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from torca import queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import BUDGET_SET_BY, EVENT_BUDGET_PAUSED, IntakeDeps, intake_pass
 from torca.core.report import FINISHED_EVENT
-from torca.model import Pause, PauseReason, PauseScope
+from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import CheckResult, Notification
 from torca.store import DB_NAME, Store
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -39,7 +41,7 @@ class Recorder:
 
 
 class Env:
-    def __init__(self, tmp_path: Path, budget: dict[str, Any], project_budget: dict[str, Any]):
+    def __init__(self, tmp_path: Path, budget: dict[str, Any], queue_budget: dict[str, Any]):
         self.now = NOW
         self.store = Store(tmp_path / DB_NAME, clock=lambda: self.now)
         self.tracker = TicketsTracker(store=self.store)
@@ -54,12 +56,26 @@ class Env:
                     "api": {
                         "repo": "https://example.org/acme/api.git",
                         "publisher": "github",
-                        "budget": project_budget,
                     },
                     "web": {"repo": "https://example.org/acme/web.git", "publisher": "github"},
                 },
             }
         )
+        # The project `api` has its own queue (with the budget windows given); `web` is in the
+        # default queue. An anchor ticket per project (held: never started) carries the finished
+        # jobs, so that a queue counts the jobs of the tickets it holds.
+        queue_store.ensure_route_queues(self.store, self.config)
+        self.queue = queue_store.add_queue(
+            self.store, "gold", projects=["api"], config=self.config, actor="cli:octo"
+        ).queue
+        if queue_budget:
+            queue_store.set_queue(self.store, "gold", budget=queue_budget, actor="cli:octo")
+        self.anchor = {
+            p: self.store.add_ticket(
+                project=p, title="Anchor", created_by="cli:octo", state=ItemState.HELD
+            )[0].id
+            for p in ("api", "web")
+        }
         self.prefect.publish_host_report(
             HostReport(
                 host="host-a",
@@ -88,7 +104,7 @@ class Env:
             data: dict[str, Any] = {"project": project, "outcome": "success"}
             if cost_usd is not None:
                 data["cost_usd"] = cost_usd
-            self.store.append_event(FINISHED_EVENT, data=data)
+            self.store.append_event(FINISHED_EVENT, ticket_id=self.anchor[project], data=data)
 
     def add(self, project: str = "api") -> None:
         self.store.add_ticket(project=project, title="Fix the login", created_by="cli:octo")
@@ -97,12 +113,12 @@ class Env:
         return [p for p in self.prefect.read_pauses().pauses if p.reason is PauseReason.BUDGET]
 
 
-def _env(tmp_path: Path, budget: dict[str, Any] | None = None, **project: Any) -> Env:
-    return Env(tmp_path, budget or {}, project)
+def _env(tmp_path: Path, budget: dict[str, Any] | None = None, **queue: Any) -> Env:
+    return Env(tmp_path, budget or {}, queue)
 
 
 def test_reached_adds_pause_once(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_jobs": 3})
+    env = _env(tmp_path, budget_day_jobs=3)
     env.finished(n=3)
     env.add()
 
@@ -112,20 +128,20 @@ def test_reached_adds_pause_once(tmp_path: Path) -> None:
     pauses = env.budget_pauses()
     assert len(pauses) == 1
     pause = pauses[0]
-    assert pause.scope == PauseScope("project", "api")
+    assert pause.scope == PauseScope("queue", env.queue.id)
     assert pause.until == MIDNIGHT
     assert pause.set_by == BUDGET_SET_BY
     assert pause.auto_resume
-    assert pause.note.startswith("budget: project api 3/3 jobs today")
+    assert pause.note.startswith("queue gold is over its day budget; set at 3 jobs")
     for done in (first, second):
         assert done.selected == []
         (reason,) = done.waiting.values()
-        assert reason.startswith("budget: project api 3/3 jobs today; paused: project:api")
+        assert reason.startswith("queue gold is over its day budget; paused: queue gold")
     assert [e.data["jobs"] for e in env.store.list_events() if e.type == EVENT_BUDGET_PAUSED] == [3]
 
 
 def test_under_budget_submits(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_jobs": 3})
+    env = _env(tmp_path, budget_day_jobs=3)
     env.finished(n=2)
     env.add()
 
@@ -135,7 +151,7 @@ def test_under_budget_submits(tmp_path: Path) -> None:
 
 
 def test_notice_once_per_window(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_usd": 1.0})
+    env = _env(tmp_path, budget_day_usd=1.0)
     env.finished(cost_usd=0.6)
     env.finished(cost_usd=0.6)
 
@@ -145,8 +161,9 @@ def test_notice_once_per_window(tmp_path: Path) -> None:
 
     assert [n.kind for n in env.channel.sent] == ["budget_reached"]
     notice = env.channel.sent[0]
-    assert notice.dedup_key == "budget:project:api:day:2026-06-01T00:00:00+00:00"
-    assert "1.20/1.00 usd today" in notice.title
+    assert notice.dedup_key == f"budget:queue:{env.queue.id}:day:2026-06-01T00:00:00+00:00"
+    assert "queue gold is over its day budget" in notice.title
+    assert (notice.facts["jobs"], notice.facts["usd"]) == ("2", "1.20")
 
     # The next day the window is fresh; reaching it again sends a new notice.
     env.now = MIDNIGHT + timedelta(hours=1)
@@ -159,13 +176,13 @@ def test_notice_once_per_window(tmp_path: Path) -> None:
 
 
 def test_manual_resume_respected(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_jobs": 2})
+    env = _env(tmp_path, budget_day_jobs=2)
     env.finished(n=2)
     env.add()
     intake_pass(env.deps())
     assert len(env.budget_pauses()) == 1
 
-    # `torca resume project:api` removes the pause.
+    # `torca resume queue:gold` removes the pause.
     env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": []}))
     done = intake_pass(env.deps())
     assert len(done.selected) == 1
@@ -177,7 +194,7 @@ def test_manual_resume_respected(tmp_path: Path) -> None:
     done = intake_pass(env.deps())
     assert done.selected == []
     (pause,) = env.budget_pauses()
-    assert pause.note.startswith("budget: project api 3/2 jobs today")
+    assert pause.note.startswith("queue gold is over its day budget; set at 3 jobs")
     assert len(env.channel.sent) == 1
 
 
@@ -199,9 +216,9 @@ def test_all_scope(tmp_path: Path) -> None:
 
 
 def test_other_pause_left_alone(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_jobs": 1})
+    env = _env(tmp_path, budget_day_jobs=1)
     env.finished()
-    manual = env_pause(PauseScope("project", "api"))
+    manual = env_pause(PauseScope("queue", env.queue.id))
     env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [*e.pauses, manual]}))
 
     intake_pass(env.deps())
@@ -211,7 +228,7 @@ def test_other_pause_left_alone(tmp_path: Path) -> None:
 
 
 def test_dry_run_writes_nothing(tmp_path: Path) -> None:
-    env = _env(tmp_path, day={"max_jobs": 1})
+    env = _env(tmp_path, budget_day_jobs=1)
     env.finished()
     env.add()
 
@@ -219,13 +236,13 @@ def test_dry_run_writes_nothing(tmp_path: Path) -> None:
 
     assert done.selected == []
     (reason,) = done.waiting.values()
-    assert reason.startswith("budget: project api 1/1 jobs today")
+    assert reason.startswith("queue gold is over its day budget")
     assert env.budget_pauses() == []
     assert env.channel.sent == []
 
 
 def test_window_tz(tmp_path: Path) -> None:
-    env = _env(tmp_path, {"window_tz": "America/New_York"}, day={"max_jobs": 1})
+    env = _env(tmp_path, {"window_tz": "America/New_York"}, budget_day_jobs=1)
     env.finished()
     env.add()
 
@@ -243,3 +260,22 @@ def env_pause(scope: PauseScope) -> Pause:
 def test_config_refuses(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match="budget"):
         TorcaConfig.model_validate({"budget": bad})
+
+
+def test_a_queue_over_its_budget_stops_and_the_others_go_on(tmp_path: Path) -> None:
+    env = _env(tmp_path, budget_day_jobs=2)
+    env.finished("api", 2)
+    env.add("api")
+    env.add("web")
+
+    done = intake_pass(env.deps())
+
+    # `api` is in the queue `gold` that is over its budget; `web`, in the default queue, starts.
+    assert [c.item.project for c in done.selected] == ["web"]
+    (pause,) = env.budget_pauses()
+    assert pause.scope == PauseScope("queue", env.queue.id)
+
+    # It starts again at the end of the window: the pause ends then, and by itself.
+    assert pause.until == MIDNIGHT
+    assert pause.auto_resume
+    assert not pause.active_at(MIDNIGHT)

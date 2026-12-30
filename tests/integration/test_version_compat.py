@@ -133,6 +133,8 @@ def old_torca(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Version]:
             "--frozen",
             "--no-dev",
             "--no-editable",
+            # The configuration of the end-to-end stack names a runner of a plug-in package.
+            "--all-packages",
             "--project",
             str(source),
             "--python",

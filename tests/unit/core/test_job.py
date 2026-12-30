@@ -348,7 +348,7 @@ def test_decline_reason_of_a_pause(
 ) -> None:
     spec = make_spec(remote)
     pause = Pause(
-        scope=PauseScope(kind="project", value=spec.project),
+        scope=PauseScope(kind="repo", value=spec.project),
         reason=PauseReason.MANUAL,
         since=datetime(2026, 1, 1, tzinfo=UTC),
         set_by="cli:tester",
@@ -366,11 +366,11 @@ def test_decline_reason_of_a_pause(
 
 @pytest.mark.parametrize(
     ("kinds", "scope"),
-    [(("host",), "host"), (("host", "project"), None), (("project",), None)],
-    ids=["host", "host_and_project", "project"],
+    [(("host",), "host"), (("host", "repo"), None), (("repo",), None)],
+    ids=["host", "host_and_repo", "repo"],
 )
 def test_decline_scope_of_a_host_pause(
-    kinds: tuple[Literal["host", "project"], ...],
+    kinds: tuple[Literal["host", "repo"], ...],
     scope: str | None,
     remote: str,
     state: Path,
@@ -378,7 +378,7 @@ def test_decline_scope_of_a_host_pause(
     env: dict,
 ) -> None:
     spec = make_spec(remote)
-    values = {"host": host().name, "project": spec.project}
+    values = {"host": host().name, "repo": spec.project}
     pauses = [
         Pause(
             scope=PauseScope(kind=kind, value=values[kind]),

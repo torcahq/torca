@@ -16,7 +16,12 @@ from torca import __version__, paths
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
-from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_limits, budget_usages
+from torca.core.intake import (
+    HOST_REPORT_INTERVAL_S,
+    budget_limits,
+    budget_usages,
+    queue_budgets,
+)
 from torca.core.report import FINISHED_EVENT
 from torca.hoststate import STATES, host_state
 from torca.model import _PAUSE_KINDS
@@ -144,9 +149,9 @@ def _store_metrics(store: Store, now: datetime) -> list[Metric]:
 def _budget_metric(cfg: TorcaConfig, store: Store, now: datetime) -> Metric:
     """What each configured budget used in the window holding ``now`` (``docs/budgets.md``)."""
     used: dict[tuple[str, ...], float] = {}
-    for u in budget_usages(cfg, store.list_events(), now):
-        used[(u.limit.scope, u.limit.window, "jobs")] = u.jobs
-        used[(u.limit.scope, u.limit.window, "usd")] = u.usd
+    for u in budget_usages(cfg, store.list_events(), now, queue_budgets(store, cfg)):
+        used[(u.limit.label, u.limit.window, "jobs")] = u.jobs
+        used[(u.limit.label, u.limit.window, "usd")] = u.usd
     return _metric(
         "budget_used",
         "Jobs or US dollars a budget used in its current window.",
@@ -265,7 +270,11 @@ def collect(
         ),
         _metric("up", "1 if the component answered.", ("component",), {("prefect",): up}),
         *_store_metrics(store, now),
-        *([_budget_metric(cfg, store, now)] if budget_limits(cfg) else []),
+        *(
+            [_budget_metric(cfg, store, now)]
+            if budget_limits(cfg, queue_budgets(store, cfg))
+            else []
+        ),
         *from_prefect,
     ]
 

@@ -460,6 +460,12 @@ The result has `host`, `labels`, `old` (for Undo: `host.labels` with `old`), `ch
 any), `machine_hosts` (the hosts with a fresh report that match now) and `machines_ok` (whether one of
 them takes work); the record `host` carries `labels`. All are new optional fields.
 
+`queue.set` also takes the budget windows `budget_day_usd`, `budget_day_jobs`, `budget_month_usd` and
+`budget_month_jobs` (a number; `null` removes the cap; left out keeps it), and `old` for Undo carries the values it
+changed. The record `tqueue` carries the same four caps, `used_day_usd`, `used_day_jobs`, `used_month_usd` and
+`used_month_jobs` (what the present windows used) and `budget_resumes_at` (while the queue is over a window: when it
+ends). All are new optional fields. The record `budget` is not sent for projects: a project has no budget.
+
 `queue.add` and `queue.set` take `base`, the base branch of the queue's tickets that name none (a
 branch name; in `queue.set` the word `none` clears it, and `old` for Undo says `none` when there was
 none). The record `tqueue` carries `base` (`null`: the project's `base_branch` decides), `closed_at`

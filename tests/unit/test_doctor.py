@@ -28,7 +28,7 @@ CONFIG = """
 type = "github"
 read_token = "env:DOCTOR_TEST_TOKEN"
 
-[projects.app]
+[repos.app]
 repo = "https://github.com/example-org/app.git"
 publisher = "github"
 """
@@ -301,7 +301,7 @@ def test_public_repo_without_identity_warns(
     assert (row["ok"], row["hard"]) == (False, False)
     assert "app" in str(row["detail"])
 
-    config_file.write_text(CONFIG + '[projects.app.git]\nemail = "bot@example.org"\n')
+    config_file.write_text(CONFIG + '[repos.app.git]\nemail = "bot@example.org"\n')
     row = _rows(_run("--json", "doctor"))["identity"]
     assert row["ok"] is True
 
@@ -319,7 +319,7 @@ OLD_MERGER_CONFIG = """
 type = "github"
 token = "env:DOCTOR_TEST_TOKEN"
 
-[projects.app]
+[repos.app]
 repo = "https://github.com/example-org/app.git"
 publisher = "github"
 base_branch = "stage"

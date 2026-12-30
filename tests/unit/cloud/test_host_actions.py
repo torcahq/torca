@@ -178,13 +178,13 @@ def test_resume_host_lifts_only_the_host_pause(env: Env) -> None:
             since=now,
             set_by="cli:me@here",
         )
-        for scope in ("all", "project:api", "runner:claude", "host:host-a", "host:host-b")
+        for scope in ("all", "repo:api", "runner:claude", "host:host-a", "host:host-b")
     ]
     env.prefect.update_pauses(lambda _: PausesEnvelope(installation="inst01", pauses=pauses))
     request = env.ask("resume_host", "host-a")
     env.run(rounds=3)
 
-    assert set(env.held()) == {"all", "project:api", "runner:claude", "host:host-b"}
+    assert set(env.held()) == {"all", "repo:api", "runner:claude", "host:host-b"}
     assert env.results()[request["id"]]["result"] == {"host": "host-a", "lifted": True}
     assert env.events[0][0] == "cloud.host_resumed"
 
