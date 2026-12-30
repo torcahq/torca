@@ -17,7 +17,7 @@ import pytest
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
-from torca.core.report import FINISHED_EVENT
+from torca.core.report import FINISHED_EVENT, parse_job_key
 from torca.model import PauseReason
 from torca.plugins import CheckResult, Notification
 from torca.prefect_io import StateType
@@ -100,6 +100,7 @@ def test_jobs_per_day_3(tmp_path: Path) -> None:
             store.append_event(
                 FINISHED_EVENT,
                 job_key=c.spec.job_key,
+                ticket_id=int(parse_job_key(c.spec.job_key).id),
                 data={"project": "app", "outcome": "success", "cost_usd": 0.5},
             )
         now[0] += timedelta(minutes=10)
