@@ -19,6 +19,8 @@ A **route** says what a machine must have; a **queue** says in which order and h
 | priority | `high`, `normal`, `low` | `normal` |
 | weight | 1 or more; the queue's share is its weight against the weights of the queues of the same priority | `1` |
 | max running | a number, or `none` for no limit | `none` |
+| machines | `any`, or a list of `host:<name>` and `label:<label>` (see [Which machines a queue may use](#which-machines-a-queue-may-use)) | `any` |
+| base | a branch name, or `none`: the base branch of its tickets that name none (see [The base branch](#the-base-branch)) | `none` |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
@@ -78,7 +80,9 @@ After an upgrade there is one queue per route, all normal, weight 1 and no limit
 the same as before queues existed, so torca keeps the rule from before (the fair share over all projects, whatever
 their queue) **until a person makes a queue or changes a queue's priority, weight or limit**. From then on the queue
 rule above is used, also if the change is undone later. Renaming a queue, choosing another default queue and assigning
-projects or tickets do not start it. `torca queue list` says which rule is used (`rule: projects` or `rule: queues`).
+projects or tickets do not start it. A queue made by a ticket that names it
+(`queue` on [a new ticket](writing-tickets.md#handing-tickets-over-with-their-queue)) is made by a person: it starts
+the rule, like `torca queue add`. `torca queue list` says which rule is used (`rule: projects` or `rule: queues`).
 
 A queue's pause holds under either rule.
 
@@ -93,6 +97,45 @@ A queue's pause holds under either rule.
 | `paused: queue <name> until <time>` | the queue is paused (`torca pause queue:<name>`) |
 | `behind queue <name>` | a ticket of that queue took the last free slot: a queue of higher priority, or one of the same priority that is further behind its share |
 
+## When a queue starts nothing
+
+A queue can wait for hours behind others, or on a limit nobody remembers. The Bridge then sends one `queue_idle`
+notice (a warning) that names the queue, how many of its tickets could start, since when it started none, and the
+most common stored wait reason of those tickets: `limit reached`, `queue paused`, `paused`, `budget reached`,
+`no machine`, `none of its machines takes work`, `machines full` or `behind queue <name>`.
+
+- A ticket **could start** when it is `ready` and waits for no other ticket: every ticket in its `after` is `done`,
+  and its stored reason is not `after` or an overlap. The tickets that wait for another ticket are those the
+  `work_stuck` notice speaks for ([operations](operations.md)), so the two never name the same tickets; both can
+  come in the same pass.
+- The wait begins at the latest of: the queue's last start, the time its oldest such ticket could start (its own last
+  change of state, when its newest prerequisite was done, or when a person's change moved it to this queue), the end
+  of the queue's last hold (below) and the last start of the Bridge. A pass counts as a start when no pass ran before
+  it (just upgraded) or the last one is more than 30 minutes and three `[reconcile] interval_s` ago (the Bridge was
+  off); it is marked with `reconcile.queue_idle_ended`, queue `*`, `why` `bridge_start`. So the time a person held the
+  queue, or the Bridge was off, does not count, and the first pass after an upgrade sends nothing at once; a quick
+  restart, a slow pass, or a comment on a ticket does not reset the wait. Each pass runs in a new process, so the time
+  of the last pass is kept in the store (table `queue_idle_pass`, one row; store schema 23), not as an event: a pass
+  in between writes no event and sends nothing to torca Cloud. The notice comes when the wait is longer ago than
+  `[reconcile] queue_idle_after_s` (default `6h`; `0` switches it off).
+- One notice per episode, not per pass: the next comes only after the queue started something or had nothing that
+  could start. A pause or a restart of the Bridge in between does not send it again. The Bridge keeps this in its
+  events (`reconcile.queue_idle`, and `reconcile.queue_idle_ended` when an episode ends), so a restart does not send
+  it again.
+- Nothing is sent while a person paused `all` or the queue, or while a tracker or forge outage pause holds; such a
+  pause is a hold, and the wait starts again at the first pass after it ends. A ticket of a project a person
+  paused does not count; when it leaves the queue with no other ticket that could start, that is a hold too, so a
+  short project pause does not send the notice again. A pause set by a budget or a quota does not silence it: that
+  is a limit someone may have forgotten. A failed read of Prefect or of the store sends nothing; the next pass
+  looks again.
+- Each pass reads the ready tickets that wait for no other ticket (without their text), their stored reasons and
+  the few `reconcile.queue_idle*` events; it reads the starts only for a queue whose wait is already long enough,
+  newest first and back to the start of that wait. On a store with 5,000 tickets and 60,000 events a pass with
+  nothing to report takes about 10 ms.
+- The notice reaches torca Cloud like the other notices, as its event ([cloud protocol](cloud-protocol.md)).
+
+`torca plan --check` tells how well the forecast guesses what starts next ([work queues](queues.md#how-good-the-forecast-is)).
+
 ## Pausing a queue
 
 ```
@@ -105,6 +148,106 @@ id, so it holds after a rename; `torca status` shows it with the queue's present
 pause: it is kept apart from the other pauses (`queue_pauses` in `torca_pauses`), so no newer `min_worker_version`
 is needed.
 
+## Which machines a queue may use
+
+```
+torca hosts label add worker-2 gpu big
+torca hosts label rm worker-2 big
+torca hosts label list
+torca queue set gpu-work --machines host:worker-1,label:gpu
+torca queue add nightly --machines label:big
+torca queue set gpu-work --machines any
+```
+
+A queue takes any machine unless a person gives it a list. A host matches when its name or one of its
+labels is in the list; a list needs at least one entry. Labels are lower-case letters, digits and single
+hyphens (at most 32), set by a person and kept in the Bridge's store; a label of a host that is offline
+or was forgotten is kept. Every change of a host's labels is one host event (who, when, the old and the
+new labels); `queue set --machines` is one queue event like the other settings. The same value again
+writes nothing. All of it takes `--json` and works through the [remote CLI](remote-cli.md).
+
+**Setting machines does not switch on the queue order**: tickets still start by the rule in force
+([When the queue rule starts](#when-the-queue-rule-starts)); only where they may run changes.
+
+**The workers keep the binding.** Workers pull their runs ([queues](queues.md#how-waiting-jobs-are-shared)),
+so the Bridge cannot place a run itself:
+
+- Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
+  the first run from intake, the next run of a ticket (retry, next tier step) and the run the
+  reconciler submits for a claim without a run. Runs submitted without a ticket queue (a batch train's
+  jobs) are never marked.
+- The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they
+  change and again at every intake pass, as it publishes the pauses. Workers read it at every poll that
+  finds runs, so a change needs no restart and stops no running job. A run already submitted but not
+  started follows the new binding (also one submitted before its queue was bound).
+- A worker never takes a run of a bound queue that it does not match, not even an overdue one. A host
+  that does not match is not a peer for that run, so no worker waits for it.
+- The variable lists every queue: a bound one with its selectors, the others (and deleted ones) with
+  `null`. A worker that cannot read `torca_machines`, or finds no such variable, leaves every marked
+  run in its queue and takes the other runs as before. A marked run of a queue the variable does not
+  list (bound after the variable was last written) is left alone too: "not published yet" is not "no
+  longer bound".
+- When an intake pass cannot publish (or confirm) the variable, the tickets of bound queues are not
+  started in that pass; they wait with code `machines` (argument `published: false`) and the text
+  `queue <name>: which machines it may use could not be published to the workers; tried again next
+  pass`. The other queues start as before.
+
+**Planning.** Intake and the forecast count, for a ticket of a bound queue, only the free slots of the
+matching hosts, and its likely host is one of them. Each bound queue has a look-ahead of its own
+(`[intake] lookahead`), so it neither uses up nor is kept from the look-ahead of the other queues.
+So the runs waiting in all can be up to `lookahead` more for each bound queue than without bindings. Runs
+of other queues are counted on other hosts where they can, so no free slot is left unused or counted
+twice.
+
+**No machine.** When no matching host takes work (offline, paused, draining, on other routes, or the
+list matches no host), the queue's tickets wait with code `machines` and a text such as
+`queue gpu-work: no machine of host:worker-1 takes work (worker-1 offline)`. Nothing moves to another
+machine by itself: change the list or bring a machine back.
+
+**Old workers.** A worker of a torca before 1.5.12 (1.5.11 and older) does not know bindings and would take such runs
+anywhere. So `--machines` with a list is refused while any worker with a fresh host report (90 s) runs
+an older torca; the error names it and its version: upgrade it first (`torca worker upgrade`). A
+worker that was offline and comes back old after a queue was bound takes the queue's runs like any
+other run until it is upgraded; the Bridge does not stop it (`min_worker_version` is not raised for
+this, because the binding lives in the store, not in the config). Upgrade every worker, also the ones
+that are offline, before you bind a queue.
+
+## The base branch
+
+A ticket's base branch is the branch its job clones from and its pull request targets. It belongs to the work, not to
+the repository, so a second line of work on one repository (a milestone or a release branch) needs no second project.
+One function works it out, and the job spec, the pull request's target, `ticket show`, the forecast and the landing
+watch all use it:
+
+1. the ticket's own `base` (`torca ticket add --base B`, `"base"` on a `--json -` line, `base` on a ticket of a
+   [story file](writing-tickets.md)), else
+2. the base of the ticket's queue (`torca queue add|set <q> --base B`; `--base none` clears it; the `queue` object of
+   a hand-over takes `base` when it makes the queue), else
+3. the project's `base_branch`.
+
+`torca ticket show` says where the value came from, for example `release/2 (queue rel)`, `milestone/7 (ticket)` or
+`main (project)`. A ticket with no base anywhere behaves exactly as before.
+
+- **A ticket keeps its base.** The base it resolved to from its own value or its queue's when it was first claimed
+  stays, also when the ticket is retried or in review: changing the queue's base later does not move a running or
+  reviewed ticket. A ready ticket that was never claimed follows the change. `torca ticket requeue --reset` takes the
+  base again.
+- **Nothing is pushed to the base.** The worker clones from it and opens a pull request against it, as before.
+  `push_to` is unchanged and independent.
+- **A base that is not on the remote** ends the job with its own cause (`base_missing`), and the ticket is blocked at
+  once with a text that names the branch. It is not retried. Create the branch, then `torca ticket requeue <id>`;
+  or change the queue's base, then `torca ticket requeue --reset <id>`.
+- **The landing watch and the overlap check compare tickets of one repository and one base.** Two tickets with the
+  same `touches` on different bases of a repository run together; on the same base they do not.
+- **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does
+  not switch on the queue rule.
+- A project that publishes to [torca repos](repos.md) keeps its own `base_branch` only: a ticket or queue base that
+  differs from it is refused when the job is made, with a text that says so.
+
+The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per project, so it
+is made only when the failing base is the project's own. Tickets that fail verify on another base are handled as any
+failed ticket, and they never pause the project.
+
 ## Running jobs and restarts
 
 Every job run gets the tag `torca-queue:<id>`. After the Bridge restarts, the running and submitted jobs count for
@@ -113,7 +256,8 @@ ticket's present queue.
 
 ## Which queue a ticket is in
 
-1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), else
+1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), or that the ticket named when it
+   was added (`"queue"`, `--queue`; it is the same record), else
 2. its project's queue (`torca queue assign <q> --project <p>`), else
 3. the queue made from its route, else
 4. the default queue.
@@ -122,25 +266,34 @@ ticket's present queue.
 
 ```
 torca queue list
+torca queue list --all
 torca queue show gpu
 torca queue add
 torca queue add nightly --priority low --weight 2 --max-running 1
 torca queue set nightly --max-running none
 torca queue set nightly --default
+torca queue set nightly --base release/2
+torca queue set nightly --base none
 torca queue rename nightly overnight
 torca queue assign overnight --project api --project web
 torca queue assign overnight --ticket 42
 torca queue rm overnight
 torca queue restore overnight
+torca queue close overnight
+torca queue reopen overnight
 ```
 
 Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca --on <bridge> queue list`).
 
-- `list` shows each queue's name, priority, share, limit, projects, and its running, ready and held tickets, and
+- `list` shows each open queue's name, priority, share, limit, projects, and its running, ready and held tickets, and
   which rule chooses the tickets that start (see [When the queue rule starts](#when-the-queue-rule-starts)).
-- `show` adds the queue's id, route, old names and its history.
+  `--all` also shows the [closed](#closing-a-queue) queues, marked `(closed)`.
+- `show` adds the queue's id, route, how it was made, old names and its history; it works for a closed queue.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
+- `torca ticket edit <id> --queue <q>` moves a held or ready ticket to an existing queue like `assign --ticket`, with
+  the other fields of the ticket ([changing a waiting ticket](writing-tickets.md#changing-a-waiting-ticket)); it never
+  makes a queue.
 
 Every change is one queue event (who, when, what, the old and the new value), shown by `show`. A change to the value
 a queue already has writes nothing.
@@ -187,6 +340,32 @@ There is always exactly one default queue. It can be renamed and changed, but no
 `torca queue set <q> --default` makes another queue the default. A queue named `default` must be renamed before
 another queue becomes the default, since only the default queue may have that name.
 
+## Closing a queue
+
+A planner's hand-over can make a queue for each piece of work (`ticket add --queue`, see
+[writing tickets](writing-tickets.md#handing-tickets-over-with-their-queue)). When the work is done the queue is
+closed, so a list of dead queues does not hide the live ones.
+
+- **How a queue was made.** A queue remembers it (`made by` in `show`; `origin` in `--json`): `handover` when a new
+  ticket named a queue that was missing, `person` for everything else: `torca queue add`, the web request, a queue
+  made from a route, and every queue that existed when the Bridge was upgraded.
+- **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
+  none of its tickets is held, ready, claimed, running or in review. A ticket that is done, cancelled, blocked or
+  waiting for a retry does not keep it open. The default queue, a queue a person made, a queue made from a route and
+  a queue with a project stored in it (`queue assign --project`) never close by themselves.
+- **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
+  stay. A paused queue that closes keeps its pause. The queue's name stays taken.
+- **A closed queue** is left out of `torca queue list` and has no share: the share of the other queues is worked out
+  without it. `queue list --all` shows it; `queue show` works.
+- **It opens again** when a ticket is added to it (a hand-over that names it says `created: false` and keeps its old
+  settings) or moved into it, and at a pass when a ticket of it is held, ready, claimed, running or in review (a
+  ticket of a project or route that points to it, or one that was unblocked). `torca queue reopen <q>` opens it by
+  hand. Each is one `reopen` event; opening an open queue writes nothing. A queue a hand-over made closes again
+  when its work is done again, also after `reopen` by hand with no ticket in it.
+- **`torca queue close <q>`** closes any queue by hand but the default queue. It is refused while the queue has a
+  ticket that is not done or cancelled, and writes nothing for a queue that is closed already. A person-made queue
+  closed this way stays closed until a ticket comes to it or `queue reopen`.
+
 ## Deleting and restoring
 
 `torca queue rm <q>` deletes a queue. Its projects and the tickets moved into it go to the default queue. Running jobs
@@ -195,17 +374,71 @@ are not touched.
 `torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
 the default queue, and the moved tickets that have not started. The name stays reserved in that time.
 
+## The tracker's priority
+
+A tracker's priority says how much the work matters; torca's `priority` says when a ticket gets a machine. A ticket
+keeps them apart: `tracker_priority` is the tracker's own word (such as `P1` or `High`, at most 64 characters),
+stored exactly as given and never changed by torca, and torca never writes its priority back to a tracker.
+
+Each project maps the tracker's words to torca's 0 to 100 in `torca.toml`:
+
+```toml
+[projects.api]
+# The tracker's word (matched ignoring case and surrounding spaces) -> torca's priority.
+tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest = 10 }
+```
+
+A word not in the map gives 50. **A mapped value never reaches Urgent:** it is cut to one below
+`[intake] urgent_priority`, so with the default 100 the word mapped to 100 gives 99. Only a person makes a ticket
+urgent. When `urgent_priority` or the map changes later, every held or ready ticket that follows its tracker takes
+the new value at the next intake pass, with one ticket event each. The pass reads those tickets first and takes
+the store's write lock only when one of them is to change.
+
+**Follow or override.** A ticket added without `priority` follows the map (`follows_tracker`), also when the tracker gives
+its first word later; until then its priority is 50. An explicit `priority` given when the ticket is added stands as before. Once a person sets the
+priority (`ticket set --priority`, `ticket move`, or a request from the web app), a later tracker change updates
+`tracker_priority` only. That holds also when the person picks the priority or place the ticket has already: on a
+following ticket that ends following, with one event naming who chose; the same call again changes nothing.
+Before the tracker's first word such a choice writes nothing, and a later word is stored but not followed.
+`torca ticket set <id> --follow-tracker` gives the priority back to the tracker. A tracker or map change that gives a
+following ticket another priority puts it among the tickets of that priority by age, as a new ticket.
+
+```sh
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P1
+# The tracker sends the ticket again with a new word: the update path.
+torca ticket add "Fix login" --repo api --external-ref JIRA:API-7 --tracker-priority P0
+torca ticket set 12 --tracker-priority P2        # the same, by ticket id
+torca ticket set 12 --follow-tracker             # follow the tracker again after a person's choice
+```
+
+`--tracker-priority` is also a key of `ticket add --json -` lines and of story files. A tracker change to a held or
+ready ticket writes one ticket event with who, the old and the new word and priority; on a claimed or later ticket
+it is stored and has no effect on that run. The same word again writes nothing. A person's change and a tracker
+sync at the same moment each run in one store transaction: the person's priority stands either way.
+`ticket show` and `ticket list --json` give `tracker_priority`, `follows_tracker` and `tracker_differs` (torca's
+priority is not what the map gives for the word).
+
+**After the upgrade nothing changes:** tickets from before have no tracker priority and do not follow one, and a
+ticket without a tracker's word is added, ordered and started exactly as before. A ticket from before does
+not start following when a tracker word arrives later; `--follow-tracker` makes it.
+
 ## From the web app
 
 A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
-counts, pause, old names, and a deleted queue while it can be restored), and each ticket's and project's
+counts, pause, old names, `closed_at`, `origin` (how it was made), and a deleted queue while it can be restored), and each ticket's and project's
 queue, and each project's share and limit in effect. With `[cloud] queue_actions = true` the web app can also
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue, share and limit
 (`project.set`); each request runs the same code as the command and the history names
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
-it: see [cloud](cloud.md#queue-actions).
+it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
+`ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker
+([protocol](cloud-protocol.md)). `queue.add` and `queue.set` take `base`; the record `tqueue` carries `base`, and
+the record `ticket` the `base` its job uses.
 
 ## Backups
 
-`torca backup` and `torca restore` keep the queues and the values set with `torca project set`: they are part of
-the store.
+`torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
+`torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
+`host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`; schema 25 adds
+`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`). A ticket
+that was claimed before the upgrade keeps resolving to its project's base.

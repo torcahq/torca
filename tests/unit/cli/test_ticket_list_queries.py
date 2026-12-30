@@ -3,6 +3,7 @@ of queries."""
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ import torca.store as store_module
 from torca.control import tickets as control
 from torca.model import ItemState
 from torca.store import DB_NAME, MIGRATIONS, Store, StoreError
+from torca.store_migrations import m0020_events_ticket
 
 CONFIG = """
 [bridge]
@@ -95,9 +97,18 @@ def test_migration_from_the_previous_schema_with_data(
 ) -> None:
     old = tmp_path / "old" / DB_NAME
     with monkeypatch.context() as patched:
-        patched.setattr(store_module, "MIGRATIONS", MIGRATIONS[:-1])
+        # The schema before m0020; later migrations add columns that today's add_ticket writes.
+        previous = MIGRATIONS.index(m0020_events_ticket.STATEMENTS)
+        patched.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
         before = Store(old)
-        ticket = before.add_ticket(project="api", title="t", created_by="cli:a")[0]
+        with before.transaction() as db:
+            db.execute(
+                "INSERT INTO tickets (project, title, body, labels_json, priority, state,"
+                " created_by, created_at, updated_at, after_json, overrides_json)"
+                " VALUES ('api', 't', '', '[]', 50, 'ready', 'cli:a',"
+                " '2026-06-01T12:00:00.000000Z', '2026-06-01T12:00:00.000000Z', '[]', '{}')"
+            )
+        ticket = SimpleNamespace(id=1)
         before.append_event("job.finished", ticket_id=ticket.id, data={"n": 1})
         before.append_event("note")
         # A read-only torca of the next version refuses a store of the previous one.

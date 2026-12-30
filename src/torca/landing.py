@@ -22,12 +22,15 @@ class InflightItem:
     """A ticket whose result is not merged yet (``claimed``, ``running``, ``in_review``, ``retry``).
 
     ``repo`` is the repository's ``owner/name`` (the job spec's ``repo.slug``); ``paths`` is the
-    ticket's ``touches`` together with the files its latest run changed.
+    ticket's ``touches`` together with the files its latest run changed. ``base`` is the base
+    branch of its job: two tickets hold each other only on the same base (``None``: not known,
+    counts as the same).
     """
 
     ticket_id: str
     repo: str
     paths: tuple[str, ...]
+    base: str | None = None
 
 
 def _is_glob(entry: str) -> bool:
@@ -79,7 +82,7 @@ def _matches(glob: str, path: str) -> bool:
 def glob_matches(glob: str, path: str) -> bool:
     """Whether the repository path ``path`` lies inside ``glob``: equal to it, under it when it
     is a folder (ends in ``/``), or matched by it (``*`` and ``?`` inside one segment, ``**``
-    across segments). The merger's ``hold_paths`` use it too."""
+    across segments)."""
     return _covered(_norm(path), _norm(glob))
 
 

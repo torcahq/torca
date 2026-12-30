@@ -23,6 +23,8 @@ from torca import queues as rules
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
+from torca.control import machines as machines_control
+from torca.machines import MachinesError, check_selectors
 from torca.model import ItemState
 from torca.store import Store, StoreError
 
@@ -37,11 +39,13 @@ __all__ = [
     "actor_here",
     "add_queue",
     "assign",
+    "close_queue",
     "delete_queue",
     "list_queues",
     "open_queues",
     "read_queues",
     "rename_queue",
+    "reopen_queue",
     "restore_queue",
     "set_queue",
     "show_queue",
@@ -83,6 +87,16 @@ class QueueView(ViewModel):
     changed_at: datetime
     changed_by: str
     deleted_at: datetime | None = None
+    #: When the queue was closed; ``None`` while it is open. A closed queue has no share.
+    closed_at: datetime | None = None
+    #: How it was made: ``person`` (``queue add``, the web request, a route, or a queue that
+    #: existed before queues were closed) or ``handover`` (a ticket named it). Only a hand-over's
+    #: closes by itself.
+    origin: str = "person"
+    #: The machines the queue may use (``host:<name>``, ``label:<label>``); ``None`` is any.
+    machines: list[str] | None = None
+    #: The base branch of its tickets that name none; ``None``: the project's decides.
+    base: str | None = None
 
 
 class QueueListView(ViewModel):
@@ -135,7 +149,7 @@ def _errors() -> Iterator[None]:
         yield
     except queue_store.QueueNotFound as error:
         raise NotFound(str(error)) from error
-    except (rules.QueueRuleError, queue_store.QueueConflict) as error:
+    except (rules.QueueRuleError, queue_store.QueueConflict, MachinesError) as error:
         raise QueueError(str(error)) from error
     except (StoreError, sqlite3.Error, OSError) as error:
         raise QueueError(str(error)) from error
@@ -186,7 +200,7 @@ def _views(
     projects: dict[str, set[str]] = {}
     for project in {*config.projects, *lookup.projects}:
         projects.setdefault(lookup.project_queue(project).id, set()).add(project)
-    live = list(lookup.queues.values())
+    live = [q for q in lookup.queues.values() if q.closed_at is None]
     return [
         QueueView(
             id=q.id,
@@ -206,6 +220,10 @@ def _views(
             changed_at=q.changed_at,
             changed_by=q.changed_by,
             deleted_at=q.deleted_at,
+            closed_at=q.closed_at,
+            origin=q.origin,
+            machines=None if q.machines is None else list(q.machines),
+            base=q.base,
         )
         for q in queues
     ]
@@ -223,13 +241,14 @@ def _change(
     )
 
 
-def list_queues(config_path: str | None = None) -> QueueListView:
-    """Every queue, by name."""
+def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> QueueListView:
+    """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``)."""
     config, store = _open(config_path)
     with _errors():
         shares = queue_store.queue_shares_in_effect(store)
+        queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
         return QueueListView(
-            queues=_views(store, config, queue_store.list_queues(store)),
+            queues=_views(store, config, queues),
             rule="queues" if shares else "projects",
             note=SHARES_NOTE if shares else LATER_NOTE,
         )
@@ -272,10 +291,17 @@ def add_queue(
     default: bool = False,
     projects: Sequence[str] = (),
     actor: str | None = None,
+    machines: Sequence[str] | None = None,
+    base: str | None = None,
 ) -> QueueChangeView:
-    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing)."""
+    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing).
+    ``machines`` binds it (refused while an old worker would not keep the binding)."""
     config, store = _open(config_path)
     _check_projects(config, projects)
+    if machines is not None:
+        with _errors():
+            machines = check_selectors(machines)
+        _check_workers(config, None)
     with _errors():
         change = queue_store.add_queue(
             store,
@@ -287,7 +313,12 @@ def add_queue(
             actor=actor or _actor(),
             projects=projects,
             config=config,
+            machines=machines,
+            base=base,
         )
+    if machines is not None:
+        machines_control.publish(config, store)
+    with _errors():
         return _change(store, config, "add", change)
 
 
@@ -299,10 +330,20 @@ def set_queue(
     weight: int | None = None,
     max_running: int | queue_store.Keep | None = "keep",
     default: bool = False,
+    machines: Sequence[str] | queue_store.Keep | None = "keep",
+    base: str | queue_store.Keep | None = "keep",
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
+    """Change a queue's settings. ``machines``: ``None`` is any machine, a list binds the queue
+    (refused while a worker of the queue's route with a fresh report runs an older torca)."""
     config, store = _open(config_path)
+    if machines != "keep" and machines is not None:
+        with _errors():
+            machines = check_selectors(machines)
+            queue, _ = queue_store.find_queue(store, ref)
+        if queue.machines != machines:
+            _check_workers(config, None)
     with _errors():
         change = queue_store.set_queue(
             store,
@@ -311,10 +352,21 @@ def set_queue(
             weight=weight,
             max_running=max_running,
             default=default,
+            machines=machines,
+            base=base,
             actor=actor or _actor(),
             guard=guard,
         )
+    if change.changed and "machines" in change.detail.get("new", {}):
+        machines_control.publish(config, store)
+    with _errors():
         return _change(store, config, "set", change)
+
+
+def _check_workers(config: TorcaConfig, route: str | None) -> None:
+    """``route`` ``None``: every route counts. A queue's tickets can come from any route (its
+    projects may be on any), so every worker with a fresh report is checked."""
+    machines_control.check_workers(config, route)
 
 
 def rename_queue(
@@ -344,6 +396,37 @@ def delete_queue(
     with _errors():
         change = queue_store.delete_queue(store, ref, actor=actor or _actor(), guard=guard)
         return _change(store, config, "rm", change)
+
+
+def close_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
+    """Close a queue by hand (not the default queue; refused while it has a ticket that is not done
+    or cancelled). Nothing is deleted; a ticket added to it opens it again."""
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.close_queue(
+            store, ref, config=config, actor=actor or _actor(), guard=guard
+        )
+        return _change(store, config, "close", change)
+
+
+def reopen_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
+    """Open a closed queue again, with the settings it had."""
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.reopen_queue(store, ref, actor=actor or _actor(), guard=guard)
+        return _change(store, config, "reopen", change)
 
 
 def restore_queue(

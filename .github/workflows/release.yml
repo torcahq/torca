@@ -34,7 +34,8 @@ jobs:
           # No cache: nothing from an earlier run goes into a release.
           enable-cache: false
       # The version is the pushed tag, also when the same commit carries a candidate tag.
-      - run: SETUPTOOLS_SCM_PRETEND_VERSION="${GITHUB_REF_NAME#v}" uv build
+      # torca and the runner packages of plugins/, which name exactly this torca.
+      - run: scripts/build_release.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dist
@@ -96,7 +97,7 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PWD/dist:/dist:ro" --volume "$PWD/wheelhouse:/wheelhouse" \
             "python:${PYTHON_VERSION}-bookworm" \
-            python -m pip wheel --wheel-dir /wheelhouse "/dist/${wheel}[claude]"
+            sh -c 'python -m pip wheel --wheel-dir /wheelhouse "/dist/$1[claude]" /dist/torca_runner_*.whl' sh "$wheel"
           tarball="torca-${version}-wheelhouse-linux-$(uname -m)-py${PYTHON_VERSION}.tar.gz"
           tar -czf "$tarball" -C wheelhouse .
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"

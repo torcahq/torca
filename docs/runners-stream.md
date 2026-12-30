@@ -1,9 +1,9 @@
 # Writing a stream runner
 
 A *stream runner* runs an agent that torca starts as its own child process and that reports what it
-does in JSON files: Claude through the Agent SDK today, Codex and Gemini later. The generic part
+does in JSON files: Claude through the Agent SDK, and Codex and Gemini as [plug-in packages](runner-plugins.md). The generic part
 lives in `torca.runners.stream.StreamRunner`; a new runner is one subclass, a mapping table and a
-set of recorded fixtures. `torca.runners.claude_agent` is the worked example.
+set of recorded fixtures. `torca.runners.claude_agent` is the worked example; `plugins/torca-runner-codex` is another.
 
 ## What the base does
 

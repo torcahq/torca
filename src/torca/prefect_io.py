@@ -522,9 +522,10 @@ QUEUE_TAG = "torca-queue:"
 """Tag prefix of a job run's ticket queue id (``docs/ticket-queues.md``)."""
 
 
-def job_tags(spec: JobSpec, queue: str | None = None) -> list[str]:
+def job_tags(spec: JobSpec, queue: str | None = None, *, machines: bool = False) -> list[str]:
     """Tags of a job run (SPEC §8.3 with the R31 cut: no tier tag), and ``torca-queue:<id>`` of
-    the ticket queue it was started from, when known."""
+    the ticket queue it was started from, when known. ``machines``: the queue is bound to
+    machines, so the run also gets ``torca-machines`` (QUEUES-MACHINES, :mod:`torca.machines`)."""
     tags = [
         "torca",
         f"torca-project:{spec.project}",
@@ -535,6 +536,8 @@ def job_tags(spec: JobSpec, queue: str | None = None) -> list[str]:
     ]
     if queue:
         tags.append(f"{QUEUE_TAG}{queue}")
+    if machines:
+        tags.append("torca-machines")
     return tags
 
 
@@ -859,7 +862,11 @@ def _create_run(
 
 
 def submit_job(
-    spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+    spec: JobSpec,
+    scheduled_time: datetime | None = None,
+    *,
+    queue: str | None = None,
+    machines: bool = False,
 ) -> RunInfo:
     """Create the job run of ``spec`` (SPEC §8.3), or return the existing one for its key (V2).
 
@@ -873,7 +880,7 @@ def submit_job(
         parameters={"spec": spec.model_dump(mode="json", by_alias=True)},
         idempotency_key=spec.job_key,
         name=job_run_name(spec),
-        tags=job_tags(spec, queue),
+        tags=job_tags(spec, queue, machines=machines),
         work_queue_name=queue_for(spec.route, spec.runner.name),
         scheduled_time=scheduled_time,
         op="submit_job",

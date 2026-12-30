@@ -1,0 +1,109 @@
+"""The ``queue`` of a new ticket (LEAN-TICKET-QUEUE): a name, or a name with the details of
+``torca queue add``. Used by ``ticket add --json -``, story files and ``ticket add --queue``.
+
+Only the shape is checked here, with the rules of :mod:`torca.queues`; whether the queue exists,
+or its name is held by another queue, is read from the store (:mod:`torca.queue_store`).
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    WithJsonSchema,
+    field_validator,
+)
+
+from torca import queues as rules
+from torca.bases import check_base
+
+__all__ = ["QueueRef", "QueueSpec"]
+
+
+class QueueSpec(BaseModel):
+    """A queue named by a new ticket, with the details to make it with when it is missing."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, frozen=True)
+
+    name: str
+    priority: str | None = None
+    weight: int | None = None
+    #: A number, or ``"none"`` / ``null`` for no limit.
+    max_running: int | Literal["none"] | None = None
+    #: The base branch of the queue's tickets that name none (LEAN-TICKET-BASE).
+    base: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        # ``default`` may be named when it exists; only making a queue of that name is refused
+        # (:func:`torca.queue_store.hand_over_in`).
+        return rules.check_name(value, default=True)
+
+    @field_validator("priority")
+    @classmethod
+    def _priority(cls, value: str | None) -> str | None:
+        if value is not None and value not in rules.PRIORITIES:
+            raise ValueError(f"priority must be one of {', '.join(rules.PRIORITIES)}")
+        return value
+
+    @field_validator("weight")
+    @classmethod
+    def _weight(cls, value: int | None) -> int | None:
+        return None if value is None else rules.check_weight(value)
+
+    @field_validator("base")
+    @classmethod
+    def _base(cls, value: str | None) -> str | None:
+        return None if value is None else check_base(value)
+
+    @field_validator("max_running")
+    @classmethod
+    def _max_running(cls, value: int | str | None) -> int | str | None:
+        if isinstance(value, int):
+            rules.check_max_running(value)
+        return value
+
+    def details(self) -> dict[str, str | int | None]:
+        """The details the writer gave, as the queue stores them (``max_running`` ``None`` is no
+        limit). A key that was left out is not here."""
+        given = self.model_fields_set
+        out: dict[str, str | int | None] = {}
+        if "priority" in given and self.priority is not None:
+            out["priority"] = self.priority
+        if "weight" in given and self.weight is not None:
+            out["weight"] = self.weight
+        if "max_running" in given:
+            out["max_running"] = None if self.max_running in (None, "none") else self.max_running
+        if "base" in given and self.base is not None:
+            out["base"] = self.base
+        return out
+
+
+def _spec(value: object) -> object:
+    return {"name": value} if isinstance(value, str) else value
+
+
+_SCHEMA: dict[str, object] = {
+    "description": "A queue name, or an object that also gives the details to make it with.",
+    "anyOf": [
+        {"type": "string"},
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "priority": {"enum": list(rules.PRIORITIES)},
+                "weight": {"type": "integer", "minimum": 1},
+                "max_running": {"anyOf": [{"type": "integer", "minimum": 0}, {"const": "none"}]},
+                "base": {"type": "string", "minLength": 1},
+            },
+        },
+        {"type": "null"},
+    ],
+}
+
+#: ``queue`` as a field: a name or an object, read into a :class:`QueueSpec`.
+QueueRef = Annotated[QueueSpec | None, BeforeValidator(_spec), WithJsonSchema(_SCHEMA)]

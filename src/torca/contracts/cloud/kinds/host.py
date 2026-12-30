@@ -79,6 +79,9 @@ class HostData(KindData):
     """The host is busy and takes no new job (LOAD-GATE); ``None``: not measured or older."""
     busy_reason: str | None = None
     """Why it is busy, such as ``CPU 72 %``."""
+    labels: list[str] = Field(
+        default_factory=list, description="Labels a person gave the host (QUEUES-MACHINES)."
+    )
     settings: HostSettingsData | None = None
     """Effective settings (WORKER-CONFIG-SHOW); ``None`` for an older worker."""
 

@@ -131,6 +131,21 @@
           "description": "Higher runs first.",
           "title": "Priority"
         },
+        "tracker_priority": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own priority word, such as P1. Without priority, torca's priority follows it through the project's tracker_priorities.",
+          "title": "Tracker Priority"
+        },
         "labels": {
           "default": [],
           "items": {
@@ -191,6 +206,69 @@
           "default": null,
           "description": "The release the ticket belongs to.",
           "title": "Release"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The branch the job clones from and its pull request targets; else the queue's, else the project's base_branch.",
+          "title": "Base"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "priority": {
+                  "enum": [
+                    "high",
+                    "normal",
+                    "low"
+                  ]
+                },
+                "weight": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_running": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "const": "none"
+                    }
+                  ]
+                },
+                "base": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The queue the ticket is put in; this wins over the file's queue."
         }
       },
       "required": [
@@ -321,6 +399,56 @@
       "const": "torca.tickets/1",
       "title": "Schema",
       "type": "string"
+    },
+    "queue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "priority": {
+              "enum": [
+                "high",
+                "normal",
+                "low"
+              ]
+            },
+            "weight": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_running": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "const": "none"
+                }
+              ]
+            },
+            "base": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The queue of every ticket that names none. Made with these details when no queue has the name; an existing queue is never changed."
     },
     "tickets": {
       "items": {

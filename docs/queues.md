@@ -86,6 +86,10 @@ and one more poll, about 33 s with Prefect's defaults), and only when the worker
 it. One worker alone takes every run at once, as before. If a worker cannot read the host reports or the runs, it
 takes everything it sees, as before.
 
+A run of a ticket queue bound to machines ([ticket queues](ticket-queues.md#which-machines-a-queue-may-use))
+is taken only by a worker that matches, whatever the overdue rule says, and a worker that does not match
+is not counted for it.
+
 Prefect still lets only one worker move a run to Pending, so a run never starts twice. Routes, runners, pauses, drain,
 guards, slots and intake's limits are unchanged: intake still submits no more runs than the free slots of fresh
 accepting hosts (plus `lookahead`, see [above](#how-many-runs-intake-submits)). Workers of an older torca take every run they see; next to them, a new worker
@@ -137,6 +141,10 @@ is refused rather than changed. It is recorded in the ticket's history (`torca e
 who made it and the old and the new value; `ticket show` prints the band and who set the priority last and when.
 All of them take `--json` and run on the Bridge through the [remote CLI](remote-cli.md) like any other.
 
+A ticket can also carry its tracker's own priority word, which torca's priority follows until a person sets it:
+see [the tracker's priority](ticket-queues.md#the-trackers-priority). `set` and `move` end following;
+`torca ticket set <id> --follow-tracker` gives it back.
+
 ## Why a ready ticket waits
 
 After every pass (not `torca intake --dry-run`, which only prints them), intake stores why each `ready` ticket did
@@ -158,6 +166,7 @@ Each reason has a code with arguments, set where the reason is found, next to th
 |---|---|---|
 | `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_project` with `project` (fair share), `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
 | `no_machine` | no host online for the route, or the runner logged out on every host | `route`, `runner` (`null` when no host is online) |
+| `machines` | the ticket's queue is bound to machines and none of them takes work ([ticket queues](ticket-queues.md#which-machines-a-queue-may-use)) | `queue`, `machines`, `route`, `hosts` (each matching host → `offline`, `paused`, `draining` or `other_route`; empty when none matches) |
 | `paused` | a pause covers the ticket | `scope`, `value`, `until` (`null` until resumed); `queue` for a queue pause |
 | `budget` | a budget pause covers it | as `paused`, and `budget`, the budget's text |
 | `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
@@ -224,6 +233,38 @@ The cloud connector sends one `plan` record (key `current`) with these facts and
 only when a position, a reason, a host or the minute of an expected start changed, so an idle Bridge sends
 nothing ([cloud protocol](cloud-protocol.md)). On a normal machine, 200 tickets and 16 slots take about 0.2 s.
 
+## How good the forecast is
+
+```console
+$ torca plan --check
+forecasts of the last 7 days: 41
+first 3 places started in that order: 30 of 38 (78.9 %)
+started in another order: 7
+dropped out before all started: 1
+not all started yet: 3
+
+in another order:
+  2026-12-22T10:00:00+00:00  forecast 42, 43, 44  started 43, 42, 44
+```
+
+Of the forecasts of the last 7 days, it counts how often the tickets in the first three places really started
+(their next `job.submitted` event) in that order. Only a ticket's first submit after the forecast counts, so a
+retry does not change the verdict. A ticket that has not started and can no longer start (it was cancelled, held
+again, finished without a submit after the forecast, or is gone) is a person's doing, not the forecast's: it is
+left out before the order is compared, and the forecast is then dropped if the rest started in order. A forecast
+is out of order as soon as a ticket started before one placed ahead of it that started later or still can (it may
+have moved to another queue, or a person changed its place). A forecast whose first places have not all started yet, and all still can, counts
+as open, not as wrong; with fewer than three placed, those placed count. The percentage is of the forecasts
+judged (all but the open ones). `--json` gives the counts (`in_order`, `out_of_order`, `dropped`, `open`), the
+percentage (`in_order_pct`, `null` while none could be judged) and each forecast with its `tickets`, the
+`started` ones in the order they started and its `verdict` (`in_order`, `out_of_order`, `dropped`, `open`).
+
+The stored forecast holds the last pass only, so the Bridge keeps a little more for this: table `forecast_tops`
+(store schema 23) with the time and the first three tickets of each forecast whose first three places differ from
+those of the one before. A pass that changes nothing at the top writes nothing; rows older than 7 days, and all but
+the newest 2000, are deleted when a row is added. Forecasts made before the upgrade are not there, so the check
+starts empty. Backups and restores keep the table with the rest of the store.
+
 ## A busy machine takes no new job
 
 Sixteen jobs that start within seconds all look harmless at first and become heavy together minutes later. So a
@@ -289,3 +330,6 @@ Run `torca bridge apply` again after the old runs have drained to retire the bar
 once every worker has restarted.
 
 Route names cannot contain `@`: it separates the route from the runner in a queue name.
+
+A waiting ticket's `model` can be changed with `torca ticket edit <id> --model M` ([changing a waiting
+ticket](writing-tickets.md#changing-a-waiting-ticket)); its route is chosen when the ticket is added.

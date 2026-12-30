@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from torca.forges import CheckState, GuardedMerge, MergeResult
-from torca.testing.conformance.merger import MergerForgeConformance
+from torca.forges import CheckState, MergeResult
+from torca.testing.conformance import ForgeConformance
 from torca.testing.fake_forge import FakeForge
 
 
-class TestFakeForge(MergerForgeConformance):
+class TestFakeForge(ForgeConformance):
     forge: FakeForge
 
     def make_forge(self) -> FakeForge:
@@ -26,22 +26,3 @@ class TestFakeForge(MergerForgeConformance):
         pr = self.forge.find_pr(self.repo, head)
         assert pr is not None
         self.forge.script_merge(pr.url, MergeResult(merged=False, reason="conflict"))
-        self.forge.script_guarded(pr.url, GuardedMerge(outcome="conflict"))
-
-    def push(self, head: str) -> str:
-        return self.forge.push(self.repo, head)
-
-    def add_branch_rule(self, base: str) -> None:
-        for pr in self.forge.prs:
-            if pr.base == base:
-                self.forge.script_guarded(pr.url, GuardedMerge(outcome="branch_rule"))
-
-    def protect(self, branch: str) -> None:
-        self.forge.protect(self.repo, branch)
-
-    def refuse_workflow_change(self, pr_url: str) -> None:
-        refused = GuardedMerge(outcome="workflow_refused", detail="it changes workflow files")
-        self.forge.script_guarded(pr_url, refused)
-
-    def deny_merges(self) -> None:
-        self.forge.can_merge = False

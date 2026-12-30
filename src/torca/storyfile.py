@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from torca.bases import check_base
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.model import ShortText, TicketSource, Touches, WorkItem
+from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
+from torca.queue_spec import QueueRef
 
 SCHEMA_NAME = "torca.tickets/1"
 TITLE_MAX_CHARS = 256
@@ -65,6 +67,11 @@ class StoryTicket(_Model):
     priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
         default=None, description="Higher runs first."
     )
+    tracker_priority: TrackerPriority | None = Field(
+        default=None,
+        description="The tracker's own priority word, such as P1. Without priority, torca's "
+        "priority follows it through the project's tracker_priorities.",
+    )
     labels: list[Text] = []
     touches: Touches = Field(
         default=[],
@@ -79,12 +86,26 @@ class StoryTicket(_Model):
     release: ShortText | None = Field(
         default=None, description="The release the ticket belongs to."
     )
+    base: Annotated[str, AfterValidator(check_base)] | None = Field(
+        default=None,
+        description="The branch the job clones from and its pull request targets; else the "
+        "queue's, else the project's base_branch.",
+    )
+    queue: QueueRef = Field(
+        default=None,
+        description="The queue the ticket is put in; this wins over the file's queue.",
+    )
 
 
 class StoryFile(_Model):
     """A story file: tickets that are added together."""
 
     schema_name: Literal["torca.tickets/1"] = Field(alias="schema")
+    queue: QueueRef = Field(
+        default=None,
+        description="The queue of every ticket that names none. Made with these details when "
+        "no queue has the name; an existing queue is never changed.",
+    )
     tickets: Annotated[list[StoryTicket], Field(min_length=1)]
 
 

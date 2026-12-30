@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from torca import paths, plugins
+from torca.bases import FROM_PROJECT, item_base
 from torca.config.schema import ProjectConfig, RunnerConfig, TierStep, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
@@ -177,10 +178,15 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     is set, else a local path), with ``http_path`` for workers that reach it through the gateway.
     ``slug`` stays the repository's ``owner/name`` either way."""
     slug = _repo_slug(item.repo or proj.repo)
+    base = item_base(item, proj.base_branch)
     publisher = cfg.publishers.get(proj.publisher)
     if publisher is None or publisher.type != "repos":
-        return RepoRef(
-            url=proj.repo, base_branch=proj.base_branch, start_ref=item.start_ref, slug=slug
+        return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
+    if base.source != FROM_PROJECT and base.name != proj.base_branch:
+        # The torca repos entry keeps the project's base branch only (LEAN-TICKET-BASE, GAP).
+        raise ResolveError(
+            f"base {base.name!r} (from the {base.source.replace(':', ' ')}) cannot be used: "
+            f"project {project!r} publishes to torca repos, which keeps {proj.base_branch!r} only"
         )
     entry = paths.repos_entry(cfg.bridge.data_dir, cfg.repos.path, project).as_posix()
     host = cfg.repos.ssh_host

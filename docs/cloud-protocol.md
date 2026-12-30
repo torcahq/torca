@@ -131,7 +131,10 @@ place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `dele
 be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
 service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
-`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`. `project` carries `queue`, and in section
+`[intake] urgent_priority`), `priority_set_by` and `priority_set_at`, `tracker_priority` (the tracker's own
+word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tracker` (`priority` follows that
+word through the project's `tracker_priorities`; `false` once a person set it, and for every ticket of an older
+Bridge). `project` carries `queue`, and in section
 `state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
 `running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
 `torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
@@ -147,40 +150,21 @@ store (`torca_pauses`) keeps the mark as `changed_at` of each pause once one was
 without it (by the version before) was never merged, and a worker that does not know the field ignores it,
 so the store needs no newer `min_worker_version`.
 
-The four `merge_*` kinds are the [merger](merger.md), sent only for a project that has it on: with no
-project that has it on, none is sent. `merge_lane` is one project's lane: `state` (`green`, `untested`,
-`testing`, `red`, `bisecting`, `fixing`, `needs_you`), `paused` with `paused_by`, `paused_at` and
-`pause_reason`, `head_sha` and `head_seen_at` (the base branch's head at the last look), `green_sha` and
-`green_at` (the newest commit with a passed run), `api_remaining`, `api_limit` and `api_resets_at` (from the last
-GitHub answer), `last_round_at`, `updated_at`, `settings` (the merger's settings in effect, without branch and
-command names), `entries` (the sent entries counted by state), `oldest_ready_at`, and `numbers` for the last
-`period_s` (86400) seconds, each with its sample: `wait_median_s` (ready to merged) of `wait_n` pull requests,
-`red_s` (whole minutes) over `red_n` causes, `runs_n` finished runs of which `runs_failed` failed and
-`runs_flaky` were flaky, and `merged_with_proof` of `merged_n` merged pull requests. A lane before its first pass
-is `untested` with no commit. `merge_entry` is one pull request: `id`, `project`, `pr_number`, `pr_url`,
-`title`, `author`, `ticket_id` (`null` for one torca did not open), `kind` (`work`, `fix`, `revert`, `foreign`),
-`head_branch`, `head_sha`, `base`, `state` (`waiting`, `ready`, `merging`, `merged`, `landed`, `conflict`,
-`culprit`, `reverted`, `closed`, `held`), `reason`, `proof` (`job_key`, `commit`, `commands_digest`, `passed`,
-`at`; the host that ran it is not sent), `first_seen_at`, `ready_at`, `merged_at`, `merge_sha`, `landed_at`,
-`held_by`, `held_at`, `cause_id`, `updated_at`. `merge_run` is one test run: `id`, `project`, `kind` (`head`,
-`retest`, `bisect`, `confirm`, `candidate`, `proof`), `sha`, `green_sha` (the range is `green_sha..sha`),
-`covers` (merged pull requests in the range), `state` (`queued`, `running`, `passed`, `failed`, `flaky`, `lost`,
-`cancelled`), `job_key`, `host`, `tries`, `signature`, `failing` (up to 50 test names), `output_tail` (redacted,
-at most 8 kB), `cause_id`, `queued_at`, `started_at`, `finished_at`, `updated_at`. `merge_cause` is one thing
-that broke the base: `id`, `project`, `signature`, `state` (`open`, `bisecting`, `fixing`, `reverting`,
-`closed`, `needs_you`), `closed_as` (`fixed`, `reverted`, `flaky`, `passed_on_retest`, `by_person`),
-`first_run_id`, `red_sha`, `green_sha`, `culprit_entry_id`, `culprit_sha` (without an entry: a commit the merger
-did not merge), `fix_attempts`, `fix_ticket_id`, `opened_at`, `closed_at`, `needs_you_reason`, `updated_at`. An
-entry that is `landed`, `reverted` or `closed`, a finished run and a closed cause are sent for 7 days after they
-became final, then as removed. `paused_by` and `held_by` are `cloud:<member>`, or `cli` for a change made at the
-Bridge. A service that does not know these kinds ignores them. The `merger.*` events, and the `gate.*` and
-`landing.*` events, keep their ids, counts, states and commit ids in `state` and their titles, branch names,
-links and reasons in `tickets`; test output is never in an event, except a `merger.*` event's
-`signature` (the failing command and a line of its output), which is sent only with `logs`. A `merger.*`
-event's `by` is shown the same way as `paused_by`.
+The four `merge_*` kinds (`merge_lane`, `merge_entry`, `merge_run`, `merge_cause`) belonged to the merger, which
+left torca ([merger.md](merger.md)). The contract keeps them as optional kinds, so a service that reads them keeps
+working, but the Bridge no longer sends them, and a `merger.*` event already in a store is sent reduced to its type,
+time and ids. The `gate.*` and `landing.*` events keep their ids, counts, states and commit ids in `state` and
+their titles, branch names, links and reasons in `tickets`.
 
 An **event** is a row of `events` or `ticket_events`: `{table, id, time, type, ticket_id, job_key,
 actor, data}`. It is unique per Bridge on `(epoch, table, id)`; a repeat is ignored.
+
+A notice the Bridge sends travels as the event that records it, as `reconcile.work_stuck` does. The
+`queue_idle` notice ([ticket queues](ticket-queues.md#when-a-queue-starts-nothing)) is the event
+`reconcile.queue_idle` with `queue` (the id), `name`, `waiting`, `since` and `reason` (a short label such as
+`limit reached` or `behind queue nightly`), all in `state`; `reconcile.queue_idle_ended` (`queue`, `*` for every
+queue, and `why`: `nothing_to_start`, `started`, `held`, `resumed` or `bridge_start`) marks the end of an episode, of a hold
+or a Bridge start. A service that does not know these types keeps them untyped.
 
 A **topic** is what someone looks at now, named `<source>:<argument>`, e.g. `log:<run id>`. The
 service lists topics in `sync_answer.topics`; the connector answers `log:` topics with `logs` calls.
@@ -343,7 +327,7 @@ above, with `scope: "tickets"`; `args` is strict (an unknown member, a string fo
 |---|---|---|
 | `ticket.approve` | `{"tickets": [{"id": 42, "digest": "<64 hex>"}]}`, 1 to 50 tickets; an id twice only with the same digest | `torca ticket approve` |
 | `ticket.hold` | `{"ticket_ids": [42]}`, 1 to 50 | `torca ticket hold` |
-| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100 | `torca ticket set --priority` |
+| `ticket.set_priority` | `{"ticket_id": 42, "priority": "high"}`: `urgent`, `high`, `normal`, `low`, or a whole number 0 to 100; or `{"ticket_id": 42, "follow_tracker": true}` instead of `priority` | `torca ticket set --priority`, `--follow-tracker` |
 | `ticket.move` | `{"ticket_id": 42, "to": "top"}`, `"to": "bottom"`, or `{"ticket_id": 42, "before": 9}`; exactly one of `to` and `before` | `torca ticket move --top / --bottom / --before` |
 
 **Approve names the text.** An approval starts an agent on the ticket's text, so each ticket carries
@@ -374,14 +358,17 @@ there changes and records nothing.
 |---|---|
 | `ticket.approve` | `{"approved": [ids], "unchanged": [ids already ready], "skipped": [{"id", "reason"}]}` |
 | `ticket.hold` | `{"held": [ids], "unchanged": [ids already held], "skipped": [{"id", "reason"}]}` |
-| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes"}` |
+| `ticket.set_priority`, `ticket.move` | `{"ticket_id", "changed", "old_priority", "priority", "old_band", "band", "old_position", "position", "old_before", "before", "notes", "old_follows_tracker", "follows_tracker"}` |
 
 `state` is `done` when at least one ticket is now as asked (approved or ready already; held or held
 already; at the priority or place asked), else `refused` with code `changed` (the result still lists
 what was skipped and why). Positions count from 1 in the project's line of held and ready tickets.
 `old_before` is the ticket of the **same priority** the ticket stood right before, or `null` when it
 was the last of its priority. **Undo** of either request: `ticket.set_priority` with `old_priority`,
-then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`.
+then, if `old_before` is set, `ticket.move` with `before: old_before`, else with `to: "bottom"`. When the
+result has `old_follows_tracker: true`, the undo is `ticket.set_priority` with `follow_tracker: true` alone, with no
+move after it: a move is a person's choice and ends following. The ticket then stands by age in its priority. Send `follow_tracker` only to a Bridge whose ticket records carry
+`follows_tracker`; an older Bridge refuses it as a bad request and keeps working.
 Undo of an approval is `ticket.hold`, of a hold a new `ticket.approve`.
 
 The ticket's history names who asked as the request's `created_by` (`cloud:<member>`) and the
@@ -412,8 +399,8 @@ letters and digits), never by its name: a name, an old name, or anything else th
 
 | `name` | `args` | Same as |
 |---|---|---|
-| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": []}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
-| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`) | `torca queue set` |
+| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
+| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set` |
 | `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
 | `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
@@ -453,6 +440,33 @@ Each request that ran writes one Bridge event with `queue_id`, `changed`, the re
 
 Examples (signed with the public test key): `tests/contracts/cloud/sync_answer_queues.json` and the
 results in `tests/contracts/cloud/sync_queue_results.json`.
+
+### Machines and labels
+
+`machines` is optional in `queue.add` and `queue.set` (default and "left out": as before). A malformed
+selector, an empty list or `null` is `unknown_request`. Binding a queue while a worker with a fresh
+report runs a torca without bindings is `refused`, code `changed`, and the reason names the worker.
+The result of `queue.set` has `machines` in `old` and `new` for Undo, with any machine as `"any"`.
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `host.labels` | `{"host": "worker-1", "labels": ["gpu"]}`: every label the host has after the change, at most 50 | `torca hosts label add` / `rm` |
+
+`host.labels` runs under the same `[cloud] queue_actions` setting, for administrators only (the service
+checks the role). `expect.changed_at`, when given, is the time of the host's last label change (the
+`changed_at` of an earlier result); another one, or a host never changed, is `refused`, code `changed`.
+The result has `host`, `labels`, `old` (for Undo: `host.labels` with `old`), `changed` and
+`changed_at`; the Bridge event is `cloud.host_labels`. The record `tqueue` carries `machines` (`null`:
+any), `machine_hosts` (the hosts with a fresh report that match now) and `machines_ok` (whether one of
+them takes work); the record `host` carries `labels`. All are new optional fields.
+
+`queue.add` and `queue.set` take `base`, the base branch of the queue's tickets that name none (a
+branch name; in `queue.set` the word `none` clears it, and `old` for Undo says `none` when there was
+none). The record `tqueue` carries `base` (`null`: the project's `base_branch` decides), `closed_at`
+(`null` while the queue is open; a closed queue has no share and stays in the list) and `origin` (`person` or
+`handover`: how it was made; the first without the field). Both are new optional `state` fields. The record
+`ticket` carries `base`, the branch its job uses: the ticket's own, else its queue's, else the
+project's. Both are `state` fields and new optional ones.
 
 ### `project.set`
 

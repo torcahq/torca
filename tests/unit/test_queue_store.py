@@ -542,6 +542,24 @@ def test_backup_and_restore_keep_queues(store: Store, tmp_path: Path) -> None:
     ]
 
 
+def test_backup_and_restore_keep_the_bases(store: Store, tmp_path: Path) -> None:
+    queue_store.add_queue(store, "rel", base="release/2", actor=ME)
+    ticket, _ = store.add_ticket(project="api", title="t", created_by=ME, base="milestone/7")
+    data = store.path.parent
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    folder, _ = backup.create_backup(data, config_dir, target=tmp_path / "backups")
+    queue_store.set_queue(store, "rel", base=None, actor=ME)
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET base = NULL")
+    restore_module.restore(restore_module.check(folder, data))
+    restored = Store(store.path, clock=store.clock)
+    assert queue_store.find_queue(restored, "rel")[0].base == "release/2"
+    kept = restored.get_ticket(ticket.id)
+    assert kept is not None
+    assert kept.base == "milestone/7"
+
+
 # --------------------------------------------------------------------------------- upgrade
 
 
@@ -606,6 +624,38 @@ def test_previous_store_migrates_and_intake_selects_the_same(
         assert db.execute("SELECT count(*) FROM queues").fetchone()[0] == 0
     queue_store.ensure_route_queues(new, config)
     assert names(new) == ["default", "gpu"]
+    assert _intake(new, config) == expected
+
+
+def test_store_of_the_version_before_forecast_tops_selects_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """QUEUES-NOTICE: after the upgrade every ticket starts exactly as before."""
+    from torca.store_migrations import m0023_forecast_tops
+
+    config = _config()
+    path = tmp_path / DB_NAME
+    previous = MIGRATIONS.index(m0023_forecast_tops.STATEMENTS)
+    rows = [("api", 10), ("web", 90), ("api", 50), ("web", 50), ("api", 0)]
+    plain = Store(tmp_path / "plain" / DB_NAME, clock=clock)
+    queue_store.ensure_route_queues(plain, config)
+    for project, priority in rows:
+        plain.add_ticket(project=project, title="t", created_by=ME, priority=priority)
+    expected = _intake(plain, config)
+    assert len(expected) == 5
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "MIGRATIONS", MIGRATIONS[:previous])
+        old = Store(path, clock=clock)
+        queue_store.ensure_route_queues(old, config)
+        for project, priority in rows:
+            old.add_ticket(project=project, title="t", created_by=ME, priority=priority)
+
+    new = Store(path, clock=clock)
+    with new.read() as db:
+        assert Store._version(db) == len(MIGRATIONS)
+        assert db.execute("SELECT count(*) FROM forecast_tops").fetchone()[0] == 0
+    assert not queue_store.queue_shares_in_effect(new)
     assert _intake(new, config) == expected
 
 

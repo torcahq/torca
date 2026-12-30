@@ -58,6 +58,7 @@
     "tqueue": "#/$defs/TicketQueueData"
   },
   "x-torca-requests": {
+    "host.labels": "#/$defs/SetHostLabelsArgs",
     "pause_host": "#/$defs/PauseHostArgs",
     "project.set": "#/$defs/SetProjectArgs",
     "queue.add": "#/$defs/AddQueueArgs",
@@ -134,6 +135,44 @@
           "maxItems": 50,
           "title": "Projects",
           "type": "array"
+        },
+        "machines": {
+          "anyOf": [
+            {
+              "const": "any",
+              "type": "string"
+            },
+            {
+              "items": {
+                "description": "`host:<name>` or `label:<label>`.",
+                "maxLength": 68,
+                "pattern": "^(host:[A-Za-z0-9][A-Za-z0-9._-]{0,62}|label:[a-z0-9]+(-[a-z0-9]+)*)$",
+                "type": "string"
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "default": "any",
+          "description": "The machines the queue may use: `any`, or hosts and labels (a host matches when its name or one of its labels is listed).",
+          "title": "Machines"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "description": "A branch name, no spaces, not starting with `-`; `none` clears it.",
+              "maxLength": 255,
+              "pattern": "^[^\\s-][^\\s]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch of the queue's tickets that name none; null or `none`: the project's.",
+          "title": "Base"
         }
       },
       "title": "AddQueueArgs",
@@ -838,6 +877,14 @@
           ],
           "default": null,
           "title": "Busy Reason"
+        },
+        "labels": {
+          "description": "Labels a person gave the host (QUEUES-MACHINES).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
         },
         "settings": {
           "anyOf": [
@@ -2640,7 +2687,7 @@
         },
         "queue_actions": {
           "default": false,
-          "description": "The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, `queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, `queue.resume`) and `project.set`. Only administrators may change queues and projects: the service checks the member's role before it signs.",
+          "description": "The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, `queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, `queue.resume`), `project.set` and `host.labels`. Only administrators may change queues, projects and labels: the service checks the member's role before it signs.",
           "title": "Queue Actions",
           "type": "boolean"
         },
@@ -3694,9 +3741,38 @@
       "title": "SampleData",
       "type": "object"
     },
+    "SetHostLabelsArgs": {
+      "additionalProperties": false,
+      "description": "``host.labels``: set every label of ``host`` (the same as ``torca hosts label add|rm``).\nThe host need not be online. Runs with ``[cloud] queue_actions``; administrators only.",
+      "properties": {
+        "host": {
+          "description": "The worker's host name.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+          "title": "Host",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Every label the host has after the change.",
+          "items": {
+            "maxLength": 32,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Labels",
+          "type": "array"
+        }
+      },
+      "required": [
+        "host",
+        "labels"
+      ],
+      "title": "SetHostLabelsArgs",
+      "type": "object"
+    },
     "SetPriorityArgs": {
       "additionalProperties": false,
-      "description": "``ticket.set_priority``: the same as ``torca ticket set --priority``.\n\nA word, or a whole number from 0 to 100 (an undo sets the number the ticket had). ``urgent``\nis refused when the Bridge has no ``[intake] urgent_priority``.",
+      "description": "``ticket.set_priority``: the same as ``torca ticket set --priority``, or with\n``follow_tracker`` the same as ``torca ticket set --follow-tracker``.\n\nA word, or a whole number from 0 to 100 (an undo sets the number the ticket had). ``urgent``\nis refused when the Bridge has no ``[intake] urgent_priority``. Exactly one of ``priority``\nand ``follow_tracker``; an undo of a change whose result has ``old_follows_tracker`` asks to\nfollow again, and sends no ``ticket.move`` after it (a move ends following).",
       "properties": {
         "ticket_id": {
           "description": "A ticket id.",
@@ -3720,14 +3796,22 @@
               "maximum": 100,
               "minimum": 0,
               "type": "integer"
+            },
+            {
+              "type": "null"
             }
           ],
+          "default": null,
           "title": "Priority"
+        },
+        "follow_tracker": {
+          "default": false,
+          "title": "Follow Tracker",
+          "type": "boolean"
         }
       },
       "required": [
-        "ticket_id",
-        "priority"
+        "ticket_id"
       ],
       "title": "SetPriorityArgs",
       "type": "object"
@@ -3806,7 +3890,7 @@
     },
     "SetQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running`` and ``default``. Left out keeps a setting; ``max_running`` null is no limit;\n``default`` may only be ``true`` (another queue is made the default to undo it).",
+      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running``, ``default``, ``machines`` and ``base`` (a branch, or ``none``). Left out keeps\na setting; ``max_running`` null is no limit; ``default`` may only be ``true`` (another queue\nis made the default to undo it); ``machines`` is ``any`` or a list of selectors.",
       "properties": {
         "queue": {
           "description": "A queue id (record `tqueue`).",
@@ -3871,6 +3955,50 @@
           ],
           "default": null,
           "title": "Default"
+        },
+        "machines": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "const": "any",
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "description": "`host:<name>` or `label:<label>`.",
+                    "maxLength": 68,
+                    "pattern": "^(host:[A-Za-z0-9][A-Za-z0-9._-]{0,62}|label:[a-z0-9]+(-[a-z0-9]+)*)$",
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "The machines the queue may use: `any`, or hosts and labels (a host matches when its name or one of its labels is listed)."
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Machines"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "description": "A branch name, no spaces, not starting with `-`; `none` clears it.",
+              "maxLength": 255,
+              "pattern": "^[^\\s-][^\\s]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base"
         }
       },
       "required": [
@@ -4397,6 +4525,19 @@
           "description": "The id of the ticket queue (`tqueue`) the ticket is in.",
           "title": "Queue"
         },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch the ticket's job clones from and its pull request targets: the ticket's own, else its queue's, else the project's `base_branch`.",
+          "title": "Base"
+        },
         "band": {
           "anyOf": [
             {
@@ -4435,6 +4576,26 @@
           ],
           "default": null,
           "title": "Priority Set At"
+        },
+        "tracker_priority": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tracker's own priority word, such as `P1`, as the tracker gave it.",
+          "title": "Tracker Priority"
+        },
+        "follows_tracker": {
+          "default": false,
+          "description": "`priority` follows `tracker_priority` through the project's `tracker_priorities`; false once a person set it.",
+          "title": "Follows Tracker",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4576,6 +4737,26 @@
           "default": null,
           "title": "Deleted At"
         },
+        "closed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the queue was closed; `null` while it is open. A closed queue has no share and is left out of `torca queue list`; it opens again when a ticket comes to it.",
+          "title": "Closed At"
+        },
+        "origin": {
+          "default": "person",
+          "description": "How the queue was made: `person` (`queue add`, the web request, a route, or a queue from before this field) or `handover` (a ticket named it). Only a hand-over's queue closes by itself.",
+          "title": "Origin",
+          "type": "string"
+        },
         "old_names": {
           "additionalProperties": {
             "format": "date-time",
@@ -4583,6 +4764,56 @@
           },
           "title": "Old Names",
           "type": "object"
+        },
+        "machines": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The machines it may use (`host:<name>`, `label:<label>`); `null`: any.",
+          "title": "Machines"
+        },
+        "machine_hosts": {
+          "description": "The hosts with a fresh report that match `machines` now (empty for any).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Machine Hosts",
+          "type": "array"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch of the queue's tickets that name none; `null`: the project's.",
+          "title": "Base"
+        },
+        "machines_ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether one of `machine_hosts` takes work now; `null` for any machine.",
+          "title": "Machines Ok"
         }
       },
       "required": [

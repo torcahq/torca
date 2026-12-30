@@ -34,14 +34,14 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
+from torca.bases import item_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import machines as machines_control
 from torca.core import verify_pause
-from torca.core.merger_runs import MERGER_TRACKER
-from torca.core.merger_runs import record_report as merger_record_report
 from torca.core.train import TRAIN_TRACKER, record_report
 from torca.events import (
     EventDataError,
@@ -76,6 +76,7 @@ from torca.policy import (
     NoticeKind,
     ReleaseTo,
     decide,
+    is_base_missing,
     is_paused,
     is_workflow_push_refused,
 )
@@ -135,7 +136,12 @@ class PrefectPort(Protocol):
     """What the report needs from :mod:`torca.prefect_io` (or its double)."""
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
@@ -432,6 +438,10 @@ def _store_windows(plan: _Plan, result: JobResult, deps: ReportDeps) -> None:
     )
 
 
+REMOVED_MERGER_TRACKER = "merger"
+"""The tracker name in the job keys of the merger's old test runs."""
+
+
 # ------------------------------------------------------------------------------- the pass
 
 
@@ -446,9 +456,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         # A batch train's test job (docs/gate.md): its result belongs to a candidate, not a ticket.
         record_report(deps.store, key.id, key.run, result)
         return ReportOutcome(result.job_key, result.outcome, None)
-    if key.tracker == MERGER_TRACKER:
-        # A merger's test run of the base branch (docs/merger.md): its result belongs to a run.
-        merger_record_report(deps.store, key.id, key.run, result)
+    if key.tracker == REMOVED_MERGER_TRACKER:
+        # A test run of the merger, which left torca (docs/merger.md): a result that arrives late
+        # has no ticket and nothing to record here.
+        _log.info("report %s: the merger is no longer part of torca; ignored", result.job_key)
         return ReportOutcome(result.job_key, result.outcome, None)
     ref = ItemRef(tracker=key.tracker, id=key.id)
     item = deps.tracker.get(ref)
@@ -529,6 +540,12 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,
+        base=item_base(item, cfg.projects[plan.project].base_branch).name
+        if plan.project in cfg.projects
+        else None,
+        project_base=cfg.projects[plan.project].base_branch
+        if plan.project in cfg.projects
+        else None,
     )
 
     # 2. Facts of the run: the summary comment, the result branch, the cost and the pull request.
@@ -732,7 +749,12 @@ def _requeue(
         index = first_step(events, len(specs))
     spec = specs[index]
     queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at, queue=queue)
+    run = deps.prefect.submit_job(
+        spec,
+        scheduled_time=plan.scheduled_at,
+        queue=queue,
+        machines=machines_control.marker(deps.prefect, deps.store, queue),
+    )
     _event(
         deps,
         ticket_id,
@@ -794,6 +816,15 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished without changes."
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
+        case "blocked" if is_base_missing(result):
+            _, named = result.why()
+            branch = named[0] if named else "the base branch"
+            head = (
+                f"Run {run}: the base branch `{branch}` does not exist on the remote, so the "
+                f"ticket is blocked and is not retried. Create the branch, then `torca ticket "
+                f"requeue {key.id}`; or change the queue's base, then `torca ticket requeue "
+                f"--reset {key.id}` (without --reset it keeps the base it started with)."
+            )
         case "blocked" if is_workflow_push_refused(result):
             head = (
                 f"Run {run}: this change edits CI workflows; a maintainer must publish it with a "

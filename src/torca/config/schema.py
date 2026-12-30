@@ -25,7 +25,6 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
-from torca.merger_model import NEVER_MERGE_INTO, normalize_branch, protected_branch
 from torca.model import Outcome
 from torca.paths import INSTALLATION_ID_PATTERN
 
@@ -133,19 +132,6 @@ RepoUrl = Annotated[str, AfterValidator(_repo_url)]
 PositiveInt = Annotated[int, Field(gt=0)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
-
-
-def _hold_path(value: str) -> str:
-    glob = value.strip().removeprefix("!").removeprefix("./").lstrip("/")
-    if not glob:
-        raise ValueError(f"hold_paths entry {value!r} names no path")
-    if value != value.strip():
-        raise ValueError(f"hold_paths entry {value!r} has spaces around it")
-    return value
-
-
-HoldPath = Annotated[str, Field(min_length=1), AfterValidator(_hold_path)]
-"""A ``hold_paths`` glob (``torca.landing.glob_matches``); ``!`` in front takes files out."""
 
 
 def _title_template(value: str) -> str:
@@ -336,144 +322,6 @@ class ProjectGateConfig(_Table):
     test: list[Name] | None = None
 
 
-_NOT_YET = ("promote_to", "may_promote")
-
-
-def _refuse_not_yet(data: object) -> object:
-    """Keys the merger will read later: refused by name, so nobody relies on them yet."""
-    if isinstance(data, dict):
-        for key in _NOT_YET:
-            if key in data:
-                raise ValueError(f"{key} is not available yet: take it out of the table")
-    return data
-
-
-def _merger_policy(value: str) -> str:
-    if value == "test_first":
-        raise ValueError(
-            'policy = "test_first" is not available yet: use "merge_first" or leave policy out'
-        )
-    return value
-
-
-def _merger_method(value: str) -> str:
-    if value == "rebase":
-        raise ValueError(
-            'method = "rebase" is refused: with policy = "merge_first" one pull request must be '
-            'one first-parent commit; use "merge" or "squash"'
-        )
-    return value
-
-
-def _merger_on_red(value: str) -> str:
-    if value == "revert":
-        raise ValueError('on_red = "revert" is not available yet: use "fix" or leave on_red out')
-    return value
-
-
-MergerPolicy = Annotated[Literal["merge_first", "test_first"], AfterValidator(_merger_policy)]
-MergerMethod = Annotated[Literal["merge", "squash", "rebase"], AfterValidator(_merger_method)]
-MergerOnRed = Annotated[Literal["fix", "revert"], AfterValidator(_merger_on_red)]
-MergerRequirement = Literal["proof", "checks", "approved", "ticket"]
-BatchSize = Annotated[int, Field(ge=1, le=100)]
-RetestRed = Annotated[int, Field(ge=0, le=2)]
-MaxFixAttempts = Annotated[int, Field(ge=0, le=5)]
-
-
-class ProjectMergerConfig(_Table):
-    """``[projects.<p>.merger]``: the merger of one project (``docs/merger.md``). Unset keys
-    take the value of ``[merger]``."""
-
-    enabled: bool | None = None
-    policy: MergerPolicy | None = None
-    batch_size: BatchSize | None = None
-    interval: Duration | None = None
-    test_delay: Duration | None = None
-    max_untested: PositiveInt | None = None
-    method: MergerMethod | None = None
-    #: Unset: the project's verify commands.
-    test: list[Name] | None = None
-    #: Unset: the project's ``timeout_s``.
-    test_timeout: PositiveDuration | None = None
-    require: list[MergerRequirement] | None = None
-    while_red: Literal["hold", "merge"] | None = None
-    on_red: MergerOnRed | None = None
-    retest_red: RetestRed | None = None
-    max_fix_attempts: MaxFixAttempts | None = None
-    on_draft: Literal["leave", "rebuild"] | None = None
-    retarget_from: list[Name] | None = None
-    delete_branch: bool | None = None
-    #: Write what would be merged as rows and events; call nothing that writes to the forge.
-    dry_run: bool | None = None
-    #: Globs of files whose change makes a pull request wait for a person; ``!`` takes out.
-    hold_paths: list[HoldPath] | None = None
-    #: The ``[publishers.<name>]`` the merger works through, before ``promote_via`` and the
-    #: project's own publisher. Only here, not in ``[merger]``: it is no default of every project.
-    publisher: Name | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _not_yet(cls, data: Any) -> Any:  # noqa: ANN401 - raw input of any shape
-        return _refuse_not_yet(data)
-
-
-#: Keys of ``[projects.<p>.merger]`` that ``[merger]`` has no default for.
-PROJECT_ONLY_MERGER_KEYS = frozenset({"publisher"})
-
-
-class MergerConfig(_Table):
-    """``[merger]``: the defaults of every ``[projects.<p>.merger]``, and the keys of the merger
-    as a whole (``docs/merger.md``)."""
-
-    enabled: bool = False
-    policy: MergerPolicy = "merge_first"
-    batch_size: BatchSize = 12
-    interval: Duration = 0
-    test_delay: Duration = 120
-    max_untested: PositiveInt = 24
-    method: MergerMethod = "merge"
-    test: list[Name] | None = None
-    test_timeout: PositiveDuration | None = None
-    require: list[MergerRequirement] = ["proof", "ticket"]
-    while_red: Literal["hold", "merge"] = "hold"
-    on_red: MergerOnRed = "fix"
-    retest_red: RetestRed = 1
-    max_fix_attempts: MaxFixAttempts = 2
-    on_draft: Literal["leave", "rebuild"] = "rebuild"
-    retarget_from: list[Name] = []
-    delete_branch: bool = True
-    #: Globs of files whose change makes a pull request wait for a person (``!`` takes files
-    #: out again, the last match wins).
-    hold_paths: list[HoldPath] = []
-    #: Write what would be merged as rows and events; call nothing that writes to the forge.
-    dry_run: bool = False
-    #: Calls per hour the merger leaves to the rest of torca.
-    api_reserve: NonNegativeInt = 1000
-    #: Branches the merger never merges into; the built-in ones cannot be taken out.
-    never_merge_into: list[Name] = list(NEVER_MERGE_INTO)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _not_yet(cls, data: Any) -> Any:  # noqa: ANN401 - raw input of any shape
-        if isinstance(data, dict):
-            for key in PROJECT_ONLY_MERGER_KEYS & data.keys():
-                raise ValueError(
-                    f"{key} is a key of [projects.<p>.merger] only: move it to the project"
-                )
-        return _refuse_not_yet(data)
-
-    @model_validator(mode="after")
-    def _keeps_the_builtin_branches(self) -> Self:
-        missing = [name for name in NEVER_MERGE_INTO if name not in self.never_merge_into]
-        if missing:
-            names = ", ".join(f'"{name}"' for name in missing)
-            raise ValueError(
-                f"never_merge_into must keep {names}: the merger never merges into them. "
-                "Add branches to the list; do not take these out"
-            )
-        return self
-
-
 class LandingConfig(_Table):
     """``[projects.<p>.landing]``: how results of the project's repository land (docs/landing.md).
 
@@ -551,6 +399,11 @@ class ProjectConfig(_Table):
     #: Unset means the runner's ``repo_settings``.
     repo_settings: RepoSettings | None = None
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    #: The tracker's priority word (such as ``P1``) -> torca's priority 0-100, for tickets that
+    #: follow it (docs/ticket-queues.md). A word not here gives 50; no value reaches Urgent.
+    tracker_priorities: dict[
+        Annotated[str, Field(min_length=1, max_length=64)], Annotated[int, Field(ge=0, le=100)]
+    ] = {}
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
@@ -560,7 +413,6 @@ class ProjectConfig(_Table):
     #: Bridge's repos entry.
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
-    merger: ProjectMergerConfig | None = None
     landing: LandingConfig = Field(default_factory=LandingConfig)
     #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
@@ -585,6 +437,16 @@ class RunnerConfig(_Table):
     account: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")] = "main"
     #: At most this many unfinished runs of all runners on the account; ``None`` means no cap.
     max_concurrent: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def _type_is_installed(self) -> Self:
+        """A runner type that is a plug-in package (``plugins/``) must be installed."""
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        if package := plugins.missing_package("runner", self.type):
+            hint = plugins.how_to_install(package)
+            raise ValueError(f'runner type "{self.type}" is not installed: {hint}')
+        return self
 
 
 def _github_repo(value: str) -> str:
@@ -857,6 +719,9 @@ class ReconcileConfig(_Table):
     #: Every ready ticket waits this long for one that needs a person before ``work_stuck``
     #: tells someone (:mod:`torca.core.work_stuck`).
     work_stuck_after_s: PositiveDuration = 1800
+    #: A queue with tickets that could start starts none this long before ``queue_idle`` tells
+    #: someone (:mod:`torca.core.queue_idle`); 0 switches the notice off.
+    queue_idle_after_s: Annotated[Duration, Field(ge=0)] = 6 * 3600
 
 
 class ReposConfig(_Table):
@@ -1016,7 +881,6 @@ class TorcaConfig(_Table):
     repos: ReposConfig = Field(default_factory=ReposConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
-    merger: MergerConfig | None = None
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tiers: dict[Name, TierConfig] = {}
     sizes: dict[Name, SizeConfig] = {}
@@ -1095,125 +959,6 @@ class TorcaConfig(_Table):
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)
         return self
-
-    def merger_of(self, project: str) -> MergerConfig:
-        """The merger settings in effect for ``project``: its ``[projects.<p>.merger]`` over
-        ``[merger]``."""
-        defaults = self.merger or MergerConfig()
-        own = self.projects[project].merger
-        if own is None:
-            return defaults
-        return defaults.model_copy(
-            update={
-                name: value
-                for name, value in own
-                if value is not None and name not in PROJECT_ONLY_MERGER_KEYS
-            }
-        )
-
-    def merger_projects(self) -> list[str]:
-        """The projects that have the merger on, by name."""
-        return sorted(name for name in self.projects if self.merger_of(name).enabled)
-
-    @model_validator(mode="after")
-    def _merger_settings(self) -> Self:
-        problems = [
-            InitErrorDetails(
-                type=PydanticCustomError("value_error", "{message}", {"message": message}),
-                loc=("projects", name, *key),
-                input=None,
-            )
-            for name in self.projects
-            for key, message in self._merger_problems(name)
-        ]
-        if problems:
-            raise ValidationError.from_exception_data(type(self).__name__, problems)
-        return self
-
-    def merger_publisher(self, project: ProjectConfig) -> str:
-        """The publisher the merger of ``project`` works through: ``[projects.<p>.merger]``
-        ``publisher``, else ``promote_via``, else the project's own. Only the merger uses it;
-        publishing, promote, landing and test runs (:meth:`merger_test_publisher`) do not."""
-        own = project.merger.publisher if project.merger is not None else None
-        return own or project.promote_via or project.publisher
-
-    def merger_test_publisher(self, project: ProjectConfig) -> str:
-        """The publisher the merger's test runs clone with: the project's forge publisher
-        (``promote_via``, else its own), which its workers can already read with. A project whose
-        only publisher is torca repos has none, so it is the merger's (:meth:`merger_publisher`)."""
-        name = project.promote_via or project.publisher
-        found = self.publishers.get(name)
-        return self.merger_publisher(project) if found is None or found.type == "repos" else name
-
-    def _merger_problems(self, project_name: str) -> list[tuple[tuple[str, ...], str]]:
-        """``(key, message)`` for each problem of one project with the merger on."""
-        project = self.projects[project_name]
-        chosen = project.merger.publisher if project.merger is not None else None
-        if chosen is not None and chosen not in self.publishers:
-            unknown = f'unknown publisher "{chosen}": there is no [publishers.{chosen}] table'
-            return [(("merger", "publisher"), unknown)]
-        settings = self.merger_of(project_name)
-        if not settings.enabled:
-            return []
-        problems: list[tuple[tuple[str, ...], str]] = []
-        pattern = protected_branch(project.base_branch, settings.never_merge_into)
-        if pattern is not None:
-            problems.append(
-                (
-                    ("base_branch",),
-                    f'the merger never merges into "{project.base_branch}" (never_merge_into '
-                    f'has "{pattern}"): set base_branch to an integration branch, or turn '
-                    "the merger off",
-                )
-            )
-        if project.gate.enabled:
-            problems.append(
-                (
-                    ("gate", "enabled"),
-                    "the merger and the merge gate cannot both merge this project: turn one off "
-                    "([projects.<p>.gate] enabled = false, or [projects.<p>.merger] "
-                    "enabled = false)",
-                )
-            )
-        for branch in settings.retarget_from:
-            if normalize_branch(branch) == normalize_branch(project.base_branch):
-                problems.append(
-                    (
-                        ("merger", "retarget_from"),
-                        f'"{branch}" is the base branch itself: take it out of retarget_from',
-                    )
-                )
-        name = self.merger_publisher(project)
-        target = self.publishers.get(name)
-        if target is None:
-            return problems  # an unknown publisher is reported by the loader or promote_via
-        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
-        from torca.forges import merger_support
-
-        try:
-            cls = plugins.load("publisher", target.type)
-        except (plugins.UnknownPluginError, plugins.PluginLoadError):
-            return problems  # reported for the publisher's own table
-        usual = self.publishers.get(project.promote_via or project.publisher)
-        if chosen is not None and usual is not None and usual.type == target.type == "github":
-            hosts = [(p.api_url or "https://api.github.com").rstrip("/") for p in (target, usual)]
-            if hosts[0].casefold() != hosts[1].casefold():
-                problems.append(
-                    (
-                        ("merger", "publisher"),
-                        f'publisher "{name}" is on another GitHub ({hosts[0]}) than the '
-                        f"project's ({hosts[1]}): both must reach the project's repo",
-                    )
-                )
-        lacks = merger_support(cls)
-        if lacks is not None:
-            problems.append(
-                (
-                    ("merger", "publisher") if chosen is not None else ("merger",),
-                    f'publisher "{name}" (type = "{target.type}") cannot merge: {lacks}',
-                )
-            )
-        return problems
 
     def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
         """``(key, message)`` for each problem of one project's ``promote``/``promote_via``."""

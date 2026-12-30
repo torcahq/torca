@@ -4,7 +4,9 @@ It holds the tickets of torca tickets, their history (``ticket_events``), the li
 (``events``, append-only), the notification dedup (``notifications``) and the last-seen usage of
 each runner account's quota windows (``quota_windows``) and why each ready ticket waits
 (``wait_reasons``, ``wait_pass``) with the forecast of what starts next (``forecast_slots``,
-``forecast_pass``). Only the Bridge writes it.
+``forecast_pass``) and the first three places of the forecasts of the last days
+(``forecast_tops``) and the time of the last ``queue_idle`` pass (``queue_idle_pass``). Only the
+Bridge writes it.
 
 Every operation opens its own connection, so one :class:`Store` may be shared between threads, and
 several processes may use the same file. Writes run in a ``BEGIN IMMEDIATE`` transaction. Times are
@@ -52,6 +54,7 @@ __all__ = [
     "Event",
     "ForecastPass",
     "ForecastRow",
+    "ForecastTop",
     "HostToken",
     "QuotaWindowRow",
     "Store",
@@ -177,6 +180,22 @@ class Ticket:
     priority_set_at: datetime | None = None
     #: The place among tickets of the same priority, lowest first; 0 unless ``ticket move`` set it.
     place: int = 0
+    #: The tracker's own priority word, as the tracker gave it; ``None`` when it gave none.
+    tracker_priority: str | None = None
+    #: ``priority`` follows the project's ``tracker_priorities`` map; a person's choice ends it.
+    follows_tracker: bool = False
+    #: The base branch the ticket names; ``None``: its queue's, else its project's decides.
+    base: str | None = None
+    #: The base it resolved to from ``base`` or its queue's when it was first claimed, and where
+    #: that came from (``ticket`` or ``queue:<name>``); it keeps it for good.
+    base_pin: str | None = None
+    base_pin_from: str | None = None
+
+    @property
+    def following(self) -> bool:
+        """The priority follows a word the tracker gave. What people and the web app are told: a
+        ticket whose tracker gave none has nothing to follow, though a first word would count."""
+        return self.follows_tracker and self.tracker_priority is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +339,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
     values["touches"] = tuple(json.loads(values.pop("touches_json") or "[]"))
     values["state"] = ItemState(values["state"])
+    values["follows_tracker"] = bool(values["follows_tracker"])
     values["created_at"] = datetime.fromisoformat(values["created_at"])
     values["updated_at"] = datetime.fromisoformat(values["updated_at"])
     if values["priority_set_at"] is not None:
@@ -384,6 +404,47 @@ def _prerequisites(
             raise UnknownPrerequisite(f"unknown prerequisite: {wanted!r}")
         found[row["id"]] = None
     return list(found)
+
+
+TOP_PLACES = 3
+"""How many first places of a forecast ``forecast_tops`` keeps (``torca plan --check``)."""
+
+TOP_KEEP = timedelta(days=7)
+"""How long a row of ``forecast_tops`` is kept."""
+
+TOP_ROWS = 2000
+"""Most rows ``forecast_tops`` keeps, whatever their age."""
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastTop:
+    """The first places of one forecast, as stored in ``forecast_tops``."""
+
+    at: datetime
+    tickets: tuple[int, ...]
+
+
+def _write_top(db: sqlite3.Connection, at: datetime, rows: Sequence[ForecastRow]) -> None:
+    """Keep the first :data:`TOP_PLACES` of a forecast when they differ from the last kept."""
+    top = [r.ticket_id for r in sorted(rows, key=lambda r: r.position)[:TOP_PLACES]]
+    if not top:
+        return
+    last = db.execute(
+        "SELECT first, second, third FROM forecast_tops ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    padded = (top + [None] * TOP_PLACES)[:TOP_PLACES]
+    if last is not None and list(last) == padded:
+        return
+    db.execute(
+        "INSERT INTO forecast_tops (at, first, second, third) VALUES (?, ?, ?, ?)",
+        (_stamp(at), *padded),
+    )
+    db.execute("DELETE FROM forecast_tops WHERE at < ?", (_stamp(at - TOP_KEEP),))
+    db.execute(
+        "DELETE FROM forecast_tops WHERE id <= (SELECT id FROM forecast_tops"
+        " ORDER BY id DESC LIMIT 1 OFFSET ?)",
+        (TOP_ROWS,),
+    )
 
 
 class Store:
@@ -547,6 +608,9 @@ class Store:
         source: TicketSource | None = None,
         group: str | None = None,
         release: str | None = None,
+        tracker_priority: str | None = None,
+        follows_tracker: bool = False,
+        base: str | None = None,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -565,6 +629,13 @@ class Store:
         ``touches`` is checked and normalised as :data:`~torca.model.Touches`. ``source`` says
         where the ticket came from; it never decides whether a ticket exists already.
         ``group`` and ``release`` name the sets the ticket belongs to; nothing declares a set.
+
+        ``tracker_priority`` is the tracker's own word, stored as given; ``follows_tracker`` says
+        that nobody chose ``priority``: it follows the tracker's word through the project's map,
+        also a first word that comes later.
+
+        ``base`` is the branch the ticket's job clones from and its pull request targets; ``None``
+        leaves it to the ticket's queue, then the project.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -598,9 +669,10 @@ class Store:
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
                 " external_ref, start_ref, push_to, created_by, created_at, updated_at,"
                 " after_json, overrides_json, batch, touches_json, source_system, source_id,"
-                " source_key, source_type, source_parent, source_url, source_rev, grp, release)"
+                " source_key, source_type, source_parent, source_url, source_rev, grp, release,"
+                " tracker_priority, follows_tracker)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project,
                     repo,
@@ -628,13 +700,87 @@ class Store:
                     came.rev,
                     group,
                     release,
+                    tracker_priority,
+                    int(follows_tracker),
                 ),
             )
+            if base is not None:  # a store of the version before has no such column
+                db.execute("UPDATE tickets SET base = ? WHERE id = ?", (base, cursor.lastrowid))
             if state is ItemState.HELD:
                 assert cursor.lastrowid is not None  # noqa: S101 - set by the INSERT
                 self.record(db, cursor.lastrowid, "state", data={"to": state.value})
             row = db.execute("SELECT * FROM tickets WHERE id = ?", (cursor.lastrowid,)).fetchone()
             return _ticket(row), True
+
+    @staticmethod
+    def edit_prerequisites(
+        db: sqlite3.Connection, ticket_id: int, after: Sequence[int | str]
+    ) -> list[int]:
+        """The ids ``after`` names for the existing ticket ``ticket_id``, in order.
+
+        Raises :class:`UnknownPrerequisite`, or :class:`DependencyCycle` when the ticket would
+        wait for itself, directly or through the prerequisites of its prerequisites.
+        """
+        ids = _prerequisites(db, after, None)
+        if ticket_id in ids:
+            raise DependencyCycle(f"ticket {ticket_id} cannot come after itself")
+        seen: set[int] = set()
+        todo = list(ids)
+        while todo:
+            current = todo.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            row = db.execute("SELECT after_json FROM tickets WHERE id = ?", (current,)).fetchone()
+            for nxt in json.loads(row["after_json"]) if row is not None else ():
+                if nxt == ticket_id:
+                    raise DependencyCycle(
+                        f"ticket {ticket_id} cannot come after ticket {current}: "
+                        f"ticket {current} already waits for it"
+                    )
+                todo.append(nxt)
+        return ids
+
+    @staticmethod
+    def edit_ticket(
+        db: sqlite3.Connection,
+        ticket_id: int,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        touches: Sequence[str] | None = None,
+        after: Sequence[int] | None = None,
+        overrides: TicketOverrides | None = None,
+        base: str | None = None,
+        clear_base: bool = False,
+    ) -> None:
+        """Write the given fields of a ticket inside a transaction; ``None`` leaves a field.
+
+        Checks nothing about the state and records no event: the caller reads the ticket in the
+        same transaction, and records who changed what.
+        """
+        sets: dict[str, object] = {}
+        if title is not None:
+            sets["title"] = title
+        if body is not None:
+            sets["body"] = body
+        if touches is not None:
+            paths = _TOUCHES.validate_python(list(touches))
+            sets["touches_json"] = json.dumps(paths) if paths else None
+        if after is not None:
+            sets["after_json"] = json.dumps(list(after))
+        if overrides is not None:
+            sets["overrides_json"] = overrides.model_dump_json(exclude_none=True)
+        if base is not None or clear_base:
+            sets["base"] = base
+        if not sets:
+            return
+        # The column names are the constants above; values go through the parameters.
+        assignments = ", ".join(f"{name} = ?" for name in sets)
+        db.execute(
+            f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
+            (*sets.values(), ticket_id),
+        )
 
     @staticmethod
     def find_ticket(db: sqlite3.Connection, ticket_id: int) -> Ticket | None:
@@ -647,10 +793,18 @@ class Store:
         with self.read() as db:
             return self.find_ticket(db, ticket_id)
 
-    def _select(self, where: str, params: Sequence[object], tail: str) -> list[Ticket]:
+    def _select(
+        self, where: str, params: Sequence[object], tail: str, *, bodies: bool = True
+    ) -> list[Ticket]:
         # `where` and `tail` are constants of this module; values always go through `params`.
-        query = f"SELECT * FROM tickets t WHERE {where} {tail}"  # noqa: S608
         with self.read() as db:
+            columns = "*"
+            if not bodies:  # every column but the body, which comes back empty
+                columns = ", ".join(
+                    "'' AS body" if r["name"] == "body" else f't."{r["name"]}"'
+                    for r in db.execute("PRAGMA table_info(tickets)")
+                )
+            query = f"SELECT {columns} FROM tickets t WHERE {where} {tail}"  # noqa: S608
             return [_ticket(row) for row in db.execute(query, params)]
 
     def list_tickets(
@@ -660,6 +814,7 @@ class Store:
         limit: int | None = None,
         unblocked: bool = False,
         per_project: bool = False,
+        bodies: bool = True,
     ) -> list[Ticket]:
         """Tickets in ``states`` (default: all) in line order: highest priority first, then by
         ``place`` (which ``ticket move`` sets), then oldest first, then by id.
@@ -671,6 +826,8 @@ class Store:
         best, and so on (within a round, in the usual order) until ``limit`` is reached. The
         chosen tickets come back in the usual order. Without it, ``limit`` keeps the first
         tickets overall, so one busy project can fill it alone.
+
+        Without ``bodies``, each ticket's ``body`` is empty and is not read.
         """
         where, params = "1", list[object]()
         if states is not None:
@@ -698,7 +855,7 @@ class Store:
         elif limit is not None:
             tail += " LIMIT ?"
             params.append(max(limit, 0))
-        return self._select(where, params, tail)
+        return self._select(where, params, tail, bodies=bodies)
 
     def tickets_since(self, ts: datetime) -> list[Ticket]:
         """Tickets changed at or after ``ts`` (by ``updated_at``), oldest change first."""
@@ -757,18 +914,60 @@ class Store:
         place: int,
         by: str,
         at: datetime,
+        follows: bool = False,
     ) -> None:
         """Store a ticket's priority, place and who set them, inside a transaction.
 
+        A person set them, so the ticket no longer follows its tracker's priority (``follows``
+        True is :func:`torca.control.tickets.follow_tracker`, which gives it back).
         Records no event: the caller does, with the old and the new value.
         """
         if not 0 <= priority <= 100:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
         db.execute(
-            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?"
-            " WHERE id = ?",
-            (priority, place, by, _stamp(at), ticket_id),
+            "UPDATE tickets SET priority = ?, place = ?, priority_set_by = ?, priority_set_at = ?,"
+            " follows_tracker = ? WHERE id = ?",
+            (priority, place, by, _stamp(at), int(follows), ticket_id),
         )
+
+    @staticmethod
+    def set_tracker_priority(
+        db: sqlite3.Connection, ticket_id: int, word: str, priority: int | None
+    ) -> None:
+        """Store the tracker's word and, for a ticket that follows it, the mapped ``priority``.
+
+        Leaves ``priority_set_by``: nobody set the priority by hand. A changed priority starts
+        the place afresh (0, its age among that priority), so a place a move gave it in its old
+        group never puts it ahead of older tickets in the new one. Records no event: the caller
+        does, with the old and the new value.
+        """
+        if priority is None:
+            db.execute("UPDATE tickets SET tracker_priority = ? WHERE id = ?", (word, ticket_id))
+            return
+        if not 0 <= priority <= 100:
+            raise ValueError(f"priority must be between 0 and 100, got {priority}")
+        db.execute(
+            "UPDATE tickets SET tracker_priority = ?,"
+            " place = CASE WHEN priority = ? THEN place ELSE 0 END, priority = ? WHERE id = ?",
+            (word, priority, priority, ticket_id),
+        )
+
+    @staticmethod
+    def stop_following(db: sqlite3.Connection, ticket_id: int) -> None:
+        """A person chose the priority the ticket has already, before its tracker gave a word: a
+        later word is stored and not followed. Nothing else changes, so there is no event."""
+        db.execute("UPDATE tickets SET follows_tracker = 0 WHERE id = ?", (ticket_id,))
+
+    @staticmethod
+    def following(db: sqlite3.Connection) -> list[Ticket]:
+        """The ``held`` and ``ready`` tickets whose priority follows their tracker's word. Those
+        whose tracker gave no word yet are not read: there is nothing to follow."""
+        rows = db.execute(
+            "SELECT * FROM tickets INDEXED BY tickets_follows WHERE follows_tracker = 1"
+            " AND tracker_priority IS NOT NULL AND state IN (?, ?) ORDER BY id",
+            (ItemState.HELD.value, ItemState.READY.value),
+        )
+        return [_ticket(row) for row in rows]
 
     @staticmethod
     def set_place(db: sqlite3.Connection, ticket_id: int, place: int) -> None:
@@ -1113,6 +1312,7 @@ class Store:
                 " placed = excluded.placed, cut = excluded.cut, old = 0",
                 (_stamp(facts.at), facts.horizon_s, facts.lookahead, facts.placed, int(facts.cut)),
             )
+            _write_top(db, facts.at, rows)
         else:
             db.execute("UPDATE forecast_pass SET old = 1 WHERE id = 1")
         found = db.execute("SELECT * FROM forecast_pass WHERE id = 1").fetchone()
@@ -1207,6 +1407,60 @@ class Store:
             )
             for r in rows
         ]
+
+    def swap_queue_idle_pass(self, at: datetime) -> datetime | None:
+        """Record ``at`` as the time of the last ``queue_idle`` pass; return the one before (or
+        ``None`` if there was none). One row, rewritten in place."""
+        with self.transaction() as db:
+            found = db.execute("SELECT at FROM queue_idle_pass WHERE id = 1").fetchone()
+            db.execute(
+                "INSERT INTO queue_idle_pass (id, at) VALUES (1, ?)"
+                " ON CONFLICT (id) DO UPDATE SET at = excluded.at",
+                (_stamp(at),),
+            )
+        return None if found is None else datetime.fromisoformat(found["at"])
+
+    def forecast_tops(self, since: datetime) -> list[ForecastTop]:
+        """The first places of the forecasts kept since ``since``, oldest first."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM forecast_tops WHERE at >= ? ORDER BY id", (_stamp(since),)
+            ).fetchall()
+        return [
+            ForecastTop(
+                at=datetime.fromisoformat(r["at"]),
+                tickets=tuple(r[c] for c in ("first", "second", "third") if r[c] is not None),
+            )
+            for r in rows
+        ]
+
+    def submits(
+        self, ticket_ids: Collection[int], since: datetime
+    ) -> list[tuple[int, int, datetime]]:
+        """The ``job.submitted`` events of ``ticket_ids`` at or after ``since`` as (ticket id,
+        event id, time), oldest first (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return []
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT ticket_id, id, ts FROM events WHERE type = 'job.submitted'"
+                " AND ticket_id IN (SELECT value FROM json_each(?)) AND ts >= ? ORDER BY id",
+                (json.dumps(ids), _stamp(since)),
+            ).fetchall()
+        return [(int(r["ticket_id"]), int(r["id"]), datetime.fromisoformat(r["ts"])) for r in rows]
+
+    def ticket_states(self, ticket_ids: Collection[int]) -> dict[int, ItemState]:
+        """The present state of each of ``ticket_ids`` that exists (one read)."""
+        ids = sorted(set(ticket_ids))
+        if not ids:
+            return {}
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT id, state FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            ).fetchall()
+        return {int(r["id"]): ItemState(r["state"]) for r in rows}
 
     def forecast_record(self) -> dict[str, Any] | None:
         """The data of the cloud ``plan`` record, as of the last pass whose picture changed."""

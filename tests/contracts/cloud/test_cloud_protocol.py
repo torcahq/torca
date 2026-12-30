@@ -239,9 +239,12 @@ def test_queue_request_examples_verify_and_fit_their_arguments() -> None:
         model = all_requests()[raw["name"]]
         assert model.SCOPE == raw["scope"] == "tickets"
         model.model_validate(raw["args"])
-        assert raw["args"]["queue" if raw["name"] != "queue.add" else "projects"]
+        key = {"queue.add": "projects", "host.labels": "labels"}.get(raw["name"], "queue")
+        assert raw["args"][key]
         names.append(raw["name"])
-    assert sorted(names) == sorted(n for n in all_requests() if n.startswith("queue."))
+    assert sorted(set(names)) == sorted(
+        n for n in all_requests() if n.startswith("queue.") or n == "host.labels"
+    )
     results = Sync.model_validate(_load("sync_queue_results")).results
     assert [r.state for r in results].count("refused") == 2
 
@@ -402,13 +405,21 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
     # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
-        "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
-        "tqueue", "merge_lane", "merge_entry", "merge_run", "merge_cause",
-    }  # fmt: skip
+        "budget",
+        "host",
+        "pause",
+        "plan",
+        "project",
+        "quota",
+        "run",
+        "ticket",
+        "ticket_text",
+        "tqueue",
+    }  # fmt: skip  (the merger's four kinds stay in the contract, with no collector)
     assert set(registry.handlers()) == set(all_requests()) == {
         "pause_host", "resume_host",
         "ticket.approve", "ticket.hold", "ticket.set_priority", "ticket.move",
-        "project.set",
+        "project.set", "host.labels",
         "queue.add", "queue.set", "queue.rename", "queue.delete", "queue.restore",
         "queue.assign", "queue.pause", "queue.resume",
     }  # fmt: skip

@@ -17,10 +17,6 @@ of one job; :class:`Lender` answers only if all of these hold:
    run. A move to Running is no proof: Prefect accepts it again for a run that already runs, so
    any host could claim a job it did not take.
 
-A test run of the merger (``docs/merger.md``) has no claimed item: its project is the one of its
-``merger_runs`` row, the publisher the one test runs clone with, and it gets **read** access only,
-also for the project's own repository, because it pushes nothing.
-
 The project and the repositories come from the Bridge's ``torca.toml`` and store, never from the
 run's parameters, tags or name, which any host could change through the Prefect API.
 
@@ -48,9 +44,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from torca import merger_store, prefect_io
+from torca import prefect_io
 from torca.config.schema import PublisherConfig, TorcaConfig
-from torca.merger_model import RunState
 from torca.plugins import PublisherError
 from torca.prefect_io import RunInfo, StateType
 from torca.publishers.github_app import (
@@ -219,14 +214,13 @@ class Lender:
         Raises :class:`Refused`, :class:`~torca.publishers.github_app.AppNotInstalled`,
         :class:`~torca.prefect_io.PrefectError` or :class:`~torca.plugins.PublisherError`.
         """
-        test = merger_store.run_by_job_key(self._store, job_key)
-        project_name = test.project if test else self._store.job_project(job_key)
+        project_name = self._store.job_project(job_key)
         if project_name is None:
             raise Refused("the Bridge recorded no project for the job")
         project = self._config.projects.get(project_name)
         name = None
         if project is not None:
-            name = self._config.merger_test_publisher(project) if test else project.publisher
+            name = project.publisher
         publisher = self._config.publishers.get(name) if name else None
         if project is None or publisher is None:
             raise Refused(f"project {project_name} or its publisher is not configured")
@@ -239,13 +233,12 @@ class Lender:
             raise Refused("not a repository on the app's GitHub")
         access: Access
         if wanted == repo_id(project.repo):
-            access = "read" if test else "write"
+            access = "write"
         elif any(wanted == repo_id(c.url) for c in project.context_repos):
             access = "read"
         else:
             raise Refused(f"not a repository of project {project_name}")
-        ended = test is not None and test.state not in (RunState.QUEUED, RunState.RUNNING)
-        if ended or self._store.job_finished(job_key):
+        if self._store.job_finished(job_key):
             raise Refused("the job is finished")
         run = self._find_run(job_key)
         if run is None:

@@ -57,6 +57,11 @@ class TicketData(KindData):
     queue: str | None = Field(
         default=None, description="The id of the ticket queue (`tqueue`) the ticket is in."
     )
+    base: str | None = Field(
+        default=None,
+        description="The base branch the ticket's job clones from and its pull request targets: "
+        "the ticket's own, else its queue's, else the project's `base_branch`.",
+    )
     band: str | None = Field(
         default=None,
         description="`urgent`, `high`, `normal` or `low`: the band of `priority` on this Bridge.",
@@ -65,6 +70,16 @@ class TicketData(KindData):
         default=None, description="Who last set the priority by hand, e.g. `cli:…` or `cloud:…`."
     )
     priority_set_at: datetime | None = None
+    tracker_priority: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The tracker's own priority word, such as `P1`, as the tracker gave it.",
+    )
+    follows_tracker: bool = Field(
+        default=False,
+        description="`priority` follows `tracker_priority` through the project's "
+        "`tracker_priorities`; false once a person set it.",
+    )
 
     def record_key(self) -> str:
         return str(self.id)

@@ -239,7 +239,7 @@ def promote_tickets(
     with _store_errors():
         store = Store.in_data_dir(config.bridge.data_dir)
         selected = _select(store, config, ids, project)
-    tracker = TicketsTracker(tracker_name(config), store=store)
+    tracker = TicketsTracker(tracker_name(config), store=store, torca_config=config)
     targets: dict[str, PromoteTarget | str] = {}  # project -> target, or why it has none
     rejected: dict[str, str] = {}  # project -> the auth error
     rows: list[PromoteRow] = []
@@ -354,7 +354,7 @@ def promote_batch_tickets(
     target = promote_target(config, project)
     if not isinstance(target.pusher, CodeStore):  # pragma: no cover - promote_target builds one
         raise PromoteFailed("the promote target has no torca repos code store")
-    tracker = TicketsTracker(tracker_name(config), store=store)
+    tracker = TicketsTracker(tracker_name(config), store=store, torca_config=config)
     try:
         result = promote_batch(
             store,

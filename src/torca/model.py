@@ -319,6 +319,16 @@ ShortText = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_
 """One line of printable text."""
 
 
+def _tracker_word(value: str) -> str:
+    if not value.strip() or any(not c.isprintable() for c in value):
+        raise ValueError("expected one line of printable text that is not blank")
+    return value
+
+
+TrackerPriority = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_tracker_word)]
+"""The tracker's own priority word, such as ``P1`` or ``High``; kept exactly as given."""
+
+
 class TicketSource(BaseModel):
     """Where a ticket came from. torca stores and shows it and never interprets it.
 
@@ -383,6 +393,13 @@ class WorkItem(BaseModel):
     state: ItemState = ItemState.READY
     start_ref: str | None = None
     push_to: str | None = None
+    #: The base branch the ticket or its queue names, or that it kept since it was first claimed;
+    #: ``None`` leaves it to the project (:func:`torca.bases.item_base`).
+    base: str | None = None
+    #: Where ``base`` came from: ``ticket`` or ``queue:<name>``.
+    base_source: str | None = None
+    #: ``base`` was resolved when the ticket was first claimed and stays.
+    base_kept: bool = False
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)
