@@ -1,12 +1,13 @@
 """Access to a repository the Bridge has not reached yet (LEAN-REPOS-DB).
 
 A repository made by a ticket or by ``torca repo add`` is not checked when it is made: the ticket
-is enough. Just before intake would use it, the publisher is asked once whether it can reach the
-repository. If it can, the repository is marked reached and its default branch is read (the base
-branch of a repository whose ``base_branch`` was not set). If it cannot (not found, or the GitHub
-App is not allowed on it), every ready ticket of the repository becomes ``blocked`` with a comment
-that names the repository and the step to take. A blocked ticket is not tried again;
-``torca ticket requeue`` makes it ready, and the check then runs again. torca never creates a
+is enough. Just before intake would use it, the publisher is asked once for the repository, with
+the Bridge's read access. If it answers, the repository is marked reached and its default branch is
+kept (the base branch of a repository whose ``base_branch`` was not set). If the repository is not
+found, or the credentials are not allowed on it, every ready ticket of it becomes ``blocked`` with a
+comment that names the repository and the step to take. A blocked ticket is not tried again;
+``torca ticket requeue`` makes it ready, and the check then runs again. When the forge cannot
+answer (an outage, a rate limit), the tickets wait for the next pass. torca never creates a
 repository on the forge.
 """
 
@@ -15,13 +16,15 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from torca import repo_store
 from torca.config.resolve import project_for
+from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.model import ItemState, WorkItem
-from torca.plugins import ItemRef, PublisherError
+from torca.plugins import ItemRef, PublisherUnavailable, RepoNotReachable, RepoReader
 from torca.redact import redact
 from torca.store import Store, StoreError
 from torca.trackers.tickets import TicketsTracker
@@ -67,25 +70,57 @@ def _message(name: str, address: str, publisher: str, detail: str) -> str:
     )
 
 
+@dataclass(frozen=True)
+class _Look:
+    """What one look at a repository says. ``use``: its tickets may go on. ``refused``: why they
+    must stop. Neither: the forge cannot answer now, so they wait for the next pass."""
+
+    use: bool = False
+    reached: bool = False
+    branch: str | None = None
+    refused: str | None = None
+
+
+def _look(publisher: object, entry: repo_store.Entry) -> _Look:
+    """Ask the publisher for the repository. Only "not found" and "not allowed" stop a ticket.
+
+    Without an answer about the repository itself (a publisher that has no such call, or a Bridge
+    without a working read token, whose workers may well have access), the tickets go on and the
+    default branch is read without credentials."""
+    if isinstance(publisher, RepoReader):
+        try:
+            branch = publisher.default_branch(
+                RepoRef(url=entry.address, base_branch=entry.base_branch or "main")
+            )
+            return _Look(use=True, reached=True, branch=branch)
+        except RepoNotReachable as error:
+            return _Look(refused=str(error))
+        except PublisherUnavailable as error:
+            _log.warning("repository %s: not checked now, next pass: %s", entry.name, error)
+            return _Look()
+        except Exception as error:
+            _log.warning("repository %s: access could not be checked: %s", entry.name, error)
+    else:
+        _log.info("repository %s: its publisher has no access check", entry.name)
+    branch = remote_default_branch(entry.address)
+    return _Look(use=True, reached=branch is not None, branch=branch)
+
+
 def check_ready(
-    config: object, store: Store, tracker: TicketsTracker, items: Sequence[WorkItem]
+    config: TorcaConfig,
+    store: Store,
+    tracker: TicketsTracker,
+    items: Sequence[WorkItem],
+    publisher_of: Callable[[TorcaConfig, str], object],
 ) -> list[WorkItem]:
     """The ``items`` that may go on: those of a repository that was reached or is not checked
-    (one made by the file), without the ones just blocked. Writes only for repositories that
-    were never checked."""
-    from torca.config.schema import TorcaConfig
-    from torca.core.reconcile import bridge_publisher  # reconcile imports intake
-
-    assert isinstance(config, TorcaConfig)  # noqa: S101 - typed loosely to avoid an import cycle
-    try:
-        with store.read() as db:
-            unchecked = {
-                e.name: e
-                for e in repo_store.rows(db)
-                if e.how != "file" and not e.access_checked_at
-            }
-    except Exception:
-        return list(items)
+    (one made by the file), without the ones just blocked and those whose forge cannot answer
+    now. Writes only for repositories that were never checked. A problem with one repository
+    never stops the pass."""
+    with store.read() as db:
+        unchecked = {
+            e.name: e for e in repo_store.rows(db) if e.how != "file" and not e.access_checked_at
+        }
     if not unchecked or store.read_only:
         return list(items)
     by_repo: dict[str, list[WorkItem]] = {}
@@ -94,38 +129,32 @@ def check_ready(
         if project in unchecked:
             by_repo.setdefault(project, []).append(item)
     held_back: set[ItemRef] = set()
-    for name in sorted(by_repo)[:_PER_PASS]:
+    for number, name in enumerate(sorted(by_repo)):
+        waiting = by_repo[name]
+        if number >= _PER_PASS:  # looked at in a later pass, and not used before that
+            held_back.update(i.ref for i in waiting)
+            continue
         entry = unchecked[name]
-        publisher = bridge_publisher(config, entry.publisher)
-        if publisher is None:
-            continue
-        repo = RepoRef(url=entry.address, base_branch=entry.base_branch or "main")
         try:
+            publisher = publisher_of(config, entry.publisher)
+        except Exception as error:
+            _log.warning("repository %s: its publisher cannot be used: %s", name, error)
+            publisher = None
+        look = _look(publisher, entry)
+        if look.reached:
             try:
-                result = publisher.healthcheck(repo)  # type: ignore[call-arg]
-            except TypeError:
-                result = publisher.healthcheck()
-        except PublisherError as error:
-            result = None
-            _log.warning("repository %s: access not checked now: %s", name, error)
-        if result is None:
-            continue
-        if result.ok:
-            branch = None
-            if entry.base_branch is None:
-                branch = remote_default_branch(entry.address)
-                if branch is None:
-                    _log.warning(
-                        "repository %s: its default branch could not be read; main is used", name
-                    )
-            try:
-                repo_store.mark_reached(store, name, default_branch=branch)
+                repo_store.mark_reached(store, name, default_branch=look.branch)
             except StoreError as error:
                 _log.warning("repository %s: %s", name, error)
+        if look.use:
+            if look.branch is None and entry.base_branch is None:
+                _log.warning("repository %s: no default branch found; main is used", name)
             continue
-        note = _message(name, entry.address, entry.publisher, result.detail)
-        for item in by_repo[name]:
-            held_back.add(item.ref)
+        held_back.update(i.ref for i in waiting)
+        if look.refused is None:
+            continue
+        note = _message(name, entry.address, entry.publisher, look.refused)
+        for item in waiting:
             try:
                 tracker.comment(item.ref, note, f"repo_access:{name}")
                 tracker.set_state(item.ref, ItemState.BLOCKED, BLOCKED_NOTE)

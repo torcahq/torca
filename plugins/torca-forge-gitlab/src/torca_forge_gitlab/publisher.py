@@ -33,6 +33,7 @@ from torca.plugins import (
     PublishResult,
     PullRequest,
     PullRequestState,
+    RepoNotReachable,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
 from torca.publishers.answers import Answer, parse, parse_list
@@ -111,6 +112,7 @@ class _Permissions(Answer):
 
 class _Project(Answer):
     permissions: _Permissions | None = None
+    default_branch: str | None = None
 
 
 class GitlabPublisher:
@@ -373,6 +375,19 @@ class GitlabPublisher:
         if not sha:
             raise PublisherError(f"GitLab merged {pr_url} but PUT {path}/merge names no commit")
         return MergeResult(merged=True, sha=sha, reason="ok")
+
+    # ------------------------------------------------------------------------------ the repository
+
+    def default_branch(self, repo: RepoRef) -> str | None:
+        """The default branch of ``repo``, read with the read token
+        (:class:`~torca.plugins.RepoReader`)."""
+        path = self._project(repo)
+        resp = self._request("GET", path, self._read(), ok_statuses=(403, 404))
+        if resp.status_code == 404:
+            raise RepoNotReachable("GitLab answered 404: not found, or not allowed to see it")
+        if resp.status_code == 403:
+            raise RepoNotReachable("GitLab answered 403: the token is not allowed on it")
+        return _parse(_Project, _json(resp), f"GET {path}").default_branch or None
 
     # ------------------------------------------------------------------------------- healthcheck
 

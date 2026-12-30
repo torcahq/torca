@@ -86,6 +86,8 @@ __all__ = [
     "PullRequestState",
     "QuotaSignal",
     "QuotaWindow",
+    "RepoNotReachable",
+    "RepoReader",
     "RunContext",
     "Runner",
     "RunnerProbe",
@@ -140,6 +142,11 @@ class PublisherUnavailable(PublisherError):
     def __init__(self, message: str, retry_after_s: float | None = None) -> None:
         self.retry_after_s = None if retry_after_s is None else max(0.0, float(retry_after_s))
         super().__init__(message)
+
+
+class RepoNotReachable(PublisherError):
+    """The forge has no such repository for these credentials: it does not exist, or they are not
+    allowed on it (GitHub answers "not found" to both). The message says which, when known."""
 
 
 class WorkflowPushRefused(PublisherError):
@@ -470,6 +477,22 @@ class MergeCheck(BaseModel):
     @classmethod
     def unknown(cls, detail: str) -> MergeCheck:
         return cls(status="unknown", detail=detail)
+
+
+@runtime_checkable
+class RepoReader(Protocol):
+    """The optional publisher method that looks at a repository with the Bridge's read access.
+
+    Not part of :class:`Publisher`: a publisher without it still is one, and a new repository of
+    it is used without the check.
+    """
+
+    def default_branch(self, repo: RepoRef) -> str | None:
+        """The default branch of ``repo``; ``None`` when the forge names none (an empty
+        repository). Raises :class:`RepoNotReachable` when it is not there or not allowed,
+        :class:`PublisherUnavailable` when the forge cannot answer now, and
+        :class:`PublisherAuthError` when the credentials themselves are missing or refused."""
+        ...
 
 
 @runtime_checkable

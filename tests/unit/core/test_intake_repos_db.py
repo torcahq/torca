@@ -12,17 +12,21 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.core.intake import intake_pass
 from torca.model import ItemState
-from torca.plugins import CheckResult
+from torca.plugins import PublisherAuthError, PublisherUnavailable, RepoNotReachable
 
 
 class FakePublisher:
-    def __init__(self, ok: bool, detail: str = "") -> None:
-        self.result = CheckResult(ok=ok, detail=detail)
+    """Answers with a branch, or raises what it was given."""
+
+    def __init__(self, answer: str | Exception | None) -> None:
+        self.answer = answer
         self.asked = 0
 
-    def healthcheck(self, repo: object = None) -> CheckResult:
+    def default_branch(self, repo: object) -> str | None:
         self.asked += 1
-        return self.result
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
 
 
 @pytest.fixture
@@ -34,7 +38,7 @@ def bare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
             "publishers": {"github": {"type": "github"}},
         }
     )
-    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "trunk")
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "from-git")
     return env
 
 
@@ -46,14 +50,14 @@ def register(env: Env, address: str = "https://github.com/acme/api") -> ItemRef:
     return env.add(project=name, group="story-1")
 
 
-def reachable(monkeypatch: pytest.MonkeyPatch, publisher: FakePublisher) -> None:
+def reachable(monkeypatch: pytest.MonkeyPatch, publisher: object) -> None:
     monkeypatch.setattr("torca.core.reconcile.bridge_publisher", lambda cfg, name: publisher)
 
 
 def test_a_repository_of_the_store_is_claimed_with_a_complete_spec(
     bare: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    publisher = FakePublisher(True)
+    publisher = FakePublisher("trunk")
     reachable(monkeypatch, publisher)
     bare.host()
     ref = register(bare)
@@ -71,7 +75,7 @@ def test_a_repository_of_the_store_is_claimed_with_a_complete_spec(
 def test_no_access_blocks_the_ticket_once_and_requeue_runs_it(
     bare: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    publisher = FakePublisher(False, "repository not found")
+    publisher = FakePublisher(RepoNotReachable("repository not found"))
     reachable(monkeypatch, publisher)
     bare.host()
     ref = register(bare)
@@ -83,7 +87,66 @@ def test_no_access_blocks_the_ticket_once_and_requeue_runs_it(
     assert len(notes) == 1
     assert "api" in notes[0].body
     assert "ticket requeue" in notes[0].body
-    publisher.result = CheckResult(ok=True)
+    publisher.answer = "trunk"
     bare.tracker.requeue(ref, reset=True)
     [chosen] = intake_pass(bare.deps()).selected
     assert chosen.item.ref == ref
+
+
+def test_an_outage_blocks_nothing_and_is_tried_again(
+    bare: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FakePublisher(PublisherUnavailable("GitHub answered 502"))
+    reachable(monkeypatch, publisher)
+    bare.host()
+    ref = register(bare)
+    assert intake_pass(bare.deps()).selected == []
+    assert bare.item(ref).state is ItemState.READY
+    publisher.answer = "trunk"
+    [chosen] = intake_pass(bare.deps()).selected
+    assert chosen.spec.repo.base_branch == "trunk"
+
+
+@pytest.mark.parametrize(
+    "publisher",
+    [
+        FakePublisher(PublisherAuthError("no read_token is configured for this publisher")),
+        FakePublisher(RuntimeError("a bug in a plug-in")),
+        object(),  # a publisher with no such call
+    ],
+)
+def test_without_an_answer_the_ticket_runs_and_the_branch_is_read_with_git(
+    bare: Env, monkeypatch: pytest.MonkeyPatch, publisher: object
+) -> None:
+    """A Bridge without a read token: the workers have their own access."""
+    reachable(monkeypatch, publisher)
+    bare.host()
+    register(bare)
+    [chosen] = intake_pass(bare.deps()).selected
+    assert chosen.spec.repo.base_branch == "from-git"
+
+
+def test_a_publisher_that_cannot_be_made_does_not_stop_the_pass(
+    bare: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(config: object, name: str) -> object:
+        raise RuntimeError("no such plug-in")
+
+    monkeypatch.setattr("torca.core.reconcile.bridge_publisher", broken)
+    bare.host()
+    register(bare)
+    assert len(intake_pass(bare.deps()).selected) == 1
+
+
+def test_the_entries_left_in_the_file_are_named_once(bare: Env) -> None:
+    from torca.core.intake import _imported
+
+    config = TorcaConfig.model_validate(
+        {
+            "publishers": {"github": {"type": "github"}},
+            "projects": {"web": {"repo": "https://github.com/acme/web", "publisher": "github"}},
+        }
+    )
+    config.keep_file_projects()
+    assert "can be deleted" in _imported(bare.store, config)[0]
+    assert _imported(bare.store, config) == []

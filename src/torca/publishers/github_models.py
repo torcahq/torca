@@ -179,6 +179,7 @@ class RepoAnswer(_Model):
     """``GET /repos/<o>/<r>``."""
 
     permissions: dict[str, bool | None] | None = None
+    default_branch: str | None = None
 
 
 # ---------------------------------------------------------------------------------------- the app

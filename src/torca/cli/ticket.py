@@ -119,13 +119,13 @@ def _body(body: str | None, body_file: str | None) -> str | None:
         raise typer.BadParameter(f"cannot read {body_file}: {error}") from None
 
 
-def _default_repo(repo: str | None, many: bool) -> str | None:
+def _default_repo(repo: str | None, many: bool, no_origin: bool = False) -> str | None:
     """``repo`` as given; without it, the ``origin`` of this folder's checkout (and a line saying
     so), or an error that names ``--repo`` (LEAN-REPOS-DB). For ``many`` tickets (``--json``,
     ``--from``) it is only a default: none found leaves each ticket to say what it lacks."""
     if repo is not None:
         return repo
-    address = origin_address()
+    address = None if no_origin else origin_address()
     if address is None:
         if many:
             return None
@@ -243,6 +243,12 @@ def add(
             help="The publisher of a new repository, when more than one could serve it.",
         ),
     ] = None,
+    no_origin: Annotated[
+        bool,
+        typer.Option(
+            "--no-origin", hidden=True, help="Do not take the repository from this folder."
+        ),
+    ] = False,  # `torca --on HOST` sends it: the folder here is not the caller's
     label: Annotated[list[str] | None, typer.Option(metavar="L", help="Repeatable.")] = None,
     touches: Annotated[
         list[str] | None,
@@ -352,7 +358,7 @@ def add(
         "held": held or None,
     }
     many = json_source is not None or from_file is not None
-    default_repo = _default_repo(repo, True) if many else None
+    default_repo = _default_repo(repo, True, no_origin) if many else None
     if from_file is not None:
         given["repo"] = given["publisher"] = None  # --repo is the default of the file's tickets
         if json_source is not None or any(value is not None for value in given.values()):
@@ -383,7 +389,7 @@ def add(
     if title is None:
         raise typer.BadParameter("TITLE is required")
     if repo is None:
-        given["repo"] = _default_repo(None, False)
+        given["repo"] = _default_repo(None, False, no_origin)
     with _failures():
         view = control.add(_config(chosen), control.parse_ticket(given))
     if chosen.json_output:

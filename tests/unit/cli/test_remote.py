@@ -95,7 +95,10 @@ def test_value_that_looks_like_an_option_is_kept(torca: Run) -> None:
 
 
 def test_stdin_passthrough(torca: Run) -> None:
-    for args in (["ticket", "add", "--json", "-"], ["ticket", "add", "T", "-F", "-"]):
+    for args in (
+        ["ticket", "add", "--json", "-", "--repo", "a"],
+        ["ticket", "add", "T", "--repo", "a", "-F", "-"],
+    ):
         seen = _seen(torca("--on", "host-a", *args, stdin="line one\nline two\n"))
         assert seen == {"args": args, "stdin": "line one\nline two\n"}
 
@@ -144,8 +147,8 @@ def test_up_and_down_refused(command: str, capsys: pytest.CaptureFixture[str]) -
 )
 def test_local_file_streamed(torca: Run, tmp_path: Path, given: list[str], sent: list[str]) -> None:
     (tmp_path / "story.md").write_text("a story\n")
-    seen = _seen(torca("--on", "host-a", "ticket", "add", "T", *given, stdin="typed"))
-    assert seen["args"] == ["ticket", "add", "T", *sent]
+    seen = _seen(torca("--on", "host-a", "ticket", "add", "T", "--repo", "a", *given, stdin="typed"))
+    assert seen["args"] == ["ticket", "add", "T", "--repo", "a", *sent]
     assert seen["stdin"] == ("typed" if given == sent else "a story\n")
 
 
@@ -230,3 +233,14 @@ def test_origin_of_the_callers_folder_is_sent_as_repo(torca: Run, tmp_path: Path
     # A ticket that names its repository is sent as it is.
     given = ["ticket", "add", "T", "--repo", "api"]
     assert _seen(torca("--on", "host-a", *given))["args"] == given
+
+
+def test_without_an_origin_the_bridges_own_folder_is_never_used(torca: Run, tmp_path: Path) -> None:
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    os.chdir(folder)
+    result = torca("--on", "host-a", "ticket", "add", "T")
+    assert result.returncode == 2
+    assert "--repo" in result.stderr
+    many = torca("--on", "host-a", "ticket", "add", "--json", "-")
+    assert _seen(many)["args"] == ["ticket", "add", "--json", "-", "--no-origin"]

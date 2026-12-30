@@ -126,36 +126,44 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
 
 
 def _stage_repos(
-    config: TorcaConfig, store: Store, document: storyfile.StoryFile, default_repo: str | None
-) -> None:
-    """Let the file name a repository that is not known yet by its address (LEAN-REPOS-DB): the
-    profile it would get is put in ``config.projects`` for the checks and the preview, and
-    :func:`create` registers it. A ticket with neither ``project`` nor ``repo`` takes
-    ``default_repo`` (the ``origin`` of the caller's checkout). Writes nothing."""
+    config: TorcaConfig,
+    store: Store,
+    document: storyfile.StoryFile,
+    default_repo: str | None,
+    may_register: bool,
+) -> list[storyfile.Problem]:
+    """Turn the ``repo`` of each ticket into the name of its repository, as ``ticket add`` does
+    (LEAN-REPOS-DB). An address that is not known yet gets the name it will have: its profile is
+    put in ``config.projects`` for the checks and the preview, and :func:`create` registers it
+    (without ``may_register`` it is a problem). A ticket with neither ``project`` nor ``repo``
+    takes ``default_repo`` (the ``origin`` of the caller's checkout). Writes nothing."""
+    problems: list[storyfile.Problem] = []
+    new: dict[str, str] = {}  # the key of an address of this file -> the name it gets
     with store.read() as db:
         for ticket in document.tickets:
             if ticket.project is None and ticket.repo is None and default_repo:
                 ticket.repo = default_repo
-            if ticket.repo is None or _known(ticket.repo, config):
+            if ticket.repo is None or ticket.project is not None:
+                continue
+            if ticket.repo in config.projects:
+                ticket.project, ticket.repo = ticket.repo, None
                 continue
             try:
-                name, found = repo_store.planned(db, config, ticket.repo)
-            except repo_store.RepoError:
-                continue  # validate reports it as an unknown repository
-            config.projects.setdefault(name, found)
-
-
-def _known(address: str, config: TorcaConfig) -> bool:
-    now = datetime.now(UTC)
-    item = WorkItem(
-        ref=ItemRef(tracker="storyfile", id="x"),
-        repo=address,
-        project="",
-        title="x",
-        created_at=now,
-        updated_at=now,
-    )
-    return project_for(item, config) is not None
+                name, key, profile, known = repo_store.planned(
+                    db, config, ticket.repo, taken=new.values()
+                )
+            except repo_store.RepoError as error:
+                problems.append(storyfile.Problem(ticket.ref, "repo", str(error)))
+                continue
+            if not known:
+                if not may_register:
+                    message = "unknown repository; add it first with `torca repo add`"
+                    problems.append(storyfile.Problem(ticket.ref, "repo", message))
+                    continue
+                name = new.setdefault(key, name)
+                config.projects.setdefault(name, profile)
+            ticket.project, ticket.repo = name, None
+    return problems
 
 
 def read(
@@ -173,12 +181,14 @@ def read(
     """
     config, store = _open(config_path)
     document = storyfile.load(source) if text is None else storyfile.loads(text)
-    if may_register:  # a caller with limits (the MCP server) cannot make a repository
-        with _errors():
-            _stage_repos(config, store, document, default_repo)
+    with _errors():  # a caller with limits (the MCP server) cannot make a repository
+        unknown = _stage_repos(config, store, document, default_repo, may_register)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
-    problems = storyfile.validate(document, config, existing)
+    said = {(p.ref, p.field) for p in unknown}
+    problems = unknown + [
+        p for p in storyfile.validate(document, config, existing) if (p.ref, p.field) not in said
+    ]
     problems += _queue_problems(store, document)
     if problems:
         raise storyfile.StoryFileError(problems)
@@ -267,7 +277,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     with _errors(), plan.store.transaction() as db:
         # A repository the file named by its address is registered with the tickets.
         names: dict[str, str] = {}
-        for project in {t.project for t in plan.tickets}:
+        for project in dict.fromkeys(t.project for t in plan.tickets):
             if db.execute("SELECT 1 FROM repos WHERE name = ?", (project,)).fetchone() is None:
                 found = plan.config.projects.get(project)
                 if found is not None and plan.config.file_projects.get(project) is None:
