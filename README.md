@@ -67,8 +67,8 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 | Forge | Publisher `type` | Notes |
 |---|---|---|
 | [GitHub](docs/connect-github.md) | `github` | pull requests from a worker |
-| [GitLab](docs/forge-gitlab.md) | `gitlab` | merge-gate forge only (merge requests) |
-| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | merge-gate forge only |
+| [GitLab](plugins/torca-forge-gitlab/docs/forge-gitlab.md) | `gitlab` | merge-gate forge only (merge requests) |
+| [Gitea and Forgejo](plugins/torca-forge-gitea/docs/forge-gitea.md) | `gitea` | merge-gate forge only |
 
 ## Documentation
 

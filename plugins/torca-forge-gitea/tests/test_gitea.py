@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 import respx
 from pydantic import ValidationError
+from torca_forge_gitea.publisher import GiteaPublisher
+from torca_forge_gitea.testing import GiteaEmulator
 
-from tests.support.gitea_api import GiteaEmulator
 from torca.config.load import ConfigError, load_config
 from torca.config.schema import PublisherConfig
 from torca.contracts.jobspec import RepoRef
@@ -18,7 +19,6 @@ from torca.plugins import (
     load,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
-from torca.publishers.gitea import GiteaPublisher
 
 TOKEN = "FAKE" + "0123456789abcdef0123456789abcdef"
 READ_TOKEN = "FAKE" + "readonly0123456789abcdef"

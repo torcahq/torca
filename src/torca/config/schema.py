@@ -392,9 +392,8 @@ class RunnerConfig(_Table):
         """A runner type that is a plug-in package (``plugins/``) must be installed."""
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
-        if package := plugins.missing_package("runner", self.type):
-            hint = plugins.how_to_install(package)
-            raise ValueError(f'runner type "{self.type}" is not installed: {hint}')
+        if message := plugins.not_installed_message("runner", self.type):
+            raise ValueError(message)
         return self
 
 
@@ -406,16 +405,6 @@ def _github_repo(value: str) -> str:
 
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GithubRepo = Annotated[str, AfterValidator(_github_repo)]
-_GITHUB_ISSUES_KEYS = (
-    "repos",
-    "ready_label",
-    "allowed_actors",
-    "token",
-    "api_url",
-    "auth",
-    "app_id",
-    "private_key",
-)
 _APP_KEYS = ("app_id", "private_key")
 
 
@@ -438,43 +427,34 @@ def _auth_problem(auth: str, fields: dict[str, object], token_keys: tuple[str, .
 class TrackerConfig(_Table):
     """``[trackers.<t>]``.
 
-    ``"tickets"`` is the Bridge's own queue. ``"github_issues"`` is a feeder: it imports trusted,
-    labelled issues of ``repos`` as torca tickets (:mod:`torca.core.github_feeder`).
+    ``"tickets"`` is the Bridge's own queue and takes no key besides ``type``. Any other ``type``
+    is a tracker plug-in (:func:`torca.plugins.available`), for example ``"github_issues"`` of
+    the package ``torca-tracker-github-issues``; the keys other than ``type`` go to the plug-in's
+    ``Config`` model.
     """
 
-    type: Literal["tickets", "github_issues"]
-    #: ``github_issues``: the repositories (``owner/name``) whose issues are imported.
-    repos: list[GithubRepo] = []
-    #: ``github_issues``: the label that asks for work.
-    ready_label: Name = "agent"
-    #: ``github_issues``: GitHub logins trusted to apply the ready label without write access.
-    allowed_actors: list[Name] = []
-    #: ``github_issues``: the GitHub token, as a secret reference.
-    token: SecretRef = ""
-    #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
-    api_url: Name | None = None
-    #: ``github_issues``: ``"token"`` uses ``token``; ``"app"`` the GitHub App ``app_id``.
-    auth: Literal["token", "app"] = "token"
-    #: ``github_issues`` with ``auth = "app"``: the GitHub App's id.
-    app_id: PositiveInt | None = None
-    #: ``github_issues`` with ``auth = "app"``: the app's private key, as a secret reference.
-    private_key: SecretRef = ""
+    model_config = ConfigDict(extra="allow", strict=True, hide_input_in_errors=True)
+
+    type: Name
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _keys_of_type(self) -> Self:
-        if self.type == "tickets":
-            extra = [key for key in _GITHUB_ISSUES_KEYS if key in self.model_fields_set]
-            if extra:
-                raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
-        else:
-            needed = ("repos",) if self.auth == "app" else ("repos", "token")
-            missing = [key for key in needed if not getattr(self, key)]
-            if missing:
-                raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
-            fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token")}
-            if problem := _auth_problem(self.auth, fields, ("token",)):
-                raise ValueError(problem)
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        if message := plugins.not_installed_message("tracker", self.type):
+            raise ValueError(message)
+        keys = dict(self.model_extra or {})
+        if self.type == "tickets" and keys:
+            raise ValueError(f'a "tickets" tracker takes no {", ".join(keys)}')
+        self._plugin_config = plugins.validate_config("tracker", self.type, keys)
         return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
 
 
 REPOS_REMOVED = (
@@ -522,6 +502,8 @@ class PublisherConfig(_Table):
     def _plugin_keys(self) -> Self:
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
+        if message := plugins.not_installed_message("publisher", self.type):
+            raise ValueError(message)
         keys = dict(self.model_extra or {})
         # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
         try:

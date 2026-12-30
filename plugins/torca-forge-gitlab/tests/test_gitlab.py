@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 import respx
+from torca_forge_gitlab.publisher import GitlabPublisher
+from torca_forge_gitlab.testing import GitlabEmulator, MergeRequest, gitlab_api
 
-from tests.support.gitlab_api import GitlabEmulator, MergeRequest, gitlab_api
 from torca.config.load import load_config
 from torca.config.secrets import SecretResolver
 from torca.contracts.jobspec import RepoRef
@@ -18,7 +19,6 @@ from torca.plugins import (
     PublisherError,
     PublishRequest,
 )
-from torca.publishers.gitlab import GitlabPublisher
 
 __all__ = ["gitlab_api"]  # keeps the imported fixture from looking unused
 
@@ -63,7 +63,7 @@ def opened(gitlab: GitlabEmulator) -> tuple[str, MergeRequest]:
 
 
 def test_is_listed_as_a_forge() -> None:
-    assert PUBLISHERS["gitlab"] == "torca.publishers.gitlab.GitlabPublisher"
+    assert PUBLISHERS["gitlab"] == "torca_forge_gitlab.publisher.GitlabPublisher"
     assert is_forge(GitlabPublisher)
 
 

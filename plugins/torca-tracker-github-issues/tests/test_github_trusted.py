@@ -5,9 +5,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from torca_tracker_github_issues.trusted import LabelEvent, TrustCheck, Verdict, explain
 
 from torca.plugins import TrackerError, TrackerUnavailable
-from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
 
 REPO = "example-org/app"
 READY = "torca:ready"

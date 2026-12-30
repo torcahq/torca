@@ -687,20 +687,41 @@ _REGISTERED: dict[str, dict[str, str]] = {
 }
 
 
-#: Runner types that are packages of this repository (``plugins/``), not part of the core wheel:
-#: the type, and the package that provides it.
-RUNNER_PACKAGES: dict[str, str] = {
-    "codex_cli": "torca-runner-codex",
-    "gemini_cli": "torca-runner-gemini",
-    "shell": "torca-runner-shell",
+#: Types that are packages of this repository (``plugins/``), not part of the core wheel: by kind,
+#: the type and the package that provides it.
+PLUGIN_PACKAGES: dict[str, dict[str, str]] = {
+    "runner": {
+        "codex_cli": "torca-runner-codex",
+        "gemini_cli": "torca-runner-gemini",
+        "shell": "torca-runner-shell",
+    },
+    "publisher": {
+        "gitea": "torca-forge-gitea",
+        "gitlab": "torca-forge-gitlab",
+    },
+    "tracker": {
+        "github_issues": "torca-tracker-github-issues",
+    },
 }
 
-#: The entry-point group of installed runner packages.
-RUNNER_ENTRY_POINTS = "torca.runners"
+#: The entry-point group of installed packages, by kind (``<type> = "module:Class"``). A forge is
+#: a publisher: it is in ``torca.publishers``.
+ENTRY_POINT_GROUPS: dict[str, str] = {
+    "runner": "torca.runners",
+    "publisher": "torca.publishers",
+    "tracker": "torca.trackers",
+}
+#: The runner group, kept for the code that names it.
+RUNNER_ENTRY_POINTS = ENTRY_POINT_GROUPS["runner"]
+
+#: A tracker that needs a deployment of its own on the Bridge names its flow here:
+#: ``<tracker type> = "module:flow"``. The Bridge serves it for every configured tracker of the
+#: type, on the intake interval, with a concurrency limit of 1.
+TRACKER_FLOW_ENTRY_POINTS = "torca.tracker_flows"
 
 
 def how_to_install(package: str) -> str:
-    """How a runner package gets into the environment torca itself runs in."""
+    """How a plug-in package gets into the environment torca itself runs in."""
     return (
         f"add `--with {package}` to the `uv tool install` of torca, "
         f"or run `pip install {package}` in torca's own environment"
@@ -708,16 +729,24 @@ def how_to_install(package: str) -> str:
 
 
 def install_hint(kind: str, type: str) -> str:
-    """A hint to install the package of a runner type that is a plug-in package, else ``""``."""
-    package = RUNNER_PACKAGES.get(type) if kind == "runner" else None
+    """A hint to install the package of a type that is a plug-in package, else ``""``."""
+    package = PLUGIN_PACKAGES.get(kind, {}).get(type)
     return f"; {how_to_install(package)}" if package else ""
 
 
 def missing_package(kind: str, type: str) -> str | None:
-    """The package to install for a runner ``type`` that is not available, or ``None``."""
-    if kind != "runner" or type in RUNNERS:
+    """The package to install for a ``type`` of ``kind`` that is not available, or ``None``."""
+    if kind not in PLUGIN_PACKAGES or type in _table(kind):
         return None
-    return RUNNER_PACKAGES.get(type)
+    return PLUGIN_PACKAGES[kind].get(type)
+
+
+def not_installed_message(kind: str, type: str) -> str | None:
+    """The config error for a ``type`` of a package that is not installed, or ``None``."""
+    package = missing_package(kind, type)
+    if package is None:
+        return None
+    return f'{kind} type "{type}" is not installed: {how_to_install(package)}'
 
 
 class UnknownPluginError(ValueError):
@@ -818,17 +847,17 @@ def _table(kind: str) -> dict[str, str]:
 
 
 def _fill_tables() -> None:
-    for kind, package in _PACKAGES.items():
-        found = _discover(package)
-        if kind == "runner":
-            found = _merge_entry_points(found, _entry_points())
+    for kind in _TABLES:
+        found = _discover(_PACKAGES[kind]) if kind in _PACKAGES else {}
+        if kind in ENTRY_POINT_GROUPS:
+            found = _merge_entry_points(kind, found, _entry_points(ENTRY_POINT_GROUPS[kind], kind))
         _TABLES[kind].update(_merge(kind, found, _REGISTERED.get(kind, {})))
 
 
-def _entry_points() -> dict[str, str]:
-    """``{type: "module.Class"}`` of the installed ``torca.runners`` entry points (not imported)."""
+def _entry_points(group: str = "torca.runners", kind: str = "runner") -> dict[str, str]:
+    """``{type: "module.Class"}`` of the installed entry points of ``group`` (not imported)."""
     out: dict[str, str] = {}
-    for ep in importlib.metadata.entry_points(group=RUNNER_ENTRY_POINTS):
+    for ep in importlib.metadata.entry_points(group=group):
         module, _, attr = ep.value.partition(":")
         if not attr:
             raise PluginLoadError(
@@ -837,19 +866,39 @@ def _entry_points() -> dict[str, str]:
         dotted = f"{module}.{attr.strip()}"
         if out.get(ep.name, dotted) != dotted:
             raise DuplicatePluginError(
-                f"two runner entry points named {ep.name!r}: {out[ep.name]} and {dotted}"
+                f"two {kind} entry points named {ep.name!r}: {out[ep.name]} and {dotted}"
             )
         out[ep.name] = dotted
     return out
 
 
-def _merge_entry_points(found: dict[str, str], installed: dict[str, str]) -> dict[str, str]:
+def tracker_flows() -> dict[str, str]:
+    """``{tracker type: "module.flow"}`` of the installed ``torca.tracker_flows`` entry points."""
+    return _entry_points(TRACKER_FLOW_ENTRY_POINTS, "tracker flow")
+
+
+def load_tracker_flow(type: str) -> Any:  # noqa: ANN401 - a Prefect flow, which core does not type
+    """Import the flow of the tracker ``type`` (:func:`tracker_flows`), or ``None`` without one."""
+    path = tracker_flows().get(type)
+    if path is None:
+        return None
+    module_name, _, attr = path.rpartition(".")
+    try:
+        return getattr(importlib.import_module(module_name), attr)
+    except (ImportError, AttributeError) as exc:
+        raise PluginLoadError(
+            f"cannot load the flow of tracker type {type!r} from {path}: {exc}"
+        ) from exc
+
+
+def _merge_entry_points(
+    kind: str, found: dict[str, str], installed: dict[str, str]
+) -> dict[str, str]:
     table = dict(found)
     for name, path in installed.items():
-        if table.get(name, path) != path:
-            raise DuplicatePluginError(
-                f"two runner plug-ins named {name!r}: {table[name]} and {path}"
-            )
+        existing = table.get(name) or _TABLES[kind].get(name)
+        if existing is not None and existing != path:
+            raise DuplicatePluginError(f"two {kind} plug-ins named {name!r}: {existing} and {path}")
         table[name] = path
     return table
 

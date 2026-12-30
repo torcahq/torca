@@ -9,10 +9,10 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from torca_tracker_github_issues.api import GithubIssuesApi
 
 from torca.config.secrets import SecretResolver
 from torca.plugins import TrackerError, TrackerNotFound, TrackerUnavailable
-from torca.trackers.github_api import GithubIssuesApi
 
 TOKEN = "ghp_" + "FAKE" + "0123456789abcdefghijklmnopqrstuv"
 API = "https://api.github.com"

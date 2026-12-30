@@ -6,11 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from tests.support.github_api import GithubEmulator, github_api
-from torca.config.schema import TorcaConfig
-from torca.config.secrets import SecretResolver
-from torca.core.github_feeder import (
+from torca_tracker_github_issues.api import GithubIssuesApi
+from torca_tracker_github_issues.feeder import (
     BLOCKED_LABEL,
     IN_REVIEW_LABEL,
     QUEUED_LABEL,
@@ -21,10 +18,13 @@ from torca.core.github_feeder import (
     import_pass,
     sync_pass,
 )
+
+from tests.support.github_api import GithubEmulator, github_api
+from torca.config.schema import TorcaConfig
+from torca.config.secrets import SecretResolver
 from torca.model import ItemState
 from torca.plugins import ItemRef, TrackerNotFound
 from torca.store import Store
-from torca.trackers.github_api import GithubIssuesApi
 from torca.trackers.tickets import TicketsTracker
 
 __all__ = ["github_api"]

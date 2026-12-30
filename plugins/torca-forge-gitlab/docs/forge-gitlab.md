@@ -1,9 +1,9 @@
 # GitLab
 
 The `gitlab` publisher is a **merge-gate forge only**: it is named in a project's `promote_via` and runs on the
-Bridge only, where the [merge gate](gate.md) and the batch train read and merge through it. It cannot publish from a
+Bridge only, where the [merge gate](../../../docs/gate.md) and the batch train read and merge through it. It cannot publish from a
 worker, so it is not usable as a project's own `publisher`. (torca repos, which used to push for it, is gone: see
-[removed-repos.md](removed-repos.md).)
+[removed-repos.md](../../../docs/removed-repos.md).)
 
 ```toml
 [publishers.gitlab]
