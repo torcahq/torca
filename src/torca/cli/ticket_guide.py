@@ -132,6 +132,9 @@ def _text(view: GuideView) -> str:
         "after lists refs of tickets in the file, or ids of existing tickets.",
         "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "source (optional) says where a ticket came from: system, id, key, type, parent, url, rev.",
+        "queue (optional, on a ticket or once for the file) names the queue, or gives name, "
+        "priority, weight and max_running; a missing queue is made. Without it the default rules "
+        "choose.",
         "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",

@@ -79,7 +79,9 @@ After an upgrade there is one queue per route, all normal, weight 1 and no limit
 the same as before queues existed, so torca keeps the rule from before (the fair share over all projects, whatever
 their queue) **until a person makes a queue or changes a queue's priority, weight or limit**. From then on the queue
 rule above is used, also if the change is undone later. Renaming a queue, choosing another default queue and assigning
-projects or tickets do not start it. `torca queue list` says which rule is used (`rule: projects` or `rule: queues`).
+projects or tickets do not start it. A queue made by a ticket that names it
+(`queue` on [a new ticket](writing-tickets.md#handing-tickets-over-with-their-queue)) is made by a person: it starts
+the rule, like `torca queue add`. `torca queue list` says which rule is used (`rule: projects` or `rule: queues`).
 
 A queue's pause holds under either rule.
 
@@ -217,7 +219,8 @@ ticket's present queue.
 
 ## Which queue a ticket is in
 
-1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), else
+1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), or that the ticket named when it
+   was added (`"queue"`, `--queue`; it is the same record), else
 2. its project's queue (`torca queue assign <q> --project <p>`), else
 3. the queue made from its route, else
 4. the default queue.

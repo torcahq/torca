@@ -20,8 +20,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     TypeAdapter,
     ValidationError,
+    model_serializer,
 )
 
 from torca import prefect_io, queue_store
@@ -44,6 +46,7 @@ from torca.model import (
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
+from torca.queue_spec import QueueRef
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
 from torca.tracker_priority import tracker_value
@@ -134,6 +137,9 @@ class LineInput(BaseModel):
     #: The named set the ticket belongs to, such as a story, and its release.
     group: ShortText | None = None
     release: ShortText | None = None
+    #: The queue the ticket is put in: a name, or an object that also gives the details to make
+    #: the queue with when it is missing. An existing queue is never changed.
+    queue: QueueRef = None
 
 
 class NewTicket(LineInput):
@@ -161,6 +167,22 @@ def parse_ticket(values: dict[str, Any]) -> NewTicket:
 # --------------------------------------------------------------------------------------- views
 
 
+class QueueUse(ViewModel):
+    """A queue a call used: ``created`` says it was made by the call; ``settings_kept`` that
+    details were given for a queue that already existed and were not applied."""
+
+    name: str
+    created: bool
+    settings_kept: bool = False
+
+    @model_serializer(mode="wrap")
+    def _terse(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.settings_kept:
+            out.pop("settings_kept", None)
+        return out
+
+
 class AddView(ViewModel):
     """The result of ``ticket add``. ``created`` is False when ``external_ref`` already existed."""
 
@@ -168,6 +190,19 @@ class AddView(ViewModel):
     created: bool
     #: For an existing ``external_ref``: the tracker priority given was new and was stored.
     tracker_changed: bool = False
+    #: The name of the queue the ticket was given with ``queue``; left out without one.
+    queue: str | None = None
+    #: The queue the call used; left out without ``queue`` or for a ticket that existed.
+    queues: list[QueueUse] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _terse(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if self.queue is None:
+            out.pop("queue", None)
+        if not self.queues:
+            out.pop("queues", None)
+        return out
 
 
 class LineResult(ViewModel):
@@ -176,7 +211,16 @@ class LineResult(ViewModel):
     line: int
     id: int | None = None
     created: bool | None = None
+    #: The ticket's queue, when the line named one.
+    queue: str | None = None
     error: str | None = None
+
+
+class LinesQueues(ViewModel):
+    """The last line of ``ticket add --json -`` when any line named a queue: the queues the call
+    used, once each."""
+
+    queues: list[QueueUse]
 
 
 class TicketView(ViewModel):
@@ -384,7 +428,13 @@ def _check_choice(kind: str, name: str | None, known: Collection[str]) -> None:
         raise UnknownChoice(f'unknown {kind} "{name}"; valid {kind}s: {valid}')
 
 
-def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> AddView:
+def _add(
+    ctx: _Context,
+    ticket: LineInput,
+    *,
+    created_by: str | None = None,
+    made: set[str] | None = None,
+) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
     if ticket.repo not in ctx.config.projects:
         raise NotFound(f'no project "{ticket.repo}" in the configuration')
@@ -401,7 +451,62 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
         priority = tracker_value(ctx.config, ticket.repo, ticket.tracker_priority)
     else:
         priority = 50
-    row, created = ctx.store.add_ticket(
+    spec = ticket.queue
+    now = ctx.store.clock()
+    with ctx.store.transaction() as db:
+        row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
+        used: list[QueueUse] = []
+        if spec is not None and created:
+            # The queue is made and the ticket assigned in the transaction of the ticket: when
+            # either is refused, neither is left.
+            hand = queue_store.hand_over_in(
+                db,
+                row.id,
+                spec,
+                now=now,
+                actor=created_by or _creator(),
+                made=made if made is not None else (),
+            )
+            used = [
+                QueueUse(
+                    name=hand.queue.name, created=hand.created, settings_kept=hand.settings_kept
+                )
+            ]
+            queue_name: str | None = hand.queue.name
+            if hand.created and made is not None:
+                made.add(hand.queue.id)
+        elif spec is not None:
+            queue_name = _queue_name(ctx, row)
+        else:
+            queue_name = None
+    word = ticket.tracker_priority
+    if created or word is None or word == row.tracker_priority:
+        return AddView(id=row.id, created=created, queue=queue_name, queues=used)
+    # The ticket exists: a tracker that sends it again with a new priority word (the update path).
+    change = _tracker_change(ctx, row.id, word, created_by or _creator())
+    return AddView(
+        id=row.id, created=False, tracker_changed=change.changed, queue=queue_name, queues=used
+    )
+
+
+def _queue_name(ctx: _Context, ticket: Ticket) -> str | None:
+    """The queue an existing ticket is in now; ``None`` before the Bridge made its queues."""
+    try:
+        return queue_store.queue_of_ticket(ctx.store, ticket, ctx.config).name
+    except queue_store.QueueNotFound:
+        return None
+
+
+def _insert_ticket(
+    ctx: _Context,
+    ticket: LineInput,
+    db: sqlite3.Connection,
+    priority: int,
+    route: str | None,
+    created_by: str | None,
+) -> tuple[Ticket, bool]:
+    return ctx.store.add_ticket(
+        db=db,
         project=ticket.repo,
         title=ticket.title,
         created_by=created_by or _creator(),
@@ -428,12 +533,6 @@ def _add(ctx: _Context, ticket: LineInput, *, created_by: str | None = None) -> 
             size=ticket.size,
         ),
     )
-    word = ticket.tracker_priority
-    if created or word is None or word == row.tracker_priority:
-        return AddView(id=row.id, created=created)
-    # The ticket exists: a tracker that sends it again with a new priority word (the update path).
-    change = _tracker_change(ctx, row.id, word, created_by or _creator())
-    return AddView(id=row.id, created=False, tracker_changed=change.changed)
 
 
 def add(config_path: str | None, ticket: NewTicket) -> AddView:
@@ -446,13 +545,20 @@ def add(config_path: str | None, ticket: NewTicket) -> AddView:
             raise TicketError(str(error)) from error
 
 
-def add_lines(config_path: str | None, lines: Iterable[bytes]) -> Iterator[LineResult]:
+def add_lines(
+    config_path: str | None, lines: Iterable[bytes]
+) -> Iterator[LineResult | LinesQueues]:
     """Add one ticket per JSON line, in order; blank lines are skipped.
 
     A line that names a failed earlier line in ``after`` fails too, so a partial chain is never
     queued.
+
+    When any line named a queue, the last result is a :class:`LinesQueues`: the queues the call
+    used, once each.
     """
     ctx = _open(config_path)
+    made: set[str] = set()
+    used: dict[str, QueueUse] = {}
     failed: dict[str, int] = {}  # external_ref of a failed line -> its number
     added: set[str] = set()
     for number, raw in enumerate(lines, start=1):
@@ -470,7 +576,7 @@ def add_lines(config_path: str | None, lines: Iterable[bytes]) -> Iterator[LineR
                 if isinstance(wanted, str) and wanted in failed:
                     raise TicketError(f"prerequisite line {failed[wanted]} failed")
             with _errors():
-                view = _add(ctx, ticket)
+                view = _add(ctx, ticket, made=made)
         except ValidationError as error:
             message = _problems(error)
         except (ControlError, TicketError, ValueError, RecursionError) as error:
@@ -479,11 +585,21 @@ def add_lines(config_path: str | None, lines: Iterable[bytes]) -> Iterator[LineR
             if ref is not None:
                 added.add(ref)
                 failed.pop(ref, None)
-            yield LineResult(line=number, id=view.id, created=view.created)
+            for use in view.queues:
+                before = used.get(use.name)
+                used[use.name] = QueueUse(
+                    name=use.name,
+                    created=use.created or (before is not None and before.created),
+                    settings_kept=use.settings_kept
+                    or (before is not None and before.settings_kept),
+                )
+            yield LineResult(line=number, id=view.id, created=view.created, queue=view.queue)
             continue
         if ref is not None and ref not in added:
             failed[ref] = number
         yield LineResult(line=number, error=redact(message))
+    if used:
+        yield LinesQueues(queues=list(used.values()))
 
 
 # ------------------------------------------------------------------------------- list and show

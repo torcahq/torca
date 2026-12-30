@@ -123,11 +123,27 @@ def _body(body: str | None, body_file: str | None) -> str | None:
 def _add_lines(config_path: str | None) -> None:
     failed = total = 0
     for result in control.add_lines(config_path, typer.get_binary_stream("stdin")):
+        if isinstance(result, control.LinesQueues):
+            typer.echo(json.dumps(result.model_dump(mode="json")))
+            continue
         total += 1
         failed += result.error is not None
         typer.echo(json.dumps(result.model_dump(mode="json", exclude_none=True)))
     if failed:
         raise PartialSuccess(f"{failed} of {total} line(s) failed")
+
+
+def _queue_lines(queues: list[control.QueueUse]) -> None:
+    """One line per queue the call made, and one for each whose given details were not applied."""
+    for use in queues:
+        if use.created:
+            typer.echo(redact(f"made queue {_clean(use.name)}"))
+        if use.settings_kept:
+            typer.echo(
+                redact(
+                    f"queue {_clean(use.name)} exists: its settings were kept, not the given ones"
+                )
+            )
 
 
 def _preview_lines(view: storyimport.PreviewView) -> list[str]:
@@ -171,6 +187,7 @@ def _add_file(chosen: CliOptions, source: str, *, dry_run: bool, approve: bool, 
     typer.echo(f"added {len(view.tickets)} ticket(s) as {state} in batch {view.batch}")
     for ref, ticket_id in view.tickets.items():
         typer.echo(redact(f"  {_clean(ref)}: ticket {ticket_id}"))
+    _queue_lines(view.queues)
     if not approve:
         typer.echo(f"approve them with: torca ticket approve --batch {view.batch}")
 
@@ -236,6 +253,10 @@ def add(
     release: Annotated[
         str | None, typer.Option(metavar="KEY", help="The release it belongs to.")
     ] = None,
+    queue: Annotated[
+        str | None,
+        typer.Option(metavar="NAME", help="Put it in this queue; made with defaults if missing."),
+    ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
     ] = False,
@@ -282,6 +303,7 @@ def add(
         "source": _source(source or []),
         "group": group,
         "release": release,
+        "queue": queue,
         "held": held or None,
     }
     if from_file is not None:
@@ -310,6 +332,7 @@ def add(
         emit_json(view)
     elif view.created:
         typer.echo(f"added ticket {view.id}")
+        _queue_lines(view.queues)
     elif view.tracker_changed:
         typer.echo(f"ticket {view.id} already has this external ref; its tracker priority changed")
     else:

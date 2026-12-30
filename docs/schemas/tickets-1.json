@@ -206,6 +206,52 @@
           "default": null,
           "description": "The release the ticket belongs to.",
           "title": "Release"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "priority": {
+                  "enum": [
+                    "high",
+                    "normal",
+                    "low"
+                  ]
+                },
+                "weight": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_running": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "const": "none"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The queue the ticket is put in; this wins over the file's queue."
         }
       },
       "required": [
@@ -336,6 +382,52 @@
       "const": "torca.tickets/1",
       "title": "Schema",
       "type": "string"
+    },
+    "queue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "priority": {
+              "enum": [
+                "high",
+                "normal",
+                "low"
+              ]
+            },
+            "weight": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_running": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "const": "none"
+                }
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The queue of every ticket that names none. Made with these details when no queue has the name; an existing queue is never changed."
     },
     "tickets": {
       "items": {

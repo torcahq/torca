@@ -21,6 +21,7 @@ from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
 from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
+from torca.queue_spec import QueueRef
 
 SCHEMA_NAME = "torca.tickets/1"
 TITLE_MAX_CHARS = 256
@@ -84,12 +85,21 @@ class StoryTicket(_Model):
     release: ShortText | None = Field(
         default=None, description="The release the ticket belongs to."
     )
+    queue: QueueRef = Field(
+        default=None,
+        description="The queue the ticket is put in; this wins over the file's queue.",
+    )
 
 
 class StoryFile(_Model):
     """A story file: tickets that are added together."""
 
     schema_name: Literal["torca.tickets/1"] = Field(alias="schema")
+    queue: QueueRef = Field(
+        default=None,
+        description="The queue of every ticket that names none. Made with these details when "
+        "no queue has the name; an existing queue is never changed.",
+    )
     tickets: Annotated[list[StoryTicket], Field(min_length=1)]
 
 

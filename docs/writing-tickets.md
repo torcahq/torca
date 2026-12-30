@@ -139,3 +139,51 @@ torca release show 2.0
 `7 of 9 done` counts the tickets torca has, and the tracker they came from may have more. Cancelled tickets are in
 neither number and are shown apart; the cost includes them. In YAML, quote a release that looks like a number
 (`release: "2.0"`).
+
+## Handing tickets over with their queue
+
+A planner can name the [ticket queue](ticket-queues.md) of the tickets it writes, so that one command hands the work
+over and the queue is made on the way. `queue` is a name, or an object with the details of `torca queue add`:
+
+```yaml
+schema: torca.tickets/1
+queue: { name: clarify, priority: high, weight: 2, max_running: 4 }   # for every ticket without its own
+tickets:
+  - ref: export
+    title: Add CSV export
+    project: api
+    body: ...
+  - ref: docs
+    title: Document the export
+    project: api
+    queue: docs-work              # its own value wins; the file's is not merged into it
+    body: ...
+```
+
+```sh
+echo '{"title": "Add CSV export", "repo": "api", "external_ref": "x1", "queue": "clarify"}' | torca ticket add --json -
+torca ticket add "Add CSV export" --repo api --queue clarify
+```
+
+- `name`, `priority` (`high`, `normal`, `low`), `weight` (1 or more) and `max_running` (a number, or `"none"`) follow
+  `torca queue add`. `ticket add --queue NAME` takes a name only.
+- When no live queue has the name (an old name within its 30 days counts as that queue), the queue is made with the
+  given details, or with the defaults. It is made in the same transaction as the ticket: when the ticket, or any
+  ticket of a story file, is refused, no queue is left. A deleted queue whose name is still reserved is not brought
+  back: the ticket is refused and the reason says so.
+- **An existing queue is never changed.** Details that differ from its own are not applied; the answer says
+  `settings_kept`, and the text form says so too.
+- The ticket is put in the queue as `torca queue assign <q> --ticket <id>` does it (same table, same event). A ticket
+  that already exists (same `external_ref`) is left where it is and makes no queue. Adding a story file again adds its
+  tickets again, but its queue is the same one.
+- Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
+- A queue made this way is made by a person: it switches on the queue rule
+  ([ticket queues](ticket-queues.md#when-the-queue-rule-starts)).
+- `--dry-run` reports a bad name or detail, or a name a deleted queue still holds, like any other problem and makes
+  nothing.
+
+**The answer.** `--json` gives each ticket's `queue` (its name), and once per call `queues`: `[{"name": …, "created":
+true|false}]`, with `"settings_kept": true` when details were given for a queue that existed. For `ticket add --json -`
+the last line is `{"queues": [...]}`, printed when any line named a queue. For a story file the answer has
+`ticket_queues` (ref to queue name) next to `tickets`, and `queues`. The text form prints `made queue <name>` once per
+queue made. Nothing is added to the answer of a call that names no queue.

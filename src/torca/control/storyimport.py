@@ -13,14 +13,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from torca import storyfile
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
+
+from torca import queue_store, storyfile
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
-from torca.control.tickets import TicketError, _creator
+from torca.control.tickets import QueueUse, TicketError, _creator
 from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
+from torca.queue_spec import QueueSpec
 from torca.redact import redact_model
 from torca.store import Store, StoreError
 from torca.tracker_priority import tracker_value
@@ -34,6 +37,8 @@ class PlannedTicket:
     title: str
     project: str
     story: storyfile.StoryTicket
+    #: The ticket's own queue, else the file's.
+    queue: QueueSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,18 @@ class ImportView(ViewModel):
 
     batch: str
     tickets: dict[str, int]
+    #: The queue of each ref that named one (its own, or the file's); left out without any.
+    ticket_queues: dict[str, str] = Field(default_factory=dict)
+    #: The queues the file used, once each; left out without any.
+    queues: list[QueueUse] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _terse(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.queues:
+            out.pop("queues", None)
+            out.pop("ticket_queues", None)
+        return out
 
 
 class PreviewTicket(ViewModel):
@@ -60,6 +77,8 @@ class PreviewTicket(ViewModel):
     project: str
     #: ``resolved_choice`` of the ticket, or ``{"error": ...}`` when it cannot resolve.
     resolved: dict[str, Any]
+    #: The queue the ticket would be put in (made if missing), when it names one.
+    queue: str | None = None
     #: Refs of the file and ids of existing tickets.
     after: list[int | str]
 
@@ -75,7 +94,13 @@ class PreviewView(ViewModel):
 def _errors() -> Iterator[None]:
     try:
         yield
-    except (StoreError, sqlite3.Error, OSError) as error:
+    except (
+        StoreError,
+        sqlite3.Error,
+        OSError,
+        queue_store.QueueConflict,
+        queue_store.QueueNotFound,
+    ) as error:
         raise TicketError(str(error)) from error
 
 
@@ -108,15 +133,33 @@ def read(config_path: str | None, source: str, *, text: str | None = None) -> Im
     document = storyfile.load(source) if text is None else storyfile.loads(text)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
-    if problems := storyfile.validate(document, config, existing):
+    problems = storyfile.validate(document, config, existing)
+    problems += _queue_problems(store, document)
+    if problems:
         raise storyfile.StoryFileError(problems)
     tickets = []
     for story in document.tickets:
         project = project_for(_item(story, story.project or ""), config)
         assert project is not None  # noqa: S101 - validate checked it
-        tickets.append(PlannedTicket(story.ref, story.title, project, story))
+        tickets.append(
+            PlannedTicket(story.ref, story.title, project, story, story.queue or document.queue)
+        )
     name = source if text is not None else "stdin" if source == "-" else Path(source).name
     return ImportPlan(config, store, name, tickets)
+
+
+def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfile.Problem]:
+    """A queue name that a deleted queue still holds, or that is the old name of another queue.
+    Reads the store and writes nothing, so ``--dry-run`` reports it like any other problem."""
+    problems: list[storyfile.Problem] = []
+    with _errors(), store.read() as db:
+        now = store.clock()
+        for story in document.tickets:
+            spec = story.queue or document.queue
+            why = None if spec is None else queue_store.queue_spec_problem(db, spec, now)
+            if why is not None:
+                problems.append(storyfile.Problem(story.ref, "queue", why))
+    return problems
 
 
 def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
@@ -134,6 +177,7 @@ def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
                 title=ticket.title,
                 project=ticket.project,
                 resolved=resolved,
+                queue=None if ticket.queue is None else ticket.queue.name,
                 after=ticket.story.after,
             )
         )
@@ -172,6 +216,9 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     if created_by is None:
         created_by = f"{_creator().removeprefix('cli:')} (story file {plan.name})"
     ids: dict[str, int] = {}
+    queue_names: dict[str, str] = {}
+    used: dict[str, QueueUse] = {}
+    made: set[str] = set()
     with _errors(), plan.store.transaction() as db:
         for ticket in _prerequisites_first(plan.tickets):
             story = ticket.story
@@ -197,7 +244,33 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 batch=batch,
             )
             ids[ticket.ref] = row.id
-    return ImportView(batch=batch, tickets={t.ref: ids[t.ref] for t in plan.tickets})
+            if ticket.queue is not None:
+                # In the same transaction as the tickets: a refused ticket leaves no queue.
+                hand = queue_store.hand_over_in(
+                    db,
+                    row.id,
+                    ticket.queue,
+                    now=now,
+                    actor=created_by,
+                    made=made,
+                )
+                name = hand.queue.name
+                queue_names[ticket.ref] = name
+                if hand.created:
+                    made.add(hand.queue.id)
+                before = used.get(name)
+                used[name] = QueueUse(
+                    name=name,
+                    created=hand.created or (before is not None and before.created),
+                    settings_kept=hand.settings_kept
+                    or (before is not None and before.settings_kept),
+                )
+    return ImportView(
+        batch=batch,
+        tickets={t.ref: ids[t.ref] for t in plan.tickets},
+        ticket_queues={t.ref: queue_names[t.ref] for t in plan.tickets if t.ref in queue_names},
+        queues=list(used.values()),
+    )
 
 
 def held_in_batch(config_path: str | None, batch: str) -> list[int]:
