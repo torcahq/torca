@@ -119,7 +119,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `tier` | string | from `[defaults]` | a `[tiers.<name>]` |
 | `size` | string | from `[defaults]` | a `[sizes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
-| `base_branch` | string | `main` | where work starts and pull requests go |
+| `base_branch` | string | `main` | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
 | `branch_slug` | string | `{title}` | the readable part of the result branch; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `publisher` | string | **required** | a `[publishers.<name>]` |

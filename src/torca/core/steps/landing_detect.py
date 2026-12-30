@@ -184,13 +184,14 @@ class _Detect:
     def __init__(self, ctx: StepContext) -> None:
         self.ctx = ctx
         self.deps = ctx.deps
-        self.projects: dict[str, _Project | None] = {}
+        self.projects: dict[tuple[str, str], _Project | None] = {}
         self.publishers: dict[str, Publisher | None] = {}
         self.refresher: BaseRefresher | None = None
         self.failed: list[str] = []
         self.warned: set[str] = set()
-        self.broken: set[str] = set()
-        """Projects whose base could not be read this pass."""
+        self.broken: set[tuple[str, str]] = set()
+        """The ``(project, base branch)`` pairs whose base could not be read this pass. Two bases
+        of one repository are read, and fail, apart."""
         self.pulls = ctx.pulls
 
     # ---------------------------------------------------------------------------- per project
@@ -222,14 +223,21 @@ class _Detect:
 
     def project(self, name: str, repo: RepoRef) -> _Project | None:
         """The project's base head, read once per pass; ``None`` when it cannot be checked."""
-        if name not in self.projects:
+        key = (name, repo.base_branch)
+        if key not in self.projects:
             try:
-                self.projects[name] = self._project(name, repo)
+                self.projects[key] = self._project(name, repo)
             except (CodeStoreError, PublisherError) as exc:
-                self.failed.append(f"base of {name}: {redact(str(exc))}")
-                self.broken.add(name)
-                self.projects[name] = None
-        return self.projects[name]
+                other = repo.base_branch != self.deps.config.projects[name].base_branch
+                which = f"{repo.base_branch}: " if other else ""
+                self.failed.append(f"base of {name}: {which}{redact(str(exc))}")
+                self.broken.add(key)
+                self.projects[key] = None
+        return self.projects[key]
+
+    def is_broken(self, name: str, repo: RepoRef | None) -> bool:
+        """Whether the base ``repo`` names could not be read this pass."""
+        return repo is not None and (name, repo.base_branch) in self.broken
 
     def _project(self, name: str, repo: RepoRef) -> _Project | None:
         proj = self.deps.config.projects[name]
@@ -251,13 +259,13 @@ class _Detect:
         if self.pulls is not None and isinstance(publisher, OpenPullsReader):
             snapshot = self.pulls.snapshot(proj.publisher, repo)
             if snapshot is None:  # failed or put off (logged by the pass): next pass
-                self.broken.add(name)
+                self.broken.add((name, repo.base_branch))
                 return None
-        head = snapshot.base_heads.get(proj.base_branch) if snapshot is not None else None
+        head = snapshot.base_heads.get(repo.base_branch) if snapshot is not None else None
         if head is None:
-            head = publisher.base_head(repo, proj.base_branch)
+            head = publisher.base_head(repo, repo.base_branch)
         return _Project(
-            base=proj.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
+            base=repo.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
         )
 
     # ----------------------------------------------------------------------------- per ticket
@@ -408,7 +416,6 @@ class _Detect:
 
         Raises :class:`PublisherUnavailable` when the forge cannot answer now: nothing is recorded
         for the ticket and the next pass asks again."""
-        proj = self.deps.config.projects[project]
         try:
             if state.store is not None:
                 found = state.store.landed(project, branch, state.base)
@@ -419,7 +426,7 @@ class _Detect:
                 if not isinstance(checker, LandedChecker) or state.repo is None:
                     return None
                 found = checker.landed(
-                    state.repo, branch, proj.base_branch, pr_url=str(pr_url) if pr_url else None
+                    state.repo, branch, state.base, pr_url=str(pr_url) if pr_url else None
                 )
         except PublisherUnavailable:
             raise
@@ -655,7 +662,11 @@ class _Detect:
         has, snapshot = self._watch(project, repo)
         if has and snapshot is None:
             raise PublisherUnavailable("the open pull requests could not be read this pass")
-        base = self.deps.config.projects[project].base_branch
+        base = (
+            repo.base_branch
+            if repo is not None and not self._is_repos(self.deps.config.projects[project].publisher)
+            else self.deps.config.projects[project].base_branch
+        )
         tid_int = _ticket_id(item)
         for pull in pulls:
             if snapshot is not None and snapshot.with_url(pull.pr_url) is not None:
@@ -914,7 +925,7 @@ class _Detect:
         if self.checkable(project):
             repo = self.repo(item, project)
             state = self.project(project, repo) if repo is not None else None
-            if project in self.broken:
+            if self.is_broken(project, repo):
                 return False  # the base could not be read this pass: asked again next pass
         has, snapshot = self._watch(project, repo)
         if has and snapshot is None:
@@ -1071,7 +1082,7 @@ class _Detect:
         if older is None and snapshot.with_url(pr_url) is not None:
             return  # still open: no call
         state = self.project(project, repo)
-        if project in self.broken:
+        if self.is_broken(project, repo):
             return  # the base could not be read this pass: asked again next pass
         if state is None or state.head is None:
             self._ready_settle(tid, run, {"skipped": "the base cannot be read"})

@@ -157,6 +157,22 @@
           "default": "any",
           "description": "The machines the queue may use: `any`, or hosts and labels (a host matches when its name or one of its labels is listed).",
           "title": "Machines"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "description": "A branch name, no spaces, not starting with `-`; `none` clears it.",
+              "maxLength": 255,
+              "pattern": "^[^\\s-][^\\s]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch of the queue's tickets that name none; null or `none`: the project's.",
+          "title": "Base"
         }
       },
       "title": "AddQueueArgs",
@@ -3874,7 +3890,7 @@
     },
     "SetQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running``, ``default`` and ``machines``. Left out keeps a setting; ``max_running`` null\nis no limit; ``default`` may only be ``true`` (another queue is made the default to undo it);\n``machines`` is ``any`` or a list of selectors.",
+      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running``, ``default``, ``machines`` and ``base`` (a branch, or ``none``). Left out keeps\na setting; ``max_running`` null is no limit; ``default`` may only be ``true`` (another queue\nis made the default to undo it); ``machines`` is ``any`` or a list of selectors.",
       "properties": {
         "queue": {
           "description": "A queue id (record `tqueue`).",
@@ -3968,6 +3984,21 @@
           ],
           "default": null,
           "title": "Machines"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "description": "A branch name, no spaces, not starting with `-`; `none` clears it.",
+              "maxLength": 255,
+              "pattern": "^[^\\s-][^\\s]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base"
         }
       },
       "required": [
@@ -4494,6 +4525,19 @@
           "description": "The id of the ticket queue (`tqueue`) the ticket is in.",
           "title": "Queue"
         },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch the ticket's job clones from and its pull request targets: the ticket's own, else its queue's, else the project's `base_branch`.",
+          "title": "Base"
+        },
         "band": {
           "anyOf": [
             {
@@ -4724,6 +4768,19 @@
           },
           "title": "Machine Hosts",
           "type": "array"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base branch of the queue's tickets that name none; `null`: the project's.",
+          "title": "Base"
         },
         "machines_ok": {
           "anyOf": [

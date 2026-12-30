@@ -801,3 +801,27 @@ def test_host_labels_is_off_by_default(env: Env) -> None:
     assert "host.labels" not in env.policy()["requests"]
     assert machine_store.host_labels(env.store) == {}
     assert env.events == []
+
+
+def test_set_base_and_undo(env: Env) -> None:
+    queue_id = env.make()
+    result = done(env.do("queue.set", {"queue": queue_id, "base": "release/2"}))
+    assert result["old"] == {"base": "none"}
+    assert result["new"] == {"base": "release/2"}
+    assert env.get(queue_id).base == "release/2"
+    # Undo sends ``old`` back as it came; ``none`` clears the base.
+    back = done(env.do("queue.set", {"queue": queue_id, **result["old"]}))
+    assert back["new"] == {"base": "none"}
+    assert env.get(queue_id).base is None
+    added = done(env.do("queue.add", {"name": "rel", "base": "release/2"}))
+    assert env.get(added["queue"]).base == "release/2"
+    same = done(env.do("queue.set", {"queue": added["queue"], "base": "release/2"}))
+    assert same["changed"] is False
+
+
+@pytest.mark.parametrize("base", ["-x", "a b", "", None])
+def test_a_malformed_base_is_never_run(env: Env, base: Any) -> None:
+    queue_id = env.make()
+    result = env.do("queue.set", {"queue": queue_id, "base": base})
+    assert result["refusal"]["code"] == "unknown_request"
+    assert env.get(queue_id).base is None

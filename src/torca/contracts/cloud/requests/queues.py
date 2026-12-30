@@ -51,6 +51,14 @@ Machines = Annotated[
         "when its name or one of its labels is listed)."
     ),
 ]
+QueueBase = Annotated[
+    str,
+    Field(
+        pattern=r"^[^\s-][^\s]*$",
+        max_length=255,
+        description="A branch name, no spaces, not starting with `-`; `none` clears it.",
+    ),
+]
 
 
 class AddQueueArgs(RequestArgs):
@@ -66,13 +74,18 @@ class AddQueueArgs(RequestArgs):
     max_running: MaxRunning | None = None
     projects: list[ProjectName] = Field(default_factory=list, max_length=MAX_NAMED)
     machines: Machines = "any"
+    base: QueueBase | None = Field(
+        default=None,
+        description="The base branch of the queue's tickets that name none; null or `none`: the "
+        "project's.",
+    )
 
 
 class SetQueueArgs(RequestArgs):
     """``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,
-    ``max_running``, ``default`` and ``machines``. Left out keeps a setting; ``max_running`` null
-    is no limit; ``default`` may only be ``true`` (another queue is made the default to undo it);
-    ``machines`` is ``any`` or a list of selectors."""
+    ``max_running``, ``default``, ``machines`` and ``base`` (a branch, or ``none``). Left out keeps
+    a setting; ``max_running`` null is no limit; ``default`` may only be ``true`` (another queue
+    is made the default to undo it); ``machines`` is ``any`` or a list of selectors."""
 
     NAME: ClassVar[str] = "queue.set"
     SCOPE: ClassVar[str] = "tickets"
@@ -83,16 +96,17 @@ class SetQueueArgs(RequestArgs):
     max_running: MaxRunning | None = None
     default: Literal[True] | None = None
     machines: Machines | None = None
+    base: QueueBase | None = None
 
     @model_validator(mode="after")
     def _something(self) -> Self:
-        names = {"priority", "weight", "max_running", "default", "machines"}
+        names = {"priority", "weight", "max_running", "default", "machines", "base"}
         given = self.model_fields_set & names
         if not given:
             raise ValueError(
-                "give one or more of priority, weight, max_running, default and machines"
+                "give one or more of priority, weight, max_running, default, machines and base"
             )
-        for name in ("priority", "weight", "default", "machines"):
+        for name in ("priority", "weight", "default", "machines", "base"):
             if name in given and getattr(self, name) is None:
                 raise ValueError(f"{name} may not be null")
         return self

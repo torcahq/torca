@@ -207,6 +207,19 @@
           "description": "The release the ticket belongs to.",
           "title": "Release"
         },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The branch the job clones from and its pull request targets; else the queue's, else the project's base_branch.",
+          "title": "Base"
+        },
         "queue": {
           "anyOf": [
             {
@@ -239,6 +252,10 @@
                       "const": "none"
                     }
                   ]
+                },
+                "base": {
+                  "minLength": 1,
+                  "type": "string"
                 }
               },
               "required": [
@@ -415,6 +432,10 @@
                   "const": "none"
                 }
               ]
+            },
+            "base": {
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [

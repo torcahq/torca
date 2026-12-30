@@ -144,7 +144,7 @@ def _open(config_path: str | None) -> _Context:
     return _Context(
         config,
         store,
-        TicketsTracker(tracker_name(config), store=store),
+        TicketsTracker(tracker_name(config), store=store, torca_config=config),
         _ReviewStore(root, installation=installation),
     )
 

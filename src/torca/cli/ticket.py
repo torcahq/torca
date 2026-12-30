@@ -236,6 +236,14 @@ def add(
         str | None,
         typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
     ] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            metavar="B",
+            help="Clone from this branch and open the pull request against it "
+            "(else the queue's, else the project's).",
+        ),
+    ] = None,
     external_ref: Annotated[
         str | None,
         typer.Option(metavar="X", help="Your own id; adding it twice makes one ticket."),
@@ -299,6 +307,7 @@ def add(
         "size": size,
         "start_ref": start_ref,
         "push_to": push_to,
+        "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
         "group": group,
@@ -446,6 +455,15 @@ def _waiting_text(view: control.TicketDetailView) -> str | None:
     return f"{view.waiting} (since {view.waiting_since.isoformat()})"
 
 
+def _base_line(view: control.TicketDetailView) -> str | None:
+    """The base branch a job of the ticket uses, and where that came from."""
+    if view.resolved_base is None:
+        return None
+    source = (view.base_source or "project").replace(":", " ", 1)
+    kept = ", kept from the first claim" if view.base_kept else ""
+    return redact(f"{view.resolved_base} ({source}{kept})")
+
+
 def _tracker_text(view: control.TicketDetailView) -> str | None:
     if view.tracker_priority is None:
         return None
@@ -484,6 +502,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         ("start ref", view.start_ref),
         ("push to", view.push_to),
+        ("base", _base_line(view)),
         ("runs", view.runs),
         ("attempts", view.attempts),
         ("infra failures", view.infra_failures),

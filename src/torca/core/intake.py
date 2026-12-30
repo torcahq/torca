@@ -53,6 +53,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from torca import machine_store, paths, project_store, queue_store
+from torca.bases import ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -213,7 +214,7 @@ def default_deps(config: TorcaConfig) -> IntakeDeps:
         queue_store.ensure_route_queues(store, config)
     except (sqlite3.Error, StoreError, queue_store.QueueConflict) as error:
         _log.warning("could not make the queues of the configured routes: %s", error)
-    tracker = TicketsTracker(name=tracker_name(config), store=store)
+    tracker = TicketsTracker(name=tracker_name(config), store=store, torca_config=config)
     uses_repos = any(
         (pub := config.publishers.get(proj.publisher)) is not None and pub.type == "repos"
         for proj in config.projects.values()
@@ -404,14 +405,30 @@ def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
     """Tickets whose results are not merged yet, each with its repository and with ``touches``
     plus the files its latest run changed (``docs/landing.md``)."""
     items: list[InflightItem] = []
-    for t in store.list_tickets(_INFLIGHT):
+    tickets = store.list_tickets(_INFLIGHT)
+    try:
+        queues = queue_store.queue_map(store, cfg) if tickets else None
+    except queue_store.QueueNotFound:
+        queues = None
+    for t in tickets:
         proj = cfg.projects.get(t.project)
         repo = t.repo or (proj.repo if proj is not None else None)
         if not repo:
             continue
         paths = tuple(dict.fromkeys([*t.touches, *changed_files(store, t.id)]))
         if paths:
-            items.append(InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths))
+            base = None
+            if proj is not None:
+                queue = None if queues is None else queues.of(t)
+                base = ticket_base(
+                    t,
+                    None if queue is None else queue.name,
+                    None if queue is None else queue.base,
+                    proj.base_branch,
+                ).name
+            items.append(
+                InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths, base=base)
+            )
     return items
 
 

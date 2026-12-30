@@ -91,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "8f95babd03d22a4045042bac4c4c74ac0c377c8b5b7128091c1226b1d24b5d55",
+      "rev": "4944230f6d75ef6c4df070df956c3db125672332448b2af11a75492468a284ba",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -122,13 +122,14 @@
         "machine_hosts": [
           "worker-1"
         ],
-        "machines_ok": true
+        "machines_ok": true,
+        "base": "release/2"
       }
     },
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "e8edaa35a8ca2e220494b2ee3259df9263a1676a50de7fd063b972d02b2fd5a7",
+      "rev": "d4ab76f6c06480dfbdaf9522e8c5a713948553689fa92a29d0e9940630aca7d7",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -163,6 +164,7 @@
         "group": "APP-12",
         "release": "2.0",
         "queue": "q_7fk2mz",
+        "base": "release/2",
         "band": "low",
         "priority_set_by": "cloud:mem_3Fq9",
         "priority_set_at": "2026-12-16T09:50:00Z",

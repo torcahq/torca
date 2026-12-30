@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from torca import prefect_io, queue_store
+from torca.bases import check_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
@@ -102,7 +103,10 @@ def _git_ref(value: str) -> str:
 
 
 Filled = Annotated[str, AfterValidator(_filled)]
+#: A place to start from or push to: a branch, and for ``start_ref`` also a tag or any revision.
 GitRef = Annotated[str, AfterValidator(_git_ref)]
+#: A base is a branch name only (:func:`torca.bases.check_base`).
+BaseRef = Annotated[str, AfterValidator(check_base)]
 _TRACKER_WORD: TypeAdapter[str] = TypeAdapter(TrackerPriority)
 
 
@@ -130,6 +134,9 @@ class LineInput(BaseModel):
     after: list[int | str] | None = None
     start_ref: GitRef | None = None
     push_to: GitRef | None = None
+    #: The branch the job clones from and its pull request targets; else the queue's, else the
+    #: project's ``base_branch`` (LEAN-TICKET-BASE).
+    base: BaseRef | None = None
     #: Create the ticket ``held``: it does not run until it is approved.
     held: bool | None = None
     #: Where the ticket came from; ``external_ref`` alone keeps it unique.
@@ -253,6 +260,8 @@ class TicketView(ViewModel):
     follows_tracker: bool = False
     #: ``priority`` is not what the map gives for ``tracker_priority``; ``None`` without one.
     tracker_differs: bool | None = None
+    #: The base branch the ticket names itself; ``None`` leaves it to its queue and project.
+    base: str | None = None
 
 
 class TicketListView(ViewModel):
@@ -298,6 +307,11 @@ class TicketDetailView(TicketView):
     #: The name of the ticket's queue (``docs/ticket-queues.md``); ``None`` before the Bridge
     #: made the queues.
     queue: str | None = None
+    #: The base branch its job uses and where that came from: ``ticket``, ``queue:<name>`` or
+    #: ``project``; ``base_kept``: it was resolved when the ticket was first claimed.
+    resolved_base: str | None = None
+    base_source: str | None = None
+    base_kept: bool = False
     #: Why the run could not be looked up.
     run_error: str | None
     #: The files the latest reported run changed; see ``JobResult.changed_files``.
@@ -397,7 +411,9 @@ def _open(config_path: str | None) -> _Context:
     config = load_config(config_path)
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
-    return _Context(config, store, TicketsTracker(tracker_name(config), store=store))
+    return _Context(
+        config, store, TicketsTracker(tracker_name(config), store=store, torca_config=config)
+    )
 
 
 def _require(ctx: _Context, ticket_id: int) -> Ticket:
@@ -519,6 +535,7 @@ def _insert_ticket(
         external_ref=ticket.external_ref,
         start_ref=ticket.start_ref,
         push_to=ticket.push_to,
+        base=ticket.base,
         source=ticket.source,
         group=ticket.group,
         release=ticket.release,
@@ -650,6 +667,7 @@ def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, 
         "tracker_priority": ticket.tracker_priority,
         "follows_tracker": ticket.following,
         "tracker_differs": _differs(config, ticket),
+        "base": ticket.base,
     }
 
 
@@ -807,6 +825,17 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
         queue: queue_store.Queue | None = queue_store.queue_of_ticket(ctx.store, ticket, ctx.config)
     except queue_store.QueueNotFound:
         queue = None
+    project_cfg = ctx.config.projects.get(ticket.project)
+    shown = (
+        None
+        if project_cfg is None
+        else ticket_base(
+            ticket,
+            None if queue is None else queue.name,
+            None if queue is None else queue.base,
+            project_cfg.base_branch,
+        )
+    )
     waiting = None
     stored = None
     checked_at = None
@@ -847,6 +876,9 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             waiting_checked_at=checked_at,
             held_up_by=held_up_by,
             queue=None if queue is None else queue.name,
+            resolved_base=None if shown is None else shown.name,
+            base_source=None if shown is None else shown.source,
+            base_kept=False if shown is None else shown.kept,
             changed_files=changed,
             resolved=resolved,
             promotions=promotions,

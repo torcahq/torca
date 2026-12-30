@@ -34,6 +34,7 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
+from torca.bases import item_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
@@ -77,6 +78,7 @@ from torca.policy import (
     NoticeKind,
     ReleaseTo,
     decide,
+    is_base_missing,
     is_paused,
     is_workflow_push_refused,
 )
@@ -535,6 +537,12 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,
+        base=item_base(item, cfg.projects[plan.project].base_branch).name
+        if plan.project in cfg.projects
+        else None,
+        project_base=cfg.projects[plan.project].base_branch
+        if plan.project in cfg.projects
+        else None,
     )
 
     # 2. Facts of the run: the summary comment, the result branch, the cost and the pull request.
@@ -805,6 +813,15 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished without changes."
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
+        case "blocked" if is_base_missing(result):
+            _, named = result.why()
+            branch = named[0] if named else "the base branch"
+            head = (
+                f"Run {run}: the base branch `{branch}` does not exist on the remote, so the "
+                f"ticket is blocked and is not retried. Create the branch, then `torca ticket "
+                f"requeue {key.id}`; or change the queue's base, then `torca ticket requeue "
+                f"--reset {key.id}` (without --reset it keeps the base it started with)."
+            )
         case "blocked" if is_workflow_push_refused(result):
             head = (
                 f"Run {run}: this change edits CI workflows; a maintainer must publish it with a "

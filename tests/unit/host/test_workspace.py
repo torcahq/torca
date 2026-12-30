@@ -14,6 +14,7 @@ from torca.host import workspace as workspace_mod
 from torca.host.process import ProcessHost, ProcessResult
 from torca.host.workspace import (
     LEFTOVERS_MESSAGE,
+    BaseMissing,
     CredentialLeak,
     DeniedFile,
     Fenced,
@@ -244,6 +245,13 @@ def test_askpass_prints_token_from_its_env_only(ws: Workspace):
 
 
 # --------------------------------------------------------------------------------------- clone
+
+
+def test_clone_of_a_missing_base_names_the_branch(ws: Workspace, remote):
+    with pytest.raises(BaseMissing, match="release/9") as raised:
+        ws.clone(remote["url"], TOKEN, "release/9")
+    assert raised.value.branch == "release/9"
+    assert isinstance(raised.value, GitError)  # not a network error: the clone is not retried
 
 
 def test_clone_no_credentials_persisted(ws: Workspace, remote, git: Git):

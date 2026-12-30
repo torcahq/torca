@@ -184,6 +184,12 @@ class Ticket:
     tracker_priority: str | None = None
     #: ``priority`` follows the project's ``tracker_priorities`` map; a person's choice ends it.
     follows_tracker: bool = False
+    #: The base branch the ticket names; ``None``: its queue's, else its project's decides.
+    base: str | None = None
+    #: The base it resolved to from ``base`` or its queue's when it was first claimed, and where
+    #: that came from (``ticket`` or ``queue:<name>``); it keeps it for good.
+    base_pin: str | None = None
+    base_pin_from: str | None = None
 
     @property
     def following(self) -> bool:
@@ -604,6 +610,7 @@ class Store:
         release: str | None = None,
         tracker_priority: str | None = None,
         follows_tracker: bool = False,
+        base: str | None = None,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -626,6 +633,9 @@ class Store:
         ``tracker_priority`` is the tracker's own word, stored as given; ``follows_tracker`` says
         that nobody chose ``priority``: it follows the tracker's word through the project's map,
         also a first word that comes later.
+
+        ``base`` is the branch the ticket's job clones from and its pull request targets; ``None``
+        leaves it to the ticket's queue, then the project.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -694,6 +704,8 @@ class Store:
                     int(follows_tracker),
                 ),
             )
+            if base is not None:  # a store of the version before has no such column
+                db.execute("UPDATE tickets SET base = ? WHERE id = ?", (base, cursor.lastrowid))
             if state is ItemState.HELD:
                 assert cursor.lastrowid is not None  # noqa: S101 - set by the INSERT
                 self.record(db, cursor.lastrowid, "state", data={"to": state.value})
