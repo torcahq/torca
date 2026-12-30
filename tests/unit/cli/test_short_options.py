@@ -54,7 +54,8 @@ def test_v_before_a_command_is_refused(flags: list[str]) -> None:
     """The old "log more": an old unit file must fail, not start nothing with exit code 0."""
     result = CliRunner().invoke(app, [*flags, "worker", "run"])
     assert result.exit_code == 2
-    assert "--verbose worker" in result.output
+    # GitHub Actions gets coloured output, with codes inside the words.
+    assert "--verbose worker" in Text.from_ansi(result.output).plain
 
 
 def test_h_reaches_an_older_bridge_as_help(monkeypatch: pytest.MonkeyPatch) -> None:
