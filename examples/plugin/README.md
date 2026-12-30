@@ -18,8 +18,9 @@ uv sync --reinstall-package torca
 uv run --no-sync pytest
 ```
 
-This installs torca from the repository around this folder. In your own package, remove
-`[tool.uv.sources]` from `pyproject.toml` and depend on a released torca.
+This installs torca and `torca-testing` (the test kits, a development dependency) from the repository
+around this folder. In your own package, remove `[tool.uv.sources]` from `pyproject.toml` and depend
+on the released packages.
 
 ## Use the feeder
 
