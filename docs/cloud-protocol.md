@@ -488,7 +488,9 @@ them takes work); the record `host` carries `labels`. All are new optional field
 
 `queue.add` and `queue.set` take `base`, the base branch of the queue's tickets that name none (a
 branch name; in `queue.set` the word `none` clears it, and `old` for Undo says `none` when there was
-none). The record `tqueue` carries `base` (`null`: the project's `base_branch` decides). The record
+none). The record `tqueue` carries `base` (`null`: the project's `base_branch` decides), `closed_at`
+(`null` while the queue is open; a closed queue has no share and stays in the list) and `origin` (`person` or
+`handover`: how it was made; the first without the field). Both are new optional `state` fields. The record
 `ticket` carries `base`, the branch its job uses: the ticket's own, else its queue's, else the
 project's. Both are `state` fields and new optional ones.
 
