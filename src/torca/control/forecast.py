@@ -11,6 +11,7 @@ from pydantic import Field
 
 from torca import paths
 from torca.config.load import load_config
+from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.model import ItemState
 from torca.redact import redact_model
@@ -39,6 +40,10 @@ class WaitingTicket(ViewModel):
     project: str
     code: str | None
     reason: str | None
+    ticket: int | None = None
+    """The ticket the reason names (an overlap, a prerequisite); ``None`` when none or several."""
+    path: str | None = None
+    """The file of an overlap; ``None`` for any other reason."""
 
 
 class ForecastView(ViewModel):
@@ -86,6 +91,8 @@ def forecast(config_path: StrPath | None) -> ForecastView:
             project=t.project,
             code=reasons[t.id].code if t.id in reasons else None,
             reason=reasons[t.id].text if t.id in reasons else None,
+            ticket=_named(reasons[t.id].args.get("ticket")) if t.id in reasons else None,
+            path=_text(reasons[t.id].args.get("path")) if t.id in reasons else None,
         )
         for t in sorted(ready.values(), key=lambda t: t.id)
         if t.id not in placed
@@ -103,8 +110,194 @@ def forecast(config_path: StrPath | None) -> ForecastView:
     return redact_model(view)
 
 
+def _named(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _seconds(value: float) -> timedelta:
     return timedelta(seconds=value)
+
+
+# ------------------------------------------------------------------------------------ the plan
+
+PLAN_LIMIT_DEFAULT = 20
+PLAN_LIMIT_MAX = 100
+
+
+class PlanStart(ViewModel):
+    position: int
+    ticket_id: int
+    repo: str | None
+    queue: str | None
+    likely_host: str | None
+    eta_s: float | None
+    starts_at: datetime | None
+
+
+class PlanReason(ViewModel):
+    code: str | None
+    text: str | None
+    ticket: int | None
+    path: str | None
+
+
+class PlanHeld(ViewModel):
+    ticket_id: int
+    repo: str
+    queue: str | None
+    reason: PlanReason
+
+
+class PlanView(ViewModel):
+    """What starts next and what is held back, as the last intake pass worked it out. Every field
+    is always present; ``at`` is ``None`` before the first pass."""
+
+    at: datetime | None
+    age_s: float | None
+    stale: bool | None
+    """The last pass is older than ten polls of the intake (at least five minutes): the reasons
+    and places are old too. ``None`` before the first pass."""
+    old: bool
+    """The last pass could not work out a forecast; the places are from an earlier pass."""
+    repo: str | None
+    queue: str | None
+    limit: int
+    starts_next: list[PlanStart]
+    starts_next_total: int
+    held_back: list[PlanHeld]
+    held_back_total: int
+
+
+BRIDGE_PATH_PLACEHOLDER = "<bridge>"
+
+
+def _without_bridge_paths(text: str | None, cfg: TorcaConfig) -> str | None:
+    """``text`` with the Bridge's data, state and config folders replaced by a placeholder."""
+    if text is None:
+        return None
+    folders = {
+        str(paths.data_dir(cfg.bridge.data_dir)),
+        str(paths.state_dir(cfg.bridge.state_dir)),
+        str(paths.config_dir()),
+    }
+    for folder in sorted(folders, key=len, reverse=True):
+        if folder and folder != "/":
+            text = text.replace(folder, BRIDGE_PATH_PLACEHOLDER)
+    return text
+
+
+def plan(
+    config_path: StrPath | None,
+    *,
+    repo: str | None = None,
+    queue: str | None = None,
+    limit: int = PLAN_LIMIT_DEFAULT,
+    now: datetime | None = None,
+) -> PlanView:
+    """The forecast with an optional ``repo`` or ``queue`` filter, at most ``limit`` of each
+    list, and the total of each. Raises :class:`ControlError` for an unknown repository or queue
+    (naming the valid ones) or a ``limit`` outside 1 to 100. Reads only; no store or no pass
+    yet gives an empty plan with ``at`` ``None``."""
+    from torca import queue_store
+    from torca.control import ControlError
+
+    if not 1 <= limit <= PLAN_LIMIT_MAX:
+        raise ControlError(f"limit must be from 1 to {PLAN_LIMIT_MAX}; got {limit}")
+    cfg = load_config(config_path)
+    if repo is not None and repo not in cfg.projects:
+        valid = ", ".join(sorted(cfg.projects)) or "none yet"
+        raise ControlError(f"no repository {repo!r}; valid repositories: {valid}")
+    empty = PlanView(
+        at=None,
+        age_s=None,
+        stale=None,
+        old=False,
+        repo=repo,
+        queue=queue,
+        limit=limit,
+        starts_next=[],
+        starts_next_total=0,
+        held_back=[],
+        held_back_total=0,
+    )
+    path = paths.data_dir(cfg.bridge.data_dir) / DB_NAME
+    if not path.is_file():
+        return empty
+    store = Store(path)
+    queue_id: str | None = None
+    try:
+        lookup: queue_store.QueueMap | None = queue_store.queue_map(store, cfg)
+    except queue_store.QueueNotFound:
+        lookup = None
+    if queue is not None:
+        try:
+            queue_id = queue_store.find_queue(store, queue)[0].id
+        except queue_store.QueueNotFound:
+            names = ", ".join(q.name for q in queue_store.list_queues(store)) or "none yet"
+            raise ControlError(f"no queue {queue!r}; valid queues: {names}") from None
+    view = forecast(config_path)
+    if view.at is None:
+        return empty
+    tickets = {t.id: t for t in store.list_tickets([ItemState.READY])}
+
+    def queue_of(ticket_id: int) -> tuple[str | None, str | None]:
+        ticket = tickets.get(ticket_id)
+        if ticket is None or lookup is None:
+            return None, None
+        found = lookup.of(ticket)
+        return found.id, found.name
+
+    def wanted(project: str, ticket_id: int) -> bool:
+        return (repo is None or project == repo) and (
+            queue_id is None or queue_of(ticket_id)[0] == queue_id
+        )
+
+    starts = [
+        PlanStart(
+            position=t.position,
+            ticket_id=t.ticket_id,
+            repo=t.project or None,
+            queue=queue_of(t.ticket_id)[1],
+            likely_host=t.likely_host,
+            eta_s=t.eta_s,
+            starts_at=t.starts_at,
+        )
+        for t in view.line
+        if wanted(t.project, t.ticket_id)
+    ]
+    held = [
+        PlanHeld(
+            ticket_id=t.ticket_id,
+            repo=t.project,
+            queue=queue_of(t.ticket_id)[1],
+            reason=PlanReason(
+                code=t.code, text=_without_bridge_paths(t.reason, cfg), ticket=t.ticket, path=t.path
+            ),
+        )
+        for t in view.waiting
+        if wanted(t.project, t.ticket_id)
+    ]
+    age = ((now or store.clock()) - view.at).total_seconds()
+    stale_after = max(300.0, 10.0 * cfg.intake.poll_interval_s)
+    return redact_model(
+        PlanView(
+            at=view.at,
+            age_s=max(0.0, age),
+            stale=age > stale_after,
+            old=view.old,
+            repo=repo,
+            queue=queue,
+            limit=limit,
+            starts_next=starts[:limit],
+            starts_next_total=len(starts),
+            held_back=held[:limit],
+            held_back_total=len(held),
+        )
+    )
 
 
 # -------------------------------------------------------------------------------- the check

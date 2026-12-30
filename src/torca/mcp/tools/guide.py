@@ -6,6 +6,7 @@ from torca.cli.ticket_guide import _text as guide_text
 from torca.cli.ticket_guide import guide
 from torca.config.load import load_config
 from torca.mcp.common import read_only, tool_errors
+from torca.mcp.tools.lookup import GUIDE_LINE
 from torca.redact import redact_model
 
 if TYPE_CHECKING:
@@ -17,7 +18,9 @@ GUIDE_URI = "torca://guide"
 def guide_document(config_path: str | None) -> str:
     """The text of ``torca ticket guide``."""
     with tool_errors():
-        return guide_text(redact_model(guide(load_config(config_path))))
+        return guide_text(redact_model(guide(load_config(config_path)))).rstrip("\n") + (
+            "\n\n" + GUIDE_LINE
+        )
 
 
 def plan_prompt(plan: str) -> str:

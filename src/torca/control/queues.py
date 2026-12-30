@@ -34,6 +34,8 @@ __all__ = [
     "QueueEventView",
     "QueueListView",
     "QueueShowView",
+    "QueueSummary",
+    "QueueSummaryView",
     "QueueView",
     "actor_here",
     "add_queue",
@@ -48,6 +50,7 @@ __all__ = [
     "restore_queue",
     "set_queue",
     "show_queue",
+    "summarize_queues",
 ]
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 
@@ -270,6 +273,57 @@ def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> 
     with _errors():
         queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
         return QueueListView(queues=_views(store, config, queues))
+
+
+class QueueSummary(ViewModel):
+    """A queue as a planning agent needs it. Every field is always present; ``None`` is unknown
+    or not set."""
+
+    name: str
+    priority: str
+    weight: int
+    #: Most tickets running at once; ``None``: no cap.
+    limit: int | None
+    running: int
+    ready: int
+    held: int
+    #: A pause of the queue, or of everything, is in force; ``None``: the pauses could not be
+    #: read.
+    paused: bool | None
+    closed: bool
+
+
+class QueueSummaryView(ViewModel):
+    queues: list[QueueSummary]
+
+
+def summarize_queues(config_path: str | None = None) -> QueueSummaryView:
+    """Every queue, closed ones too, with whether it is paused."""
+    from torca.control import pauses
+    from torca.redact import redact_model
+
+    config, store = _open(config_path)
+    with _errors():
+        views = _views(store, config, queue_store.list_queues(store))
+    scopes = pauses.active_scopes(config)
+    return redact_model(
+        QueueSummaryView(
+            queues=[
+                QueueSummary(
+                    name=v.name,
+                    priority=v.priority,
+                    weight=v.weight,
+                    limit=v.max_running,
+                    running=v.running,
+                    ready=v.ready,
+                    held=v.held,
+                    paused=None if scopes is None else bool({"all", f"queue:{v.id}"} & scopes),
+                    closed=v.closed_at is not None,
+                )
+                for v in views
+            ]
+        )
+    )
 
 
 def show_queue(config_path: str | None, ref: str) -> QueueShowView:
