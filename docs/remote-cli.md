@@ -26,6 +26,9 @@ torca runs `ssh -o BatchMode=yes HOST -- torca ARGS…`, with every argument quo
 stdout, stderr and the exit code are those of the remote command, so `--json` output is unchanged. `ssh` itself
 exits 255 when it cannot connect.
 
+`-h`, `--help`, `-v`, `-V`, `--version` given to `torca` itself, and `torca version`, are answered by the
+workstation and do not go to the Bridge. (`torca --on HOST version` asks the Bridge.)
+
 The configuration and environment used are the Bridge's: variables such as `TORCA_CONFIG` are not sent.
 
 ## Local files

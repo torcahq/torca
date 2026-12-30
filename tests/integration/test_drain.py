@@ -38,7 +38,7 @@ def test_drain_wait_returns_after_running_jobs(configured: PrefectServer, tmp_pa
     job = tmp_path / "scratch" / "jobs" / "job-1"
     log = (tmp_path / "watchkeeper.log").open("wb")
     keeper = subprocess.Popen(  # noqa: S603 - our own CLI
-        [*_torca(), "-v", "worker", "run"],
+        [*_torca(), "--verbose", "worker", "run"],
         env=env,
         stdout=log,
         stderr=subprocess.STDOUT,

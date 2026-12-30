@@ -8,7 +8,13 @@ import pytest
 from typer.testing import CliRunner
 
 from torca.cli.main import app
-from torca.config.load import ConfigError, load_config, load_host_config, removed_settings
+from torca.config.load import (
+    ConfigError,
+    load_config,
+    load_host_config,
+    removed_settings,
+    settings_notices,
+)
 
 OLD = """
 [repos]
@@ -36,14 +42,12 @@ def write(folder: Path, name: str, text: str) -> Path:
     return path
 
 
-def test_a_file_with_the_old_settings_loads_with_warnings(
-    config_folder: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_file_with_the_old_settings_loads_with_warnings(config_folder: Path) -> None:
     path = write(config_folder, "torca.toml", OLD)
     config = load_config(path)
     assert config.projects["api"].promote_via == "gh"
     assert {key for _, key, _ in removed_settings(path)} == {"repos", "repos.api.promote"}
-    assert "no longer part of torca, ignored" in caplog.text
+    assert "no longer part of torca, ignored" in "\n".join(settings_notices(path))
 
 
 def test_a_project_file_with_promote_is_named(config_folder: Path) -> None:

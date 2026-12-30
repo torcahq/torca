@@ -8,7 +8,7 @@ import typer
 from torca import paths
 from torca.bridge import BridgeRunning, bridge_lock
 from torca.cli.common import emit_json, options
-from torca.config.load import load_config
+from torca.config.load import load_config, log_settings_notices
 from torca.control import bridge as control
 from torca.redact import redact
 
@@ -83,6 +83,7 @@ def run(ctx: typer.Context) -> None:
     data = paths.data_dir(load_config(chosen.config).bridge.data_dir)
     try:
         with bridge_lock(data):
+            log_settings_notices(chosen.config, chosen.host_config)
             control.run(chosen.config, applied)
     except BridgeRunning as error:
         typer.echo(f"error: {error}", err=True)
