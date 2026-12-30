@@ -22,7 +22,8 @@ class RepoData(KindData):
 
     name: str = Field(min_length=1)
     address: str | None = Field(
-        default=None, description="The repository address, without credentials."
+        default=None,
+        description="The repository address, without credentials; `null` for a local path.",
     )
     route: str | None = Field(default=None, description="The route of the profile, if it has one.")
     base_branch: str | None = Field(

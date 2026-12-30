@@ -6,6 +6,8 @@ no stored value, no queue assignment, no event. A malformed request is still nev
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -90,3 +92,15 @@ def test_bad_arguments_are_never_run(env: Env, args: dict[str, Any]) -> None:
     assert result["refusal"]["code"] == "unknown_request", result
     assert state() == before
     assert env.events == []
+
+
+def test_the_stored_requests_of_an_older_web_app_are_refused(env: Env) -> None:
+    previous = Path(__file__).parents[2] / "contracts" / "cloud" / "previous"
+    answer = json.loads((previous / "sync_answer_projects.json").read_text())
+    sent = [r for r in answer["requests"] if r["name"] == "project.set"]
+    assert sent
+    before = state()
+    for request in sent:
+        result = env.do("project.set", {**request["args"], "project": "api"})
+        assert (result["state"], result["result"]["moved_to"]) == ("refused", "queue")
+    assert state() == before

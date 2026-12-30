@@ -308,6 +308,26 @@ def test_repo_address_has_no_credentials() -> None:
     )
     assert public_address("https://example.org/acme/api.git") == "https://example.org/acme/api.git"
     assert public_address("git@example.org:acme/api.git") == "git@example.org:acme/api.git"
+    assert public_address("ssh://git:tok3n@example.org:22/acme/api.git") == (
+        "ssh://example.org:22/acme/api.git"
+    )
+    assert public_address("octo@example.org:acme/api.git") == "example.org:acme/api.git"
+    assert public_address("https://example.org/a/b.git?token=tok3n#x") == (
+        "https://example.org/a/b.git"
+    )
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/srv/git/api.git", "./api.git", "../api", "~/api.git", "api", "C:/src/api", "C:\\src\\api",
+        "file:///home/me/api.git", "FILE:///home/me/api.git", "file://worker-1/share/api.git",
+    ],
+)  # fmt: skip
+def test_a_local_repository_path_is_not_sent(address: str) -> None:
+    from torca.cloud.collect.repo import public_address
+
+    assert public_address(address) is None
 
 
 def test_ticket_and_run_name_their_repo_and_where_the_base_came_from(
@@ -332,10 +352,19 @@ def test_no_new_record_carries_a_credential_or_a_local_path(
     home: Path, prefect: FakePrefectIO, store: Store
 ) -> None:
     store.add_ticket(project="api", title="t", created_by="cli:me")
-    ensure_route_queues(store, load_config(str(home / "config" / "torca.toml")))
+    config = home / "config" / "torca.toml"
+    publisher = load_config(str(config)).projects["api"].publisher
+    with config.open("a") as file:
+        for name, address in (("local", f"{home}/git/x.git"), ("url", f"file://{home}/y.git")):
+            table = "projects" if "[projects." in config.read_text() else "repos"
+            file.write(f'\n[{table}.{name}]\nrepo = "{address}"\npublisher = "{publisher}"\n')
+            file.flush()
+    ensure_route_queues(store, load_config(str(config)))
+    records = collect_all(ctx(home, "state", "config", "tickets")).records
+    assert {r.model_dump()["name"] for r in records if r.KIND == "repo"} == {"api", "local", "url"}
     text = " ".join(
         r.model_dump_json()
-        for r in collect_all(ctx(home, "state", "config", "tickets")).records
+        for r in records
         if r.KIND in {"repo", "project", "ticket", "run", "tqueue"}
     )
     for forbidden in (str(home), "tok3n", "password", "@"):

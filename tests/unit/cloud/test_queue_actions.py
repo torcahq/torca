@@ -875,13 +875,15 @@ def test_set_base_with_expect(env: Env) -> None:
     queue_id = env.make()
     seen = env.get(queue_id).changed_at
     assert seen is not None
-    done(
+    result = done(
         env.do(
             "queue.set",
             {"queue": queue_id, "base": "release/2"},
             expect={"changed_at": seen.isoformat()},
         )
     )
+    assert result["old"] == {"base": "none"}
+    assert result["new"] == {"base": "release/2"}
     stale = env.do(
         "queue.set",
         {"queue": queue_id, "base": "release/3"},
@@ -889,3 +891,6 @@ def test_set_base_with_expect(env: Env) -> None:
     )
     assert stale["refusal"]["code"] == "changed"
     assert env.get(queue_id).base == "release/2"
+    # Undo sends ``old`` back as it came; "none" clears the base.
+    assert done(env.do("queue.set", {"queue": queue_id, **result["old"]}))["changed"] is True
+    assert env.get(queue_id).base is None

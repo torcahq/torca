@@ -3172,7 +3172,7 @@
             }
           ],
           "default": null,
-          "description": "The repository address, without credentials.",
+          "description": "The repository address, without credentials; `null` for a local path.",
           "title": "Address"
         },
         "route": {

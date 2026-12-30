@@ -3,6 +3,7 @@ details only with ``config``, the ticket counts only with ``state``."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -15,17 +16,28 @@ from torca.control import ControlError
 from torca.control import repos as control
 from torca.control.queues import QueueError
 
+# ``[user@]host:path``, as git reads it: no slash before the first colon, and a host of more than
+# one letter (``C:/src`` is a Windows path).
+_SCP = re.compile(r"(?:(?P<user>[^@/:\\]+)@)?(?P<host>[A-Za-z0-9][A-Za-z0-9.-]+):(?P<path>[^:].*)")
 
-def public_address(address: str) -> str:
-    """``address`` without a user name or password (a URL with a ``user:token@`` part loses it;
-    the ``git@host:path`` form keeps its fixed user, which is no secret)."""
-    if "://" not in address:
-        return address
-    parts = urlsplit(address)
-    if "@" not in parts.netloc:
-        return address
-    host = parts.netloc.rpartition("@")[2]
-    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+def public_address(address: str) -> str | None:
+    """``address`` as the service may see it, or ``None`` when it names no network host (a local
+    path or a ``file:`` address says how a machine is laid out).
+
+    A URL loses its user name, password, query and fragment. The ``git@host:path`` form keeps its
+    user when that is ``git``, which is no secret; any other user is left out."""
+    if "://" in address:
+        parts = urlsplit(address)
+        host = parts.netloc.rpartition("@")[2]
+        if parts.scheme.lower() == "file" or not host:
+            return None
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    scp = _SCP.match(address)
+    if scp is None:
+        return None
+    user, host, path = scp["user"], scp["host"], scp["path"]
+    return f"git@{host}:{path}" if user == "git" else f"{host}:{path}"
 
 
 class RepoCollector(Collector):
