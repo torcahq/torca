@@ -198,6 +198,8 @@ class DefaultsConfig(_Table):
     model: Name = "sonnet"
     timeout_s: PositiveDuration = 7200
     max_turns: PositiveInt = 200
+    #: Cost limit per job; none means no cap. Passed only if the runner enforces budgets.
+    budget_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     runner: Name = "claude"
     route: Name = "default"
     git: GitConfig = Field(default_factory=GitConfig)

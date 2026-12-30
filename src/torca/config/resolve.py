@@ -211,9 +211,9 @@ def _choose(item: WorkItem, project: str, cfg: TorcaConfig) -> tuple[ProjectConf
         raise ResolveError(f"unknown project {project!r}")
     chosen: _Choice = dict.fromkeys(_CHOICE_KEYS, (None, None))
     keys = ("runner", "model", "timeout_s", "max_turns")
-    # ``[defaults]`` has no budget; a layer that leaves a key unset lets the one below speak.
+    # A layer that leaves a key unset lets the one below speak.
     for layer, source, own_keys in (
-        ("defaults", cfg.defaults, keys),
+        ("defaults", cfg.defaults, (*keys, "budget_usd")),
         ("project", proj, (*keys, "budget_usd")),
         ("ticket", item.overrides, (*keys, "budget_usd")),
     ):

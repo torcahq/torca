@@ -86,6 +86,7 @@ See [Which model a ticket takes](#which-model-a-ticket-takes).
 | `model` | string | `sonnet` | model, unless the project or ticket says otherwise |
 | `timeout_s` | duration | `2h` | time limit of a job |
 | `max_turns` | integer | `200` | turn limit of the agent |
+| `budget_usd` | number | none | cost limit per job, as the SDK estimates it, for a ticket and project that set none |
 | `runner` | string | `claude` | a `[runners.<name>]` |
 | `route` | string | `default` | a `[routes.<name>]` |
 | `git` | table | empty | commit identity of all projects |
@@ -681,7 +682,7 @@ torca sets these on the jobs it makes for [landing](landing.md) and the [batch t
 A ticket names its model, or takes the model of its project, or of `[defaults]`. There are three layers, from lowest
 to highest precedence: `[defaults]`, the project, the ticket. A key a layer leaves out comes from the layer below.
 A ticket can say `model`, `timeout_s`, `max_turns`, `budget_usd`, `runner` and `route`; a project the same; `[defaults]`
-all of these but `budget_usd`. `budget_usd` is passed only if the chosen runner enforces budgets (`enforce_budget`).
+the same. `budget_usd` is passed only if the chosen runner enforces budgets (`enforce_budget`).
 
 ```toml
 [defaults]

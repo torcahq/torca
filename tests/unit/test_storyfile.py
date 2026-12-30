@@ -130,7 +130,7 @@ def test_cycle_refused(tmp_path: Path) -> None:
 
 
 def test_tier_and_size_are_problems(tmp_path: Path) -> None:
-    gone = "is no longer part of torca: name a `model` of the ticket instead"
+    gone = "is no longer part of torca: name a `model` of the ticket or its project"
     assert check(tmp_path, ticket(tier="high", size="M")) == [
         ("a", "tier", gone),
         ("a", "size", gone),
@@ -182,3 +182,7 @@ def test_storyfile_touches_optional(tmp_path: Path) -> None:
     (problem,) = error.value.problems
     assert (problem.ref, problem.field) == ("a", "touches.1")
     assert "touches entry '/abs'" in problem.message
+
+
+def test_story_ticket_can_name_a_model(tmp_path: Path) -> None:
+    assert check(tmp_path, ticket(model="opus")) == []

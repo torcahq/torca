@@ -80,7 +80,7 @@ def test_storyfile_all_or_nothing(store: Store, story: Any) -> None:
     assert result.exit_code == 2
     for wanted in (
         'unknown project "nope"',
-        "is no longer part of torca: name a `model` of the ticket instead",
+        "is no longer part of torca: name a `model` of the ticket or its project",
         'the ref "missing"',
         "no ticket 99",
         'missing section "## Why"',
@@ -204,3 +204,9 @@ def test_touches_storyfile_import(store: Store, story: Any) -> None:
     ok("add", "--from", story(ticket("a", touches=["./src/app/"]), ticket("b")))
 
     assert sorted(t.touches for t in store.list_tickets()) == [(), ("src/app/",)]
+
+
+def test_storyfile_model_reaches_the_ticket(store: Store, story: Any) -> None:
+    ok("add", "--from", story(ticket("a", model="opus"), ticket("b")))
+    models = {t.title: t.overrides.model for t in store.list_tickets()}
+    assert models == {"Do a": "opus", "Do b": None}

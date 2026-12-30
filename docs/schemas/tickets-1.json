@@ -72,6 +72,20 @@
           "description": "The repository of a configured project, as owner/name or URL.",
           "title": "Repo"
         },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model of the job; else the project's, else [defaults]'s.",
+          "title": "Model"
+        },
         "tier": {
           "anyOf": [
             {

@@ -58,6 +58,9 @@ class StoryTicket(_Model):
     repo: Text | None = Field(
         default=None, description="The repository of a configured project, as owner/name or URL."
     )
+    model: Text | None = Field(
+        default=None, description="The model of the job; else the project's, else [defaults]'s."
+    )
     tier: Text | None = Field(
         default=None, description="No longer part of torca: a ticket that names it is refused."
     )
@@ -279,7 +282,7 @@ def _ticket_problems(
 
     for name in ("tier", "size"):
         if getattr(ticket, name) is not None:
-            yield name, "is no longer part of torca: name a `model` of the ticket instead"
+            yield name, "is no longer part of torca: name a `model` of the ticket or its project"
 
     for wanted in ticket.after:
         if isinstance(wanted, str) and wanted not in refs:

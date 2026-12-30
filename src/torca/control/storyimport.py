@@ -119,7 +119,7 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
         title=ticket.title,
         created_at=now,
         updated_at=now,
-        overrides=TicketOverrides(),
+        overrides=TicketOverrides(model=ticket.model),
     )
 
 
@@ -240,6 +240,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 follows_tracker=story.priority is None,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
                 state=ItemState.READY if approve else ItemState.HELD,
+                overrides=TicketOverrides(model=story.model),
                 created_by=created_by,
                 batch=batch,
             )

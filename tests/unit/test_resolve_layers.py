@@ -76,7 +76,7 @@ LAYERS = {
     "runner": ("claude", "other", "claude"),
     "timeout_s": (100, 200, 300),
     "max_turns": (10, 20, 30),
-    "budget_usd": (None, 2.0, 3.0),
+    "budget_usd": (1.0, 2.0, 3.0),
     "route": ("default", "gpu", "default"),
 }
 
@@ -85,7 +85,7 @@ LAYERS = {
 def test_three_layers(key: str) -> None:
     base, own, top = LAYERS[key]
     defaults = {} if base is None else {key: base}
-    assert value_of(make_cfg(defaults=defaults), key) == (None if base is None else base)
+    assert value_of(make_cfg(defaults=defaults), key) == base
     assert value_of(make_cfg(defaults=defaults, project={key: own}), key) == own
     assert value_of(make_cfg(defaults=defaults, project={key: own}), key, **{key: top}) == top
     # A ticket that sets nothing leaves the project's value; a project that sets nothing, the
@@ -184,3 +184,9 @@ def test_config_validate_warns_about_removed_settings(tmp_path: Path) -> None:
     assert view.ok
     assert [w.key for w in view.warnings] == ["tiers", "sizes"]
     assert {w.message for w in view.warnings} == {"no longer part of torca, ignored"}
+
+
+def test_defaults_budget_caps_every_ticket() -> None:
+    cfg = make_cfg(defaults={"budget_usd": 1.5})
+    assert value_of(cfg, "budget_usd") == 1.5
+    assert make_cfg(defaults={"budget_usd": 0.0}).defaults.budget_usd == 0.0
