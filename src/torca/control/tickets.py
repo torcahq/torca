@@ -1261,7 +1261,7 @@ def priority_value(config: TorcaConfig, value: str) -> int:
         if "urgent_priority" not in config.intake.model_fields_set:
             raise TicketError(
                 '"urgent" is refused: [intake] urgent_priority is not set in the configuration, '
-                "so this installation has not chosen which priority skips the queues' share; set it "
+                "so this installation has not chosen which priority skips the queues; set it "
                 "(for example 90) or give a number from 0 to 100"
             )
         return URGENT_VALUE  # urgent_priority is at most 100
