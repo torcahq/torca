@@ -41,7 +41,9 @@ def run(*args: str) -> Result:
 def export(*args: str) -> list[dict[str, Any]]:
     result = run(*args)
     assert result.exit_code == 0, result.output
-    return [json.loads(line) for line in result.stdout.splitlines()]
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    # The store writes ``ticket.added`` for each ready ticket; these tests are about the rest.
+    return [row for row in rows if row["kind"] != "ticket.added"]
 
 
 def kinds(*args: str) -> list[str]:
@@ -82,7 +84,7 @@ def test_jsonl_shape(history: None) -> None:
     assert rows[1] == {
         "ts": rows[1]["ts"],
         "table": "events",
-        "id": 1,
+        "id": 3,  # after the two ``ticket.added`` rows of the ready tickets
         "kind": "item.claimed",
         "ticket_id": 2,
         "job_key": "job-2",

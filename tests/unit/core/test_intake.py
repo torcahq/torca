@@ -179,7 +179,7 @@ def test_claim_confirm_submit_order(env: Env) -> None:
     run = env.prefect.run_by_key(key)
     assert run is not None
     assert run.work_queue_name == "default@claude"
-    events = env.store.list_events(int(ref.id))
+    events = [e for e in env.store.list_events(int(ref.id)) if e.type != "ticket.added"]
     assert [e.type for e in events] == ["item.claimed", "job.submitted"]
     assert all(e.job_key == key for e in events)
     assert events[1].data["flow_run_id"] == run.id
@@ -198,7 +198,7 @@ def test_lost_confirm_skips_submit(env: Env, caplog: pytest.LogCaptureFixture) -
     assert "lost claim" in caplog.text
     assert env.log == [f"claim {ref.id} r1", f"confirm_claim {ref.id}"]
     assert env.prefect.runs == {}
-    assert env.store.list_events() == []
+    assert [e for e in env.store.list_events() if e.type != "ticket.added"] == []
 
 
 def test_tracker_unavailable_skips_pass(env: Env, caplog: pytest.LogCaptureFixture) -> None:
@@ -235,7 +235,7 @@ def test_dry_run_writes_nothing_and_returns_reasons(env: Env) -> None:
     assert done.waiting == {third: "look-ahead full", stray: "no project matches"}
     assert env.log == []
     assert env.prefect.runs == {}
-    assert env.store.list_events() == []
+    assert [e for e in env.store.list_events() if e.type != "ticket.added"] == []
     for ref in (first, second, third, stray):
         item = env.item(ref)
         assert (item.state, item.runs) == (ItemState.READY, 0)
@@ -315,7 +315,7 @@ def test_prefect_unavailable_keeps_claim_and_stops_pass(env: Env) -> None:
     # The claim stays for the reconciler, which resubmits with the same key.
     assert env.item(first).state is ItemState.CLAIMED
     assert env.item(second).state is ItemState.READY
-    assert env.store.list_events() == []
+    assert [e for e in env.store.list_events() if e.type != "ticket.added"] == []
 
 
 def test_crash_after_claim_leaves_claim_for_reconciler(

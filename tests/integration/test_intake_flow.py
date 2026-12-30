@@ -124,7 +124,10 @@ def test_intake_flow_submits_job_run(bridge: Store) -> None:
     claimed = bridge.get_ticket(ticket.id)
     assert claimed is not None
     assert (claimed.state.value, claimed.runs) == ("claimed", 1)
-    assert [e.type for e in bridge.list_events(ticket.id)] == ["item.claimed", "job.submitted"]
+    assert [e.type for e in bridge.list_events(ticket.id) if e.type != "ticket.added"] == [
+        "item.claimed",
+        "job.submitted",
+    ]
 
     # A second pass finds nothing ready and creates no second run.
     assert intake()["submitted"] == []
