@@ -2,6 +2,8 @@
 
 import os
 
+from pydantic import Field
+
 from torca.config.load import ConfigError, load_config, load_host_config
 from torca.config.schema import (
     PROJECT_ONLY_MERGER_KEYS,
@@ -29,6 +31,8 @@ class ValidationView(ViewModel):
 
     ok: bool
     failures: list[Failure]
+    #: Things that still load but no longer do anything (a project's ``weight``); never fail it.
+    warnings: list[Failure] = Field(default_factory=list)
 
 
 class ConfigView(ViewModel):
@@ -51,15 +55,34 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
     Secret references are checked for their form only; nothing is resolved.
     """
     failures: list[Failure] = []
+    warnings: list[Failure] = []
     for load, path in ((load_config, config_path), (load_host_config, host_config_path)):
         try:
-            load(path)
+            loaded = load(path)
+            if isinstance(loaded, TorcaConfig):
+                warnings.extend(_unused_project_keys(loaded, path))
         except ConfigError as error:
             failures.extend(
                 Failure(file=str(error.source), key=redact(key), message=redact(message))
                 for key, message in error.problems
             )
-    return ValidationView(ok=not failures, failures=failures)
+    return ValidationView(ok=not failures, failures=failures, warnings=warnings)
+
+
+def _unused_project_keys(config: TorcaConfig, path: StrPath | None) -> list[Failure]:
+    """A warning for each ``weight`` and ``max_running`` a project still sets: its queue decides
+    its share and limit (``docs/ticket-queues.md``)."""
+    return [
+        Failure(
+            file=str(path) if path is not None else "torca.toml",
+            key=f"projects.{name}.{key}",
+            message=f"{key} of a project is not used any more: set it on its queue "
+            "(torca queue set --weight / --max-running)",
+        )
+        for name, project in config.projects.items()
+        for key in ("weight", "max_running")
+        if key in project.model_fields_set
+    ]
 
 
 def _resolved_merger(name: str, config: TorcaConfig) -> ProjectMergerConfig | None:

@@ -29,7 +29,6 @@ from torca.model import ItemState
 from torca.store import Store, StoreError
 
 __all__ = [
-    "LATER_NOTE",
     "QueueChangeView",
     "QueueError",
     "QueueEventView",
@@ -50,16 +49,6 @@ __all__ = [
     "set_queue",
     "show_queue",
 ]
-
-LATER_NOTE = (
-    "Queues decide nothing yet: tickets start as before queues, by the fair share over all "
-    "projects, until a person makes a queue or changes a queue's priority, weight or limit."
-)
-"""``note`` while :func:`torca.queue_store.queue_shares_in_effect` is False."""
-SHARES_NOTE = (
-    "Tickets start by queue priority, then queue share, then project share inside the queue."
-)
-"""``note`` once the queue rule is in effect."""
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 
 
@@ -101,10 +90,6 @@ class QueueView(ViewModel):
 
 class QueueListView(ViewModel):
     queues: list[QueueView]
-    #: ``queues`` when tickets start by queue priority and share, ``projects`` while the fair share
-    #: over all projects (the rule before queues) is used.
-    rule: str = "projects"
-    note: str = LATER_NOTE
 
 
 class QueueEventView(ViewModel):
@@ -122,7 +107,6 @@ class QueueShowView(ViewModel):
     events: list[QueueEventView]
     #: The old name given on the command line, if one was.
     old_name: str | None = None
-    note: str = LATER_NOTE
 
 
 class QueueChangeView(ViewModel):
@@ -245,13 +229,8 @@ def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> 
     """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``)."""
     config, store = _open(config_path)
     with _errors():
-        shares = queue_store.queue_shares_in_effect(store)
         queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
-        return QueueListView(
-            queues=_views(store, config, queues),
-            rule="queues" if shares else "projects",
-            note=SHARES_NOTE if shares else LATER_NOTE,
-        )
+        return QueueListView(queues=_views(store, config, queues))
 
 
 def show_queue(config_path: str | None, ref: str) -> QueueShowView:

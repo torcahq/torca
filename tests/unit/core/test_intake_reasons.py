@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tests.unit.core.test_intake import INSTALLATION, NOW, Env
+from torca import queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.core.intake import intake_pass
@@ -93,7 +94,7 @@ def test_full_behind_own_project(env: Env) -> None:
     assert row.text == done.waiting[third] == "look-ahead full"
 
 
-def test_full_behind_another_project_by_fair_share(env: Env) -> None:
+def test_full_behind_another_queue_by_share(env: Env) -> None:
     env.config = TorcaConfig.model_validate(
         {
             "bridge": {"installation": INSTALLATION},
@@ -105,20 +106,23 @@ def test_full_behind_another_project_by_fair_share(env: Env) -> None:
             "intake": {"lookahead": 1},
         }
     )
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "web-q", actor="cli:test")
+    queue_store.assign_queue(env.store, "web-q", projects=["web"], actor="cli:test")
     env.host(limit=0)
     running = env.add("running", priority=10)
     assert intake_pass(env.deps()).selected
     run = env.prefect.run_by_key(f"torca:{INSTALLATION}:tickets:{running.id}:r1")
     assert run is not None
     env.prefect.set_run_state(run.id, StateType.RUNNING)
-    # api runs one job, so web is furthest behind and takes the one place of the look-ahead.
+    # default (api) runs one job, so web-q is furthest behind and takes the look-ahead place.
     api = env.add("api", priority=90)
     web = env.add("web", project="web", priority=50)
     done = intake_pass(env.deps())
     assert [c.item.ref for c in done.selected] == [web]
     row = _row(env, api)
-    assert (row.code, row.args) == ("full", {"position": "behind_project", "project": "web"})
-    assert row.text == "fair share: project web is behind"
+    assert (row.code, row.args) == ("full", {"position": "behind_queue", "queue": "web-q"})
+    assert row.text == "behind queue web-q"
 
 
 def test_no_machine(env: Env) -> None:
@@ -145,15 +149,18 @@ def test_paused(env: Env) -> None:
 
 
 def test_cap(env: Env) -> None:
-    env.config = _config({"max_running": 1})
+    env.config = _config({})
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "api-q", max_running=1, actor="cli:test")
+    queue_store.assign_queue(env.store, "api-q", projects=["api"], actor="cli:test")
     env.host(limit=3)
     first = env.add("first", priority=90)
     second = env.add("second", priority=50)
     done = intake_pass(env.deps())
     assert [c.item.ref for c in done.selected] == [first]
     row = _row(env, second)
-    assert (row.code, row.args) == ("cap", {"scope": "project", "name": "api", "limit": 1})
-    assert row.text == "fair share: project api at max_running 1"
+    assert (row.code, row.args) == ("cap", {"scope": "queue", "name": "api-q", "limit": 1})
+    assert row.text == "queue api-q is at its limit of 1"
 
 
 def test_budget(env: Env) -> None:

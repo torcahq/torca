@@ -260,10 +260,18 @@ def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None
     assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
 
 
-def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) -> None:
-    from torca.control import projects
+def _stored_before(project: str, **values: Any) -> None:
+    """A weight or limit a person stored with an older version: kept, and still sent."""
+    from torca import project_store, queue_store
+    from torca.config.load import load_config
 
-    projects.set_project(None, "api", weight=4, max_running=None, actor="cloud:mem_1")
+    store, config = Store.in_data_dir(), load_config(None)
+    queue_store.ensure_route_queues(store, config)
+    project_store.set_project(store, config, project, **values)
+
+
+def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) -> None:
+    _stored_before("api", weight=4, max_running=None, actor="cloud:mem_1")
     Store.in_data_dir().add_ticket(project="api", title="t", created_by="cli:me")
     (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     data = record.model_dump()
@@ -274,9 +282,7 @@ def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) 
 
 
 def test_project_never_sends_the_local_user_or_host(home: Path, prefect: FakePrefectIO) -> None:
-    from torca.control import projects
-
-    projects.set_project(None, "api", weight=4, actor="cli:octo@workstation")
+    _stored_before("api", weight=4, actor="cli:octo@workstation")
     (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     assert record.model_dump()["set_by"] == "cli"
     assert "octo" not in record.model_dump_json()

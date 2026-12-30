@@ -14,7 +14,7 @@
 torca (Ticket ORChestrAtor) is for one person or a small team that wants agents to work through a queue of tickets on
 machines they already have: you write what you want, a free machine runs the agent in a fresh checkout, your tests run,
 and the result waits for your review as a pull request. It handles the queue, dependencies, quota pauses, budgets and
-fair share between projects, and it can merge for you when CI is green. Built on [Prefect 3](https://www.prefect.io/);
+a fair share between ticket queues, and it can merge for you when CI is green. Built on [Prefect 3](https://www.prefect.io/);
 Claude runs through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
 
 > **Status: v1.0.** The agent runs without a sandbox unless you [turn one on](docs/sandbox.md): read the
