@@ -22,7 +22,7 @@ from torca.contracts.cause import Cause, cause_of
 from torca.control import NotFound, ViewModel
 from torca.control import tickets as tickets_control
 from torca.core.report import FINISHED_EVENT, parse_job_key
-from torca.model import ItemState, Outcome
+from torca.model import OUTCOME_COUNTED, Counted, ItemState, Outcome, job_key
 from torca.prefect_io import PrefectError
 from torca.redact import redact
 from torca.store import Event, Ticket, WaitReasonRow
@@ -159,6 +159,12 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _safe(value: object) -> str | None:
+    """Text from the store or an event that others wrote, redacted."""
+    text = _text(value)
+    return None if text is None else redact(text)
+
+
 def _flag(value: object) -> bool | None:
     return value if isinstance(value, bool) else None
 
@@ -244,14 +250,14 @@ def _result(data: Mapping[str, object] | None) -> ResultView:
     d = data or {}
     commit, branch = _text(d.get("commit")), _text(d.get("branch"))
     return ResultView(
-        pr_url=_text(d.get("pr_url")),
-        branch=branch,
-        head_sha=commit,
+        pr_url=_safe(d.get("pr_url")),
+        branch=None if branch is None else redact(branch),
+        head_sha=None if commit is None else redact(commit),
         # The publish step records commit and branch only once the push succeeded.
         pushed=True if commit and branch else None,
         checks_run=_flag(d.get("verify_ran")),
         checks_passed=_flag(d.get("verify_passed")),
-        base_commit=_text(d.get("base_commit")),
+        base_commit=_safe(d.get("base_commit")),
     )
 
 
@@ -259,12 +265,10 @@ def _result(data: Mapping[str, object] | None) -> ResultView:
 
 
 def _reason(
-    ctx: tickets_control._Context,
     ticket: Ticket,
     stored: WaitReasonRow | None,
-    queue: queue_store.Queue | None,
     flags: Sequence[str],
-    resolved: Mapping[str, object],
+    pause: tuple[str, str] | None,
 ) -> ReasonView | None:
     state = ticket.state
     if state is ItemState.HELD:
@@ -292,21 +296,9 @@ def _reason(
             ticket=int(str(named)) if str(named).isdigit() else None,
             path=redact(str(args["path"])) if args.get("path") else None,
         )
-    paused = tickets_control._paused(ctx, ticket.project, _text(resolved.get("runner")), queue)
-    if paused is not None:
-        return ReasonView(code="paused", text=paused, ticket=None, path=None)
+    if pause is not None:
+        return ReasonView(code="paused", text=pause[0], ticket=None, path=None)
     return None
-
-
-def _pause_scope(
-    ctx: tickets_control._Context,
-    ticket: Ticket,
-    queue: queue_store.Queue | None,
-    resolved: Mapping[str, object],
-) -> str | None:
-    """The scope of the pause that holds the ticket, as ``torca resume`` takes it."""
-    found = tickets_control._paused_scope(ctx, ticket.project, _text(resolved.get("runner")), queue)
-    return None if found is None else found[1]
 
 
 def _last_seen(
@@ -340,21 +332,17 @@ def _run(
     limits = resolved.get("limits")
     budget = limits.get("budget_usd") if isinstance(limits, Mapping) else None
     host = _text(data.get("host")) if current else None
-    key = None
-    if live and ticket.runs:
-        key = f"torca:{_installation(ctx)}:{ctx.tracker.name}:{ticket.id}:r{ticket.runs}"
-    # ``ticket.attempts`` counts finished attempts; a run under way is the next one.
-    attempt = None
-    if ticket.runs:
-        attempt = ticket.attempts + 1 if live else ticket.attempts
+    key = _job_key(ctx, ticket) if live else None
+    attempt = _attempt(ticket, latest, current, live)
+    tries_used = ticket.attempts + 1 if live else ticket.attempts
     return RunView(
         number=ticket.runs or None,
-        host=host,
-        runner=_text(data.get("runner")) if current else _text(resolved.get("runner")),
+        host=None if host is None else redact(host),
+        runner=_safe(data.get("runner")) if current else _safe(resolved.get("runner")),
         # The model is not in the event: it is the one the ticket resolves to, for a run under way.
         model=None if current else _text(resolved.get("model")),
         attempt=attempt,
-        tries_left=None if attempt is None else max(0, config.retry.task_attempts - attempt),
+        tries_left=max(0, config.retry.task_attempts - tries_used) if ticket.runs else None,
         started_at=_time(data.get("started_at")) if current else None,
         ended_at=(_time(data.get("decided_at")) or (latest.ts if latest else None))
         if current
@@ -365,12 +353,39 @@ def _run(
     )
 
 
-def _installation(ctx: tickets_control._Context) -> str:
+def _attempt(ticket: Ticket, latest: Event | None, current: bool, live: bool) -> int | None:
+    """The attempt number of the ticket's run, or ``None`` when it cannot be told.
+
+    A run under way is the attempt after the ones counted so far. For a ticket that is not live,
+    ``ticket.attempts`` is only the run's number when the newest event is for the current run and
+    its outcome counts as an attempt; a requeue sets the counter back to 0 and a run lost to the
+    infrastructure or stopped by quota does not count, so otherwise the number is not known.
+    """
+    if not ticket.runs:
+        return None
+    if live:
+        return ticket.attempts + 1
+    if latest is None or not current or ticket.attempts < 1:
+        return None
+    raw = _text(latest.data.get("outcome")) or _text(latest.data.get("decided"))
+    outcome, unknown = Outcome.read(raw)
+    if raw is None or unknown is not None:
+        return None
+    return ticket.attempts if OUTCOME_COUNTED[outcome] is Counted.ATTEMPT else None
+
+
+def _job_key(ctx: tickets_control._Context, ticket: Ticket) -> str | None:
     from torca.paths import data_dir, installation_id
 
-    return str(
-        ctx.config.bridge.installation or installation_id(data_dir(ctx.config.bridge.data_dir))
-    )
+    if not ticket.runs:
+        return None
+    try:
+        installation = ctx.config.bridge.installation or installation_id(
+            data_dir(ctx.config.bridge.data_dir)
+        )
+        return job_key(str(installation), ctx.tracker.name, str(ticket.id), ticket.runs)
+    except (ValueError, OSError):
+        return None  # the last-seen time is an extra: do without it
 
 
 _SLOT_CODES = frozenset({"full", "machines", "max_claims", "cap"})
@@ -447,45 +462,53 @@ def _parts(
             if ticket.state is ItemState.READY
             else None
         )
-    try:
-        queue: queue_store.Queue | None = queue_store.queue_of_ticket(ctx.store, ticket, ctx.config)
-    except queue_store.QueueNotFound:
-        queue = None
-    try:
-        resolved = tickets_control._resolved(ctx, ticket.id)
-    except NotFound:
-        resolved = {}
-    if "error" in resolved:
-        resolved = {}
-    flags = tickets_control._current_flags(ticket.state, ticket_events)
-    finished = finished_events(events)
-    latest = finished[-1] if finished else None
-    in_step = latest is not None and _run_of(latest) == ticket.runs
-    data = latest.data if latest is not None and in_step else None
-    reason = _reason(ctx, ticket, stored, queue, flags, resolved)
-    pause = (
-        _pause_scope(ctx, ticket, queue, resolved)
-        if reason is not None and reason.code == "paused"
-        else None
-    )
-    failure = None if data is None else _failure(data)
-    result = _result(data)
-    built = TicketSummary(
-        id=ticket.id,
-        title=redact(ticket.title),
-        state=ticket.state.value,
-        repo=ticket.project,
-        queue=None if queue is None else queue.name,
-        group=ticket.group,
-        external_ref=ticket.external_ref,
-        priority=ticket.priority,
-        updated_at=ticket.updated_at,
-        reason=reason,
-        run=_run(ctx, ticket, latest, resolved),
-        result=result,
-        failure=failure,
-        next=_next(ticket, reason, failure, ticket.pr_url or result.pr_url, pause),
-    )
+        try:
+            queue: queue_store.Queue | None = queue_store.queue_of_ticket(
+                ctx.store, ticket, ctx.config
+            )
+        except queue_store.QueueNotFound:
+            queue = None
+        try:
+            resolved = tickets_control._resolved(ctx, ticket.id)
+        except NotFound:
+            resolved = {}
+        if "error" in resolved:
+            resolved = {}
+        flags = tickets_control._current_flags(ticket.state, ticket_events)
+        finished = finished_events(events)
+        latest = finished[-1] if finished else None
+        in_step = latest is not None and _run_of(latest) == ticket.runs
+        data = latest.data if latest is not None and in_step else None
+        pause = (
+            tickets_control._paused_scope(ctx, ticket.project, _text(resolved.get("runner")), queue)
+            if ticket.state is ItemState.READY and stored is None
+            else None
+        )
+        reason = _reason(ticket, stored, flags, pause)
+        failure = None if data is None else _failure(data)
+        result = _result(data)
+        built = TicketSummary(
+            id=ticket.id,
+            title=redact(ticket.title),
+            state=ticket.state.value,
+            repo=ticket.project,
+            queue=None if queue is None else queue.name,
+            group=_safe(ticket.group),
+            external_ref=_safe(ticket.external_ref),
+            priority=ticket.priority,
+            updated_at=ticket.updated_at,
+            reason=reason,
+            run=_run(ctx, ticket, latest, resolved),
+            result=result,
+            failure=failure,
+            next=_next(
+                ticket,
+                reason,
+                failure,
+                _safe(ticket.pr_url) or result.pr_url,
+                None if pause is None else pause[1],
+            ),
+        )
     return ctx, ticket, built, finished
 
 
@@ -528,12 +551,12 @@ def _runs(finished: Sequence[Event]) -> list[RunRow]:
     return [
         RunRow(
             number=_run_of(event),
-            host=_text(event.data.get("host")),
-            runner=_text(event.data.get("runner")),
+            host=_safe(event.data.get("host")),
+            runner=_safe(event.data.get("runner")),
             started_at=_time(event.data.get("started_at")),
             ended_at=_time(event.data.get("decided_at")) or event.ts,
             cost_usd=_number(event.data.get("cost_usd")),
-            outcome=_text(event.data.get("outcome")),
+            outcome=_safe(event.data.get("outcome")),
             result=_result(event.data),
             failure=_failure(event.data),
         )
@@ -556,17 +579,17 @@ def answer(config_path: str | None, ticket_id: int, include: Collection[str] = (
     result_summary = None
     if "summary" in wanted:
         key = f"comment:{ticket.id}:result:"
-        found = [
-            e.body
-            for e in ctx.store.ticket_events(ticket.id)
-            if (e.dedup_key or "").startswith(key)
-        ]
+        with tickets_control._errors():
+            events = ctx.store.ticket_events(ticket.id)
+        found = [e.body for e in events if (e.dedup_key or "").startswith(key)]
         result_summary = redact(found[-1]) if found else None
     history = None
     if "history" in wanted:
+        with tickets_control._errors():
+            events = ctx.store.ticket_events(ticket.id)
         history = [
             HistoryRow(at=e.ts, kind=e.kind, text=_cut(redact(e.body), _EVENT_TEXT_CHARS))
-            for e in ctx.store.ticket_events(ticket.id)[-HISTORY_SHOWN:]
+            for e in events[-HISTORY_SHOWN:]
         ]
     return ShortAnswer(
         summary=built,

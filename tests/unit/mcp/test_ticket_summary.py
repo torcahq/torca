@@ -10,15 +10,17 @@ from mcp import Client
 from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner
 
+from torca import queue_store
 from torca.cli.main import app
+from torca.contracts.hostreport import HostReport, RunningJob, SlotInfo
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ticket_summary, tickets
 from torca.mcp import server
 from torca.mcp.common import UNTRUSTED_NOTICE
-from torca.model import ItemState, Pause, PauseReason
+from torca.model import ItemState, JobPhase, Pause, PauseReason
 from torca.plan import REASON_CODES
 from torca.prefect_io import LogLine, StateType, key_tag
-from torca.store import Store
+from torca.store import Store, StoreError
 
 from .test_server import BODY, call, session
 
@@ -232,8 +234,38 @@ def test_first_run_is_attempt_one(store: Store) -> None:
     ticket_id = make(store, ItemState.CLAIMED, runs=1, attempts=0)
     run = shown(ticket_id)["run"]
     assert (run["attempt"], run["tries_left"]) == (1, 0)
-    done = shown(make(store, ItemState.BLOCKED, runs=1, attempts=1))["run"]
-    assert done["attempt"] == 1
+    blocked = make(store, ItemState.BLOCKED, runs=1, attempts=1)
+    finish(store, blocked, outcome="task_failed")
+    assert shown(blocked)["run"]["attempt"] == 1  # the run counted, so the counter is its number
+
+
+@pytest.mark.parametrize(
+    ("state", "outcome"),
+    [
+        (ItemState.RETRY, "infra_failure"),  # an infrastructure loss counts as none of the attempts
+        (ItemState.READY, "task_failed"),  # requeued: the counter is back at 0, the runs are not
+        (ItemState.READY, "quota_exhausted"),
+        (ItemState.RETRY, "cancelled"),
+    ],
+)
+def test_attempt_is_null_when_it_cannot_be_told(
+    store: Store, state: ItemState, outcome: str
+) -> None:
+    ticket_id = make(store, state, runs=1, attempts=0)
+    finish(store, ticket_id, outcome=outcome)
+    run = shown(ticket_id)["run"]
+    assert run["number"] == 1
+    assert run["attempt"] is None
+    assert run["tries_left"] == 1  # task_attempts (1) minus the attempts counted (0)
+    # With no event at all (an older version) it is not guessed either.
+    bare = make(store, state, runs=1, attempts=0)
+    assert shown(bare)["run"]["attempt"] is None
+
+
+def test_attempt_is_null_when_the_newest_event_is_of_an_older_run(store: Store) -> None:
+    ticket_id = make(store, ItemState.BLOCKED, runs=2, attempts=1)
+    finish(store, ticket_id, 1, outcome="task_failed")
+    assert shown(ticket_id)["run"]["attempt"] is None
 
 
 def test_blocked_ticket_says_why(store: Store) -> None:
@@ -467,3 +499,70 @@ def test_cli_short(store: Store) -> None:
     # Without --short the output is the old one.
     plain = CliRunner().invoke(app, ["ticket", "show", str(ticket_id), "--json"])
     assert "body" in json.loads(plain.stdout)
+
+
+def test_last_seen_comes_from_the_host_report_of_the_run(
+    store: Store, bridge: FakePrefectIO
+) -> None:
+    ticket_id = make(store, ItemState.RUNNING, runs=1)
+    other = make(store, ItemState.RUNNING, runs=1)
+    seen = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    key = f"torca:inst:tickets:{ticket_id}:r1"
+    bridge.publish_host_report(
+        HostReport(
+            host="worker-1",
+            ts=seen,
+            accepting=True,
+            slots=SlotInfo(limit=2, used=1),
+            running=[RunningJob(job_key=key, phase=JobPhase.AGENT_RUNNING)],
+        )
+    )
+    assert shown(ticket_id)["run"]["last_seen_at"].startswith("2026-01-02T03:04:05")
+    assert shown(other)["run"]["last_seen_at"] is None  # the report lists another job
+
+
+def test_budget_and_model_come_from_the_resolved_choice(store: Store) -> None:
+    ticket_id = make(store, ItemState.HELD, overrides={"budget_usd": 3.5, "model": "model-x"})
+    run = shown(ticket_id)["run"]
+    assert run["budget_usd"] == 3.5
+    assert run["model"] == "model-x"
+    assert shown(make(store, ItemState.HELD))["run"]["budget_usd"] is None
+
+
+@pytest.mark.parametrize("where", ["queue", "resolved"])
+def test_store_errors_are_a_ticket_error_not_a_traceback(
+    store: Store, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    ticket_id = make(store, ItemState.HELD)
+
+    def broken(*_: Any) -> Any:
+        raise StoreError("the store is locked")
+
+    if where == "queue":
+        monkeypatch.setattr(queue_store, "queue_of_ticket", broken)
+    else:
+        monkeypatch.setattr(tickets, "_resolved", broken)
+    with pytest.raises(tickets.TicketError, match="the store is locked"):
+        ticket_summary.summary(None, ticket_id)
+    out = CliRunner().invoke(app, ["ticket", "show", str(ticket_id), "--short"])
+    assert out.exit_code != 0
+    assert "error: the store is locked" in out.output
+
+
+def test_text_others_wrote_is_redacted_in_every_field(store: Store) -> None:
+    ticket_id = make(store, ItemState.IN_REVIEW, runs=1, external_ref=f"ref-{GHP}", group=GHP)
+    finish(
+        store, ticket_id, commit="abc1234", branch=f"b-{GHP}", pr_url=f"https://example.org/{GHP}",
+        host=f"h-{GHP}", runner=f"r-{GHP}",
+    )  # fmt: skip
+    for answer in (shown(ticket_id, include=["runs"]),):
+        assert GHP[:8] not in json.dumps(answer)
+    out = CliRunner().invoke(app, ["ticket", "show", str(ticket_id), "--short"])
+    assert out.exit_code == 0, out.output
+    assert GHP[:8] not in out.output
+    assert (
+        GHP[:8]
+        not in CliRunner()
+        .invoke(app, ["ticket", "show", str(ticket_id), "--short", "--json"])
+        .stdout
+    )

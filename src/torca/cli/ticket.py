@@ -674,7 +674,7 @@ def _short_lines(view: ticket_summary.TicketSummary) -> list[str]:
     lines = [f"#{view.id}  {_clean(view.title)}"]
     lines += [f"{name}: {_clean(str(value))}" for name, value in rows if value is not None]
     lines += [f"next: {_clean(sentence)}" for sentence in view.next]
-    return lines
+    return [redact(line) for line in lines]
 
 
 @app.command()
