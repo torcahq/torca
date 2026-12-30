@@ -15,13 +15,17 @@ from torca.control.queues import QueueError
 from torca.redact import redact
 
 app = typer.Typer(
-    help="Projects: their ticket queue, share (weight) and limit (max running).",
+    help="Projects and their ticket queue (the queue decides share and limit: torca queue set).",
     no_args_is_help=True,
 )
 
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 ProjectArg = Annotated[str, typer.Argument(metavar="PROJECT", help="A project of torca.toml.")]
-_RESET = {"weight": "weight", "max-running": "max_running", "queue": "queue"}
+_RESET = {
+    "weight": "weight",
+    "max-running": "max_running",
+    "queue": "queue",
+}  # the first two are refused
 
 
 @contextlib.contextmanager
@@ -51,11 +55,7 @@ def _table(rows: Sequence[tuple[str, ...]]) -> None:
         typer.echo("  ".join(f"{c:<{w}}" for c, w in zip(row, widths, strict=True)).rstrip())
 
 
-def _mark(p: control.ProjectView, name: str) -> str:
-    return "*" if name in p.stored else ""
-
-
-@app.command("list", help="List the projects with the values in effect (* = set, not the file).")
+@app.command("list", help="List the projects with their queue (* = set, not by route).")
 def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():
@@ -63,13 +63,11 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     if json_output or chosen.json_output:
         emit_json(view)
         return
-    rows = [("NAME", "QUEUE", "WEIGHT", "LIMIT", "RUNNING", "READY", "HELD")]
+    rows = [("NAME", "QUEUE", "RUNNING", "READY", "HELD")]
     rows += [
         (
             _clean(p.name),
             _clean(p.queue_name or "-") + ("*" if p.queue_set else ""),
-            str(p.weight) + _mark(p, "weight"),
-            _limit(p.max_running) + _mark(p, "max_running"),
             str(p.running),
             str(p.ready),
             str(p.held),
@@ -81,17 +79,7 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
         typer.echo(view.note)
 
 
-def _value(p: control.ProjectView, name: str, effect: int | None, file: int | None) -> str:
-    stored = p.stored.get(name)
-    if stored is None:
-        return f"{_limit(effect)} (torca.toml)"
-    when = stored.set_at.isoformat(timespec="seconds")
-    return (
-        f"{_limit(effect)} (set by {_clean(stored.set_by)} at {when}; torca.toml: {_limit(file)})"
-    )
-
-
-@app.command("show", help="Show one project: the values in effect, in the file, and who set them.")
+@app.command("show", help="Show one project: its queue, its tickets and its history.")
 def show_command(ctx: typer.Context, project: ProjectArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():
@@ -104,8 +92,6 @@ def show_command(ctx: typer.Context, project: ProjectArg, json_output: JsonFlag 
     lines = [
         ("name", _clean(p.name)),
         ("queue", queue + (" (set)" if p.queue_set else " (by route)")),
-        ("weight", _value(p, "weight", p.weight, p.file_weight)),
-        ("max running", _value(p, "max_running", p.max_running, p.file_max_running)),
         ("tickets", f"{p.running} running, {p.ready} ready, {p.held} held"),
     ]
     for label, value in lines:
@@ -147,7 +133,7 @@ def _resets(values: list[str] | None) -> list[str]:
     return out
 
 
-@app.command("set", help="Set a project's queue, weight or max running; --reset goes back.")
+@app.command("set", help="Set a project's queue; --reset queue goes back to its route's.")
 def set_command(
     ctx: typer.Context,
     project: ProjectArg,
@@ -157,20 +143,20 @@ def set_command(
     ] = None,
     weight: Annotated[
         int | None,
-        typer.Option("--weight", metavar="N", help="Share against other projects (1 or more)."),
+        typer.Option("--weight", metavar="N", help="Refused: use `torca queue set --weight`."),
     ] = None,
     max_running: Annotated[
         str | None,
         typer.Option(
-            "--max-running", metavar="N|none", help="Most jobs running at once; none: no limit."
+            "--max-running", metavar="N|none", help="Refused: use `torca queue set --max-running`."
         ),
     ] = None,
     reset: Annotated[
         list[str] | None,
         typer.Option(
             "--reset",
-            metavar="weight|max-running|queue",
-            help="Take a set value away: torca.toml (or the route) decides again. Repeatable.",
+            metavar="queue",
+            help="Forget the queue set: the route decides again. Repeatable.",
         ),
     ] = None,
     json_output: JsonFlag = False,
@@ -178,7 +164,7 @@ def set_command(
     chosen = options(ctx)
     resets = _resets(reset)
     if queue is None and weight is None and max_running is None and not resets:
-        raise typer.BadParameter("give --queue, --weight, --max-running or --reset")
+        raise typer.BadParameter("give --queue or --reset queue")
     with _failures():
         view = control.set_project(
             _config(chosen),
@@ -199,7 +185,4 @@ def set_command(
     if not view.changed:
         typer.echo(f"project {_clean(p.name)}: no change")
         return
-    typer.echo(
-        f"project {_clean(p.name)}: queue {_clean(p.queue_name or '-')}, weight {p.weight}, "
-        f"max running {_limit(p.max_running)}"
-    )
+    typer.echo(f"project {_clean(p.name)}: queue {_clean(p.queue_name or '-')}")

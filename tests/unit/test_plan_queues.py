@@ -1,4 +1,4 @@
-"""``plan()`` with ticket queues: queue priority, queue share, then project share
+"""``plan()`` with ticket queues, the one rule: queue priority, then queue share, then the line
 (``docs/ticket-queues.md``)."""
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ def run(
     cap: int = 100,
     **more: Any,
 ) -> Plan:
-    more.setdefault("queue_shares", True)
     return plan(
         PlanInputs(
             candidates=candidates,
@@ -59,9 +58,6 @@ def counts(p: Plan) -> Counter[str]:
     return Counter(c.spec.project for c in p.selected)
 
 
-WEIGHTS = {"A": 2, "B": 1, "C": 1, "D": 1, "E": 1}
-
-
 def example() -> list[Candidate]:
     """Ready: A 10, B 3, C 1 in "product"; D 5, E 2 in "internal"; older tickets in internal."""
     return [
@@ -74,8 +70,9 @@ def example() -> list[Candidate]:
 
 
 def test_example_eight_slots_go_to_the_normal_queue() -> None:
-    p = run(example(), [PRODUCT, INTERNAL], weights=WEIGHTS)
-    assert counts(p) == Counter({"A": 5, "B": 2, "C": 1})
+    p = run(example(), [PRODUCT, INTERNAL])
+    # One line of three projects: the oldest tickets first, whatever the project.
+    assert counts(p) == Counter({"A": 8})
     assert p.waiting[ref("D-0")] == "behind queue product"
     assert p.waiting[ref("E-0")] == "behind queue product"
     assert p.queue_of[ref("D-0")] == "internal"
@@ -85,10 +82,9 @@ def test_example_eight_slots_go_to_the_normal_queue() -> None:
 def test_example_queue_limit_leaves_two_slots_to_the_low_queue_at_all_times() -> None:
     product = replace(PRODUCT, max_running=6)
     candidates = example()
-    p = run(candidates, [product, INTERNAL], weights=WEIGHTS)
+    p = run(candidates, [product, INTERNAL])
     assert sum(1 for c in p.selected if c.queue == product.id) == 6
-    assert counts(p)["D"] == 1
-    assert counts(p)["E"] == 1
+    assert counts(p) == Counter({"A": 6, "D": 2})
     assert p.waiting[ref("A-9")] == "queue product is at its limit of 6"
 
     # Pass after pass, as jobs finish one at a time, "internal" keeps its two slots.
@@ -97,9 +93,7 @@ def test_example_queue_limit_leaves_two_slots_to_the_low_queue_at_all_times() ->
     rng = random.Random(7)  # noqa: S311 - a fixed seed, not a secret
     for _ in range(12):
         running.pop(rng.randrange(len(running)))
-        by_project = Counter(c.spec.project for c in running)
         by_queue = Counter(c.queue for c in running)
-        by_pair = Counter((c.queue, c.spec.project) for c in running)
         used = len(running)
         p = run(
             ready,
@@ -108,10 +102,7 @@ def test_example_queue_limit_leaves_two_slots_to_the_low_queue_at_all_times() ->
                 host("h1", limit=4, used=min(4, used)),
                 host("h2", limit=4, used=max(0, used - 4)),
             ],
-            weights=WEIGHTS,
-            running_by_project=dict(by_project),
             running_by_queue=dict(by_queue),
-            running_by_queue_project=dict(by_pair),
         )
         running += p.selected
         ready = [c for c in ready if c not in p.selected]
@@ -129,41 +120,28 @@ def test_urgent_ticket_first_even_over_share_and_caps_hold() -> None:
     p = run(
         [*example(), urgent, low],
         [PRODUCT, INTERNAL],
-        weights=WEIGHTS,
         urgent_priority=90,
-        running_by_project={"C": 4},
         running_by_queue={PRODUCT.id: 4},
-        running_by_queue_project={(PRODUCT.id, "C"): 4},
         hosts=[host("h1", limit=4), host("h2", limit=4, used=4)],
     )
     ids = [c.item.ref.id for c in p.selected]
     # Urgent tickets of every queue by queue priority, then the line order.
     assert ids[:2] == ["C-urgent", "D-urgent"]
-    # A project cap still holds for an urgent ticket.
-    capped = run(
-        [*example(), urgent],
-        [PRODUCT, INTERNAL],
-        weights=WEIGHTS,
-        urgent_priority=90,
-        max_running={"C": 1},
-        running_by_project={"C": 1},
-    )
-    assert ref("C-urgent") not in {c.item.ref for c in capped.selected}
-    assert capped.waiting[ref("C-urgent")] == "fair share: project C at max_running 1"
-    # So does a queue limit.
+    # A queue limit still holds for an urgent ticket.
     limited = run(
         [*example(), urgent],
         [replace(PRODUCT, max_running=2)],
-        weights=WEIGHTS,
         urgent_priority=90,
         running_by_queue={PRODUCT.id: 2},
     )
     assert limited.waiting[ref("C-urgent")] == "queue product is at its limit of 2"
 
 
-def test_many_tickets_of_one_project_do_not_hide_another() -> None:
-    candidates = tickets("E", 300, INTERNAL) + tickets("D", 3, INTERNAL, start=1000)
-    p = run(candidates, [INTERNAL], hosts=[host(limit=6)])
+def test_many_tickets_of_one_queue_do_not_hide_another() -> None:
+    first = PlanQueue(id="q_first1", name="first")
+    second = PlanQueue(id="q_secnd1", name="second")
+    candidates = tickets("E", 300, first) + tickets("D", 3, second, start=1000)
+    p = run(candidates, [first, second], hosts=[host(limit=6)])
     assert [c.spec.project for c in p.selected] == ["E", "D", "E", "D", "E", "D"]
 
 
@@ -198,86 +176,12 @@ def test_paused_queue_starts_nothing_and_others_go_on() -> None:
     p = run(
         example(),
         [PRODUCT, INTERNAL],
-        weights=WEIGHTS,
         pauses=[pause(f"queue:{PRODUCT.id}")],
     )
     assert counts(p) == Counter({"D": 5, "E": 2})
     assert p.waiting[ref("A-0")] == "paused: queue product until resumed"
     # Renamed: the pause holds the id, so it stays paused and shows the new name.
     renamed = replace(PRODUCT, name="apps")
-    p = run(example(), [renamed, INTERNAL], weights=WEIGHTS, pauses=[pause(f"queue:{PRODUCT.id}")])
+    p = run(example(), [renamed, INTERNAL], pauses=[pause(f"queue:{PRODUCT.id}")])
     assert not any(c.queue == PRODUCT.id for c in p.selected)
     assert p.waiting[ref("A-0")] == "paused: queue apps until resumed"
-
-
-def test_queue_pause_holds_without_queue_shares_too() -> None:
-    p = run(
-        example(), [PRODUCT, INTERNAL], pauses=[pause(f"queue:{INTERNAL.id}")], queue_shares=False
-    )
-    assert sum(counts(p).values()) == 8
-    assert "D" not in counts(p)
-    assert "E" not in counts(p)
-    assert p.waiting[ref("D-0")].startswith("paused: queue internal")
-
-
-# ------------------------------------------------------------------------------ the upgrade case
-
-
-def test_upgrade_queues_choose_as_without_queues() -> None:
-    """With the queues of an upgrade (one per route, normal, weight 1, no limit) and the rule
-    before queues, every pass chooses what the planner without queues chooses."""
-    rng = random.Random(3200)  # noqa: S311 - a fixed seed, not a secret
-    routes = ("default", "gpu", "big-mem")
-    upgrade = {r: PlanQueue(id=f"q_{r[:3]}000", name=r) for r in routes}
-    projects = ("api", "web", "ml", "docs")
-    for _ in range(200):
-        candidates: list[Candidate] = []
-        for i in range(rng.randrange(1, 40)):
-            project = rng.choice(projects)
-            route = rng.choice(routes)
-            c = cand(
-                f"t{i}",
-                project=project,
-                route=route,
-                age_min=rng.randrange(500),
-                priority=rng.choice((10, 50, 50, 50, 80, 95)),
-            )
-            candidates.append(c)
-        hosts = [
-            host(
-                f"h{n}",
-                routes=tuple(rng.sample(routes, rng.randrange(1, 4))),
-                limit=rng.randrange(1, 5),
-                used=rng.randrange(0, 2),
-            )
-            for n in range(rng.randrange(1, 4))
-        ]
-        running = {p: rng.randrange(0, 3) for p in projects}
-        fair: dict[str, Any] = {
-            "candidates": candidates,
-            "unmatched": [],
-            "pauses": [],
-            "unstarted_by_route": {r: rng.randrange(0, 2) for r in routes},
-            "host_reports": hosts,
-            "now": NOW,
-            "lookahead": rng.randrange(0, 3),
-            "max_claims_per_pass": rng.randrange(1, 20),
-            "report_interval_s": INTERVAL,
-            "running_by_project": running,
-            "weights": {p: rng.randrange(1, 4) for p in projects} if rng.random() < 0.8 else {},
-            "max_running": {p: rng.choice((None, 1, 3)) for p in projects},
-            "urgent_priority": rng.choice((None, 90)),
-        }
-        before = plan(PlanInputs(**fair))
-        queued = [replace(c, queue=upgrade[c.spec.route].id) for c in candidates]
-        after = plan(
-            PlanInputs(
-                **{**fair, "candidates": queued},
-                queues={q.id: q for q in upgrade.values()},
-                running_by_queue={q.id: rng.randrange(0, 4) for q in upgrade.values()},
-                queue_shares=False,
-            )
-        )
-        assert [c.item.ref for c in after.selected] == [c.item.ref for c in before.selected]
-        assert [c.spec for c in after.selected] == [c.spec for c in before.selected]
-        assert after.waiting == before.waiting

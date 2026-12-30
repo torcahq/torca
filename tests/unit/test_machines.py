@@ -142,15 +142,6 @@ def test_binding_a_queue_is_one_event_and_the_same_value_writes_nothing(store: S
         queue_store.set_queue(store, q.id, machines=[], actor="cli:me")
 
 
-def test_machines_alone_do_not_switch_on_the_queue_order(store: Store) -> None:
-    from torca.config.schema import TorcaConfig
-
-    queue_store.ensure_route_queues(store, TorcaConfig.model_validate({}))
-    [q] = queue_store.list_queues(store)
-    queue_store.set_queue(store, q.id, machines=["label:big"], actor="cli:me")
-    assert not queue_store.queue_shares_in_effect(store)
-
-
 def test_labels_add_remove_and_kept_for_an_unknown_host(store: Store) -> None:
     a = machine_store.set_host_labels(store, "worker-9", add=["big", "gpu"], actor="cli:me")
     assert (a.old, a.new, a.changed) == ((), ("big", "gpu"), True)
@@ -196,11 +187,11 @@ def test_two_bound_queues_and_one_unbound_use_every_slot_once() -> None:
     ]
     got = run(cands, hosts, host_labels=labels)
     ids = sorted(c.item.ref.id for c in got.selected)
-    # 6 slots, in line order: the three unbound tickets are counted where the bound ones leave
-    # room (worker-3 first), so worker-1 takes two of its queue and worker-2 one of the label's.
-    assert ids == ["b0", "b1", "f0", "f1", "f2", "l0"]
+    # 6 slots, and three queues of the same weight that take turns: two of each. The unbound
+    # tickets are counted where the bound ones leave room, so no slot is used twice.
+    assert ids == ["b0", "b1", "f0", "f1", "l0", "l1"]
     assert got.reasons[cand("b2").item.ref].code == "full"
-    assert got.reasons[cand("l1").item.ref].code == "full"
+    assert got.reasons[cand("l2").item.ref].code == "full"
 
 
 def test_a_bound_queue_has_a_look_ahead_of_its_own() -> None:
@@ -386,7 +377,7 @@ def test_a_store_of_the_previous_version_plans_as_before(
         store = new
 
     lookup = {q.id: PlanQueue(id=q.id, name=q.name) for q in queues}
-    passed = intake._Queues(lookup, {}, {}, shares=True)
+    passed = intake._Queues(lookup, {}, {})
     assert intake._machine_inputs(Deps(), passed, []) == {}  # type: ignore[arg-type]
 
 

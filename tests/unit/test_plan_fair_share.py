@@ -1,8 +1,12 @@
-"""``plan()``: weighted fair share, running caps and urgent tickets (SPEC §8.4 step 4)."""
+"""``plan()``: the share between queues, running caps and urgent tickets (SPEC §8.4 step 4).
+
+Each project here has a queue of its own (same name, its weight and limit): the layout the upgrade
+to one rule makes from the fair share over projects, which this table was written for."""
 
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -10,7 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tests.unit.test_plan import INTERVAL, NOW, cand, host, ref
-from torca.plan import Candidate, Plan, PlanInputs, plan
+from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, plan
 
 
 def run(
@@ -18,8 +22,18 @@ def run(
     *,
     slots: int = 100,
     cap: int = 100,
+    weights: dict[str, int] | None = None,
+    max_running: dict[str, int | None] | None = None,
+    running_by_project: dict[str, int] | None = None,
     **fair: Any,
 ) -> Plan:
+    weights, caps, running = weights or {}, max_running or {}, running_by_project or {}
+    names = {c.spec.project for c in candidates} | set(running)
+    queues = {
+        f"q_{n}": PlanQueue(id=f"q_{n}", name=n, weight=weights.get(n, 1), max_running=caps.get(n))
+        for n in names
+    }
+    candidates = [replace(c, queue=f"q_{c.spec.project}") for c in candidates]
     return plan(
         PlanInputs(
             candidates=candidates,
@@ -31,6 +45,9 @@ def run(
             lookahead=0,
             max_claims_per_pass=cap,
             report_interval_s=INTERVAL,
+            queues=queues,
+            running_by_project=running,
+            running_by_queue={f"q_{n}": k for n, k in running.items()},
             **fair,
         )
     )
@@ -84,17 +101,17 @@ def test_weighted_fair_share_table(
         assert ids == sorted(ids, key=lambda i: int(i.split("-")[1]))
     # A ticket left out while another project's newer ticket was taken says why.
     for c in candidates:
-        if c not in p.selected:
+        if c.item.ref not in {x.item.ref for x in p.selected}:
             assert p.waiting[c.item.ref] in {
                 "look-ahead full",
-                *(f"fair share: project {q} is behind" for q in counts),
+                *(f"behind queue {q}" for q in counts),
             }
 
 
-def test_passed_over_reason_names_the_behind_project() -> None:
+def test_passed_over_reason_names_the_behind_queue() -> None:
     p = run(tickets("a", 3) + tickets("b", 3, start=100), slots=2, weights={"a": 1, "b": 1})
     assert projects(p) == ["a", "b"]
-    assert p.waiting[ref("a-1")] == "fair share: project b is behind"
+    assert p.waiting[ref("a-1")] == "behind queue b"
     assert p.waiting[ref("b-1")] == "look-ahead full"
 
 
@@ -127,8 +144,8 @@ def test_max_running_reason() -> None:
         max_running={"a": 2, "b": None},
     )
     assert sorted(c.item.ref.id for c in p.selected) == ["a-0", "b-0"]
-    assert p.waiting[ref("a-1")] == "fair share: project a at max_running 2"
-    assert p.waiting[ref("a-3")] == "fair share: project a at max_running 2"
+    assert p.waiting[ref("a-1")] == "queue a is at its limit of 2"
+    assert p.waiting[ref("a-3")] == "queue a is at its limit of 2"
 
 
 def test_max_running_applies_to_urgent_tickets() -> None:
@@ -140,7 +157,7 @@ def test_max_running_applies_to_urgent_tickets() -> None:
         urgent_priority=100,
     )
     assert p.selected == []
-    assert p.waiting[ref("u")] == "fair share: project a at max_running 1"
+    assert p.waiting[ref("u")] == "queue a is at its limit of 1"
 
 
 def test_max_running_total() -> None:
@@ -164,23 +181,9 @@ def test_capacity_and_pause_checks_run_first() -> None:
         max_running={"a": 1},
     )
     # A free slot lets the candidate reach the cap check; no free slot names the slot instead.
-    assert p.waiting[ref("a-0")] == "fair share: project a at max_running 1"
+    assert p.waiting[ref("a-0")] == "queue a is at its limit of 1"
     full = run(tickets("a", 2), slots=0, weights={"a": 1}, max_running={"a": 1})
     assert full.waiting[ref("a-0")] == "look-ahead full"
-
-
-def test_defaults_keep_release1_order() -> None:
-    candidates = [
-        cand("1", project="a", age_min=5),
-        cand("2", project="b", age_min=1),
-        cand("3", project="a", age_min=0, priority=80),
-        cand("4", project="a", age_min=2),
-        cand("5", project="b", age_min=9),
-    ]
-    p = run(candidates, slots=3, running_by_project={"a": 10})
-    assert [c.item.ref.id for c in p.selected] == ["3", "2", "4"]
-    assert p.waiting[ref("1")] == "look-ahead full"
-    assert p.waiting[ref("5")] == "look-ahead full"
 
 
 @settings(max_examples=200, deadline=None)
@@ -230,7 +233,7 @@ def test_share_never_exceeds_max_running(
     assert {c.item.ref for c in candidates} == {c.item.ref for c in p.selected} | set(p.waiting)
 
 
-def test_a_tie_goes_to_the_heavier_project() -> None:
+def test_a_tie_goes_to_the_heavier_queue() -> None:
     # Both have a load of 1; "a" is older, which decides only between equal weights.
     candidates = tickets("a", 2, start=0) + tickets("b", 2, start=100)
     p = run(candidates, slots=1, weights={"a": 1, "b": 2}, running_by_project={"a": 1, "b": 2})

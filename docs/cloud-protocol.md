@@ -478,7 +478,7 @@ The same `[cloud] queue_actions` setting also turns on `project.set`, the same c
 
 A member left out keeps its value; `"max_running": null` stores "no limit", which wins over a limit in
 `torca.toml`; `reset` takes a stored value away so that the file (for `queue`, the route) decides
-again. `weight` and `max_running` are whole numbers of 1 or more: `0`, `true`, a fraction or a value
+again. A request with `weight` or `max_running`, or a `reset` of them, is `refused`: a project has no share or limit of its own, its queue has (`queue.set`; LEAN-ONE-RULE). They are kept in the request for older services. `weight` and `max_running` are whole numbers of 1 or more: `0`, `true`, a fraction or a value
 both set and reset are `unknown_request` (to stop a project, pause it). An unknown project or queue is
 `refused`, code `changed`. `expect.changed_at`, when given, is compared with the project's `set_at`.
 `expect.digest`, when given, is compared with the project's `digest` now, inside the transaction of the change;
