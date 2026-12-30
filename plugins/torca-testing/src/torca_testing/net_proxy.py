@@ -27,7 +27,7 @@ from types import TracebackType
 from typing import Self
 from urllib.parse import urlsplit, urlunsplit
 
-from torca.testing.prefect_harness import free_port
+from torca_testing.prefect_harness import free_port
 
 __all__ = ["TcpProxy"]
 

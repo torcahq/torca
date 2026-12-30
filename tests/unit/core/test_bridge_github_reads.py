@@ -17,6 +17,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from torca_testing.fake_notifier import FakeNotifier
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.config.schema import TorcaConfig
 from torca.core import pull_snapshots
@@ -28,8 +30,6 @@ from torca.prefect_io import POOL
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_snapshot import LOW_REMAINING, SLOW_INTERVAL_S
 from torca.store import DB_NAME, Store
-from torca.testing.fake_notifier import FakeNotifier
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 INST = "ut01"

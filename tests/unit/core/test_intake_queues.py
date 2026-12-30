@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.config.schema import TorcaConfig
@@ -16,7 +17,6 @@ from torca.core.intake import IntakeDeps, _with_queues, intake_pass
 from torca.plan import Candidate
 from torca.prefect_io import RunInfo
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

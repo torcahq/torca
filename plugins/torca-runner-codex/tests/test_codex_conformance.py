@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from torca_runner_codex.runner import CodexCliRunner
-
-from torca.testing.conformance import RunnerConformance
+from torca_testing.conformance import RunnerConformance
 
 
 class TestCodexCliRunnerConformance(RunnerConformance):

@@ -3,7 +3,7 @@
 A feeder names each item with an ``external_ref``, so that running it again adds nothing. Check
 that with a throwaway Bridge::
 
-    from torca.testing.feeder import assert_idempotent_import, temp_bridge
+    from torca_testing.feeder import assert_idempotent_import, temp_bridge
 
 
     def test_my_feeder(tmp_path):
@@ -15,7 +15,7 @@ that with a throwaway Bridge::
         assert_idempotent_import(feed, bridge.store)
 
 The names in ``__all__`` are stable within
-:data:`torca.testing.conformance.SUITE_VERSION`. This module does not need pytest.
+:data:`torca_testing.conformance.SUITE_VERSION`. This module does not need pytest.
 """
 
 from __future__ import annotations

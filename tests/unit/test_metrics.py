@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import metrics
 from torca.config.schema import TorcaConfig
@@ -12,7 +13,6 @@ from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.model import Pause, PauseReason, PauseScope
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 CONFIG = TorcaConfig.model_validate({"bridge": {"installation": "inst01"}})

@@ -23,6 +23,8 @@ import sys
 from collections import Counter
 
 import pytest
+from torca_testing import faults
+from torca_testing.prefect_harness import wait_until
 
 from tests.chaos.conftest import ChaosStack
 from torca import prefect_io
@@ -30,8 +32,6 @@ from torca.core.reconcile import RepairKind
 from torca.core.report import FINISHED_EVENT
 from torca.model import job_key
 from torca.prefect_io import StateType
-from torca.testing import faults
-from torca.testing.prefect_harness import wait_until
 
 HOLD_S = 20
 """How long each job waits after its push: time enough to stop the Bridge before it reports."""

@@ -13,8 +13,7 @@ from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
-
-from torca.testing.prefect_harness import PrefectServer
+from torca_testing.prefect_harness import PrefectServer
 
 _FAILED_KEY = pytest.StashKey[set[str]]()
 

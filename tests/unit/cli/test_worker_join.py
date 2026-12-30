@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import prefect_io
@@ -15,7 +16,6 @@ from torca.control import PolicyRefused
 from torca.control import worker as control
 from torca.host import capabilities
 from torca.host.checks import HostCheck
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 URL = "http://127.0.0.1:4210"
 

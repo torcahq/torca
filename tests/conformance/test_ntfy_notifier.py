@@ -7,9 +7,9 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from torca_testing.conformance.notifier import NotifierConformance
 
 from torca.notifiers.ntfy import NtfyNotifier
-from torca.testing.conformance.notifier import NotifierConformance
 
 URL = "http://127.0.0.1:8090"
 

@@ -10,8 +10,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-
-from torca.testing.prefect_harness import PrefectServer, pid_alive, wait_until
+from torca_testing.prefect_harness import PrefectServer, pid_alive, wait_until
 
 HERE = Path(__file__).resolve().parent
 FLOW_MODULE = "torca_it_flows"

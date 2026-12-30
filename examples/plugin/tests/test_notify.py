@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from torca.notifiers.command import CommandNotifier
-from torca.testing.conformance import NotifierConformance
+from torca_testing.conformance import NotifierConformance
 
 NOTIFY = Path(__file__).resolve().parents[1] / "notify.py"
 

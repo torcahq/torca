@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.config.schema import TorcaConfig
@@ -23,7 +24,6 @@ from torca.model import PauseReason
 from torca.plugins import CheckResult, Notification
 from torca.prefect_io import StateType
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 pytestmark = pytest.mark.integration

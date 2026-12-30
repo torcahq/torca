@@ -223,7 +223,7 @@ _GB = 1024**3
 
 class PrefectPort(Protocol):
     """The part of :mod:`torca.prefect_io` the Watchkeeper uses (the module or a
-    :class:`~torca.testing.fake_prefect_io.FakePrefectIO`)."""
+    :class:`~torca_testing.fake_prefect_io.FakePrefectIO`)."""
 
     def find_runs(
         self,

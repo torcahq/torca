@@ -1,7 +1,7 @@
 """The ``claude_agent`` runner (M1-E5-S3): outcome mapping, credentials, options, env, probe.
 
 No Claude binary and no network: the child runs the real SDK ``query()`` over
-``torca.testing.fake_sdk_transport``, which replays the M0 spike's recorded streams.
+``torca_testing.fake_sdk_transport``, which replays the M0 spike's recorded streams.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_sdk_transport import FIXTURE_ENV, OPTIONS_ENV
 
 from torca.contracts.cause import Cause
 from torca.contracts.parts import Limits, QuotaKind
@@ -29,7 +30,6 @@ from torca.runners.claude_agent.child import build_options
 from torca.runners.claude_agent.mapping import ClaudeEvidence, map_evidence
 from torca.runners.claude_agent.options import ChildOptions, budget_to_pass
 from torca.runners.claude_agent.runner import ClaudeAgentRunner, ProgressForwarder
-from torca.testing.fake_sdk_transport import FIXTURE_ENV, OPTIONS_ENV
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups"),

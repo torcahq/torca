@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 import torca.store as store_module
 from torca import backup, project_store, queue_store
@@ -21,7 +22,6 @@ from torca.core.intake import IntakeDeps, intake_pass
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.project_store import FILE, ProjectNotFound, ProjectSettingError
 from torca.store import DB_NAME, MIGRATIONS, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

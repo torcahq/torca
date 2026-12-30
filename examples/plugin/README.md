@@ -4,8 +4,8 @@ The two ways to extend torca 1.0 from your own package, each tested with torca's
 
 | File | What it is | Tested with |
 |---|---|---|
-| `feeder.py` | a feeder: adds the issues of another system through `torca ticket add --json -` | `torca.testing.feeder` |
-| `notify.py` | a notifier: a program behind a `command` channel that posts to a chat webhook | `torca.testing.conformance.NotifierConformance` |
+| `feeder.py` | a feeder: adds the issues of another system through `torca ticket add --json -` | `torca_testing.feeder` |
+| `notify.py` | a notifier: a program behind a `command` channel that posts to a chat webhook | `torca_testing.conformance.NotifierConformance` |
 
 See [Writing plug-ins](../../docs/writing-plugins.md).
 
@@ -18,8 +18,9 @@ uv sync --reinstall-package torca
 uv run --no-sync pytest
 ```
 
-This installs torca from the repository around this folder. In your own package, remove
-`[tool.uv.sources]` from `pyproject.toml` and depend on a released torca.
+This installs torca and `torca-testing` (the test kits, a development dependency) from the repository
+around this folder. In your own package, remove `[tool.uv.sources]` from `pyproject.toml` and depend
+on the released packages.
 
 ## Use the feeder
 

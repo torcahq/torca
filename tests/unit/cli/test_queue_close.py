@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 import torca.store as store_module
@@ -17,7 +18,6 @@ from torca.core.reconcile_steps import StepContext
 from torca.core.steps import queue_close
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.store import DB_NAME, MIGRATIONS, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 CONFIG = """
 [publishers.github]

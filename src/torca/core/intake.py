@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from torca import machine_store, paths, queue_store
+from torca import faults, machine_store, paths, queue_store
 from torca import queues as rules
 from torca.bases import ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
@@ -84,7 +84,6 @@ from torca.prefect_io import (
     StateType,
 )
 from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError
-from torca.testing import faults
 from torca.tracker_priority import follow_map
 from torca.trackers.tickets import TicketsTracker, tracker_name
 

@@ -3,13 +3,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from torca_testing.faults import ENV_VAR, FaultInjected, hit
 
 from torca.host.process import ProcessHost, scrub_env
 from torca.redact import Redactor
-from torca.testing.faults import ENV_VAR, FaultInjected, hit
 
 CODE = (
-    "from torca.testing.faults import hit\n"
+    "from torca_testing.faults import hit\n"
     "print('before', flush=True)\nhit('p.one')\nprint('after')\n"
 )
 

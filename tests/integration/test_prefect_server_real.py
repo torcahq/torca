@@ -6,9 +6,9 @@ from pathlib import Path
 
 import httpx
 import pytest
+from torca_testing.prefect_harness import descendants, free_port, pid_alive
 
 from torca import prefect_server as ps
-from torca.testing.prefect_harness import descendants, free_port, pid_alive
 
 
 def test_real_server_starts_and_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

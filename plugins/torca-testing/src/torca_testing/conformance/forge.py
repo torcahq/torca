@@ -3,7 +3,7 @@
 Subclass :class:`ForgeConformance` in a test module whose class name starts with ``Test`` and fill
 in the hooks; pytest then runs every ``test_*`` method against your forge::
 
-    from torca.testing.conformance.forge import ForgeConformance
+    from torca_testing.conformance.forge import ForgeConformance
 
     class TestMyForge(ForgeConformance):
         repo = RepoRef(url="https://forge.example.com/example-org/app.git", base_branch="main")

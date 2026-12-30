@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from torca_testing.fake_agent import DEFAULT_TOKEN
+from torca_testing.fake_runner import FakeRunner
 
 from torca.config.schema import HostConfig
 from torca.contracts.cause import Cause
@@ -46,8 +48,6 @@ from torca.plugins import (
     RunnerRequest,
     RunnerResult,
 )
-from torca.testing.fake_agent import DEFAULT_TOKEN
-from torca.testing.fake_runner import FakeRunner
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell, flock and process groups"),

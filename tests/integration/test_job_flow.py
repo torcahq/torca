@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 from prefect import flow
+from torca_testing.fake_publisher import FakePublisher
+from torca_testing.prefect_harness import PrefectServer, pid_alive, wait_until
 
 from torca import prefect_io
 from torca.contracts.jobspec import JobSpec
@@ -26,8 +28,6 @@ from torca.flows.job import FAKE_PUBLISHER_ROOT_VAR, host_tag
 from torca.host.workspace import job_dir_name
 from torca.model import Outcome
 from torca.prefect_io import RunInfo, StateInfo, StateType
-from torca.testing.fake_publisher import FakePublisher
-from torca.testing.prefect_harness import PrefectServer, pid_alive, wait_until
 
 pytestmark = [
     pytest.mark.integration,

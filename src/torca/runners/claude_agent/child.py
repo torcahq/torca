@@ -29,8 +29,8 @@ The evidence is a :class:`~torca.runners.claude_agent.mapping.ClaudeEvidence`, t
 reads ``result.json`` back into.
 
 Tests replace the SDK's subprocess transport with
-:class:`torca.testing.fake_sdk_transport.FakeSDKTransport` by setting
-:data:`~torca.testing.fake_sdk_transport.FIXTURE_ENV` (no binary is run).
+:class:`torca_testing.fake_sdk_transport.FakeSDKTransport` by setting
+:data:`~torca_testing.fake_sdk_transport.FIXTURE_ENV` (no binary is run).
 """
 
 from __future__ import annotations
@@ -522,13 +522,13 @@ def _ppid(pid: int) -> int | None:
 
 
 FAKE_TRANSPORT_ENV = "TORCA_TEST_FAKE_SDK_FIXTURE"
-"""Set by tests only (``torca.testing.fake_sdk_transport.FIXTURE_ENV``)."""
+"""Set by tests only (``torca_testing.fake_sdk_transport.FIXTURE_ENV``)."""
 
 
 def _test_transport() -> Any:  # noqa: ANN401 - an SDK Transport or None
     if not os.environ.get(FAKE_TRANSPORT_ENV):
         return None
-    from torca.testing.fake_sdk_transport import FakeSDKTransport
+    from torca_testing.fake_sdk_transport import FakeSDKTransport
 
     return FakeSDKTransport.from_environ()
 

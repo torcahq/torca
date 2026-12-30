@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from torca_runner_shell.runner import ShellRunner
-
-from torca.testing.conformance import RunnerConformance
+from torca_testing.conformance import RunnerConformance
 
 
 class TestShellRunnerConformance(RunnerConformance):

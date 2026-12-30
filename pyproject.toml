@@ -45,6 +45,8 @@ dev = [
     "torca-forge-gitea",
     "torca-forge-gitlab",
     "torca-tracker-github-issues",
+    # The fakes, harnesses and conformance suites (plugins/torca-testing).
+    "torca-testing",
     # A local SMTP server for the tests of the `smtp` notifier.
     "aiosmtpd>=1.4",
     "hypothesis>=6",
@@ -81,6 +83,7 @@ torca-runner-codex = { workspace = true }
 torca-runner-gemini = { workspace = true }
 torca-runner-shell = { workspace = true }
 torca-forge-gitea = { workspace = true }
+torca-testing = { workspace = true }
 torca-forge-gitlab = { workspace = true }
 torca-tracker-github-issues = { workspace = true }
 
@@ -128,7 +131,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN", "TID251
 [tool.mypy]
 python_version = "3.12"
 files = ["src", "tests", "plugins"]
-mypy_path = "src:plugins/torca-runner-codex/src:plugins/torca-runner-gemini/src:plugins/torca-runner-shell/src:plugins/torca-forge-gitea/src:plugins/torca-forge-gitlab/src:plugins/torca-tracker-github-issues/src"
+mypy_path = "src:plugins/torca-runner-codex/src:plugins/torca-runner-gemini/src:plugins/torca-runner-shell/src:plugins/torca-forge-gitea/src:plugins/torca-forge-gitlab/src:plugins/torca-tracker-github-issues/src:plugins/torca-testing/src:plugins/torca-testing/tests"
 explicit_package_bases = true
 strict = true
 plugins = ["pydantic.mypy"]
@@ -139,13 +142,13 @@ disallow_any_decorated = true
 
 # The shipped test helpers are strict, except for the `Any` rules above.
 [[tool.mypy.overrides]]
-module = ["torca.testing.*", "torca_forge_gitea.testing", "torca_forge_gitlab.testing"]
+module = ["torca_testing.*", "torca_forge_gitea.testing", "torca_forge_gitlab.testing"]
 disallow_any_explicit = false
 disallow_any_decorated = false
 
 # Tests are type-checked, but not strictly.
 [[tool.mypy.overrides]]
-module = ["tests.*", "test_codex_cli", "test_codex_conformance", "test_codex_evidence", "test_gemini_cli", "test_gemini_conformance", "test_gemini_evidence", "test_shell", "test_classify", "test_shell_conformance", "test_gitea", "test_gitea_errors", "test_gitea_forge", "test_gitlab", "test_gitlab_errors", "test_gitlab_forge", "test_github_api", "test_github_trusted", "test_github_feeder", "test_github_sync", "test_forge_tracker_plugins", "test_tracker_config", "test_github_app_auth", "test_flow_outage", "test_bridge_flow"]
+module = ["tests.*", "test_fake_forge", "test_fake_notifier", "test_fake_publisher", "test_fake_runner", "test_faults", "test_feeder_kit", "test_harness_env", "test_net_proxy", "test_notifier_suite", "conftest", "gitutil", "test_codex_cli", "test_codex_conformance", "test_codex_evidence", "test_gemini_cli", "test_gemini_conformance", "test_gemini_evidence", "test_shell", "test_classify", "test_shell_conformance", "test_gitea", "test_gitea_errors", "test_gitea_forge", "test_gitlab", "test_gitlab_errors", "test_gitlab_forge", "test_github_api", "test_github_trusted", "test_github_feeder", "test_github_sync", "test_forge_tracker_plugins", "test_tracker_config", "test_github_app_auth", "test_flow_outage", "test_bridge_flow"]
 check_untyped_defs = true
 disallow_any_explicit = false
 disallow_any_decorated = false
@@ -248,8 +251,8 @@ disallow_any_decorated = false
 
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["tests"]
-pythonpath = ["."]
+testpaths = ["tests", "plugins/torca-testing/tests"]
+pythonpath = [".", "plugins/torca-testing/tests"]
 # A plain `pytest` runs unit and conformance tests. A `-m` on the command line replaces this one.
 addopts = [
     "--import-mode=importlib",

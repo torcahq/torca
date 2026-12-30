@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.cloud import allowlist
 from torca.cloud.collect import _event_tail
@@ -28,7 +29,6 @@ from torca.model import ItemState, JobPhase
 from torca.prefect_io import JOB_DEPLOYMENT, StateType
 from torca.queue_store import ensure_route_queues
 from torca.store import Event, Store, TicketEvent
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 GITHUB_TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"

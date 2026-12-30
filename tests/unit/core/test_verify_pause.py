@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_notifier import FakeNotifier
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
@@ -16,8 +18,6 @@ from torca.core import verify_pause
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
 from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, job_key
 from torca.store import DB_NAME, Store
-from torca.testing.fake_notifier import FakeNotifier
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 INST = "ut01"
