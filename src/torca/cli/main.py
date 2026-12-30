@@ -3,6 +3,7 @@
 import importlib
 import logging
 import pkgutil
+import re
 import sys
 from enum import IntEnum
 from pathlib import Path
@@ -51,6 +52,15 @@ _EXIT_CODES: dict[type[Exception], ExitCode] = {
 class _ExitCodeGroup(TyperGroup):
     """Turns the errors of any command below it into a message and an exit code."""
 
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:  # noqa: ANN401 - click context
+        """Refuse ``-v`` before a command: up to 1.7 it meant "log more", and printing the version
+        with exit code 0 would hide that an old script or unit file starts nothing any more."""
+        rest = self.make_parser(ctx).parse_args(list(args))[1]
+        given = args[: len(args) - len(rest)]
+        if rest and any(re.fullmatch(r"-[a-zA-Z]*v[a-zA-Z]*", arg) for arg in given):
+            ctx.fail(f"-v prints the version now. To log more: torca --verbose {rest[0]} ...")
+        return super().parse_args(ctx, args)
+
     def invoke(self, ctx: Any) -> Any:  # noqa: ANN401 - click context and command result
         try:
             return super().invoke(ctx)
@@ -84,6 +94,12 @@ app = typer.Typer(
     # Local variables in a traceback could hold secrets.
     pretty_exceptions_show_locals=False,
 )
+
+
+def _long_help(args: list[str]) -> list[str]:
+    """``-h`` as ``--help``: a Bridge up to 1.7 knows only the long form."""
+    end = args.index("--") if "--" in args else len(args)
+    return ["--help" if arg == "-h" else arg for arg in args[:end]] + args[end:]
 
 
 def _print_version(value: bool) -> None:
@@ -139,7 +155,7 @@ def main(
     # `torca version` is about this computer, like --version; only --on asks the Bridge.
     local = on is None and ctx.invoked_subcommand == "version"
     if not local and (host := remote.bridge_host(on)) is not None:
-        raise typer.Exit(remote.run(host, sys.argv[1:], sys.stdin))
+        raise typer.Exit(remote.run(host, _long_help(sys.argv[1:]), sys.stdin))
     ctx.obj = CliOptions(config_path, host_config_path, json_output, min(verbose, 2), quiet)
     _configure_logging(min(verbose, 2), quiet)
 

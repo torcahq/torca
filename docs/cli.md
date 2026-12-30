@@ -15,7 +15,7 @@ They go before the command name.
 | Option | Meaning |
 |---|---|
 | `-h`, `--help` | help; works on every command and group |
-| `-v`, `-V`, `--version` | print the version and exit; `torca version` prints the same line |
+| `-v`, `-V`, `--version` | print the version and exit; `torca version` prints the same line. `-v` before a command is refused: it meant "log more" up to 1.7 |
 | `--verbose` | log more; `--verbose --verbose` adds debugging output. It has no short form |
 | `-q`, `--quiet` | log errors only |
 | `--json` | print machine-readable JSON |

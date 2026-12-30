@@ -49,6 +49,29 @@ def test_version(args: list[str]) -> None:
     assert (result.exit_code, result.output) == (0, f"torca {__version__}\n")
 
 
+@pytest.mark.parametrize("flags", [["-v"], ["-vv"], ["-qv"], ["--json", "-v"]], ids=_ids)
+def test_v_before_a_command_is_refused(flags: list[str]) -> None:
+    """The old "log more": an old unit file must fail, not start nothing with exit code 0."""
+    result = CliRunner().invoke(app, [*flags, "worker", "run"])
+    assert result.exit_code == 2
+    assert "--verbose worker" in result.output
+
+
+def test_h_reaches_an_older_bridge_as_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[list[str]] = []
+
+    def record(_host: str, args: list[str], _stdin: object) -> int:
+        sent.append(args)
+        return 0
+
+    monkeypatch.setenv("TORCA_BRIDGE", "ssh://nobody.invalid")
+    monkeypatch.setattr("torca.cli.remote.run", record)
+    for args in (["status", "-h"], ["ticket", "add", "--", "-h"]):
+        monkeypatch.setattr("sys.argv", ["torca", *args])
+        assert CliRunner().invoke(app, args).exit_code == 0
+    assert sent == [["status", "--help"], ["ticket", "add", "--", "-h"]]
+
+
 @pytest.mark.parametrize("args", [["-h"], ["--help"], *VERSION_ARGS], ids=_ids)
 def test_answered_here_with_a_bridge_set(args: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     def no_ssh(*_: object) -> int:
