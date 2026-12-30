@@ -66,7 +66,17 @@ async def call(client: Client, name: str, arguments: dict[str, Any] | None = Non
 def test_tool_list_is_exact() -> None:
     async def check(client: Client) -> None:
         tools = (await client.list_tools()).tools
-        assert sorted(t.name for t in tools) == sorted(server.TOOLS)
+        assert sorted(t.name for t in tools) == sorted(
+            [
+                "capacity",
+                "ticket_show",
+                "tickets_add",
+                "tickets_find",
+                "tickets_list",
+                "tickets_validate",
+                "torca_guide",
+            ]
+        )
         resources = (await client.list_resources()).resources
         assert [str(r.uri) for r in resources] == [server.GUIDE_URI]
         prompts = (await client.list_prompts()).prompts
