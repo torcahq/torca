@@ -418,8 +418,8 @@ letters and digits), never by its name: a name, an old name, or anything else th
 
 | `name` | `args` | Same as |
 |---|---|---|
-| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": []}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
-| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`) | `torca queue set` |
+| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
+| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set` |
 | `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
 | `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
@@ -459,6 +459,25 @@ Each request that ran writes one Bridge event with `queue_id`, `changed`, the re
 
 Examples (signed with the public test key): `tests/contracts/cloud/sync_answer_queues.json` and the
 results in `tests/contracts/cloud/sync_queue_results.json`.
+
+### Machines and labels
+
+`machines` is optional in `queue.add` and `queue.set` (default and "left out": as before). A malformed
+selector, an empty list or `null` is `unknown_request`. Binding a queue while a worker with a fresh
+report runs a torca without bindings is `refused`, code `changed`, and the reason names the worker.
+The result of `queue.set` has `machines` in `old` and `new` for Undo, with any machine as `"any"`.
+
+| `name` | `args` | Same as |
+|---|---|---|
+| `host.labels` | `{"host": "worker-1", "labels": ["gpu"]}`: every label the host has after the change, at most 50 | `torca hosts label add` / `rm` |
+
+`host.labels` runs under the same `[cloud] queue_actions` setting, for administrators only (the service
+checks the role). `expect.changed_at`, when given, is the time of the host's last label change (the
+`changed_at` of an earlier result); another one, or a host never changed, is `refused`, code `changed`.
+The result has `host`, `labels`, `old` (for Undo: `host.labels` with `old`), `changed` and
+`changed_at`; the Bridge event is `cloud.host_labels`. The record `tqueue` carries `machines` (`null`:
+any), `machine_hosts` (the hosts with a fresh report that match now) and `machines_ok` (whether one of
+them takes work); the record `host` carries `labels`. All are new optional fields.
 
 ### `project.set`
 

@@ -23,6 +23,8 @@ from torca import queues as rules
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
+from torca.control import machines as machines_control
+from torca.machines import MachinesError, check_selectors
 from torca.model import ItemState
 from torca.store import Store, StoreError
 
@@ -83,6 +85,8 @@ class QueueView(ViewModel):
     changed_at: datetime
     changed_by: str
     deleted_at: datetime | None = None
+    #: The machines the queue may use (``host:<name>``, ``label:<label>``); ``None`` is any.
+    machines: list[str] | None = None
 
 
 class QueueListView(ViewModel):
@@ -135,7 +139,7 @@ def _errors() -> Iterator[None]:
         yield
     except queue_store.QueueNotFound as error:
         raise NotFound(str(error)) from error
-    except (rules.QueueRuleError, queue_store.QueueConflict) as error:
+    except (rules.QueueRuleError, queue_store.QueueConflict, MachinesError) as error:
         raise QueueError(str(error)) from error
     except (StoreError, sqlite3.Error, OSError) as error:
         raise QueueError(str(error)) from error
@@ -206,6 +210,7 @@ def _views(
             changed_at=q.changed_at,
             changed_by=q.changed_by,
             deleted_at=q.deleted_at,
+            machines=None if q.machines is None else list(q.machines),
         )
         for q in queues
     ]
@@ -272,10 +277,16 @@ def add_queue(
     default: bool = False,
     projects: Sequence[str] = (),
     actor: str | None = None,
+    machines: Sequence[str] | None = None,
 ) -> QueueChangeView:
-    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing)."""
+    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing).
+    ``machines`` binds it (refused while an old worker would not keep the binding)."""
     config, store = _open(config_path)
     _check_projects(config, projects)
+    if machines is not None:
+        with _errors():
+            machines = check_selectors(machines)
+        _check_workers(config, None)
     with _errors():
         change = queue_store.add_queue(
             store,
@@ -287,7 +298,11 @@ def add_queue(
             actor=actor or _actor(),
             projects=projects,
             config=config,
+            machines=machines,
         )
+    if machines is not None:
+        machines_control.publish(config, store)
+    with _errors():
         return _change(store, config, "add", change)
 
 
@@ -299,10 +314,19 @@ def set_queue(
     weight: int | None = None,
     max_running: int | queue_store.Keep | None = "keep",
     default: bool = False,
+    machines: Sequence[str] | queue_store.Keep | None = "keep",
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
+    """Change a queue's settings. ``machines``: ``None`` is any machine, a list binds the queue
+    (refused while a worker of the queue's route with a fresh report runs an older torca)."""
     config, store = _open(config_path)
+    if machines != "keep" and machines is not None:
+        with _errors():
+            machines = check_selectors(machines)
+            queue, _ = queue_store.find_queue(store, ref)
+        if queue.machines != machines:
+            _check_workers(config, None)
     with _errors():
         change = queue_store.set_queue(
             store,
@@ -311,10 +335,20 @@ def set_queue(
             weight=weight,
             max_running=max_running,
             default=default,
+            machines=machines,
             actor=actor or _actor(),
             guard=guard,
         )
+    if change.changed and "machines" in change.detail.get("new", {}):
+        machines_control.publish(config, store)
+    with _errors():
         return _change(store, config, "set", change)
+
+
+def _check_workers(config: TorcaConfig, route: str | None) -> None:
+    """``route`` ``None``: every route counts. A queue's tickets can come from any route (its
+    projects may be on any), so every worker with a fresh report is checked."""
+    machines_control.check_workers(config, route)
 
 
 def rename_queue(

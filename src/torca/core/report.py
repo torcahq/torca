@@ -39,6 +39,7 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
+from torca.control import machines as machines_control
 from torca.core import verify_pause
 from torca.core.merger_runs import MERGER_TRACKER
 from torca.core.merger_runs import record_report as merger_record_report
@@ -135,7 +136,12 @@ class PrefectPort(Protocol):
     """What the report needs from :mod:`torca.prefect_io` (or its double)."""
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
@@ -732,7 +738,12 @@ def _requeue(
         index = first_step(events, len(specs))
     spec = specs[index]
     queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
-    run = deps.prefect.submit_job(spec, scheduled_time=plan.scheduled_at, queue=queue)
+    run = deps.prefect.submit_job(
+        spec,
+        scheduled_time=plan.scheduled_at,
+        queue=queue,
+        machines=machines_control.marker(deps.prefect, deps.store, queue),
+    )
     _event(
         deps,
         ticket_id,

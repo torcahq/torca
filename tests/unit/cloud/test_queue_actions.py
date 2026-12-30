@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from torca import queue_store
+from torca import machine_store, queue_store
 from torca.cloud import actions, loop
 from torca.cloud.client import CloudClient
 from torca.cloud.state import STATE_FILE
@@ -461,8 +461,10 @@ def test_queue_actions_alone_runs_no_ticket_or_host_request(env: Env) -> None:
     assert env.policy()["queue_actions"] is True
     assert env.policy()["ticket_actions"] is False
     listed = env.policy()["requests"]
-    assert listed == sorted(n for n in listed if "queue." in n or n == "project.set")
-    assert len(listed) == 9
+    assert listed == sorted(
+        n for n in listed if "queue." in n or n in ("project.set", "host.labels")
+    )
+    assert len(listed) == 10
     assert env.result(hold)["refusal"]["code"] == "unknown_request"
     assert env.result(pause)["refusal"]["code"] == "unknown_request"
 
@@ -703,3 +705,99 @@ def test_undo_of_resume(env: Env, prefect: FakePrefectIO, duration_s: int | None
     _undo(env, "queue.resume", result)
     [held] = prefect.read_pauses().pauses
     assert (held.scope, held.until) == (earlier.scope, earlier.until)
+
+
+# Machines (QUEUES-MACHINES) ---------------------------------------------------------------------
+
+
+def _report(host: str, version: str) -> Any:
+    from torca.contracts.hostreport import HostReport, SlotInfo
+
+    return HostReport(
+        host=host,
+        ts=datetime.now(UTC),
+        accepting=True,
+        version=version,
+        routes=["default"],
+        slots=SlotInfo(limit=2, used=0),
+    )
+
+
+def test_set_machines_and_undo(env: Env, prefect: FakePrefectIO) -> None:
+    queue_id = env.make()
+    result = done(env.do("queue.set", {"queue": queue_id, "machines": ["host:worker-1"]}))
+    assert result["old"] == {"machines": "any"}
+    assert result["new"] == {"machines": ["host:worker-1"]}
+    assert env.get(queue_id).machines == ["host:worker-1"]
+    published = prefect.read_variable("torca_machines")
+    assert isinstance(published, dict)
+    queues = published["queues"]
+    assert isinstance(queues, dict)
+    assert queues[queue_id] == ["host:worker-1"]
+    # Undo sends ``old`` back as it came, in both directions.
+    back = done(env.do("queue.set", {"queue": queue_id, **result["old"]}))
+    assert back["old"] == {"machines": ["host:worker-1"]}
+    assert back["new"] == {"machines": "any"}
+    assert env.get(queue_id).machines is None
+    done(env.do("queue.set", {"queue": queue_id, **back["old"]}))
+    assert env.get(queue_id).machines == ["host:worker-1"]
+    added = done(env.do("queue.add", {"name": "big", "machines": ["label:big"]}))
+    assert env.get(added["queue"]).machines == ["label:big"]
+
+
+@pytest.mark.parametrize(
+    "machines", [[], ["worker-1"], ["label:Big"], ["host:a/b"], None, "all", ["zone:x"]]
+)
+def test_a_malformed_selector_is_never_run(env: Env, machines: Any) -> None:
+    queue_id = env.make()
+    before = env.state()
+    result = env.do("queue.set", {"queue": queue_id, "machines": machines})
+    assert result["refusal"]["code"] == "unknown_request"
+    assert env.state() == before
+
+
+def test_binding_with_an_old_worker_is_refused(env: Env, prefect: FakePrefectIO) -> None:
+    prefect.publish_host_report(_report("worker-2", "1.5.9"))
+    queue_id = env.make()
+    result = env.do("queue.set", {"queue": queue_id, "machines": ["label:big"]})
+    assert result["state"] == "refused", result
+    assert "worker-2 (1.5.9)" in result["refusal"]["reason"]
+    assert env.get(queue_id).machines is None
+
+
+def test_host_labels_signed_run_answered(env: Env, prefect: FakePrefectIO) -> None:
+    request = env.ask("host.labels", {"host": "worker-1", "labels": ["big", "gpu"]})
+    env.run()
+    result = done(env.result(request))
+    assert (result["labels"], result["old"], result["changed"]) == (["big", "gpu"], [], True)
+    [(kind, data, _)] = env.events
+    assert kind == "cloud.host_labels"
+    assert data["requested_by"] == MEMBER
+    published = prefect.read_variable("torca_machines")
+    assert isinstance(published, dict)
+    assert published["labels"] == {"worker-1": ["big", "gpu"]}
+    # Undo with the time it saw; a stale one is refused.
+    stale = env.do(
+        "host.labels",
+        {"host": "worker-1", "labels": []},
+        expect={"changed_at": "2020-01-01T00:00:00Z"},
+    )
+    assert stale["refusal"]["code"] == "changed"
+    undo = done(
+        env.do(
+            "host.labels",
+            {"host": "worker-1", "labels": result["old"]},
+            expect={"changed_at": result["changed_at"]},
+        )
+    )
+    assert undo["labels"] == []
+    bad = env.do("host.labels", {"host": "worker-1", "labels": ["Not Valid"]})
+    assert bad["refusal"]["code"] == "unknown_request"
+
+
+def test_host_labels_is_off_by_default(env: Env) -> None:
+    env.ask("host.labels", {"host": "worker-1", "labels": ["big"]})
+    env.run(queue_actions=False)
+    assert "host.labels" not in env.policy()["requests"]
+    assert machine_store.host_labels(env.store) == {}
+    assert env.events == []

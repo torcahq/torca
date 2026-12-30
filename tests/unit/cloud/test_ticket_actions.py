@@ -30,6 +30,7 @@ from torca.testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeTok
 TOKEN = "torca_c_" + "FAKE" * 10 + "tkt"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"
 ALL_REQUESTS = [
+    "host.labels",
     "pause_host",
     "project.set",
     "queue.add",
