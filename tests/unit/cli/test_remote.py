@@ -206,3 +206,27 @@ def test_login_shell_form_keeps_args(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("TORCA_REMOTE_CMD", remote._LOGIN_SHELL)
     assert _seen(torca("--on", "host-a", "ticket", "show", "3"))["args"] == ["ticket", "show", "3"]
+
+
+def test_origin_of_the_callers_folder_is_sent_as_repo(torca: Run, tmp_path: Path) -> None:
+    """The folder is on the caller's machine: its origin goes to the Bridge, without credentials."""
+    folder = tmp_path / "checkout"
+    folder.mkdir()
+    for args in (
+        ["init", "-q"],
+        ["remote", "add", "origin", "https://me:secret@example.org/acme/web.git"],
+    ):
+        subprocess.run(["git", "-C", str(folder), *args], check=True)  # noqa: S603, S607
+    os.chdir(folder)
+    result = torca("--on", "host-a", "ticket", "add", "T")
+    assert _seen(result)["args"] == [
+        "ticket",
+        "add",
+        "T",
+        "--repo",
+        "https://example.org/acme/web.git",
+    ]
+    assert "secret" not in result.stdout + result.stderr
+    # A ticket that names its repository is sent as it is.
+    given = ["ticket", "add", "T", "--repo", "api"]
+    assert _seen(torca("--on", "host-a", *given))["args"] == given

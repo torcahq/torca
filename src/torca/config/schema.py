@@ -202,6 +202,9 @@ class DefaultsConfig(_Table):
     budget_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     runner: Name = "claude"
     route: Name = "default"
+    #: The publisher a repository registered by a ticket gets when more than one could serve it;
+    #: unset means the only one there is (LEAN-REPOS-DB).
+    publisher: Name | None = None
     git: GitConfig = Field(default_factory=GitConfig)
 
 
@@ -766,6 +769,18 @@ class TorcaConfig(_Table):
     def keep_profile_sections(self, sections: dict[str, str]) -> None:
         """Remember in which table each profile was written (the loader calls this)."""
         self._profile_sections = dict(sections)
+
+    #: The profiles the files gave, kept when the store is laid over ``projects``.
+    _file_projects: dict[str, ProjectConfig] = PrivateAttr(default_factory=dict)
+
+    def keep_file_projects(self) -> None:
+        """Remember the profiles of the files (the loader calls this before the store's)."""
+        self._file_projects = dict(self.projects)
+
+    @property
+    def file_projects(self) -> dict[str, ProjectConfig]:
+        """The profiles the files gave; ``projects`` is what the store holds after the import."""
+        return self._file_projects
 
     def profile_section(self, name: str) -> str:
         """``repos`` or ``projects``: the table the profile ``name`` was written in."""
