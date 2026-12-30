@@ -3,8 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 from torca.control import find as find_control
-from torca.control import storyimport
-from torca.control import tickets as tickets_control
+from torca.control import storyimport, ticket_summary
 from torca.control import waits as waits_control
 from torca.mcp.common import adds, mcp_creator, quote_untrusted, read_only, tool_errors
 from torca.model import ItemState
@@ -128,16 +127,47 @@ def list_tickets(
     return page.model_dump(mode="json", include={"total", "tickets"})
 
 
-def show(config_path: str | None, ticket_id: int, include_summary: bool = False) -> dict[str, Any]:
-    """One ticket, its body quoted; the result summary only with ``include_summary``."""
+def show(
+    config_path: str | None,
+    ticket_id: int,
+    include: list[str] | None = None,
+    include_summary: bool = False,
+) -> dict[str, Any]:
+    """The short answer on one ticket and the parts ``include`` names; others' text is quoted."""
+    wanted = list(include or [])
+    if include_summary and "summary" not in wanted:
+        wanted.append("summary")
     with tool_errors():
-        view = tickets_control.show(config_path, ticket_id)
-    data = view.model_dump(mode="json")
-    data["body"] = quote_untrusted(view.body)
-    if not include_summary:
-        del data["summary"]
-    elif view.summary is not None:
-        data["summary"] = quote_untrusted(view.summary)
+        found = ticket_summary.answer(config_path, ticket_id, wanted)
+    data = found.summary.model_dump(mode="json")
+    if data["failure"] is not None and data["failure"]["text"] is not None:
+        data["failure"]["text"] = quote_untrusted(data["failure"]["text"])
+    reason = data["reason"]
+    if (
+        reason is not None
+        and reason["code"] == "blocked"
+        and reason["text"] != ticket_summary.BLOCKED_TEXT
+    ):
+        reason["text"] = quote_untrusted(reason["text"])  # a flag: an agent wrote it
+    if "body" in wanted:
+        data["body"] = quote_untrusted(found.body or "")
+    if "summary" in wanted:
+        data["summary"] = (
+            None if found.result_summary is None else quote_untrusted(found.result_summary)
+        )
+    if found.log is not None:
+        data["log"] = {
+            "text": None if found.log.text is None else quote_untrusted(found.log.text),
+            "error": found.log.error,
+        }
+    if found.runs is not None:
+        data["runs"] = [row.model_dump(mode="json") for row in found.runs]
+        for row, run in zip(found.runs, data["runs"], strict=True):
+            if row.failure is not None and row.failure.text is not None:
+                run["failure"]["text"] = quote_untrusted(row.failure.text)
+    if found.history is not None:
+        lines = [f"{e.at.isoformat()} {e.kind}: {e.text}" for e in found.history]
+        data["history"] = quote_untrusted("\n".join(lines))
     return data
 
 
@@ -197,6 +227,14 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         return list_tickets(config_path, state, project, batch, limit)
 
     @server.tool(annotations=read_only())
-    def ticket_show(ticket_id: int, include_summary: bool = False) -> dict[str, Any]:
-        """Show one ticket. The result summary is left out unless include_summary is true."""
-        return show(config_path, ticket_id, include_summary)
+    def ticket_show(
+        ticket_id: int, include: list[str] | None = None, include_summary: bool = False
+    ) -> dict[str, Any]:
+        """One short answer on a ticket: why it waits (reason), its run, what was pushed (result),
+        what failed (failure) and what can be done now (next). Small by default.
+
+        include adds parts: body, summary (the agent's result summary), log (last 40 lines),
+        runs (every reported run) and history (the ticket's events). include_summary: true is the
+        same as include: ["summary"]. Text written by others comes as a quoted block of data.
+        """
+        return show(config_path, ticket_id, include, include_summary)

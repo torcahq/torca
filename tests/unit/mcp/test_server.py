@@ -130,7 +130,11 @@ def test_mcp_marks_untrusted_text() -> None:
     store.add_ticket_event(row.id, "comment", body=summary, dedup_key=f"comment:{row.id}:result:1")
 
     async def check(client: Client) -> None:
-        shown = await call(client, "ticket_show", {"ticket_id": row.id, "include_summary": True})
+        shown = await call(
+            client,
+            "ticket_show",
+            {"ticket_id": row.id, "include": ["body"], "include_summary": True},
+        )
         for key, original in (("body", hostile), ("summary", summary)):
             text = shown[key]
             notice, fence_line, *inner, closing = text.split("\n")
@@ -158,7 +162,9 @@ def test_show_omits_summary_by_default() -> None:
     async def check(client: Client) -> None:
         shown = await call(client, "ticket_show", {"ticket_id": row.id})
         assert "summary" not in shown
-        assert shown["body"].startswith(server.UNTRUSTED_NOTICE)
+        assert "body" not in shown  # the short answer; include: ["body"] adds it
+        with_body = await call(client, "ticket_show", {"ticket_id": row.id, "include": ["body"]})
+        assert with_body["body"].startswith(server.UNTRUSTED_NOTICE)
         full = await call(client, "ticket_show", {"ticket_id": row.id, "include_summary": True})
         assert "summary" in full
         missing = await client.call_tool("ticket_show", {"ticket_id": 999})

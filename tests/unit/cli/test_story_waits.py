@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from torca_testing.fake_prefect_io import FakePrefectIO
+from torca_testing.prefect_harness import scaled
 
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
@@ -277,5 +278,5 @@ def test_five_thousand_tickets_and_fifty_in_a_file_take_under_a_second(store: St
     plan = storyimport.read(None, "t", text=document(*tickets), may_register=False)
     started = time.perf_counter()
     found = waits.check(plan, lambda: [])
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < scaled(1.0)
     assert len(found) == 50
