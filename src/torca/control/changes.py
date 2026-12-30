@@ -266,7 +266,12 @@ def _rows(
         " FROM ticket_events e LEFT JOIN tickets t ON t.id = e.ticket_id"
         " WHERE e.id > ? AND e.id <= ? AND ((e.kind = 'link' AND e.body <> '')"
         " OR (e.kind IN ('state', 'release')"
-        f" AND json_extract(e.data_json, '$.to') IN ({marks})))"
+        f" AND json_extract(e.data_json, '$.to') IN ({marks}))"
+        # An intake hand-back (claimed -> ready, nothing counted) is no change. Drop it here, so it
+        # never fills a page and stalls the cursor.
+        " AND NOT (json_extract(e.data_json, '$.to') = 'ready'"
+        " AND json_extract(e.data_json, '$.from') = 'claimed'"
+        " AND json_extract(e.data_json, '$.counted') = 'none'))"
         f" AND {flt.clause('e.ticket_id')} ORDER BY e.id LIMIT ?"
     )
     out: list[tuple[str, str, int, Change]] = []
@@ -415,7 +420,7 @@ def changes_since(
         while True:
             left = deadline - time.monotonic()
             if left <= 0 or stopper.wait(min(poll_s, left)):
-                return ChangesView(cursor=encode_cursor(*position), more=False, changes=[])
+                return ChangesView(cursor=encode_cursor(*position), more=view.more, changes=[])
             view, _changed = read_page(ctx.store, flt, position, limit)
             position = decode_cursor(view.cursor)
             if view.changes:

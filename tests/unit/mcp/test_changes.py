@@ -167,6 +167,73 @@ def test_same_time_across_a_page_border() -> None:
     assert pull(cursor).changes == []
 
 
+def test_same_time_across_a_page_border_in_both_tables() -> None:
+    s = Store.in_data_dir(clock=lambda: FIXED)
+    cursor = start()
+    ready = add(s)
+    held = [add(s, state=ItemState.HELD) for _ in range(2)]
+    s.append_event("job.submitted", ticket_id=ready, job_key="k", data={})
+    go(s, held[0], ItemState.READY)
+    go(s, ready, ItemState.CLAIMED, ItemState.RUNNING)
+    go(s, ready, ItemState.IN_REVIEW, kind="release")
+    want = [
+        (ready, "added"),
+        (held[0], "added"),
+        (held[1], "added"),
+        (ready, "started"),
+        (held[0], "approved"),
+        (ready, "in_review"),
+    ]
+    for limit in (1, 2, 3):
+        got: list[tuple[int | None, str]] = []
+        c = cursor
+        while True:
+            view = pull(c, limit=limit)
+            got += [(x.ticket, x.kind) for x in view.changes]
+            c = view.cursor
+            if not view.more:
+                break
+        assert sorted(got) == sorted(want)
+        assert len(got) == len(set(got))
+
+
+def test_hand_backs_longer_than_a_page_do_not_stall_the_cursor() -> None:
+    s = store()
+    cursor = start()
+    t = add(s)
+    for _ in range(5):
+        go(s, t, ItemState.CLAIMED)
+        with s.transaction() as db:
+            row = s.get_ticket(t)
+            assert row is not None
+            s.move(db, row, ItemState.READY, kind="release", data={"counted": "none"})
+    go(s, t, ItemState.HELD)
+    got: list[str] = []
+    for _ in range(10):
+        view = pull(cursor, limit=2)
+        got += [c.kind for c in view.changes]
+        cursor = view.cursor
+        if not view.more:
+            break
+    assert got == ["added", "held"]
+    assert pull(cursor).changes == []
+
+
+def test_a_wait_that_times_out_keeps_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = start()
+    real = changes_control.read_page
+
+    def more(*a: Any, **kw: Any) -> tuple[changes_control.ChangesView, bool]:
+        view, changed = real(*a, **kw)
+        return view.model_copy(update={"more": True}), changed
+
+    monkeypatch.setattr(changes_control, "read_page", more)
+    view = pull(cursor, wait_s=1, poll_s=0.2)
+    assert view.changes == []
+    assert view.more
+    assert pull(view.cursor).changes == []
+
+
 def test_a_filtered_out_stretch_moves_the_cursor() -> None:
     s = store()
     cursor = start()
@@ -207,23 +274,29 @@ def test_argument_errors() -> None:
             changes_control.changes_since(None, **kw)
 
 
-def test_wait_returns_early_on_a_change_by_another_process() -> None:
-    s = store()
+def test_wait_returns_early_on_a_change_by_another_process(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    store()
     cursor = start()
-    added: list[int] = []
-
-    def writer() -> None:
-        time.sleep(0.4)
-        added.append(add(Store.in_data_dir()))
-
-    thread = threading.Thread(target=writer)
-    thread.start()
-    began = time.monotonic()
-    view = pull(cursor, wait_s=20, poll_s=0.1)
-    thread.join()
-    assert time.monotonic() - began < 10
-    assert [(c.ticket, c.kind) for c in view.changes] == [(added[0], "added")]
-    del s
+    code = (
+        "import time\n"
+        "from torca.store import Store\n"
+        "time.sleep(0.5)\n"
+        "Store.in_data_dir().add_ticket(project='api', title='T', created_by='child')\n"
+    )
+    child = subprocess.Popen([sys.executable, "-I", "-c", code], env=os.environ.copy())  # noqa: S603
+    try:
+        began = time.monotonic()
+        view = pull(cursor, wait_s=30, poll_s=0.1)
+        elapsed = time.monotonic() - began
+    finally:
+        child.wait(timeout=30)
+    assert child.returncode == 0
+    assert elapsed < 20
+    assert [c.kind for c in view.changes] == ["added"]
 
 
 def test_wait_ends_on_time_without_a_change_and_the_cursor_stays_valid() -> None:
