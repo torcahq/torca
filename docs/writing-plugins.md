@@ -4,8 +4,8 @@ You can extend torca from your own repository and test against the suites torca 
 
 ## What a third party can plug in
 
-torca 1.0 loads plug-ins from its own built-in table ([plugin-config.md](plugin-config.md)). It does not load them from
-other installed packages (no entry points). So from your own package you have two ways in:
+torca loads trackers, publishers and notifiers from its own built-in table ([plugin-config.md](plugin-config.md)), and
+**runners** also from installed packages (below). For the rest, from your own package you have two ways in:
 
 | You want | Write | Test it with |
 |---|---|---|
@@ -18,10 +18,62 @@ A forge or a built-in notifier is a module inside torca, contributed by pull req
 [`examples/plugin`](../examples/plugin/README.md) is a complete package with a feeder, a notifier program and their
 tests. torca's CI runs it.
 
+## Runner packages
+
+A runner is a package that torca finds by an entry point. The Codex, Gemini and `shell` runners are such packages in this
+repository, and `plugins/torca-runner-codex` is the example to copy:
+
+```
+plugins/torca-runner-codex/
+  pyproject.toml            its own build, depends on `torca`
+  src/torca_runner_codex/   the runner (runner.py); __init__.py exports the class
+  tests/                    its tests, fixtures and a RunnerConformance class
+  docs/runner-codex.md      its document
+```
+
+The entry point is the whole registration; its name is the `type` of `[runners.<name>]`:
+
+```toml
+[project.entry-points."torca.runners"]
+codex_cli = "torca_runner_codex.runner:CodexCliRunner"
+```
+
+- torca reads the entry points when it starts and imports the package only when a job or a probe uses the type, so an
+  installed runner costs nothing until used. A name that a built-in runner or another package already uses is refused
+  at start-up, naming both.
+- The class implements `torca.plugins.Runner` (`probe`, `credentials`, `run`), and may declare a nested pydantic
+  `Config` model for its keys ([plugin-config.md](plugin-config.md)). A package may import `torca.contracts`,
+  `torca.plugins`, and, for a runner that starts a child process, `torca.runners.stream` (`StreamRunner`, see
+  [runners-stream.md](runners-stream.md)) and `torca.host.process`.
+- Install the package next to torca, on the Bridge (for `torca config validate`) and on every worker that runs it.
+  A `[runners.<name>]` whose `type` is a runner of this repository that is not installed is a config error that names
+  the package (`pip install torca-runner-codex`).
+- To test it, subclass `RunnerConformance` (`probe`, `credentials`, listing and loading; it needs no agent installed)
+  and test `run` against a stub of the agent, as `tests/test_codex_cli.py` does.
+
+```python
+from torca.testing.conformance import RunnerConformance
+
+
+class TestCodexConformance(RunnerConformance):
+    runner_type = "codex_cli"
+
+    def make_runner(self):
+        return CodexCliRunner(environ={"PATH": "/nonexistent"})
+```
+
+From a checkout of this repository, `uv sync` installs the three packages (they are workspace members), and
+`uv run pytest plugins` tests them.
+
 ## The public test API
 
 ```python
-from torca.testing.conformance import SUITE_VERSION, ForgeConformance, NotifierConformance
+from torca.testing.conformance import (
+    SUITE_VERSION,
+    ForgeConformance,
+    NotifierConformance,
+    RunnerConformance,
+)
 from torca.testing.feeder import assert_idempotent_import, temp_bridge
 ```
 

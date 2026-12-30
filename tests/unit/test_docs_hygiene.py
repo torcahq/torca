@@ -15,7 +15,11 @@ from torca.config.schema import HostConfig, TorcaConfig
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = ROOT / "docs"
-DOCS = [ROOT / "README.md", *sorted(p for p in DOCS_DIR.rglob("*") if p.is_file())]
+DOCS = [
+    ROOT / "README.md",
+    *sorted(p for p in DOCS_DIR.rglob("*") if p.is_file()),
+    *sorted((ROOT / "plugins").glob("*/docs/*.md")),
+]
 TEXT_DOCS = [p for p in DOCS if p.suffix not in {".png", ".jpg", ".gif"}]
 
 #: Public sites the docs may link to. Reserved example names are allowed as well.

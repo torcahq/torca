@@ -2,7 +2,7 @@
 
 ``codex exec --json`` prints its events on stdout, but a
 :class:`~torca.runners.stream.StreamRunner` child reports in files. So this module is also that
-child: ``python -m torca.runners.codex_cli LOG_DIR -- codex exec …`` runs Codex (same process
+child: ``python -m torca_runner_codex.runner LOG_DIR -- codex exec …`` runs Codex (same process
 group, prompt on its stdin), writes redacted ``events.jsonl`` and ``progress.jsonl`` while it runs
 and ``result.json`` at the end. torca never copies or stores the login.
 
@@ -30,7 +30,7 @@ A *failure* is the message of ``turn.failed``. Without any terminal event, the l
 (else stderr, if Codex exited with an error) is read for the quota, auth and server rows only.
 
 The event format is from the Codex sources and documentation, not yet from a real capture; see
-``docs/runner-codex.md``.
+``docs/runner-codex.md`` of this package.
 """
 
 from __future__ import annotations
@@ -356,7 +356,7 @@ class CodexCliRunner(StreamRunner[CodexEvidence]):
         return [*argv, "-"]
 
     def argv(self, req: RunnerRequest) -> list[str]:
-        child = [self._python, "-P", "-m", "torca.runners.codex_cli", str(req.log_dir), "--"]
+        child = [self._python, "-P", "-m", "torca_runner_codex.runner", str(req.log_dir), "--"]
         return child + self.codex_argv(req)
 
     def stdin(self, req: RunnerRequest) -> bytes:

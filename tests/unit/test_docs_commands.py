@@ -13,7 +13,11 @@ from typer.testing import CliRunner
 from torca.cli.main import app
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCS = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
+DOCS = [
+    ROOT / "README.md",
+    *sorted((ROOT / "docs").rglob("*.md")),
+    *sorted((ROOT / "plugins").glob("*/docs/*.md")),
+]
 _FENCE = re.compile(r"^\s*(```+|~~~+)")
 # What may stand before the command: a prompt, ``exec``, or a pipe.
 _PREFIX = re.compile(r"^(?:\$\s+|exec\s+|[^|'\"]*\|\s*)?(?=torca(?:\s|$))")

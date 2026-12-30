@@ -742,7 +742,7 @@ See [accounts.md](accounts.md) and [sandbox.md](sandbox.md).
 
 ### Runner `codex_cli`
 
-See [runner-codex.md](runner-codex.md).
+See [runner-codex.md](../plugins/torca-runner-codex/docs/runner-codex.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -753,21 +753,21 @@ See [runner-codex.md](runner-codex.md).
 
 ### Runner `gemini_cli`
 
-See [runner-gemini.md](runner-gemini.md).
+See [runner-gemini.md](../plugins/torca-runner-gemini/docs/runner-gemini.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `credentials` | `host_login` or secret ref | `host_login` | the service user's own login, or an API key |
 | `options` | table | `{}` | the `options.` keys below |
 | `repo_settings` | `ignore`, `instructions_only` or `allow` | the runner's or project's `repo_settings` | `options.`: what of the repository's agent settings is loaded |
-| `approval` | `allowlist` or `all` | `allowlist` | `options.`: `all` runs every tool; [needs `bwrap`](runner-gemini.md#options) |
+| `approval` | `allowlist` or `all` | `allowlist` | `options.`: `all` runs every tool; [needs `bwrap`](../plugins/torca-runner-gemini/docs/runner-gemini.md#options) |
 | `allowed_tools` | list of strings | read and edit files | `options.`: tool names; `run_shell_command(<prefix>)` limits shell commands |
 | `cli_path` | string | `gemini` on `PATH` | `options.`: the binary to run |
 | `permission_mode` | string | the runner's `permission_mode` | `options.`: set by torca; not used by Gemini |
 
 ### Runner `shell`
 
-All keys are in `[runners.<name>.options]`. See [runners-shell.md](runners-shell.md), also for which of them reach workers.
+All keys are in `[runners.<name>.options]`. See [runners-shell.md](../plugins/torca-runner-shell/docs/runners-shell.md), also for which of them reach workers.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

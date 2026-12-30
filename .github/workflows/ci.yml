@@ -257,7 +257,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The example third-party package, installed as its author would, with torca from this checkout.
+  # The example third-party package, installed as its author would, with torca from this checkout,
+  # and the runner packages of `plugins/` (codex, gemini, shell) installed and tested. One job for
+  # both: CI is near the limit of parallel jobs (counted: lint, types, unit x3, unit-macos,
+  # integration x4, load, chaos x3, this, secrets, changelog = 17 on a pull request to main).
   plugin-example:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -276,6 +279,11 @@ jobs:
       # `--reinstall-package`: never a cached build of an older torca.
       - run: uv sync --reinstall-package torca
       - run: uv run --no-sync pytest
+      # The runner packages are workspace members of the root project (`uv sync` installs them).
+      - run: uv sync --locked --reinstall-package torca
+        working-directory: .
+      - run: uv run --no-sync pytest plugins -n auto
+        working-directory: .
 
   secrets:
     runs-on: ubuntu-24.04

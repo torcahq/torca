@@ -591,6 +591,15 @@ class RunnerConfig(_Table):
     #: At most this many unfinished runs of all runners on the account; ``None`` means no cap.
     max_concurrent: PositiveInt | None = None
 
+    @model_validator(mode="after")
+    def _type_is_installed(self) -> Self:
+        """A runner type that is a plug-in package (``plugins/``) must be installed."""
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        if package := plugins.missing_package("runner", self.type):
+            raise ValueError(f'runner type "{self.type}" is not installed: pip install {package}')
+        return self
+
 
 def _github_repo(value: str) -> str:
     if not _GITHUB_REPO.fullmatch(value) or {".", ".."} & set(value.split("/")):

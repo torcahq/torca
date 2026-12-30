@@ -577,7 +577,7 @@ torca resume project:app
 
 **Agent login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue and that
 worker takes no more jobs for the runner. On the worker, as `torca`, log in again with the agent's own command (for
-[Codex](runner-codex.md) and [Gemini](runner-gemini.md), see their pages). For Claude:
+[Codex](../plugins/torca-runner-codex/docs/runner-codex.md) and [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md), see their pages). For Claude:
 
 ```sh
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login

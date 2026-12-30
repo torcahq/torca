@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_runner_shell import runner as shell
+from torca_runner_shell.runner import PROGRESS_MAX_CHARS, ShellRunner
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
 from torca.plugins import RunContext, Runner, RunnerRequest, RunnerResult
-from torca.runners import shell
-from torca.runners.shell import PROGRESS_MAX_CHARS, ShellRunner
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups"),
@@ -347,3 +347,13 @@ def test_echo_agent_example_runs(h: Harness) -> None:
     assert result.usage.turns == 1
     assert [d["text"] for k, d in h.events if k == "progress"] == ["writing ECHO.md"]
     assert len(ECHO_AGENT.read_text().splitlines()) <= 30
+
+
+def test_every_option_is_documented_in_configuration_md() -> None:
+    """The core's ``docs/configuration.md`` lists the keys of every runner type (the check of
+    ``tests/unit/test_docs_config_reference.py`` for a type that is not part of the core)."""
+    from torca_runner_shell.runner import ShellOptions
+
+    text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = text.split("### Runner `shell`", 1)[1].split("\n### ", 1)[0]
+    assert [key for key in ShellOptions.model_fields if f"`{key}`" not in section] == []

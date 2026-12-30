@@ -16,7 +16,6 @@ from pydantic import BaseModel
 from torca import plugins
 from torca.config.schema import HostConfig, TorcaConfig
 from torca.runners.merge import MergeOptions
-from torca.runners.shell import ShellOptions
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "configuration.md"
 
@@ -29,7 +28,6 @@ PLUGIN_TITLES: dict[plugins.PluginKind, str] = {
 MODEL_ATTRIBUTES = ("Config", "ConfigModel", "OptionsModel")
 #: Option models that their plug-in class does not point to.
 OTHER_MODELS: dict[tuple[str, str], type[BaseModel]] = {
-    ("runner", "shell"): ShellOptions,
     ("runner", "merge"): MergeOptions,
 }
 

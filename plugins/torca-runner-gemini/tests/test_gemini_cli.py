@@ -17,12 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_runner_gemini.runner import GeminiCliRunner, GeminiEvidence
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
 from torca.plugins import CredentialPlan, HomeBind, RunContext, RunnerRequest, RunnerResult
-from torca.runners.gemini_cli import GeminiCliRunner, GeminiEvidence
 from torca.runners.stream import StreamEnd
 
 pytestmark = [
@@ -30,7 +30,7 @@ pytestmark = [
     pytest.mark.timeout(60),
 ]
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "runner_output" / "gemini_cli"
 BIN = ROOT / "tests" / "fixtures" / "bin"
 KEY = "FAKE-gemini-key-0000000000000000"
@@ -322,7 +322,7 @@ def test_argv_golden(run: Run) -> None:
         sys.executable,
         "-P",
         "-m",
-        "torca.runners.gemini_cli",
+        "torca_runner_gemini.runner",
         str(run.log_dir),
         "--",
         "gemini",

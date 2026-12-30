@@ -65,7 +65,7 @@ __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 
 | When | What runs |
 |---|---|
-| Pull request to `release/*` | the quick set: `lint`, `types`, `secrets`, `changelog`, `plugin-example`, and `unit` and `integration` on Python 3.12 |
+| Pull request to `release/*` | the quick set: `lint`, `types`, `secrets`, `changelog`, `plugin-example` (the example package and the runner packages of `plugins/`), and `unit` and `integration` on Python 3.12 |
 | Push to `release/*` (after a merge) | what the quick set left out: `unit` on 3.13 and 3.14, `unit-macos`, `load`, `chaos` |
 | Pull request to `main` | everything |
 | Nightly, and **Run workflow** | everything, also `integration` on Python 3.13 and on the lowest supported Prefect |

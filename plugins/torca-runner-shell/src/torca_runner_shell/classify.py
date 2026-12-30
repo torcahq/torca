@@ -15,7 +15,7 @@ Patterns are only tried when the command failed (exit code not 0), so that an ag
 say, the text of a rate-limit error while working does not turn a good run into a pause. They are
 tried on the last :data:`MATCH_CHARS` characters of the output.
 
-The patterns of runner type ``<type>`` are in ``torca/runners/patterns/<type>.toml``::
+The patterns of runner type ``<type>`` are in ``torca_runner_shell/patterns/<type>.toml``::
 
     version = 1
 
@@ -92,14 +92,14 @@ EMPTY = PatternTable(version=1)
 
 @functools.cache
 def load_patterns(type: str) -> PatternTable:
-    """Read and compile ``torca/runners/patterns/<type>.toml``.
+    """Read and compile ``torca_runner_shell/patterns/<type>.toml``.
 
     Raises :class:`PatternError` when the file is missing or malformed (unknown keys, a duplicate
     ``id``, an invalid regex).
     """
     if not _TYPE.fullmatch(type):
         raise PatternError(f"invalid runner type {type!r}")
-    ref = resources.files("torca.runners").joinpath("patterns", f"{type}.toml")
+    ref = resources.files("torca_runner_shell").joinpath("patterns", f"{type}.toml")
     try:
         data = tomllib.loads(ref.read_text(encoding="utf-8"))
     except FileNotFoundError:

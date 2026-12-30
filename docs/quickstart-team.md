@@ -19,7 +19,7 @@ your workers reach the Bridge at. Both repositories need a `make test` target (o
 
 - The **Bridge** is an always-on Linux machine with [uv](https://docs.astral.sh/uv/) and git 2.31 or newer.
 - Each **worker** has uv, git 2.31 or newer, the [Claude](operations.md#install-and-join) login and, for the second
-  step of the chain, the [Codex CLI](runner-codex.md) (`codex login`). A worker without Codex takes Claude jobs only.
+  step of the chain, the [Codex CLI](../plugins/torca-runner-codex/docs/runner-codex.md) (`codex login`). A worker without Codex takes Claude jobs only.
   For WSL2 and macOS, read [the WSL2 page](platforms/wsl2.md) and [the macOS page](platforms/macos.md) first.
 - A **TLS reverse proxy or tunnel** on `https://bridge.example.org` that forwards to `127.0.0.1:4220`, including
   websockets. torca does not ship one.
