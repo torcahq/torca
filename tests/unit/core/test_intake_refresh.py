@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.unit.core.test_intake import INSTALLATION, NOW, Env
+from tests.unit.support.legacy_repos import with_legacy_repos
 from tests.unit.test_codestore import Origin, commit, git, isolated_git
 from torca.codestore import CodeStore
 from torca.config.schema import TorcaConfig
@@ -20,16 +21,18 @@ __all__ = ["isolated_git"]  # the autouse fixture: an isolated git set-up for ev
 
 
 def _config(tmp_path: Path, origin_url: str) -> TorcaConfig:
-    return TorcaConfig.model_validate(
-        {
-            "bridge": {"installation": INSTALLATION, "data_dir": str(tmp_path / "data")},
-            "repos": {"path": str(tmp_path / "repos")},
-            "publishers": {"github": {"type": "github"}, "store": {"type": "repos"}},
-            "projects": {
-                "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
-                "app": {"repo": origin_url, "publisher": "store"},
-            },
-        }
+    return with_legacy_repos(
+        TorcaConfig.model_validate(
+            {
+                "bridge": {"installation": INSTALLATION, "data_dir": str(tmp_path / "data")},
+                "publishers": {"github": {"type": "github"}, "store": {"type": "github"}},
+                "projects": {
+                    "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
+                    "app": {"repo": origin_url, "publisher": "store"},
+                },
+            }
+        ),
+        "store",
     )
 
 
@@ -102,8 +105,7 @@ def test_job_starts_from_new_base(renv: RefreshEnv) -> None:
 
     assert len(done.selected) == 1
     assert renv.entry_main() == renv.origin.main() != renv.origin.first
-    spec = done.selected[0].spec
-    assert spec.repo.local_path == renv.code.entry_path("app").as_posix()
+    assert done.selected[0].spec.repo.local_path is None  # no longer filled
 
 
 def test_fetch_failure_with_base_still_submits(

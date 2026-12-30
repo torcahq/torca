@@ -108,7 +108,7 @@ def upgrade(
             folder, manifest = backup.create_backup(
                 data,
                 paths.config_dir(),
-                repos_dir=paths.repos_dir(cfg.bridge.data_dir, cfg.repos.path),
+                repos_dir=paths.repos_dir(cfg.bridge.data_dir, cfg.legacy_repos_path),
             )
         except (backup.BackupError, OSError, sqlite3.Error) as error:
             raise UpgradeFailed(f"backup failed, nothing was upgraded: {error}") from error

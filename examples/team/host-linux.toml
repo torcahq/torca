@@ -6,10 +6,10 @@ scratch       = "~/torca-jobs"              # per-job workspaces
 limit         = 4                              # jobs at once
 capabilities  = []
 routes        = "auto"
-# The repositories this worker may clone: the gateway's URLs of the torca repos entries.
+# The repositories this worker may clone and push to.
 allowed_repos = [
-  "https://bridge.example.org/git/app.git",
-  "https://bridge.example.org/git/site.git",
+  "https://github.com/example-org/app.git",
+  "https://github.com/example-org/site.git",
 ]
 
 [bridge]
