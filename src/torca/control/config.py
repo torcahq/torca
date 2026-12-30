@@ -2,12 +2,12 @@
 
 import os
 
-from torca.config.load import ConfigError, load_config, load_host_config
+from pydantic import Field
+
+from torca.config.load import ConfigError, load_config, load_host_config, removed_settings
 from torca.config.schema import (
-    PROJECT_ONLY_MERGER_KEYS,
     HostConfig,
     ProjectConfig,
-    ProjectMergerConfig,
     TorcaConfig,
 )
 from torca.control import NotFound, ViewModel
@@ -29,6 +29,8 @@ class ValidationView(ViewModel):
 
     ok: bool
     failures: list[Failure]
+    warnings: list[Failure] = Field(default_factory=list)
+    """Settings of a part that left torca: ignored, not an error."""
 
 
 class ConfigView(ViewModel):
@@ -59,25 +61,15 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
                 Failure(file=str(error.source), key=redact(key), message=redact(message))
                 for key, message in error.problems
             )
-    return ValidationView(ok=not failures, failures=failures)
-
-
-def _resolved_merger(name: str, config: TorcaConfig) -> ProjectMergerConfig | None:
-    """The merger settings in effect for project ``name``; None when no file sets any."""
-    if config.merger is None and config.projects[name].merger is None:
-        return None
-    settings = config.merger_of(name)
-    resolved = {
-        key: getattr(settings, key)
-        for key in ProjectMergerConfig.model_fields
-        if key not in PROJECT_ONLY_MERGER_KEYS
-    }
-    resolved["publisher"] = config.merger_publisher(config.projects[name])
-    return ProjectMergerConfig.model_validate(resolved)
+    warnings = [
+        Failure(file=file, key=redact(key), message=message)
+        for file, key, message in removed_settings(config_path)
+    ]
+    return ValidationView(ok=not failures, failures=failures, warnings=warnings)
 
 
 def _resolve(name: str, project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:
-    """Fill the unset keys of ``project`` from ``[defaults]``, its runner and ``[merger]``."""
+    """Fill the unset keys of ``project`` from ``[defaults]``, and its runner."""
     defaults = config.defaults
     runner = project.runner or defaults.runner
     return project.model_copy(
@@ -88,7 +80,6 @@ def _resolve(name: str, project: ProjectConfig, config: TorcaConfig) -> ProjectC
             "runner": runner,
             "route": project.route or defaults.route,
             "repo_settings": project.repo_settings or config.runners[runner].repo_settings,
-            "merger": _resolved_merger(name, config),
         }
     )
 

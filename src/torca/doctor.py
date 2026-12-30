@@ -19,18 +19,16 @@ import httpx
 from torca import paths, prefect_io
 from torca.backup import last_backup_at
 from torca.config.load import ConfigError, load_config
-from torca.config.schema import MergerConfig, ProjectConfig, PublisherConfig, TorcaConfig
+from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, ControlError, PrefectUnavailable, ViewModel, pauses
 from torca.core.intake import HOST_REPORT_INTERVAL_S
-from torca.merger_model import protected_branch
 from torca.plan import FRESH_INTERVALS
 from torca.plugins import CheckResult, PublisherError
-from torca.policy import MERGE_RUNNER_TYPE
 from torca.publishers.github import API_VERSION, DEFAULT_API_URL, GithubPublisher
-from torca.publishers.github_app import AppNotInstalled, GithubApp, app_kwargs, web_url
+from torca.publishers.github_app import AppNotInstalled, GithubApp, web_url
 from torca.redact import redact
 
 __all__ = ["DoctorRow", "DoctorView", "diagnose", "failed"]
@@ -229,125 +227,6 @@ def check_publisher(
     return CheckResult(ok=all(r.ok for r in results), detail="; ".join(r.detail for r in results))
 
 
-def _github(publisher: PublisherConfig) -> GithubPublisher:
-    kwargs: dict[str, Any] = dict(app_kwargs(publisher))
-    if publisher.api_url is not None:
-        kwargs["api_url"] = publisher.api_url
-    return GithubPublisher(**kwargs, client=httpx.Client(timeout=TIMEOUT_S))
-
-
-def check_merger_reads(
-    publisher: PublisherConfig,
-    repo: RepoRef,
-    settings: MergerConfig,
-    forge: GithubPublisher | None = None,
-) -> CheckResult:
-    """The read credential of ``publisher`` (its ``read_token``, else its ``token``, or its
-    GitHub App) can do every read of a merger pass in a dry run (MERGER-STUCK): the open pull
-    requests, the base head and, for the first open pull request, its detail and, with
-    ``hold_paths``, its changed files. Reads only."""
-    if forge is None:
-        forge = _github(publisher)
-    try:
-        snapshot = forge.open_pulls(repo)
-        base_head = getattr(forge, "base_head", None)  # optional on other forges
-        if base_head is not None:
-            base_head(repo, repo.base_branch)
-        first = snapshot.pulls[0] if snapshot.pulls else None
-        if first is not None:
-            forge.merged_pull(repo, first.url)
-            if settings.hold_paths:
-                forge.pull_files(repo, first.url)
-    except PublisherError as exc:
-        return CheckResult(ok=False, detail=f"a dry run cannot read: {redact(str(exc))}")
-    what = "open pull requests, base head"
-    if first is not None:
-        what += ", a pull request" + (" and its files" if settings.hold_paths else "")
-    return CheckResult(ok=True, detail=f"reads {what}")
-
-
-def check_merge_credential(
-    publisher: PublisherConfig,
-    repo: RepoRef,
-    settings: MergerConfig,
-    forge: GithubPublisher | None = None,
-) -> CheckResult:
-    """Without ``dry_run``: ``publisher`` has a credential to merge and it may
-    (:func:`check_merge_right`). A dry run merges nothing, so it needs none."""
-    if settings.dry_run:
-        return CheckResult(ok=True, detail="dry run: merges nothing, no credential to merge needed")
-    if publisher.auth != "app" and not publisher.token:
-        only = " (only a read_token)" if publisher.read_token else ""
-        return CheckResult(
-            ok=False,
-            detail=f"no token to merge with{only}: set token, or dry_run = true",
-        )
-    return check_merge_right(publisher, repo, forge)
-
-
-def check_merge_right(
-    publisher: PublisherConfig, repo: RepoRef, forge: GithubPublisher | None = None
-) -> CheckResult:
-    """The Bridge's write credential of ``publisher`` (its ``token``, or its GitHub App) may
-    merge pull requests in ``repo``: it can push there (a token), or may write contents and
-    pull requests (an app). Reads only, merges nothing. Admin rights are named: they can bypass
-    the rules of a protected branch."""
-    if forge is None:
-        forge = _github(publisher)
-    try:
-        result = forge.healthcheck(repo)
-    except PublisherError as exc:  # healthcheck reports most failures itself
-        result = CheckResult(ok=False, detail=str(exc))
-    return CheckResult(ok=result.ok, detail=redact(result.detail))
-
-
-def check_merge_runner(config: TorcaConfig) -> CheckResult:
-    """A ``[runners.<name>]`` with ``type = "merge"`` exists: the merger's test runs need it."""
-    names = sorted(n for n, r in config.runners.items() if r.type == MERGE_RUNNER_TYPE)
-    if not names:
-        return CheckResult(
-            ok=False,
-            detail=f'no [runners.<name>] with type = "{MERGE_RUNNER_TYPE}": the base is not tested',
-        )
-    return CheckResult(ok=True, detail=f"runner {names[0]}")
-
-
-def check_merger_base(config: TorcaConfig, name: str) -> CheckResult:
-    """The merger of ``name`` does not merge into a production branch (``main``, ``master``,
-    ``production``, ``release/*`` or one of its ``never_merge_into``). The config refuses it
-    already; this says so again where a person looks."""
-    base = config.projects[name].base_branch
-    pattern = protected_branch(base, config.merger_of(name).never_merge_into)
-    if pattern is not None:
-        return CheckResult(
-            ok=False, detail=f"base branch {base!r} matches {pattern!r}: the merger never merges it"
-        )
-    return CheckResult(ok=True, detail=f"merges into {base!r}, not a production branch")
-
-
-def _merger_rows(config: TorcaConfig) -> list[DoctorRow]:
-    """Rows per project with the merger on; none (and no call) when no project has it."""
-    rows = []
-    if config.merger_projects():
-        rows.append(_row("merger:runner", check_merge_runner(config), hard=False))
-    for name in config.merger_projects():
-        rows.append(_row(f"merger:{name}:base", check_merger_base(config, name)))
-        project = config.projects[name]
-        via = config.merger_publisher(project)
-        publisher = config.publishers.get(via)
-        if publisher is None or publisher.type != "github":
-            detail = (
-                f'publisher "{via}" is not a github publisher: its right to merge is not checked'
-            )
-            rows.append(_row(f"merger:{name}", CheckResult(ok=True, detail=detail), hard=False))
-            continue
-        repo = RepoRef(url=project.repo, base_branch=project.base_branch)
-        settings = config.merger_of(name)
-        rows.append(_row(f"merger:{name}:reads", check_merger_reads(publisher, repo, settings)))
-        rows.append(_row(f"merger:{name}", check_merge_credential(publisher, repo, settings)))
-    return rows
-
-
 def check_hosts(route: str, reports: list[HostReport], now: datetime) -> CheckResult:
     """At least one host accepts work of ``route`` and reported recently."""
     max_age = timedelta(seconds=FRESH_INTERVALS * HOST_REPORT_INTERVAL_S)
@@ -444,15 +323,13 @@ def _publisher_rows(config: TorcaConfig, public: dict[str, bool]) -> list[Doctor
 
 
 def check_lending(config: TorcaConfig) -> CheckResult | None:
-    """Projects whose own publisher has ``auth = "app"``, or whose merger tests with one, get
-    their tokens through the gateway, so it should run. None when no project needs it."""
-    lent = []
-    for name, project in sorted(config.projects.items()):
-        used = [project.publisher]
-        if config.merger_of(name).enabled:
-            used.append(config.merger_test_publisher(project))
-        if any((p := config.publishers.get(u)) is not None and p.auth == "app" for u in used):
-            lent.append(name)
+    """Projects whose own publisher has ``auth = "app"`` get their tokens through the gateway, so
+    it should run. None when no project needs it."""
+    lent = [
+        name
+        for name, project in sorted(config.projects.items())
+        if (p := config.publishers.get(project.publisher)) is not None and p.auth == "app"
+    ]
     if not lent:
         return None
     if not config.gateway.enabled:
@@ -507,7 +384,6 @@ def diagnose(
     rows.append(_row("pool", check_pool(config, prefect)) if prefect else _skipped("pool"))
     public: dict[str, bool] = {}
     rows += _publisher_rows(config, public)
-    rows += _merger_rows(config)
     if (lending := check_lending(config)) is not None:
         rows.append(_row("lending", lending, hard=False))
     if prefect:

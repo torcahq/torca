@@ -91,29 +91,48 @@ def test_show_resolved_fills_inherited_values(good: Path) -> None:
     assert view["project"]["repo_settings"] == "ignore"
 
 
-def test_show_has_the_merger_only_when_the_file_does(good: Path) -> None:
+OLD_SETTINGS = (
+    "[merger]\nbatch_size = 3\n"
+    "[projects.api.merger]\nmethod = 'squash'\npublisher = 'github'\n"
+    '[runners.merge]\ntype = "merge"\n'
+)
+
+
+def test_a_file_with_the_old_merger_settings_is_valid_with_a_warning_for_each(good: Path) -> None:
+    good.write_text(GOOD + OLD_SETTINGS)
+    result = run("config", "validate")
+    assert result.exit_code == 0, result.output
+    assert "configuration is valid" in result.stdout
+    assert "no longer part of torca" in result.stdout
+    assert "merger" in result.stdout
+    assert "projects.api.merger" in result.stdout
+    view = json.loads(run("--json", "config", "validate").stdout)
+    assert view["ok"] is True
+    assert sorted(w["key"] for w in view["warnings"]) == ["merger", "projects.api.merger"]
+    assert all("ignored" in w["message"] for w in view["warnings"])
+
+
+def test_a_clean_file_has_no_warning(good: Path) -> None:
+    view = json.loads(run("--json", "config", "validate").stdout)
+    assert (view["ok"], view["warnings"]) == (True, [])
+
+
+def test_the_old_merger_settings_are_ignored_and_logged(
+    good: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from torca.config.load import load_config
+
+    good.write_text(GOOD + OLD_SETTINGS)
+    config = load_config(good)
+    assert "merger" not in config.model_dump()
+    assert "merge" in config.runners  # the runner of the batch train and the rebuild stays
+    assert "[projects.api.merger] is no longer part of torca" in caplog.text
+
+
+def test_show_has_no_merger(good: Path) -> None:
+    good.write_text(GOOD + OLD_SETTINGS)
     for more in ([], ["--resolved"]):
         assert "merger" not in run("config", "show", *more).stdout
-
-    good.write_text(GOOD + "[merger]\nbatch_size = 3\n[projects.api.merger]\nmethod = 'squash'\n")
-    shown = json.loads(run("--json", "config", "show").stdout)["config"]["projects"]["api"]
-    assert (shown["merger"]["batch_size"], shown["merger"]["method"]) == (None, "squash")
-    view = json.loads(run("--json", "config", "show", "--resolved", "--project", "api").stdout)
-    merger = view["project"]["merger"]
-    assert (merger["batch_size"], merger["method"], merger["enabled"]) == (3, "squash", False)
-    # Resolved, publisher is the one the merger uses: here the project's own.
-    assert merger["publisher"] == "github"
-
-
-def test_show_has_the_merger_publisher(good: Path) -> None:
-    good.write_text(
-        GOOD + '[publishers.app]\ntype = "github"\n[projects.api.merger]\npublisher = "app"\n'
-    )
-    shown = json.loads(run("--json", "config", "show").stdout)["config"]["projects"]["api"]
-    assert shown["merger"]["publisher"] == "app"
-    assert shown["publisher"] == "github"
-    view = json.loads(run("--json", "config", "show", "--resolved", "--project", "api").stdout)
-    assert view["project"]["merger"]["publisher"] == "app"
 
 
 def test_show_text_is_toml(good: Path) -> None:

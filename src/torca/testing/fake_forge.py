@@ -13,12 +13,9 @@ Scripts:
   without one a merge of an open pull request succeeds.
 - :meth:`FakeForge.close` closes a pull request without merging it.
 
-It is a :class:`~torca.forges.MergerForge` too: :meth:`~FakeForge.open_pulls`,
-:meth:`~FakeForge.merge_at`, :meth:`~FakeForge.retarget` and :meth:`~FakeForge.delete_branch`.
-Every seeded branch has a head commit (:meth:`FakeForge.head_of`); :meth:`FakeForge.push` moves
-it. :meth:`FakeForge.protect` makes deleting a branch ``kept``; :meth:`FakeForge.script_guarded`
-gives the outcomes of the next guarded merges; :attr:`FakeForge.can_merge` False makes them
-``denied``. :meth:`FakeForge.without_merger` builds one that has none of these methods.
+It also gives :meth:`~FakeForge.open_pulls` and :meth:`~FakeForge.merged_pull`, which the landing
+watch reads. Every seeded branch has a head commit (:meth:`FakeForge.head_of`);
+:meth:`FakeForge.push` moves it.
 
 Every protocol call is appended to :attr:`FakeForge.calls` as ``(method, args)``.
 """
@@ -27,7 +24,6 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -35,18 +31,11 @@ from typing import Any
 from torca.config.secrets import SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.forges import (
-    BranchDelete,
     CheckState,
     CheckStatus,
-    GuardedMerge,
     MergedPull,
     MergeMethod,
     MergeResult,
-    PullFiles,
-    Retarget,
-    in_prefix,
-    merge_refusal,
-    never_merge_into,
 )
 from torca.plugins import (
     CheckResult,
@@ -121,19 +110,7 @@ class FakeForge:
         self._branches: set[tuple[str, str]] = set()
         self._checks: dict[str, deque[CheckStatus]] = {}
         self._merges: dict[str, deque[MergeResult]] = {}
-        self._guarded: dict[str, deque[GuardedMerge]] = {}
         self._heads: dict[tuple[str, str], str] = {}
-        self._protected: set[tuple[str, str]] = set()
-        self.not_contained: set[tuple[str, str]] = set()
-        """``(sha, commit)`` pairs for which :meth:`contains` says no; it says yes otherwise."""
-        self.can_merge = True
-        """False: every guarded merge is ``denied`` and every branch delete too."""
-        self.files: dict[int, list[str]] = {}
-        """Changed files per pull request number, for :meth:`pull_files` (none by default)."""
-        self.files_incomplete: set[int] = set()
-        """Pull requests whose file list :meth:`pull_files` gives as incomplete."""
-        self.files_fail: set[int] = set()
-        """Pull requests whose file list :meth:`pull_files` cannot read."""
 
     # ------------------------------------------------------------------------------- set up
 
@@ -152,19 +129,6 @@ class FakeForge:
         self._heads[(repo.url, head)] = sha
         self._branches.add((repo.url, head))
         return sha
-
-    def protect(self, repo: RepoRef, branch: str) -> None:
-        """Make ``branch`` protected: deleting it gives ``kept``."""
-        self._protected.add((repo.url, branch))
-
-    def script_guarded(self, pr_url: str, *results: GuardedMerge) -> None:
-        """The results of the next :meth:`merge_at` calls for ``pr_url`` that pass the guards."""
-        self._guarded.setdefault(pr_url, deque()).extend(results)
-
-    @classmethod
-    def without_merger(cls, **kwargs: Any) -> FakeForge:  # noqa: ANN401 - FakeForge's keywords
-        """A forge without the merger methods (as a publisher that predates them)."""
-        return _PlainFakeForge(**kwargs)
 
     def script_checks(
         self,
@@ -273,7 +237,7 @@ class FakeForge:
         pr.updated_at = datetime.now(UTC)
         return MergeResult(merged=True, sha=sha, reason="ok")
 
-    # ------------------------------------------------------------------------------- merger
+    # ------------------------------------------------------------------------------- landing
 
     def open_pulls(self, repo: RepoRef) -> OpenPulls:
         self.calls.append(("open_pulls", (repo,)))
@@ -300,65 +264,6 @@ class FakeForge:
         bases = {p.base: self.head_of(repo, p.base) for p in pulls}
         return OpenPulls(pulls=pulls, base_heads=bases)
 
-    def merge_at(
-        self,
-        repo: RepoRef,
-        pr_url: str,
-        *,
-        base: str,
-        expected_head: str,
-        method: MergeMethod,
-        title: str,
-        message: str = "",
-        never: Sequence[str] = (),
-    ) -> GuardedMerge:
-        self.calls.append(("merge_at", (repo, pr_url, base, expected_head, method, title)))
-        refusal = merge_refusal(base, base, never) if expected_head else "no checked head commit"
-        if refusal is not None:
-            return GuardedMerge(outcome="refused", detail=refusal)
-        self._check_auth()
-        pr = self._by_url(pr_url)
-        if pr.state == "merged":
-            return GuardedMerge(outcome="already_merged", sha=pr.merge_sha)
-        if pr.state == "closed":
-            return GuardedMerge(outcome="closed")
-        refusal = merge_refusal(pr.base, base, never)
-        if refusal is not None:
-            return GuardedMerge(outcome="refused", detail=refusal)
-        seen = self.head_of(repo, pr.head)
-        if seen != expected_head:
-            return GuardedMerge(outcome="head_moved", head=seen)
-        if not self.can_merge:
-            return GuardedMerge(outcome="denied", detail="the fake forge denies merges")
-        if pr.draft:
-            return GuardedMerge(outcome="not_mergeable", detail="it is a draft")
-        script = self._guarded.get(pr_url)
-        result = script.popleft() if script else None
-        if result is not None and not result.merged:
-            return result
-        sha = (result.sha if result else None) or _sha(f"{pr.url}:{method}:{expected_head}")
-        pr.state = "merged"
-        pr.merge_method = method
-        pr.merge_sha = sha
-        pr.merge_title = title
-        pr.merge_message = message
-        pr.updated_at = datetime.now(UTC)
-        self._heads[(repo.url, base)] = sha
-        return GuardedMerge(outcome="merged", sha=sha)
-
-    def pull_files(self, repo: RepoRef, pr_url: str) -> PullFiles:
-        self.calls.append(("pull_files", (repo, pr_url)))
-        self._check_auth()
-        pr = self._by_url(pr_url)
-        if pr.number in self.files_fail:
-            raise PublisherError(f"cannot list the files of {pr_url}")
-        return PullFiles(
-            head_sha=self.head_of(repo, pr.head),
-            base=pr.base,
-            paths=list(self.files.get(pr.number, [])),
-            complete=pr.number not in self.files_incomplete,
-        )
-
     def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None:
         self.calls.append(("merged_pull", (repo, pr_url)))
         self._check_auth()
@@ -366,50 +271,6 @@ class FakeForge:
         if pr.state != "merged":
             return None
         return MergedPull(base=pr.base, sha=pr.merge_sha or _sha(f"{pr.url}:merged"))
-
-    def contains(self, repo: RepoRef, sha: str, commit: str) -> bool:
-        self.calls.append(("contains", (repo, sha, commit)))
-        self._check_auth()
-        return (sha, commit) not in self.not_contained
-
-    def retarget(self, repo: RepoRef, pr_url: str, base: str) -> Retarget:
-        self.calls.append(("retarget", (repo, pr_url, base)))
-        self._check_auth()
-        pr = self._by_url(pr_url)
-        if pr.state != "open":
-            return Retarget(outcome="not_open")
-        if pr.base == base:
-            return Retarget(outcome="unchanged")
-        pr.base = base
-        pr.updated_at = datetime.now(UTC)
-        return Retarget(outcome="retargeted")
-
-    def delete_branch(
-        self, repo: RepoRef, name: str, expected_head: str, *, branch_prefix: str
-    ) -> BranchDelete:
-        self.calls.append(("delete_branch", (repo, name, expected_head, branch_prefix)))
-        if not in_prefix(name, branch_prefix):
-            return BranchDelete(outcome="outside_prefix", detail=f"not under {branch_prefix}/")
-        if never_merge_into(name):
-            return BranchDelete(outcome="kept", detail=f"torca never deletes {name!r}")
-        self._check_auth()
-        key = (repo.url, name)
-        if key not in self._branches:
-            return BranchDelete(outcome="gone")
-        if self.head_of(repo, name) != expected_head:
-            return BranchDelete(outcome="moved")
-        onto = [p for p in self.prs if (p.repo, p.base, p.state) == (repo.url, name, "open")]
-        if onto:
-            return BranchDelete(
-                outcome="kept", detail=f"it is the base of pull request #{onto[0].number}"
-            )
-        if not self.can_merge:
-            return BranchDelete(outcome="denied")
-        if key in self._protected:
-            return BranchDelete(outcome="kept", detail="the branch is protected")
-        self._branches.discard(key)
-        self._heads.pop(key, None)
-        return BranchDelete(outcome="deleted")
 
     def healthcheck(self) -> CheckResult:
         self.calls.append(("healthcheck", ()))
@@ -446,13 +307,3 @@ def _slug(repo: RepoRef) -> str:
 
 def _sha(seed: str) -> str:
     return hashlib.sha1(seed.encode(), usedforsecurity=False).hexdigest()
-
-
-class _PlainFakeForge(FakeForge):
-    """:class:`FakeForge` without the merger methods (``None`` hides a Protocol member)."""
-
-    open_pulls = None  # type: ignore[assignment]
-    merge_at = None  # type: ignore[assignment]
-    retarget = None  # type: ignore[assignment]
-    delete_branch = None  # type: ignore[assignment]
-    pull_files = None  # type: ignore[assignment]

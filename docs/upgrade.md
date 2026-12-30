@@ -59,6 +59,22 @@ and the Bridge of the change, and then a new ticket. It runs in the CI job `load
   version, so that `min_worker_version` drops again.
 - The Prefect server and its data are not touched by a torca upgrade, so they need no rollback.
 
+## The merger left torca
+
+The merger moved to the repository `torca-merger` ([merger.md](merger.md)). What this means for an upgrade:
+
+- Upgrade the Bridge and the workers one after the other as usual. A file with `[merger]` or
+  `[projects.<name>.merger]` still loads on both: each table is a warning ("no longer part of torca, ignored") from
+  `torca config validate` and at start-up, never an error. Take them out when you like.
+- The tables of the merger (`merger_*`) stay in `torca.db` and in `torca backup`; no migration drops a table.
+  `merger.*` events already in the store stay readable in `torca events`.
+- `torca merger ...` commands, the `torca_merger_*` metrics, the `merger:` rows of `torca doctor`, the merger lines
+  of `torca status` and the web records `merge_lane`, `merge_entry`, `merge_run` and `merge_cause` are gone from
+  torca; the Bridge no longer sends the records. The published web contract keeps them as optional.
+- The `merge` runner (`type = "merge"`) stays: the batch train of the merge gate and the rebuild after a conflict
+  start jobs with it. Work queues named `<route>@merge` that an older merger made are not removed: delete
+  them by hand only after every worker runs this version.
+
 ## Exporting the history
 
 `torca events export` prints the `events` and `ticket_events` tables as JSON lines, merged and ordered by time.

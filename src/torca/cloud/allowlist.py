@@ -14,7 +14,6 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from torca.contracts.cloud.base import EventRow, KindData
-from torca.merger_model import MergerEventType
 from torca.redact import redact_model
 
 __all__ = [
@@ -188,109 +187,6 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
     "quota": dict.fromkeys(
         ("runner", "window", "used_pct", "status", "resets_at", "observed_at"), STATE
     ),
-    # The merger: ids, counts, states, times and commit ids are state; titles, branch names,
-    # pull request links, logins and reasons are tickets; test output, failing test names and
-    # failure signatures (made from the output) are logs. A proof's host is never
-    # sent (the collector leaves it out).
-    "merge_lane": {
-        **dict.fromkeys(
-            (
-                "project",
-                "state",
-                "paused",
-                "paused_by",
-                "paused_at",
-                "head_sha",
-                "head_seen_at",
-                "green_sha",
-                "green_at",
-                "api_remaining",
-                "api_limit",
-                "api_resets_at",
-                "last_round_at",
-                "updated_at",
-                "settings",
-                "entries",
-                "oldest_ready_at",
-                "numbers",
-            ),
-            STATE,
-        ),
-        "pause_reason": TICKETS,
-    },
-    "merge_entry": {
-        **dict.fromkeys(
-            (
-                "id",
-                "project",
-                "pr_number",
-                "ticket_id",
-                "kind",
-                "head_sha",
-                "state",
-                "proof",
-                "first_seen_at",
-                "ready_at",
-                "merged_at",
-                "merge_sha",
-                "landed_at",
-                "held_by",
-                "held_at",
-                "cause_id",
-                "updated_at",
-            ),
-            STATE,
-        ),
-        **dict.fromkeys(("pr_url", "title", "author", "head_branch", "base", "reason"), TICKETS),
-    },
-    "merge_run": {
-        **dict.fromkeys(
-            (
-                "id",
-                "project",
-                "kind",
-                "sha",
-                "green_sha",
-                "covers",
-                "state",
-                "job_key",
-                "host",
-                "tries",
-                "cause_id",
-                "queued_at",
-                "started_at",
-                "finished_at",
-                "updated_at",
-            ),
-            STATE,
-        ),
-        "signature": LOGS,
-        "failing": LOGS,
-        "output_tail": LOGS,
-    },
-    "merge_cause": {
-        **dict.fromkeys(
-            (
-                "id",
-                "project",
-                "state",
-                "closed_as",
-                "first_run_id",
-                "red_sha",
-                "green_sha",
-                "culprit_entry_id",
-                "culprit_sha",
-                "fix_attempts",
-                "fix_ticket_id",
-                "opened_at",
-                "closed_at",
-                "updated_at",
-            ),
-            STATE,
-        ),
-        "signature": LOGS,
-        "needs_you_reason": TICKETS,
-    },
     # Reason texts in ``tickets`` are cut down without the ``tickets`` section by the collector.
     "plan": dict.fromkeys(
         ("at", "horizon_s", "lookahead", "placed", "cut", "old", "tickets"), STATE
@@ -321,44 +217,6 @@ _JOB_FINISHED: Mapping[str, str] = {
     "summary_md": TICKETS,
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
-# The merger's events: ids, counts, states and commit ids are state; titles, branch names, pull
-# request links and reasons are tickets. A run's output is never sent; its failure signature only
-# with ``logs``.
-_MERGER: Mapping[str, str] = {
-    **dict.fromkeys(
-        (
-            "project",
-            "from",
-            "state",
-            "by",
-            "kind",
-            "paused",
-            "entry_id",
-            "pr_number",
-            "head_sha",
-            "merge_sha",
-            "run_id",
-            "sha",
-            "green_sha",
-            "red_sha",
-            "covers",
-            "tries",
-            "job_key",
-            "cause_id",
-            "closed_as",
-            "culprit_entry_id",
-            "culprit_sha",
-            "fix_attempts",
-            "fix_ticket_id",
-            "attempt",
-            "ticket_id",
-            "count",
-        ),
-        STATE,
-    ),
-    **dict.fromkeys(("pr_url", "title", "head_branch", "base", "reason"), TICKETS),
-    "signature": LOGS,  # the failing command and a line of its output
-}
 # The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
 # branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),
 # repository addresses and a rebuild's ``previous_attempt`` are never sent.
@@ -436,7 +294,6 @@ EVENT_FIELDS: Mapping[tuple[str, str], Mapping[str, str]] = {
     },
     ("events", "reconcile.queue_idle_ended"): {"queue": STATE, "why": STATE},
     **{("events", type_): fields for type_, fields in _GATE_LANDING.items()},
-    **{("events", what.type): _MERGER for what in MergerEventType},
     # Ticket events: the kind is the type; ``body`` is the text a person wrote (comment, flag,
     # PR link, reset note) and so belongs to ``tickets``.
     ("ticket_events", "state"): {"to": STATE},

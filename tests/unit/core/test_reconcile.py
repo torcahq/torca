@@ -605,6 +605,24 @@ def test_pr_state_moves_ticket(
         assert comments == []
 
 
+def test_a_person_merging_the_pull_request_frees_the_ticket_that_waited(env: Env) -> None:
+    """The landing watch stays when the merger leaves: a pull request merged by a person (not by
+    torca) marks its ticket done, and the ticket that waited for it is ready."""
+    env.add()
+    waiting, _ = env.store.add_ticket(
+        project="api", title="after it", created_by="cli:tester", after=[1]
+    )
+    env.in_review(1, "torca/1-fix-login/r1")
+    assert str(waiting.id) not in [i.ref.id for i in env.tracker.list_ready(10)]
+    env.publisher.states["torca/1-fix-login/r1"] = "merged"
+
+    out = env.reconcile()
+
+    assert out.kinds() == [RepairKind.PR_MERGED]
+    assert env.item().state is ItemState.DONE
+    assert str(waiting.id) in [i.ref.id for i in env.tracker.list_ready(10)]
+
+
 def test_ticket_without_pull_request_is_not_checked(env: Env) -> None:
     env.add()
     env.in_review(1, "torca/1-fix-login/r1", pr_url="")
