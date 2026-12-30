@@ -5,7 +5,14 @@ from typing import TYPE_CHECKING, Any
 from torca.control import find as find_control
 from torca.control import storyimport, ticket_summary
 from torca.control import waits as waits_control
-from torca.mcp.common import adds, mcp_creator, quote_untrusted, read_only, tool_errors
+from torca.mcp.common import (
+    adds,
+    allowed_repos,
+    mcp_creator,
+    quote_untrusted,
+    read_only,
+    tool_errors,
+)
 from torca.model import ItemState
 from torca.redact import redact, redact_model
 from torca.storyfile import StoryFileError
@@ -32,7 +39,13 @@ def validate(config_path: str | None, story_file: str) -> dict[str, Any]:
     """Check a story file; ``errors`` is empty when it can be added."""
     with tool_errors():
         try:
-            plan = storyimport.read(config_path, "mcp", text=story_file, may_register=False)
+            plan = storyimport.read(
+                config_path,
+                "mcp",
+                text=story_file,
+                may_register=False,
+                allowed_repos=allowed_repos(),
+            )
         except StoryFileError as error:
             return {"valid": False, "errors": _problems(error)}
         preview = storyimport.preview(plan, approve=False)
@@ -48,7 +61,13 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
     """Add every ticket of a story file, ``held``, or none of them."""
     with tool_errors():
         try:
-            plan = storyimport.read(config_path, "mcp", text=story_file, may_register=False)
+            plan = storyimport.read(
+                config_path,
+                "mcp",
+                text=story_file,
+                may_register=False,
+                allowed_repos=allowed_repos(),
+            )
         except StoryFileError as error:
             return {"added": False, "errors": _problems(error)}
         # Read before adding: once added, the tickets would be their own rivals.
