@@ -14,7 +14,7 @@ import pytest
 
 import torca.store as store_module
 from torca import queue_store
-from torca.bases import resolve_base
+from torca.bases import check_base, resolve_base
 from torca.config.resolve import ResolveError, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
@@ -256,3 +256,40 @@ def test_a_store_of_the_version_before_has_no_base_and_behaves_as_before(
     assert resolve_job(item, "api", _config(), 1, INST).repo.base_branch == "main"
     with new.read() as db:
         assert db.execute("SELECT count(*) FROM queues WHERE base IS NOT NULL").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("name", ["main", "release/1.5", "feature/a-b_c", "user@x", "a+b"])
+def test_a_branch_name_git_accepts_is_a_base(name: str) -> None:
+    assert check_base(name) == name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "-f",
+        "a b",
+        "main~5",
+        "main^",
+        "a:b",
+        "+main",
+        "a..b",
+        "x@{1}",
+        "@",
+        "a//b",
+        "a/.b",
+        "/a",
+        "a/",
+        "a.lock",
+        "a.",
+        "a*",
+        "a?",
+        "a[b",
+        "a\\b",
+        "refs/heads/main",
+        "a\nb",
+    ],
+)
+def test_a_name_git_reads_otherwise_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="expected a branch name"):
+        check_base(name)

@@ -12,6 +12,7 @@ A ticket keeps the base it resolved to from its own value or its queue's when it
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
 
 __all__ = ["Base", "check_base", "item_base", "resolve_base", "ticket_base"]
 
+#: What ``git check-ref-format --branch`` refuses, as :mod:`torca.codestore` has it.
+_BAD = re.compile(r"(^[-/.+])|/\.|\.\.|//|@\{|^@$|[~^:?*\[\\]|(\.lock|/|\.)$")
+
 #: Where a base came from, as ``ticket show`` and the web records say it.
 FROM_TICKET = "ticket"
 FROM_QUEUE = "queue"  # stored as ``queue:<name>``
@@ -28,10 +32,18 @@ FROM_PROJECT = "project"
 
 
 def check_base(value: str) -> str:
-    """``value`` as a branch name; the value reaches git on a worker, so never something that
-    reads as an option."""
-    if not value or value.startswith("-") or any(c.isspace() or not c.isprintable() for c in value):
-        raise ValueError("expected a branch name without spaces that does not start with '-'")
+    """``value`` as a branch name. It reaches git on a worker, so never something git reads as an
+    option or as a revision (``main~5`` would clone, and fail only when the pull request opens)."""
+    if (
+        not value
+        or value.startswith("refs/")
+        or _BAD.search(value)
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        raise ValueError(
+            "expected a branch name as git accepts it, such as release/2: no spaces, no '-' at "
+            "the start, none of ~ ^ : ? * [ \\ @{ or '..', and no 'refs/'"
+        )
     return value
 
 
