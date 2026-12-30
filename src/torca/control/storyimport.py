@@ -8,7 +8,7 @@ import contextlib
 import json
 import secrets
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,11 +248,14 @@ def read(
     text: str | None = None,
     default_repo: str | None = None,
     may_register: bool = True,
+    allowed_repos: Collection[str] | None = None,
 ) -> ImportPlan:
     """Read and check the story file ``source`` (``-`` is stdin). Writes no ticket.
 
-    With ``text``, that is the file and ``source`` only names it. Raises
-    :class:`~torca.storyfile.StoryFileError` with every problem of the file.
+    With ``text``, that is the file and ``source`` only names it. With ``allowed_repos`` (an
+    agent token's repositories), a ticket for another repository is a problem of the file, so
+    none of its tickets are added. Raises :class:`~torca.storyfile.StoryFileError` with every
+    problem of the file.
     """
     config, store = _open(config_path)
     document = storyfile.load(source) if text is None else storyfile.loads(text)
@@ -276,6 +279,8 @@ def read(
     for story in document.tickets:
         project = project_for(_item(story, story.project or ""), config)
         assert project is not None  # noqa: S101 - validate checked it
+        if allowed_repos is not None and project not in allowed_repos:
+            problems.append(storyfile.Problem(story.ref, "project", _not_allowed_text(project)))
         found = known.get(story.external_ref or "")
         tickets.append(
             PlannedTicket(
@@ -287,6 +292,8 @@ def read(
                 None if found is None else ExistingTicket(found.id, found.state),
             )
         )
+    if problems:  # a repository the caller's token does not cover: the whole file is refused
+        raise storyfile.StoryFileError(problems)
     name = source if text is not None else "stdin" if source == "-" else Path(source).name
     return ImportPlan(config, store, name, tickets, storyfile.warnings(document))
 
@@ -330,6 +337,14 @@ def _elsewhere(document: storyfile.StoryFile, known: dict[str, _Known]) -> list[
         if (found := known.get(ticket.external_ref or "")) is not None
         and found.project != ticket.project
     ]
+
+
+def _not_allowed_text(project: str) -> str:
+    return (
+        f"this token may not add tickets to repository {project!r}: remove the ticket from the "
+        "file, or ask for a token that covers it (`torca mcp token add NAME --repo ...`); "
+        "nothing was added"
+    )
 
 
 def _elsewhere_text(ticket_id: int) -> str:

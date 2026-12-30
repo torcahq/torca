@@ -2,13 +2,16 @@
 name and the annotations. Imports of the MCP SDK are lazy: it is an optional dependency."""
 
 import re
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from torca.config.load import ConfigError
 from torca.control import ControlError
 from torca.control import tickets as tickets_control
+from torca.gateway.tokens import AgentIdentity
 from torca.redact import redact
 
 if TYPE_CHECKING:
@@ -30,9 +33,60 @@ def quote_untrusted(text: str) -> str:
     return f"{UNTRUSTED_NOTICE}\n{fence}text\n{text}\n{fence}"
 
 
+#: The agent token behind the call being served over HTTP; ``None`` on stdio, where the caller is
+#: the Bridge account that started the server. Set by the gateway for each request.
+current_agent: ContextVar[AgentIdentity | None] = ContextVar("torca_mcp_agent", default=None)
+
+MAX_WAITS_PER_TOKEN = 5
+"""Open ``changes_since`` waits one agent token may hold at once."""
+MAX_WAITS_TOTAL = 24
+"""Open waits over all tokens: each holds a worker thread, and the pool has 40."""
+
+_waits_lock = threading.Lock()
+_waits_open: dict[str, int] = {}
+
+
 def mcp_creator() -> str:
-    """``mcp:<user>@<host>``: who adds tickets through this server."""
+    """``mcp:<token name>`` for a call with an agent token, else ``mcp:<user>@<host>``."""
+    agent = current_agent.get()
+    if agent is not None:
+        return f"mcp:{agent.name}"
     return "mcp:" + tickets_control._creator().removeprefix("cli:")
+
+
+def allowed_repos() -> tuple[str, ...] | None:
+    """The repositories the caller's token may add tickets to; ``None``: no limit (stdio)."""
+    agent = current_agent.get()
+    return None if agent is None else agent.repos
+
+
+@contextmanager
+def wait_slot() -> Iterator[None]:
+    """Count one open wait of the calling token; refuse it when the token or the server has
+    too many. Does nothing on stdio (one caller)."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    agent = current_agent.get()
+    if agent is None:
+        yield
+        return
+    with _waits_lock:
+        mine = _waits_open.get(agent.name, 0)
+        if mine >= MAX_WAITS_PER_TOKEN or sum(_waits_open.values()) >= MAX_WAITS_TOTAL:
+            raise ToolError(
+                f"too many open waits (at most {MAX_WAITS_PER_TOKEN} for one token): "
+                "call changes_since again with wait_s=0 or wait for one to return"
+            )
+        _waits_open[agent.name] = mine + 1
+    try:
+        yield
+    finally:
+        with _waits_lock:
+            left = _waits_open[agent.name] - 1
+            if left:
+                _waits_open[agent.name] = left
+            else:
+                del _waits_open[agent.name]
 
 
 @contextmanager

@@ -8,12 +8,13 @@ Text of a change (a note, a pull request address) is written by others: it is qu
 
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import anyio
 
 from torca.control import changes as changes_control
-from torca.mcp.common import quote_untrusted, read_only, tool_errors
+from torca.mcp.common import quote_untrusted, read_only, tool_errors, wait_slot
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -71,10 +72,12 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         """What changed since `cursor` (none: start now). One filter of tickets, group, queue,
         repo or batch; limit 1 to 200; wait_s 0 to 50 returns early on a change."""
         stop = threading.Event()
+        slot = wait_slot() if wait_s > 0 else nullcontext()
         call: Callable[[], dict[str, Any]] = lambda: changes_since(  # noqa: E731
             config_path, cursor, tickets, group, queue, repo, batch, limit, wait_s, stop
         )
         try:
-            return await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
+            with slot:
+                return await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
         finally:
             stop.set()  # a client that went away ends the wait

@@ -61,6 +61,26 @@ def run(
 
     log_settings_notices(chosen.config, chosen.host_config)
     store = Store.in_data_dir(config.bridge.data_dir)
+    mcp = None
+    if config.gateway.mcp:
+        from torca.mcp.server import sdk_available
+
+        if sdk_available():
+            from torca.gateway.app import bearer_token, store_agent_verifier
+            from torca.gateway.mcp_route import build_endpoint
+
+            config_path = None if chosen.config is None else str(chosen.config)
+            origins = config.gateway.mcp_origins
+            mcp = lambda authorize: build_endpoint(  # noqa: E731
+                config_path, authorize, bearer_token, origins
+            )
+        else:
+            typer.echo(
+                "warning: [gateway] mcp is on, but the MCP SDK is not installed, so /mcp is not "
+                "served; install torca with the `mcp` extra, for example "
+                "`uv tool install 'torca[gateway,mcp]'`",
+                err=True,
+            )
     if not chosen.quiet and chosen.verbose == 0:
         # The access log is on by default; the CLI's redacting handler writes it.
         logging.getLogger("torca.gateway").setLevel(logging.INFO)
@@ -71,6 +91,8 @@ def run(
             metrics=metrics_text(config, store, pauses.connect(config)),
             claims=store,
             lender=Lender(config, store),
+            mcp=mcp,
+            agent_verify=store_agent_verifier(store) if mcp is not None else None,
         ),
         host=host,
         port=port,

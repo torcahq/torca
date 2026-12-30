@@ -71,6 +71,15 @@ def _sdk() -> "type[MCPServer]":
     return MCPServer
 
 
+def sdk_available() -> bool:
+    """True if the MCP SDK (the ``mcp`` extra) is installed."""
+    try:
+        _sdk()
+    except SdkMissing:
+        return False
+    return True
+
+
 def tool_modules() -> list[str]:
     """The names of the modules of :mod:`torca.mcp.tools`, in alphabetical order."""
     return sorted(

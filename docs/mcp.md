@@ -6,7 +6,15 @@ file and add its tickets. The tickets are always added **held**: a person approv
 `torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause or configure
 anything. It reports torca's version when a client connects.
 
-It runs on the Bridge, where the tickets are. The planning agent reaches it over SSH.
+It runs on the Bridge, where the tickets are. The planning agent reaches it over SSH, or over HTTP through the
+gateway with an agent token ([MCP over HTTP](#over-http)).
+
+| | SSH (`torca mcp`) | HTTP (`/mcp` of the gateway) |
+|---|---|---|
+| Use when | the agent's machine has an SSH login on the Bridge | the agent is anywhere on the network and should have no login |
+| Needs | `torca[mcp]` on the Bridge | `[gateway] mcp = true`, `torca[gateway,mcp]`, an agent token, TLS in front |
+| Who adds | the Bridge account (`mcp:<user>@<host>`) | the token (`mcp:<token name>`) |
+| Limits | those of the account | the token's repositories, for adding only |
 
 ## Set-up from a workstation
 
@@ -45,7 +53,8 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 The resource `torca://guide` holds the same text as `torca_guide`. The prompt `plan_to_tickets` takes a plan and
 asks the agent to turn it into held tickets with these tools.
 
-Tickets added this way have `created by` set to `mcp:<user>@<host>`, the Bridge account that ran the server.
+Tickets added this way have `created by` set to `mcp:<user>@<host>`, the Bridge account that ran the server; over
+HTTP, to `mcp:<token name>`.
 
 ### Finding tickets
 
@@ -193,9 +202,57 @@ torca mcp token revoke planner                      # a name, or a prefix such a
 
 Each takes `--json`. The repositories are stored with the token. They are returned by the token's check
 (`torca.control.agents.check_token`: the name and `repos`, or nothing), and the HTTP server of the MCP tools
-refuses `tickets_add` for a repository outside them. Until that server exists, the check is a function and tokens are
-only made, listed and revoked here. `torca backup` and `torca restore` keep the table; a restore of an older backup
+([over HTTP](#over-http)) refuses `tickets_validate` and `tickets_add` for a file that names a repository outside them. `torca backup` and `torca restore` keep the table; a restore of an older backup
 makes tokens revoked since then valid again.
+
+## Over HTTP
+
+The gateway (`torca gateway run`, [gateway](gateway.md)) can serve the same tools at `/mcp`, with the SDK's streamable
+HTTP transport, stateless: every request stands alone. The tools come from the same `build` as on stdio; none is
+registered twice.
+
+1. Install torca with both extras on the Bridge, for example `uv tool install 'torca[gateway,mcp]'`. Without the `mcp`
+   extra the gateway prints a warning at start and does not serve `/mcp`; its other paths work.
+2. Switch it on in `torca.toml`; it is **off by default**:
+
+```toml
+[gateway]
+mcp = true
+# mcp_origins = ["https://console.example.org"]   # only if a web page must call /mcp
+```
+
+3. Make a token for the agent ([agent tokens](#agent-tokens)) and put it in an environment variable on the agent's
+   machine, for example `export TORCA_MCP_TOKEN=torca_a_...`.
+4. Print the line that adds the server to Claude Code, and run it there:
+
+```sh
+torca mcp setup-line --url https://bridge.example.org/mcp
+```
+
+It prints `claude mcp add --transport http torca https://bridge.example.org/mcp --header 'Authorization: Bearer ${TORCA_MCP_TOKEN}'`.
+The token is **not** in the line: the single quotes keep the shell from filling it in, and Claude Code reads the
+variable when it connects. `--token-env NAME` uses another variable. An address without a path gets `/mcp`; an
+address with a user name, a password or a query is refused.
+
+What the gateway checks on `/mcp`:
+
+- `Authorization: Bearer <agent token>` on every request. Missing, wrong, revoked or a host token: `401` without a
+  body. A revoked token stops within 10 seconds (the cache time).
+- `Origin`: a request that has one from another origin than the gateway's own (or one of `mcp_origins`) is refused with
+  `403`, as the MCP specification asks, so a browser page cannot call it. Clients that are not browsers send none.
+- The body is limited to 1 MB (`413`).
+- One token may hold at most 5 `changes_since` waits at once, and the server 24; another wait is refused with a message
+  that says to call with `wait_s=0`. A wait runs in a worker thread and the store reads of every tool run outside the
+  event loop, so `/healthz` and the hosts' requests to the Prefect API are answered while MCP calls wait.
+- `created_by` of a ticket is `mcp:<token name>`. A token limited to repositories (`--repo`) makes `tickets_validate`
+  and `tickets_add` refuse a file that names another repository, for the whole file: it adds nothing. Reading is not
+  limited ([security](security.md#agent-tokens)).
+- The access log (logger `torca.gateway`) has lines such as `MCP POST /mcp 200 agent=planner`: the token's name, never
+  the token, the arguments or ticket text.
+
+The gateway speaks plain HTTP. TLS ends in front of it, in a reverse proxy or a tunnel, as for the host tokens
+([gateway](gateway.md)); without it the token travels in clear. Use a URL that starts with `https://` for any network
+you do not own.
 
 ## Deny rules for the planning agent's shell
 
