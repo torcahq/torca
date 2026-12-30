@@ -809,6 +809,9 @@ Upgrade the **Bridge first, then the workers one at a time**. What a restart doe
 
 ### 1. The Bridge
 
+If your configuration has a Codex, Gemini or `shell` runner, add its [package](runner-plugins.md) with `--with` to every
+`uv tool install` below: `--force` drops the packages that you do not name.
+
 [`torca bridge upgrade`](upgrade.md) takes a backup, migrates the store and runs `torca bridge apply`; note the
 backup path it prints. It refuses to run while `bridge run` holds its lock. Stop the gateway too (leave out its
 lines if you run none), and keep the Prefect server running:

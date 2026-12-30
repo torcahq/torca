@@ -47,7 +47,7 @@ codex_cli = "torca_runner_codex.runner:CodexCliRunner"
   [runners-stream.md](runners-stream.md)) and `torca.host.process`.
 - Install the package next to torca, on the Bridge (for `torca config validate`) and on every worker that runs it.
   A `[runners.<name>]` whose `type` is a runner of this repository that is not installed is a config error that names
-  the package (`pip install torca-runner-codex`).
+  the package (`torca-runner-codex`) and says how to install it.
 - To test it, subclass `RunnerConformance` (`probe`, `credentials`, listing and loading; it needs no agent installed)
   and test `run` against a stub of the agent, as `tests/test_codex_cli.py` does.
 

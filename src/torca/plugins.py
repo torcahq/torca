@@ -703,10 +703,18 @@ RUNNER_PACKAGES: dict[str, str] = {
 RUNNER_ENTRY_POINTS = "torca.runners"
 
 
+def how_to_install(package: str) -> str:
+    """How a runner package gets into the environment torca itself runs in."""
+    return (
+        f"add `--with {package}` to the `uv tool install` of torca, "
+        f"or run `pip install {package}` in torca's own environment"
+    )
+
+
 def install_hint(kind: str, type: str) -> str:
     """A hint to install the package of a runner type that is a plug-in package, else ``""``."""
     package = RUNNER_PACKAGES.get(type) if kind == "runner" else None
-    return f"; install it with: pip install {package}" if package else ""
+    return f"; {how_to_install(package)}" if package else ""
 
 
 def missing_package(kind: str, type: str) -> str | None:

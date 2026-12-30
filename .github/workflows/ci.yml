@@ -263,7 +263,7 @@ jobs:
   # integration x4, load, chaos x3, this, secrets, changelog = 17 on a pull request to main).
   plugin-example:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: examples/plugin

@@ -32,7 +32,7 @@ your workers reach the Bridge at. Both repositories need a `make test` target (o
 ## 1. Set up the Bridge
 
 ```sh
-uv tool install --python 3.12 'torca[gateway,mcp]'
+uv tool install --python 3.12 'torca[gateway,mcp]' --with torca-runner-codex
 git clone --depth 1 https://github.com/torcahq/torca torca-source
 ```
 
@@ -63,10 +63,10 @@ torca hosts token add host-c
 ```
 
 On **each worker**, install torca and tell it about the second agent. A worker takes jobs only for the runners in its
-own `torca.toml`; `claude` is built in.
+own `torca.toml`; `claude` is built in, and Codex is [a package of its own](runner-plugins.md).
 
 ```sh
-uv tool install --python 3.12 'torca[claude]'
+uv tool install --python 3.12 'torca[claude]' --with torca-runner-codex
 mkdir -p ~/.config/torca
 ```
 

@@ -597,7 +597,8 @@ class RunnerConfig(_Table):
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
         if package := plugins.missing_package("runner", self.type):
-            raise ValueError(f'runner type "{self.type}" is not installed: pip install {package}')
+            hint = plugins.how_to_install(package)
+            raise ValueError(f'runner type "{self.type}" is not installed: {hint}')
         return self
 
 
