@@ -21,9 +21,9 @@ example a missing deployment) releases the ticket to ``ready`` without counting 
 Prefect cannot be reached the claim is kept and the pass stops: the reconciler or the next pass
 repairs it. :class:`~torca.plugins.TrackerUnavailable` from ``list_ready`` skips the whole pass.
 
-Budgets (SPEC §4.8, ``docs/budgets.md``): before planning, every ``[budget]`` and
-``[projects.<p>.budget]`` cap is counted from the store's ``job.finished`` events. A reached cap
-becomes an ordinary pause of its scope (``all`` or ``project:<p>``, reason ``budget``) that ends
+Budgets (SPEC §4.8, ``docs/budgets.md``): before planning, the ``[budget]`` caps and the budget
+windows of every queue are counted from the store's ``job.finished`` events. A reached cap
+becomes an ordinary pause of its scope (``all`` or ``queue:<id>``, reason ``budget``) that ends
 with the window, so :func:`plan` holds the tickets back and the pause expires by itself. Each
 pause is recorded as a ``budget.paused`` event with the usage it was set at: a person who resumes
 the scope early is respected until the usage grows. One ``budget_reached`` notice is sent per
@@ -45,6 +45,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from torca import machine_store, paths, queue_store
+from torca import queues as rules
 from torca.bases import ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
@@ -53,7 +54,7 @@ from torca.config.resolve import (
     project_for,
     resolve_job,
 )
-from torca.config.schema import ProjectBudgetConfig, TorcaConfig
+from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
@@ -98,10 +99,12 @@ __all__ = [
     "READY_LIMIT",
     "IntakeDeps",
     "PrefectPort",
+    "QueueBudgets",
     "budget_limits",
     "budget_usages",
     "default_deps",
     "intake_pass",
+    "queue_budgets",
 ]
 
 _log = logging.getLogger(__name__)
@@ -528,23 +531,70 @@ def _refresh_bases(deps: IntakeDeps, selected: Sequence[Candidate]) -> dict[str,
 _WINDOWS: tuple[Window, ...] = ("day", "month")
 
 
-def budget_limits(cfg: TorcaConfig) -> list[BudgetLimit]:
-    """Every configured cap: ``[budget]`` (scope ``all``), then each project's, day before month."""
-    tables: list[tuple[str, ProjectBudgetConfig]] = [("all", cfg.budget)]
-    tables += [(f"project:{name}", proj.budget) for name, proj in cfg.projects.items()]
+@dataclass(frozen=True, slots=True)
+class QueueBudgets:
+    """The queues that have a budget window, and the queue each ticket is in now (to tell whose
+    finished job a queue's budget counts). Read from the store with :func:`queue_budgets`."""
+
+    queues: tuple[queue_store.Queue, ...] = ()
+    ticket_queue: Mapping[int, str] = field(default_factory=dict)
+
+
+def queue_budgets(store: Store, cfg: TorcaConfig) -> QueueBudgets:
+    """The open queues with a budget and, only when there are some, the queue of every ticket (by
+    :meth:`torca.queue_store.QueueMap.of`). A store with no queue yet has none."""
+    try:
+        lookup = queue_store.queue_map(store, cfg)
+    except queue_store.QueueNotFound:
+        return QueueBudgets()
+    queues = tuple(
+        q
+        for q in lookup.queues.values()
+        if any(getattr(q, key) is not None for key in rules.BUDGET_KEYS)
+    )
+    if not queues:
+        return QueueBudgets()
+    return QueueBudgets(queues, {t.id: lookup.of(t).id for t in store.list_tickets(bodies=False)})
+
+
+def budget_limits(cfg: TorcaConfig, queues: QueueBudgets | None = None) -> list[BudgetLimit]:
+    """Every cap: ``[budget]`` (scope ``all``), then each queue's, day before month. A project's
+    ``[projects.<p>.budget]`` is not one (``torca config validate`` warns)."""
     limits: list[BudgetLimit] = []
-    for scope, table in tables:
+    for window in _WINDOWS:
+        cap = getattr(cfg.budget, window)
+        if cap is not None and (cap.max_jobs is not None or cap.max_usd is not None):
+            limits.append(BudgetLimit("all", window, cap.max_jobs, cap.max_usd))
+    for queue in sorted(() if queues is None else queues.queues, key=lambda q: q.name):
         for window in _WINDOWS:
-            cap = getattr(table, window)
-            if cap is not None and (cap.max_jobs is not None or cap.max_usd is not None):
-                limits.append(BudgetLimit(scope, window, cap.max_jobs, cap.max_usd))
+            jobs = getattr(queue, f"budget_{window}_jobs")
+            usd = getattr(queue, f"budget_{window}_usd")
+            if jobs is not None or usd is not None:
+                limits.append(BudgetLimit(f"queue:{queue.id}", window, jobs, usd, queue.name))
     return limits
 
 
-def budget_usages(cfg: TorcaConfig, events: Sequence[Event], now: datetime) -> list[BudgetUsage]:
-    """The usage of every configured cap in the window holding ``now``."""
+def budget_usages(
+    cfg: TorcaConfig,
+    events: Sequence[Event],
+    now: datetime,
+    queues: QueueBudgets | None = None,
+) -> list[BudgetUsage]:
+    """The usage of every cap in the window holding ``now``. A queue counts the finished jobs of
+    the tickets that are in it now."""
     tz, assumed = cfg.budget.window_tz, cfg.budget.assumed_cost_usd
-    return [usage(events, limit, now, tz, assumed) for limit in budget_limits(cfg)]
+    of = {} if queues is None else queues.ticket_queue
+
+    def counter(limit: BudgetLimit) -> Callable[[Event], bool] | None:
+        queue_id = limit.queue
+        if queue_id is None:
+            return None
+        return lambda e: e.ticket_id is not None and of.get(e.ticket_id) == queue_id
+
+    return [
+        usage(events, limit, now, tz, assumed, counter(limit))
+        for limit in budget_limits(cfg, queues)
+    ]
 
 
 def _window_key(used: BudgetUsage) -> str:
@@ -640,14 +690,15 @@ def _enforce_budgets(deps: IntakeDeps, now: datetime, dry_run: bool) -> list[Pau
     A scope is left alone while any pause of it holds. A scope already paused in this window and
     resumed by a person is not paused again until its usage grows past the recorded one.
     """
-    if not budget_limits(deps.config):
+    queues = queue_budgets(deps.store, deps.config)
+    if not budget_limits(deps.config, queues):
         return []
     events = deps.store.list_events()
     paused_at = _paused_at(events)
     held = list(deps.prefect.read_pauses().pauses)
     todo: list[tuple[BudgetUsage, Pause, str]] = []
     new: list[Pause] = []
-    for used in budget_usages(deps.config, events, now):
+    for used in budget_usages(deps.config, events, now, queues):
         reason = reached(used)
         if reason is None:
             continue
@@ -911,10 +962,11 @@ def _fold_projects(deps: IntakeDeps, pauses: Sequence[Pause]) -> Sequence[Pause]
         deps.prefect.update_pauses(add)
 
     try:
-        if not queue_store.fold_pending(deps.store):
-            return pauses
-        queue_store.fold_projects(deps.store, deps.config, pauses=pauses, copy_pauses=copy)
-        return list(deps.prefect.read_pauses().pauses)
+        if queue_store.fold_pending(deps.store):
+            queue_store.fold_projects(deps.store, deps.config, pauses=pauses, copy_pauses=copy)
+            pauses = list(deps.prefect.read_pauses().pauses)
+        queue_store.fold_budgets(deps.store, deps.config)  # after the queues it copies to exist
+        return pauses
     except Exception as exc:
         _log.error("the upgrade to one rule failed, no ticket is started in this pass: %s", exc)
         return None

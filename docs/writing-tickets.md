@@ -6,7 +6,7 @@ have read it.
 
 ## Ask a planning agent
 
-The guide is made from your configuration: the required sections and projects. Run it where your
+The guide is made from your configuration: the required sections and repository profiles (`torca ticket add --repo <profile>`; `--project` is an alias). Run it where your
 `torca.toml` is:
 
 ```sh

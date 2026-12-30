@@ -118,8 +118,8 @@ is; inside a queue the line does. A ticket at or above `[intake] urgent_priority
 
 ```sh
 torca ticket set 12 --priority high      # or urgent, normal, low, or a number such as 65
-torca ticket move 12 --top               # first in its project's line
-torca ticket move 12 --before 9          # right before ticket 9 of the same project
+torca ticket move 12 --top               # first in its queue's line
+torca ticket move 12 --before 9          # right before ticket 9 of the same queue
 torca ticket move 12 --bottom            # after every other ticket of its priority
 torca ticket hold 12                     # take it out of the line until 'ticket approve'
 ```
@@ -127,7 +127,9 @@ torca ticket hold 12                     # take it out of the line until 'ticket
 - **`set`** stores the number. `urgent` is refused while `urgent_priority` is not set in the configuration. A word
   other than `urgent` never makes a ticket urgent: if `urgent_priority` reaches into its band, the word stores the
   highest number below `urgent_priority`, and if it covers the whole band the word is refused (give a number).
-- **`move`** places a ticket inside its own project's line; `--before` a ticket of another project is refused. The
+- **`move`** places a ticket inside its own queue's line, whatever projects the queue holds; `--before` a ticket of
+  another queue is refused, and the answer names both queues. `ticket list` and `ticket show` give a ticket's place
+  in its queue's line (`queue_place` in `--json`). The
   ticket takes the priority of the ticket it goes before, so going above a higher band raises its band, and the
   answer says so. A move never makes a ticket urgent: before an urgent ticket (or with `--top` when the line starts
   with urgent ones) it goes to the top of the tickets that are not.
@@ -220,7 +222,7 @@ POS  TICKET  PROJECT  LIKELY HOST  ABOUT WHEN
 times from the pass are guesses (~); hosts too, as workers pull their runs; looking 4 h ahead
 
 not in line:
-  44  web  paused: project:web until resumed
+  44  web  paused: repo:web until resumed
 ```
 
 `torca plan --json` gives the same with `eta_s` and `starts_at`. The forecast is stored with the reasons of the

@@ -22,7 +22,7 @@ enabled = true
 type = "github"
 token = "env:TORCA_FAKE_TOKEN"
 
-[projects.api]
+[repos.api]
 repo = "https://example.org/example-org/api.git"
 publisher = "gh"
 promote = "on_pass"
@@ -42,22 +42,22 @@ def test_a_file_with_the_old_settings_loads_with_warnings(
     path = write(config_folder, "torca.toml", OLD)
     config = load_config(path)
     assert config.projects["api"].promote_via == "gh"
-    assert {key for _, key, _ in removed_settings(path)} == {"repos", "projects.api.promote"}
+    assert {key for _, key, _ in removed_settings(path)} == {"repos", "repos.api.promote"}
     assert "no longer part of torca, ignored" in caplog.text
 
 
 def test_a_project_file_with_promote_is_named(config_folder: Path) -> None:
-    write(config_folder, "torca.toml", OLD.split("[projects.api]")[0])
+    write(config_folder, "torca.toml", OLD.split("[repos.api]")[0])
     folder = config_folder / "projects"
     folder.mkdir()
     write(
         folder,
         "web.toml",
-        '[projects.web]\nrepo = "https://example.org/example-org/web.git"\n'
+        '[repos.web]\nrepo = "https://example.org/example-org/web.git"\n'
         'publisher = "gh"\npromote = "manual"\n',
     )
     found = removed_settings(config_folder / "torca.toml")
-    [(file, _, _)] = [w for w in found if w[1] == "projects.web.promote"]
+    [(file, _, _)] = [w for w in found if w[1] == "repos.web.promote"]
     assert file == str(folder / "web.toml")
     load_config(config_folder / "torca.toml")
 
@@ -73,7 +73,7 @@ def test_a_repos_publisher_is_refused_with_the_removal_named(config_folder: Path
         config_folder,
         "torca.toml",
         '[publishers.store]\ntype = "repos"\n'
-        '[projects.api]\nrepo = "https://example.org/example-org/api.git"\npublisher = "store"\n',
+        '[repos.api]\nrepo = "https://example.org/example-org/api.git"\npublisher = "store"\n',
     )
     with pytest.raises(ConfigError) as caught:
         load_config(path)
@@ -92,7 +92,7 @@ def test_validate_shows_the_warnings_and_still_passes(config_folder: Path) -> No
     as_json = CliRunner().invoke(app, ["--json", "config", "validate"])
     view = json.loads(as_json.stdout)
     assert view["ok"] is True
-    assert {w["key"] for w in view["warnings"]} == {"repos", "projects.api.promote"}
+    assert {w["key"] for w in view["warnings"]} == {"repos", "repos.api.promote"}
 
 
 def test_the_path_of_an_old_repos_table_is_kept_for_backup(config_folder: Path) -> None:

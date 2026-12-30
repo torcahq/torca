@@ -5,6 +5,7 @@ import os
 import tomllib
 from collections.abc import Container, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -77,46 +78,90 @@ def _validate[Model: BaseModel](model: type[Model], data: dict[str, Any], source
         raise ConfigError(source, problems) from None
 
 
-def _merge_projects(data: dict[str, Any], folder: Path, main: Path) -> dict[str, Path]:
-    """Add the ``[projects.<name>]`` tables of every ``*.toml`` file in ``folder`` to ``data``.
+PROJECTS_TABLE_MESSAGE = (
+    "[projects.<name>] is the old name of [repos.<name>]; still read for this release "
+    "(run `torca config migrate --write` to rename it)"
+)
+"""What a file with a ``[projects.<name>]`` table is told (LEAN-REPOS-CONFIG): once per file."""
 
-    Returns the file of each project that came from ``folder``.
-    """
-    files = sorted(folder.glob("*.toml"))
-    origins: dict[str, Path] = {}
-    if not files:
-        return origins
-    projects = data.setdefault("projects", {})
-    if not isinstance(projects, dict):
-        raise ConfigError(main, [("projects", "expected a table")])
-    sources = dict.fromkeys(projects, main)
-    for file in files:
-        content = _read_toml(file)
-        extra = [key for key in content if key != "projects"]
-        if extra:
-            message = "only [projects.<name>] tables are allowed in this file"
-            raise ConfigError(file, [(key, message) for key in extra])
-        tables = content.get("projects", {})
+
+@dataclass
+class _Profiles:
+    """The repository profiles of the files: ``tables`` by name, where each was written."""
+
+    main: Path
+    tables: dict[str, Any] = field(default_factory=dict)
+    #: ``"repos"`` or ``"projects"``: the table a profile was written in.
+    sections: dict[str, str] = field(default_factory=dict)
+    #: The file of each profile (the main file or one of ``projects/``).
+    files: dict[str, Path] = field(default_factory=dict)
+    #: The files that wrote a ``[projects.*]`` table, in the order they were read.
+    legacy_files: list[Path] = field(default_factory=list)
+
+    def add(self, file: Path, section: str, tables: object) -> None:
         if not isinstance(tables, dict):
-            raise ConfigError(file, [("projects", "expected a table")])
+            raise ConfigError(file, [(section, "expected a table")])
+        if section == "projects" and file not in self.legacy_files:
+            self.legacy_files.append(file)
         for name, table in tables.items():
-            if name in projects:
-                message = f"duplicate project, already defined in {sources[name]}"
-                raise ConfigError(file, [(f"projects.{name}", message)])
-            projects[name] = table
-            sources[name] = origins[name] = file
-    return origins
+            if name in self.tables:
+                if self.sections[name] == section:
+                    message = f"duplicate project, already defined in {self.files[name]}"
+                else:
+                    message = (
+                        f"the same name is in [projects.{name}] and [repos.{name}] "
+                        f"(the other is in {self.files[name]}): use one"
+                    )
+                raise ConfigError(file, [(f"{section}.{name}", message)])
+            self.tables[name] = table
+            self.sections[name] = section
+            self.files[name] = file
 
 
-def _name_files(
-    problems: Iterable[tuple[str, str]], origins: dict[str, Path]
-) -> list[tuple[str, str]]:
-    """Say which file a problem is in when it is not the main one."""
+def _read_profiles(data: dict[str, Any], source: Path) -> _Profiles:
+    """Take the profiles out of ``data`` (``[repos.<name>]`` and ``[projects.<name>]`` of the
+    main file and of every file of ``projects/`` beside it) and leave ``data["projects"]`` as the
+    one table the schema reads. What of ``[repos]`` is no table is the old setting of the removed
+    code store, and stays for :func:`_drop_removed`."""
+    found = _Profiles(source)
+    if "projects" in data:
+        found.add(source, "projects", data.pop("projects"))
+    old_repos = data.get("repos")
+    if isinstance(old_repos, dict):
+        tables = {name: value for name, value in old_repos.items() if isinstance(value, dict)}
+        if tables:
+            found.add(source, "repos", tables)
+            rest = {name: value for name, value in old_repos.items() if name not in tables}
+            if rest:
+                data["repos"] = rest
+            else:
+                del data["repos"]
+    for file in sorted((source.parent / "projects").glob("*.toml")):
+        content = _read_toml(file)
+        extra = [key for key in content if key not in ("projects", "repos")]
+        if extra:
+            message = "only [repos.<name>] tables (or the old [projects.<name>]) are allowed here"
+            raise ConfigError(file, [(key, message) for key in extra])
+        for section in ("repos", "projects"):
+            if section in content:
+                found.add(file, section, content[section])
+    data["projects"] = found.tables
+    return found
+
+
+def _name_files(problems: Iterable[tuple[str, str]], found: _Profiles) -> list[tuple[str, str]]:
+    """Say which file a problem is in when it is not the main one, and name the table the
+    profile was written in."""
     named = []
     for path, message in problems:
         section, _, rest = path.partition(".")
-        file = origins.get(rest.partition(".")[0]) if section == "projects" else None
-        named.append((path, f"{message} (in {file})" if file else message))
+        name = rest.partition(".")[0]
+        if section == "projects" and name in found.sections:
+            path = f"{found.sections[name]}.{rest}"
+            file = found.files[name]
+            if file != found.main:
+                message = f"{message} (in {file})"
+        named.append((path, message))
     return named
 
 
@@ -146,18 +191,17 @@ def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     ]
 
 
-def _load_data(path: str | os.PathLike[str] | None) -> tuple[dict[str, Any], Path, dict[str, Path]]:
-    """The raw ``torca.toml`` with its ``projects/*.toml`` merged in, its path, and the file of
-    each project that came from ``projects/``."""
+def _load_data(path: str | os.PathLike[str] | None) -> tuple[dict[str, Any], Path, _Profiles]:
+    """The raw ``torca.toml`` with its profiles (``[repos.*]``, ``[projects.*]`` and the files of
+    ``projects/``) merged into ``data["projects"]``, its path, and where each was written."""
     named = path or os.environ.get(CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "torca.toml"
     data = _read_toml(source) if named or source.exists() else {}
-    origins = _merge_projects(data, source.parent / "projects", source)
-    return data, source, origins
+    return data, source, _read_profiles(data, source)
 
 
 def _drop_removed(
-    data: dict[str, Any], source: Path, origins: dict[str, Path]
+    data: dict[str, Any], source: Path, found_in: _Profiles | None = None
 ) -> list[tuple[str, str, str]]:
     """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
     each: ``[merger]``, ``[projects.<name>.merger]``; ``[tiers]``, ``[sizes]``, ``[tickets] kinds``
@@ -166,6 +210,7 @@ def _drop_removed(
     ``[gate]`` and ``[projects.<name>.gate]``. A publisher with ``type = "repos"`` is not dropped:
     its job could not run, so the schema refuses it."""
     found: list[tuple[str, str, str]] = []
+    profiles = found_in or _Profiles(source)
     if "repos" in data:
         del data["repos"]
         found.append((str(source), "repos", REMOVED_REPOS_MESSAGE))
@@ -189,17 +234,18 @@ def _drop_removed(
     projects = data.get("projects")
     if isinstance(projects, dict):
         for name, table in projects.items():
-            file = origins.get(name, source)
+            file = profiles.files.get(name, source)
+            section = profiles.sections.get(name, "projects")
             if isinstance(table, dict) and "merger" in table:
                 del table["merger"]
-                found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
-            drop(table, f"projects.{name}.", ("tier", "size"), file)
+                found.append((str(file), f"{section}.{name}.merger", REMOVED_MERGER_MESSAGE))
+            drop(table, f"{section}.{name}.", ("tier", "size"), file)
             if isinstance(table, dict) and "gate" in table:
                 del table["gate"]
-                found.append((str(file), f"projects.{name}.gate", REMOVED_GATE_MESSAGE))
+                found.append((str(file), f"{section}.{name}.gate", REMOVED_GATE_MESSAGE))
             if isinstance(table, dict) and "promote" in table:
                 del table["promote"]
-                found.append((str(file), f"projects.{name}.promote", REMOVED_REPOS_MESSAGE))
+                found.append((str(file), f"{section}.{name}.promote", REMOVED_REPOS_MESSAGE))
     return found
 
 
@@ -214,12 +260,21 @@ def removed_settings(
             named = path or os.environ.get(HOST_CONFIG_VAR)
             source = Path(named).expanduser() if named else config_dir() / "host.toml"
             data = _read_toml(source) if named or source.exists() else {}
-            origins: dict[str, Path] = {}
-        else:
-            data, source, origins = _load_data(path)
+            return _drop_removed(data, source)
+        data, source, profiles = _load_data(path)
     except ConfigError:
         return []
-    return _drop_removed(data, source, origins)
+    return _drop_removed(data, source, profiles)
+
+
+def legacy_tables(path: str | os.PathLike[str] | None = None) -> list[tuple[str, str]]:
+    """``(file, message)`` for each file that still writes ``[projects.<name>]``: the old name
+    of ``[repos.<name>]``, read for this release. A file that cannot be read gives none."""
+    try:
+        _data, _source, profiles = _load_data(path)
+    except ConfigError:
+        return []
+    return [(str(file), PROJECTS_TABLE_MESSAGE) for file in profiles.legacy_files]
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
@@ -227,22 +282,28 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
 
     The file is ``path`` (the ``--config`` option), else ``TORCA_CONFIG``, else ``torca.toml``
     in the config folder. Only the last may be absent, which gives the built-in defaults.
-    ``projects/*.toml`` next to the file are merged in. Settings of a removed part are ignored
+    The profiles (``[repos.<name>]``, and the old ``[projects.<name>]``) of the files of
+    ``projects/`` next to it are merged in. Settings of a removed part are ignored
     with a warning in the log (:func:`removed_settings`). Raises :class:`ConfigError`.
     """
-    data, source, origins = _load_data(path)
+    data, source, profiles = _load_data(path)
     old_repos = data.get("repos")
     legacy_path = old_repos.get("path") if isinstance(old_repos, dict) else None
-    for file, key, message in _drop_removed(data, source, origins):
+    for file, key, message in _drop_removed(data, source, profiles):
         if (file, key) not in _warned:
             _warned.add((file, key))
             _log.warning("%s: [%s] is %s", file, key, message)
+    for legacy in profiles.legacy_files:
+        if (str(legacy), "projects") not in _warned:
+            _warned.add((str(legacy), "projects"))
+            _log.warning("%s: %s", legacy, PROJECTS_TABLE_MESSAGE)
     try:
         config = _validate(TorcaConfig, data, source)
         if problems := _dangling_references(config):
             raise ConfigError(source, problems)
     except ConfigError as error:
-        raise ConfigError(source, _name_files(error.problems, origins)) from None
+        raise ConfigError(source, _name_files(error.problems, profiles)) from None
+    config.keep_profile_sections(profiles.sections)
     if isinstance(legacy_path, str) and legacy_path:
         config.keep_legacy_repos_path(legacy_path)  # for `torca backup`, which keeps the bundles
     return config
@@ -254,7 +315,7 @@ def load_host_config(path: str | os.PathLike[str] | None = None) -> HostConfig:
     named = path or os.environ.get(HOST_CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "host.toml"
     data = _read_toml(source) if named or source.exists() else {}
-    for file, key, message in _drop_removed(data, source, {}):
+    for file, key, message in _drop_removed(data, source):
         if (file, key) not in _warned:
             _warned.add((file, key))
             _log.warning("%s: [%s] is %s", file, key, message)

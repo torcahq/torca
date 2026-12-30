@@ -24,19 +24,19 @@ type = "codex_cli"
 type  = "github"
 token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca connect github`
 
-[projects.app]
+[repos.app]
 repo        = "https://github.com/example-org/app.git"
 publisher   = "gh"
 promote_via = "gh"                         # the forge the Bridge reads pull requests through
 
-[projects.app.verify]
+[repos.app.verify]
 commands = ["make test"]
 
-[projects.site]
+[repos.site]
 repo        = "https://github.com/example-org/site.git"
 publisher   = "gh"
 
-[projects.site.verify]
+[repos.site.verify]
 commands = ["make test"]
 
 [budget]

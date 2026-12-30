@@ -10,6 +10,7 @@ nothing. The rules themselves (names, limits, the order of :func:`torca.queues.p
 from __future__ import annotations
 
 import json
+import logging
 import random
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -25,6 +26,8 @@ from torca.model import ItemState, Pause, PauseScope
 from torca.queue_spec import QueueSpec
 from torca.store import Store, Ticket
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
     "CONFIG_ACTOR",
     "MOVABLE_STATES",
@@ -39,13 +42,18 @@ __all__ = [
     "add_queue",
     "assign_project_in",
     "assign_queue",
+    "budget_fold_pending",
     "close_queue",
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
+    "fold_budgets",
     "fold_pending",
     "fold_projects",
     "hand_over_in",
+    "line_in",
+    "line_in_store",
+    "line_places",
     "list_queues",
     "project_queue_in",
     "queue_events",
@@ -129,6 +137,11 @@ class Queue:
     """When the queue was closed; ``None`` while it is open (LEAN-QUEUE-CLOSE)."""
     origin: str = PERSON
     """``person`` or ``handover``: how the queue was made. Only a hand-over's closes by itself."""
+    budget_day_usd: float | None = None
+    budget_day_jobs: int | None = None
+    budget_month_usd: float | None = None
+    budget_month_jobs: int | None = None
+    """The most dollars and finished jobs per day and per month; ``None`` is no cap."""
 
     def settings(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -142,6 +155,9 @@ class Queue:
             out["machines"] = list(self.machines)
         if self.base is not None:
             out["base"] = self.base
+        for key in rules.BUDGET_KEYS:
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
         return out
 
 
@@ -199,6 +215,7 @@ def _queue(row: sqlite3.Row) -> Queue:
         base=row["base"] if "base" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row
         closed_at=_time(row["closed_at"]) if "closed_at" in row.keys() else None,  # noqa: SIM118
         origin=row["origin"] if "origin" in row.keys() else PERSON,  # noqa: SIM118 - sqlite3.Row
+        **{k: row[k] for k in rules.BUDGET_KEYS if k in row.keys()},  # noqa: SIM118
     )
 
 
@@ -321,6 +338,11 @@ def find_queue(store: Store, ref: str, *, deleted: bool = False) -> tuple[Queue,
         return _find(db, ref, store.clock(), deleted=deleted)
 
 
+def find_queue_in(db: sqlite3.Connection, ref: str, now: datetime) -> tuple[Queue, str | None]:
+    """:func:`find_queue` inside a transaction the caller holds."""
+    return _find(db, ref, now)
+
+
 def list_queues(store: Store, *, deleted: bool = False) -> list[Queue]:
     """The live queues by name (with ``deleted``, the deleted ones as well)."""
     where = "" if deleted else "WHERE deleted_at IS NULL"
@@ -428,6 +450,11 @@ def _queue_map(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
         if r["queue_id"] in live
     }
     return QueueMap(live, default, by_route, projects, tickets, config)
+
+
+def queue_map_in(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
+    """:func:`queue_map` inside a transaction the caller holds."""
+    return _queue_map(db, config)
 
 
 def queue_map(store: Store, config: TorcaConfig) -> QueueMap:
@@ -669,10 +696,12 @@ def set_queue(
     default: bool = False,
     machines: Sequence[str] | Keep | None = "keep",
     base: str | Keep | None = "keep",
+    budget: Mapping[str, float | None] | None = None,
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
-    """Change a queue's settings; ``default`` moves the default flag to it. ``machines``
+    """Change a queue's settings; ``budget`` maps some of :data:`torca.queues.BUDGET_KEYS` to a
+    cap or ``None`` (no cap); ``default`` moves the default flag to it. ``machines``
     ``None`` lets the queue use any machine again, a list binds it (``"keep"``: unchanged).
     ``base`` ``None`` clears the queue's base branch (``"keep"``: unchanged).
 
@@ -688,12 +717,13 @@ def set_queue(
         machines = list(check_selectors(machines))
     if base != "keep" and base is not None:
         base = _check_base(base)
+    caps = {k: rules.check_budget(k, v) for k, v in (budget or {}).items()}
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
         if guard is not None:
             guard(queue)
-        wanted: dict[str, Any] = {}
+        wanted: dict[str, Any] = dict(caps)
         if priority is not None:
             wanted["priority"] = priority
         if weight is not None:
@@ -707,6 +737,8 @@ def set_queue(
         have = queue.settings()
         have.setdefault("machines", None)
         have.setdefault("base", None)
+        for key in rules.BUDGET_KEYS:
+            have.setdefault(key, None)
         new = {k: v for k, v in wanted.items() if have[k] != v}
         old = {k: have[k] for k in new}
         if default and not queue.is_default:
@@ -723,6 +755,10 @@ def set_queue(
             db.execute("UPDATE queues SET machines = ? WHERE id = ?", (text, queue.id))
         if "base" in new:
             db.execute("UPDATE queues SET base = ? WHERE id = ?", (new["base"], queue.id))
+        for key in rules.BUDGET_KEYS:
+            if key in new:
+                # ``key`` is one of the four names of BUDGET_KEYS; the value is a parameter.
+                db.execute(f"UPDATE queues SET {key} = ? WHERE id = ?", (new[key], queue.id))  # noqa: S608
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
         return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
@@ -1474,6 +1510,125 @@ def fold_projects(
             _close_empty(db, config, {q.id for q in made}, now)
         db.execute("UPDATE queue_upgrade SET done_at = ? WHERE id = 1", (_stamp(now),))
     return [_reread(store, q.id) for q in made]
+
+
+def line_in(db: sqlite3.Connection, config: TorcaConfig, ticket: Ticket) -> list[Ticket]:
+    """The line ``ticket`` is in: the ``held`` and ``ready`` tickets of its queue, whatever their
+    projects, by priority, place, age and id (:data:`torca.store.TICKET_ORDER`), the order the
+    planner takes them in."""
+    lookup = _queue_map(db, config)
+    queue_id = lookup.of(ticket).id
+    return [t for t in Store.lines(db) if lookup.of(t).id == queue_id]
+
+
+def line_in_store(store: Store, config: TorcaConfig, ticket: Ticket) -> list[Ticket]:
+    """:func:`line_in` in a read of its own."""
+    with store.read() as db:
+        return line_in(db, config, ticket)
+
+
+def line_places(store: Store, config: TorcaConfig) -> dict[int, tuple[str, int]]:
+    """``{ticket id: (queue name, place in its queue's line from 1)}`` of every held or ready
+    ticket; empty while the store has no queue."""
+    with store.read() as db:
+        try:
+            lookup = _queue_map(db, config)
+        except QueueNotFound:
+            return {}
+        counts: dict[str, int] = {}
+        out: dict[int, tuple[str, int]] = {}
+        for ticket in Store.lines(db):
+            queue = lookup.of(ticket)
+            counts[queue.id] = counts.get(queue.id, 0) + 1
+            out[ticket.id] = (queue.name, counts[queue.id])
+        return out
+
+
+def budget_fold_pending(store: Store) -> bool:
+    """True while the one-time copy of the projects' budget windows (:func:`fold_budgets`) is still
+    to be done: after the fold of the projects has run."""
+    with store.read() as db:
+        if (
+            db.execute("SELECT 1 FROM sqlite_master WHERE name = 'queue_upgrade'").fetchone()
+            is None
+        ):
+            return False
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(queue_upgrade)")}
+        if "budget_done_at" not in cols:
+            return False
+        row = db.execute(
+            "SELECT done_at, budget_done_at FROM queue_upgrade WHERE id = 1"
+        ).fetchone()
+        return row is not None and row["done_at"] is not None and row["budget_done_at"] is None
+
+
+def fold_budgets(store: Store, config: TorcaConfig) -> list[Queue]:
+    """The one-time step of LEAN-QUEUE-CONTROLS: a project's ``[projects.<p>.budget]`` windows
+    are copied to the queue its tickets are in, when that queue holds only that project: the
+    default queue too, or somebody with one repository and no queues would lose the cap. A queue
+    that already has a window keeps it. A cap of a project that shares its queue has no place:
+    it is logged with the command that sets one. One ``set`` event of the upgrade per queue; the
+    step is then marked done and never runs again. Returns the queues it changed."""
+    if not budget_fold_pending(store):
+        return []
+    now = store.clock()
+    changed: list[str] = []
+    lost: list[tuple[str, str]] = []
+    with store.transaction() as db:
+        row = db.execute("SELECT budget_done_at FROM queue_upgrade WHERE id = 1").fetchone()
+        if row is None or row["budget_done_at"] is not None or _default(db) is None:
+            return []
+        lookup = _queue_map(db, config)
+        held: dict[str, set[str]] = {}
+        for project in {*config.projects, *lookup.projects}:
+            held.setdefault(lookup.project_queue(project).id, set()).add(project)
+        for queue_id, projects in held.items():
+            queue = lookup.queues[queue_id]
+            if len(projects) != 1:
+                lost.extend((p, queue.name) for p in sorted(projects) if _has_cap(config, p))
+                continue
+            (project,) = projects
+            if project not in config.projects:
+                continue
+            table = config.projects[project].budget
+            new: dict[str, Any] = {}
+            for window in ("day", "month"):
+                cap = getattr(table, window)
+                if cap is None:
+                    continue
+                for unit, value in (("usd", cap.max_usd), ("jobs", cap.max_jobs)):
+                    key = f"budget_{window}_{unit}"
+                    if value is not None and getattr(queue, key) is None:
+                        new[key] = value
+            if not new:
+                continue
+            for key, value in new.items():
+                db.execute(f"UPDATE queues SET {key} = ? WHERE id = ?", (value, queue_id))  # noqa: S608
+            _touch(db, queue_id, now, UPGRADE_ACTOR)
+            _event(db, queue_id, now, UPGRADE_ACTOR, "set", dict.fromkeys(new), new)
+            changed.append(queue_id)
+        db.execute("UPDATE queue_upgrade SET budget_done_at = ? WHERE id = 1", (_stamp(now),))
+    for project, name in lost:
+        _log.warning(
+            "the budget of %s no longer applies: its queue %s holds other repositories too; set a "
+            "budget on the queue (torca queue set %s --budget-day-usd N) or give %s its own queue",
+            project,
+            name,
+            name,
+            project,
+        )
+    return [_reread(store, q) for q in changed]
+
+
+def _has_cap(config: TorcaConfig, project: str) -> bool:
+    """True when the profile of ``project`` sets a budget window with a cap in it."""
+    if project not in config.projects:
+        return False
+    table = config.projects[project].budget
+    return any(
+        cap is not None and (cap.max_usd is not None or cap.max_jobs is not None)
+        for cap in (table.day, table.month)
+    )
 
 
 def _reread(store: Store, queue_id: str) -> Queue:

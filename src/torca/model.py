@@ -439,8 +439,11 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner", "account", "queue"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account", "queue")
+PauseKind = Literal["all", "repo", "host", "runner", "account", "queue"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "repo", "host", "runner", "account", "queue")
+_OLD_REPO_KIND = "project"
+"""The form of a repository scope before ``repo:``; accepted on input, and the one workers that
+do not know ``repo:`` read (:data:`torca.contracts.pauses.WIRE_REPO_KIND`)."""
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
 _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
@@ -449,7 +452,8 @@ _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 class PauseScope:
     """What a pause covers.
 
-    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>``,
+    Forms: ``all``, ``repo:<r>`` (``project:<r>`` is accepted and read as ``repo:<r>``),
+    ``host:<h>``, ``runner:<r>``,
     ``account:<provider>/<label>`` (a quota account shared by the runners that name it) and
     ``queue:<id>`` (a ticket queue, ``docs/ticket-queues.md``; a person may name the queue, the
     pause commands store its id). Queue pauses are kept apart from the others in the envelope
@@ -460,6 +464,10 @@ class PauseScope:
     kind: PauseKind
     value: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind == _OLD_REPO_KIND:  # the old kind, given as a value: the same scope
+            object.__setattr__(self, "kind", "repo")
+
     @classmethod
     def parse(cls, text: str) -> PauseScope:
         """Parse a scope string; raise ``ValueError`` for any other form."""
@@ -467,6 +475,8 @@ class PauseScope:
         if text == "all":
             return cls("all")
         kind, sep, value = text.partition(":")
+        if kind == _OLD_REPO_KIND:
+            kind = "repo"
         if not sep or kind == "all":
             raise ValueError(f"invalid pause scope {text!r}: expected {_scope_forms()}")
         for known in _PAUSE_KINDS:
@@ -485,7 +495,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
+    return "all, repo:<r>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
 
 
 def _parse_scope(value: object) -> PauseScope:

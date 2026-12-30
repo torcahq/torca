@@ -1,7 +1,8 @@
 """Budget usage per project and window, counted from the Bridge store (SPEC §4.8).
 
-A budget caps the jobs and the money spent per day or per month, for one project or for the
-installation. Release 1 keeps no ``jobs`` ledger (F10): the source is the ``job.finished`` events
+A budget caps the jobs and the money spent per day or per month, for one ticket queue or for the
+installation (``[budget]``). A project's own budget is gone (LEAN-QUEUE-CONTROLS). Release 1 keeps
+no ``jobs`` ledger (F10): the source is the ``job.finished`` events
 (:data:`torca.core.report.FINISHED_EVENT`) that :meth:`torca.store.Store.list_events` returns.
 
 This module is pure arithmetic: it reads events and a clock and returns numbers and reason texts.
@@ -16,7 +17,7 @@ Reading ``[budget]`` from the config and acting on a reached budget is wired els
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from typing import Literal
@@ -39,7 +40,7 @@ __all__ = [
 Window = Literal["day", "month"]
 
 _NOT_COUNTED = frozenset({Outcome.DECLINED.value, Outcome.CANCELLED.value})
-_PROJECT_PREFIX = "project:"
+_QUEUE_PREFIX = "queue:"
 _WINDOW_TEXT: dict[Window, str] = {"day": "today", "month": "this month"}
 
 
@@ -47,26 +48,33 @@ _WINDOW_TEXT: dict[Window, str] = {"day": "today", "month": "this month"}
 class BudgetLimit:
     """One budget: at most ``max_jobs`` jobs and ``max_usd`` dollars per ``window``.
 
-    ``scope`` is ``"all"`` (every project) or ``"project:<name>"``. ``None`` means no cap.
+    ``scope`` is ``"all"`` (every queue) or ``"queue:<id>"``. ``None`` means no cap. ``name`` is
+    the queue's name for the reason texts.
     """
 
     scope: str
     window: Window
     max_jobs: int | None = None
     max_usd: float | None = None
+    name: str | None = None
 
     def __post_init__(self) -> None:
         if self.scope != "all" and not (
-            self.scope.startswith(_PROJECT_PREFIX) and len(self.scope) > len(_PROJECT_PREFIX)
+            self.scope.startswith(_QUEUE_PREFIX) and len(self.scope) > len(_QUEUE_PREFIX)
         ):
-            raise ValueError(f"budget scope must be 'all' or 'project:<name>', not {self.scope!r}")
+            raise ValueError(f"budget scope must be 'all' or 'queue:<id>', not {self.scope!r}")
         if self.window not in _WINDOW_TEXT:
             raise ValueError(f"budget window must be 'day' or 'month', not {self.window!r}")
 
     @property
-    def project(self) -> str | None:
-        """The project of a ``project:<name>`` scope; ``None`` for ``all``."""
-        return self.scope.removeprefix(_PROJECT_PREFIX) if self.scope != "all" else None
+    def label(self) -> str:
+        """``all`` or ``queue:<name>``: how status and metrics call the scope."""
+        return "all" if self.queue is None else f"queue:{self.name or self.queue}"
+
+    @property
+    def queue(self) -> str | None:
+        """The id of a ``queue:<id>`` scope; ``None`` for ``all``."""
+        return self.scope.removeprefix(_QUEUE_PREFIX) if self.scope != "all" else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,11 +121,11 @@ def _utc(ts: datetime) -> datetime:
     return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
 
 
-def _counts(event: Event, project: str | None) -> bool:
+def _counts(event: Event, in_scope: Callable[[Event], bool] | None) -> bool:
     if event.type != FINISHED_EVENT:
         return False
     data = event.data
-    if project is not None and data.get("project") != project:
+    if in_scope is not None and not in_scope(event):
         return False
     # ``outcome`` is what the run reported, ``decided`` what the policy made of it.
     return data.get("outcome") not in _NOT_COUNTED and data.get("decided") not in _NOT_COUNTED
@@ -136,18 +144,22 @@ def usage(
     now: datetime,
     tz: str,
     assumed_cost_usd: float,
+    in_scope: Callable[[Event], bool] | None = None,
 ) -> BudgetUsage:
     """Count the finished jobs of ``limit``'s scope in the window holding ``now``.
 
-    A ``job.finished`` event counts when its project matches the scope, its timestamp is in the
+    A ``job.finished`` event counts when ``in_scope`` accepts it (required for a ``queue:<id>``
+    scope: the Bridge knows which queue holds the event's ticket), its timestamp is in the
     window and the run was not declined or cancelled. Its cost is the event's ``cost_usd``, or
     ``assumed_cost_usd`` when the run reported none (a subscription login).
     """
+    if limit.queue is not None and in_scope is None:
+        raise ValueError("a queue budget needs in_scope to tell which events are the queue's")
     start, end = window_bounds(now, limit.window, tz)
     lo, hi = _utc(start), _utc(end)
     jobs, usd = 0, 0.0
     for event in events:
-        if not _counts(event, limit.project) or not lo <= _utc(event.ts) < hi:
+        if not _counts(event, in_scope) or not lo <= _utc(event.ts) < hi:
             continue
         jobs += 1
         usd += _cost(event, assumed_cost_usd)
@@ -158,11 +170,18 @@ def reached(used: BudgetUsage) -> str | None:
     """The reason text when a cap of ``used`` is reached, else ``None``.
 
     A cap is reached when the usage is at or above it (one more job would go over). The job cap
-    is reported first. For example ``budget: project app 20/20 jobs today`` or
-    ``budget: all 10.40/10.00 usd this month``.
+    is reported first. For example ``budget: all 20/20 jobs today`` or
+    ``budget: all 10.40/10.00 usd this month``; a queue says ``queue api is over its day budget``.
     """
     limit = used.limit
-    who = "all" if limit.project is None else f"project {limit.project}"
+    over = (limit.max_jobs is not None and used.jobs >= limit.max_jobs) or (
+        limit.max_usd is not None and used.usd >= limit.max_usd
+    )
+    if limit.queue is not None:
+        return (
+            f"queue {limit.name or limit.queue} is over its {limit.window} budget" if over else None
+        )
+    who = "all"
     when = _WINDOW_TEXT[limit.window]
     if limit.max_jobs is not None and used.jobs >= limit.max_jobs:
         return f"budget: {who} {used.jobs}/{limit.max_jobs} jobs {when}"

@@ -438,7 +438,7 @@ _PAUSE_SCRIPT = textwrap.dedent(
 
     def add(env):
         time.sleep(0.2)  # widen the read-modify-write window
-        pause = Pause(scope=PauseScope.parse(f"project:p{index}"), reason=PauseReason.MANUAL,
+        pause = Pause(scope=PauseScope.parse(f"repo:p{index}"), reason=PauseReason.MANUAL,
                       since=datetime.now(UTC), set_by="test")
         return env.model_copy(update={"pauses": [*env.pauses, pause]})
 
@@ -475,7 +475,7 @@ def test_update_pauses_concurrent(contract: tuple[PrefectServer, Any], tmp_path:
         out, _ = proc.communicate(timeout=120)
         assert proc.returncode == 0, out.decode(errors="replace")[-2000:]
     pauses = prefect_io.read_pauses().pauses
-    assert sorted(str(p.scope) for p in pauses) == sorted(f"project:p{i}" for i in range(8))
+    assert sorted(str(p.scope) for p in pauses) == sorted(f"repo:p{i}" for i in range(8))
 
 
 @pytest.fixture

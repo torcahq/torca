@@ -352,10 +352,10 @@ def test_paused_and_unstarted_runs_limit_the_pass(env: Env) -> None:
     assert env.item(b).state is ItemState.CLAIMED
 
     pause = Pause.model_validate(
-        {"scope": "project:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:FAKE"}
+        {"scope": "repo:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:FAKE"}
     )
     env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [pause]}))
-    assert intake_pass(env.deps(), dry_run=True).waiting[c].startswith("paused: project:api")
+    assert intake_pass(env.deps(), dry_run=True).waiting[c].startswith("paused: repo:api")
 
 
 def test_resolve_failure_is_a_reason(env: Env) -> None:

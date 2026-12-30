@@ -100,7 +100,7 @@ store once; it changes no order:
 
 Either way, a project's stored `weight` and `max_running` stay in the store and are not used. `torca project set
 --weight` and `--max-running` (and `--reset` of them) are refused with a message that names `torca queue set`;
-`weight` and `max_running` in `[projects.<p>]` are a warning of `torca config validate`. Runs submitted before the
+`weight` and `max_running` in `[repos.<p>]` are a warning of `torca config validate`. Runs submitted before the
 upgrade count for the queue their ticket is in now, not for the queue in their tag. If the step fails, or the pauses
 cannot be read, that pass starts no ticket, says why at error level, and the next pass tries again.
 
@@ -161,10 +161,39 @@ torca pause queue:nightly
 torca resume queue:nightly
 ```
 
+A repository can be paused with `repo:<name>` (`torca pause repo:api`); the old form `project:<name>` is accepted
+and shown as `repo:`. Workers of an older version still read `project:<name>`: the pauses are sent to them in that
+form for as long as `min_worker_version` lets them serve (see `WIRE_REPO_KIND` in `torca.contracts.pauses`).
+
 A paused queue starts nothing; the other queues go on, and its running jobs finish. The pause is kept with the queue's
 id, so it holds after a rename; `torca status` shows it with the queue's present name. Older workers never see a queue
 pause: it is kept apart from the other pauses (`queue_pauses` in `torca_pauses`), so no newer `min_worker_version`
 is needed.
+
+## Budget windows of a queue
+
+```
+torca queue set api --budget-day-usd 10 --budget-day-jobs 40
+torca queue set api --budget-month-usd none
+```
+
+A queue may have a cap on the dollars and the finished jobs per day and per month (`none` is no cap; the arithmetic,
+the windows and the pause are those of [budgets](budgets.md)). A job counts for the queue its ticket is in now. When a
+cap is reached the Bridge pauses that queue until the window ends (a pause of reason `budget`, `set_by = "budget"`),
+and its tickets wait with `queue api is over its day budget` (`month` for a month window). The other queues go on;
+`torca resume queue:api` starts it early, as for any pause. The overall `[budget]` stays and pauses every queue.
+A project's own `[projects.<p>.budget]` is ignored (`torca config validate` warns); at the upgrade the windows of a
+project are copied once to the queue made for it when that queue holds only that project (one `set` event of
+`torca:upgrade`). Each change is one `set` event with who, when, old and new value; the same value writes nothing.
+
+## The line of a queue
+
+`torca ticket move <id> --top|--bottom|--before <id>` orders a held or ready ticket inside **its queue's** line,
+whatever projects the queue holds; `--before` a ticket of another queue is refused with both queue names. The order
+is the one the planner takes: priority, then the place `move` gave, then age, then id, across all projects of the
+queue. `ticket list` and `ticket show` give the place in the line (`queue`, `queue_place`). Places stored before are
+kept as they are: the planner already read them as one line per queue, so no queue changes its order (store migration
+27 adds the budget columns and changes no place).
 
 ## Which machines a queue may use
 
@@ -259,7 +288,7 @@ watch all use it:
 - **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does
   not change the order.
 
-The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per project, so it
+The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per repository (`repo:<name>`), so it
 is made only when the failing base is the project's own. Tickets that fail verify on another base are handled as any
 failed ticket, and they never pause the project.
 
@@ -314,6 +343,11 @@ a queue already has writes nothing.
 
 ## A project's queue
 
+A project is now called a [repository profile](configuration.md#torcatoml-reposname) in the words people read (`[repos.<name>]`
+in `torca.toml`, `torca repo list|show|fold`); `torca project` stays as an alias for this release, and the name is
+still the stored key of the tickets. To join two profiles of one repository into one queue, use
+`torca repo fold <old> --into <repo> --queue <q>`.
+
 ```
 torca project list
 torca project show api
@@ -326,7 +360,7 @@ Each takes `--json` and works through the [remote CLI](remote-cli.md).
 - A project has no share and no limit of its own: its queue has them (`torca queue set <q> --weight N
   --max-running N|none`). `torca project set --weight` and `--max-running` are refused with a message that names
   `torca queue set`; so is `--reset weight` and `--reset max-running`. A `weight` or `max_running` set before is kept in
-  the store and not used. `weight` and `max_running` in `[projects.<p>]` of `torca.toml` are a warning of
+  the store and not used. `weight` and `max_running` in `[repos.<p>]` of `torca.toml` are a warning of
   `torca config validate`, and not used.
 - `--queue` is the same change as `torca queue assign <q> --project <p>`; `--reset queue` takes the stored queue
   away, so that the project's tickets go by their route again.
@@ -390,7 +424,7 @@ stored exactly as given and never changed by torca, and torca never writes its p
 Each project maps the tracker's words to torca's 0 to 100 in `torca.toml`:
 
 ```toml
-[projects.api]
+[repos.api]
 # The tracker's word (matched ignoring case and surrounding spaces) -> torca's priority.
 tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest = 10 }
 ```
@@ -432,10 +466,10 @@ not start following when a tracker word arrives later; `--follow-tracker` makes 
 ## From the web app
 
 A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
-counts, pause, old names, `closed_at`, `origin` (how it was made), and a deleted queue while it can be restored), and each ticket's and project's
+counts, pause, budget windows and their use, old names, `closed_at`, `origin` (how it was made), and a deleted queue while it can be restored), and each ticket's and project's
 queue, and each project's queue. With `[cloud] queue_actions = true` the web app can also
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue
-(`project.set`; a `weight` or `max_running` in it is refused like `torca project set --weight`); each request runs the same code as the command and the history names
+(`project.set`; `queue.set` also takes the four budget windows, null for none; a `weight` or `max_running` in it is refused like `torca project set --weight`); each request runs the same code as the command and the history names
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
 it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
 `ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker

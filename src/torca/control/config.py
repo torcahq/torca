@@ -4,7 +4,13 @@ import os
 
 from pydantic import Field
 
-from torca.config.load import ConfigError, load_config, load_host_config, removed_settings
+from torca.config.load import (
+    ConfigError,
+    legacy_tables,
+    load_config,
+    load_host_config,
+    removed_settings,
+)
 from torca.config.schema import (
     HostConfig,
     ProjectConfig,
@@ -65,6 +71,10 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
                 for key, message in error.problems
             )
     warnings.extend(
+        Failure(file=file, key="projects", message=message)
+        for file, message in legacy_tables(config_path)
+    )
+    warnings.extend(
         Failure(file=file, key=redact(key), message=message)
         for file, key, message in [
             *removed_settings(config_path),
@@ -75,17 +85,23 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
 
 
 def _unused_project_keys(config: TorcaConfig, path: StrPath | None) -> list[Failure]:
-    """A warning for each ``weight`` and ``max_running`` a project still sets: its queue decides
-    its share and limit (``docs/ticket-queues.md``)."""
+    """A warning for each key a repository profile still sets that means nothing in a profile:
+    ``weight`` and ``max_running`` (its queue decides, ``docs/ticket-queues.md``) and the
+    ``budget`` windows (``docs/configuration.md``)."""
+    advice = {
+        "weight": "set it on its queue (torca queue set --weight)",
+        "max_running": "set it on its queue (torca queue set --max-running)",
+        "budget": "set budget windows on its queue (torca queue set --budget-day-usd / "
+        "--budget-day-jobs and the month ones)",
+    }
     return [
         Failure(
             file=str(path) if path is not None else "torca.toml",
-            key=f"projects.{name}.{key}",
-            message=f"{key} of a project is not used any more: set it on its queue "
-            "(torca queue set --weight / --max-running)",
+            key=f"{config.profile_section(name)}.{name}.{key}",
+            message=f"{key} of a repository profile is not used any more: {text}",
         )
         for name, project in config.projects.items()
-        for key in ("weight", "max_running")
+        for key, text in advice.items()
         if key in project.model_fields_set
     ]
 

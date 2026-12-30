@@ -161,7 +161,7 @@ def check(
     tickets = _matching_tickets(store, project, base_commit, signature)
     if len(tickets) < VERIFY_PAUSE_THRESHOLD:
         return False
-    scope = PauseScope("project", project)
+    scope = PauseScope("repo", project)
     command = signature.splitlines()[0].removeprefix("$ ")
     new = Pause(
         scope=scope,
