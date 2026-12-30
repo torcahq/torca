@@ -1,4 +1,4 @@
-"""Intake with repositories that only the store knows (LEAN-REPOS-DB)."""
+"""Intake with repositories that only the store knows."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from torca.contracts.parts import ItemRef
 from torca.core.intake import intake_pass
 from torca.model import ItemState
 from torca.plugins import PublisherAuthError, PublisherUnavailable, RepoNotReachable
+
+pytestmark = pytest.mark.unknown_base
 
 
 class FakePublisher:
@@ -38,7 +40,9 @@ def bare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
             "publishers": {"github": {"type": "github"}},
         }
     )
-    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "from-git")
+    monkeypatch.setattr(
+        "torca.core.repo_access.remote_default_branch", lambda url, local: "from-git"
+    )
     return env
 
 
@@ -150,3 +154,83 @@ def test_the_entries_left_in_the_file_are_named_once(bare: Env) -> None:
     config.keep_file_projects()
     assert "can be deleted" in _imported(bare.store, config)[0]
     assert _imported(bare.store, config) == []
+
+
+def from_file(env: Env, **profile: object) -> ItemRef:
+    """A repository of the configuration file on a new Bridge, with one ticket."""
+    repo = {"repo": "https://github.com/acme/web", "publisher": "github", **profile}
+    env.config = TorcaConfig.model_validate(
+        {
+            "bridge": {"installation": INSTALLATION},
+            "publishers": {"github": {"type": "github"}},
+            "projects": {"web": repo},
+        }
+    )
+    env.config.keep_file_projects()
+    repo_store.ensure_imported(env.store, env.config)
+    return env.add(project="web")
+
+
+def test_a_private_repository_of_the_file_needs_no_base_branch(
+    bare: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Bridge reads the default branch once, with its own access to the forge."""
+    publisher = FakePublisher("trunk")
+    reachable(monkeypatch, publisher)
+    bare.host()
+    from_file(bare)
+    [chosen] = intake_pass(bare.deps()).selected
+    assert chosen.spec.repo.base_branch == "trunk"
+    bare.add(project="web")
+    assert len(intake_pass(bare.deps()).selected) == 1
+    assert publisher.asked == 1
+
+
+def test_a_repository_of_the_file_that_names_its_base_is_not_asked_about(
+    bare: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FakePublisher(RepoNotReachable("404"))
+    reachable(monkeypatch, publisher)
+    bare.host()
+    from_file(bare, base_branch="stage")
+    [chosen] = intake_pass(bare.deps()).selected
+    assert (chosen.spec.repo.base_branch, publisher.asked) == ("stage", 0)
+
+
+def test_a_ticket_waits_with_the_step_to_take_while_the_default_branch_is_unknown(
+    bare: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reachable(monkeypatch, object())  # a publisher that cannot be asked
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url, local: None)
+    bare.host()
+    ref = from_file(bare)
+    done = intake_pass(bare.deps())
+    assert done.selected == []
+    assert "torca repo set web --base" in done.reasons[ref].text
+    assert bare.item(ref).state is ItemState.READY
+
+
+def test_an_unknown_base_never_raises_outside_a_job_and_is_said_in_words(bare: Env) -> None:
+    """The landing watch, reports and web records go on for the other repositories."""
+    from torca.bases import UNKNOWN_BASE, shown_base, ticket_base
+
+    ref = from_file(bare)
+    base = shown_base(bare.config.projects["web"])
+    assert base == UNKNOWN_BASE
+    ticket = bare.store.get_ticket(int(ref.id))
+    assert ticket is not None
+    shown = ticket_base(ticket, None, None, base).describe()
+    assert shown == "the repository's default branch (not read yet)"
+
+
+@pytest.mark.parametrize("url", ["ext::sh -c 'touch {mark}'", "{path}", "file://{path}"])
+def test_only_the_protocols_of_a_forge_are_asked(tmp_path: Path, url: str) -> None:
+    import subprocess
+
+    from torca.core.repo_access import remote_default_branch
+
+    path, mark = tmp_path / "r.git", tmp_path / "mark"
+    make = ["git", "init", "-q", "--bare", "-b", "trunk", str(path)]
+    subprocess.run(make, check=True)  # noqa: S603
+    assert remote_default_branch(url.format(path=path, mark=mark)) is None
+    assert not mark.exists()

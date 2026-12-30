@@ -66,11 +66,19 @@ def test_the_old_store_works_on_after_the_migration(tmp_path: Path) -> None:
     assert entry.settings["context_repos"] == [
         {"url": "https://github.com/acme/lib", "dest": "lib"}
     ]
-    assert cfg.projects["api"].model_dump() == cfg.file_projects["api"].model_dump()
+    # Unset meant main in the version before: what worked here keeps its branch.
+    kept = {**cfg.file_projects["api"].model_dump(), "base_branch": "main"}
+    assert cfg.projects["api"].model_dump() == kept
     assert [t.project for t in store.list_tickets()] == ["api"]
     repo_store.ensure_imported(store, cfg)
     with store.read() as db:
         assert db.execute("SELECT COUNT(*) FROM repo_events").fetchone()[0] == events
+
+
+def test_a_new_bridge_keeps_an_unset_base_branch_unset(tmp_path: Path) -> None:
+    cfg = config()
+    repo_store.ensure_imported(Store(tmp_path / "torca.db", clock=lambda: NOW), cfg)
+    assert cfg.projects["api"].base_branch is None
 
 
 def test_file_and_store_that_differ_warn_and_the_store_wins(tmp_path: Path) -> None:

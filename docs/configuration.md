@@ -92,6 +92,7 @@ See [Which model a ticket takes](#which-model-a-ticket-takes).
 | `runner` | string | `claude` | a `[runners.<name>]` |
 | `route` | string | `default` | a `[routes.<name>]` |
 | `publisher` | string | none | the `[publishers.<name>]` a repository registered by a ticket gets when more than one could serve it; unset means the only one |
+| `protected_branches` | list of strings | `[]` | names and globs (`release/*`) a job never pushes to, besides the ticket's base and the repository's default branch as the remote reports it; a profile adds its own |
 | `git` | table | empty | commit identity of all projects |
 
 ### torca.toml: `[defaults.git]`, `[repos.<name>.git]`
@@ -174,7 +175,7 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
 | `runner` | string | from `[defaults]` | a `[runners.<name>]` |
 | `route` | string | from `[defaults]` | a `[routes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
-| `base_branch` | string | `main` | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
+| `base_branch` | string | the repository's default branch, read once by the Bridge | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
 | `branch_slug` | string | `{title}` | the readable part of the result branch; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `publisher` | string | **required** | a `[publishers.<name>]` |
@@ -183,7 +184,8 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
 | `open_pr` | boolean | `true` | open a pull request |
 | `draft` | boolean | `false` | open it as a draft |
 | `pr_title` | string | `{title}` | title of the pull request; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
-| `pr_labels` | list of strings | `["agent"]` | labels of the pull request |
+| `pr_labels` | list of strings | `[]` | labels of the pull request; torca finds its pull requests by branch, never by label |
+| `protected_branches` | list of strings | `[]` | names and globs (`release/*`) a job never pushes to, added to those of `[defaults]`; the ticket's base and the repository's default branch are always protected |
 | `workflow_push` | boolean | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | `prompt` | table | empty | the prompt of the agent |
 | `after_job` | list of strings | `[]` | shell commands run on the worker after every job, 60 s each |
@@ -443,7 +445,7 @@ See [writing-tickets.md](writing-tickets.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
+| `required_sections` | list of strings | `[]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
 
 ### torca.toml: `[cloud]`
@@ -733,7 +735,7 @@ ignored and `torca ticket show` says so. See [tiers-and-sizes.md](tiers-and-size
 
 ```toml
 [tickets]
-required_sections = ["Why", "What to build", "Tests"]
+required_sections = ["Why", "What to build", "Tests"]  # none by default
 ```
 
 ## torca Cloud

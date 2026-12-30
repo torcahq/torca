@@ -1,4 +1,4 @@
-"""``JobSpec`` (``torca.jobspec/1``): the payload of one job run (SPEC §4.2).
+"""``JobSpec`` (``torca.jobspec/1``): the payload of one job run.
 
 It is the only thing sent to a worker, and it holds no secrets.
 """
@@ -18,7 +18,7 @@ from torca.model import Outcome, job_key
 
 
 def _no_credentials(url: str) -> str:
-    """Refuse a URL that carries credentials (SPEC §10.2: URLs without credentials)."""
+    """Refuse a URL that carries credentials."""
     if "://" in url:
         parts = urlsplit(url)
         if parts.password is not None or (
@@ -68,7 +68,7 @@ class JobItem(ItemRef):
 class RepoRef(WireModel):
     """Where the job's code comes from.
 
-    ``url`` is the clone URL without credentials. ``start_ref`` (R31, F4) is checked out instead of
+    ``url`` is the clone URL without credentials. ``start_ref`` is checked out instead of
     the tip of ``base_branch``, for fix and sync jobs on an existing branch. ``local_path`` is
     the path of the project's torca repos entry on the Bridge (absolute), set only for a project
     whose publisher has ``type = "repos"``; ``url`` is then the entry's clone URL. ``http_path``
@@ -85,7 +85,7 @@ class RepoRef(WireModel):
 
 
 class RunnerSpec(WireModel):
-    """Which runner runs the agent and how (SPEC §4.2 ``runner``).
+    """Which runner runs the agent and how.
 
     ``name`` is the ``[runners.<name>]`` table; ``model`` is opaque to the core; ``options`` is
     checked by the runner's own options model. ``provider`` (the runner class's ``provider``) and
@@ -110,7 +110,7 @@ class RunnerSpec(WireModel):
 
 
 class VerifySpec(WireModel):
-    """Commands run after the agent (SPEC §4.2 ``verify``)."""
+    """Commands run after the agent."""
 
     commands: list[str] = Field(default_factory=list)
     timeout_s: int = Field(default=1800, gt=0)
@@ -122,9 +122,9 @@ PUBLISH_NONE = "none"
 
 
 class PublishSpec(WireModel):
-    """How the result is published (SPEC §4.2 ``publish``).
+    """How the result is published.
 
-    ``push_to`` (R31, F4) pushes onto this existing branch (fast-forward only, never force) and
+    ``push_to`` pushes onto this existing branch (fast-forward only, never force) and
     opens no new pull request. ``type`` is the publisher's ``type`` (``"github"``, ``"repos"``),
     or ``None`` for a publisher without a ``[publishers.<name>]`` table such as ``fake``.
 
@@ -142,6 +142,10 @@ class PublishSpec(WireModel):
     open_pr: bool = True
     draft: bool = False
     pr_labels: list[str] = Field(default_factory=list)
+    protected_branches: list[str] | None = None
+    """Names and globs a job never pushes to, besides the base branch and the remote's default
+    branch. ``None`` (a spec from an older Bridge) keeps the former fixed names ``main``,
+    ``stage`` and ``dev``. Added within major 1."""
     push_to: str | None = None
     workflow_push: bool = False
     """The worker's token may change CI workflow files; added within major 1."""
@@ -154,7 +158,7 @@ class PublishSpec(WireModel):
 
 
 class CleanupPolicy(WireModel):
-    """The resolved clean-up policy of the job's workspace (SPEC §6.2 ``[defaults.cleanup]``)."""
+    """The resolved clean-up policy of the job's workspace."""
 
     rebuildable: list[str] = Field(default_factory=list)
     delete_repo_on: list[Outcome] = Field(
@@ -164,7 +168,7 @@ class CleanupPolicy(WireModel):
 
 
 class ContextRepo(WireModel):
-    """A private repository cloned into the workspace, git-excluded and never pushed (R16)."""
+    """A private repository cloned into the workspace, git-excluded and never pushed."""
 
     url: CleanUrl
     dest: WorkspacePath

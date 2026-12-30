@@ -109,6 +109,16 @@ def _relative_dest(value: str) -> str:
     return value
 
 
+def _branch_pattern(value: str) -> str:
+    """A branch name or glob. A mistake here would protect nothing, so it is refused."""
+    name = value.removeprefix("refs/heads/")
+    if not name or name.startswith("refs/") or any(c.isspace() for c in name):
+        raise ValueError("expected a branch name or a glob, such as stage or release/*")
+    if name.count("[") != name.count("]"):
+        raise ValueError("expected a glob with every '[' closed")
+    return name
+
+
 def _installation(value: str) -> str:
     if not INSTALLATION_ID_PATTERN.fullmatch(value):
         raise ValueError("expected 1 to 32 letters, digits, '_' or '-'")
@@ -132,6 +142,7 @@ RepoUrl = Annotated[str, AfterValidator(_repo_url)]
 PositiveInt = Annotated[int, Field(gt=0)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
+BranchPattern = Annotated[str, AfterValidator(_branch_pattern)]
 
 
 def _title_template(value: str) -> str:
@@ -203,9 +214,12 @@ class DefaultsConfig(_Table):
     runner: Name = "claude"
     route: Name = "default"
     #: The publisher a repository registered by a ticket gets when more than one could serve it;
-    #: unset means the only one there is (LEAN-REPOS-DB).
+    #: unset means the only one there is.
     publisher: Name | None = None
     git: GitConfig = Field(default_factory=GitConfig)
+    #: Branches a job never pushes to, besides the ticket's base and the remote's default branch;
+    #: names and globs (``release/*``).
+    protected_branches: list[BranchPattern] = []
 
 
 class VerifyConfig(_Table):
@@ -306,7 +320,11 @@ class ProjectConfig(_Table):
     runner: Name | None = None
     route: Name | None = None
     repo: RepoUrl
-    base_branch: Name = "main"
+    #: Unset means the repository's default branch, as the remote reports it.
+    base_branch: Name | None = None
+    #: Branches a job never pushes to, besides the ticket's base and the remote's default
+    #: branch; names and globs. Added to those of ``[defaults]``.
+    protected_branches: list[BranchPattern] = []
     branch_prefix: Name = "torca"
     #: The readable part of the result branch, ``<prefix>/<id>-<slug>/r<run>``, before it is cut.
     branch_slug: TitleTemplate = "{title}"
@@ -316,7 +334,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_title: TitleTemplate = "{title}"
-    pr_labels: list[Name] = ["agent"]
+    #: Labels put on the pull request; none by default (torca finds its pull requests by branch).
+    pr_labels: list[Name] = []
     #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
     workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
@@ -338,7 +357,7 @@ class ProjectConfig(_Table):
     #: requests through (the landing watch).
     promote_via: Name | None = None
     landing: LandingConfig = Field(default_factory=LandingConfig)
-    #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
+    #: Fair share: the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
     #: Most jobs of the project running (or queued) at once; unset means no cap.
     max_running: PositiveInt | None = None
@@ -647,14 +666,14 @@ class TicketsConfig(_Table):
     """``[tickets]``: what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
-    required_sections: list[Name] = ["Why", "What to build", "Tests"]
+    required_sections: list[Name] = []
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
 
 
-#: Scopes a Bridge can accept in ``[cloud] accept`` (SPEC-R3-UI §4.2); ``share`` is always on.
+#: Scopes a Bridge can accept in ``[cloud] accept``; ``share`` is always on.
 CLOUD_SCOPES = ("tickets", "author", "config")
-#: Sections a Bridge can share in ``[cloud] share`` (SPEC-R3-UI §4.3); ``state`` is always shared.
+#: Sections a Bridge can share in ``[cloud] share``; ``state`` is always shared.
 CLOUD_SHARES = ("tickets", "logs", "config", "prefect")
 
 
@@ -701,7 +720,7 @@ def _unique(value: list[str]) -> list[str]:
 
 
 class CloudConfig(_Table):
-    """``[cloud]``: the connection to torca Cloud (SPEC-R3-UI §4). No table, no connection."""
+    """``[cloud]``: the connection to torca Cloud. No table, no connection."""
 
     url: Annotated[str, AfterValidator(_cloud_url)]
     #: A secret reference, never the token itself.
@@ -929,7 +948,7 @@ class HostJanitorConfig(_Table):
 
 
 class HostSandboxConfig(_Table):
-    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed.
 
     See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
     """

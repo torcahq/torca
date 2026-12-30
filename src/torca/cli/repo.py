@@ -187,7 +187,7 @@ def show_command(ctx: typer.Context, repo: RepoArg, json_output: JsonFlag = Fals
         ("name", _clean(r.name)),
         ("repository", _clean(r.address)),
         ("publisher", _clean(r.publisher)),
-        ("base", _clean(r.base_branch)),
+        ("base", _clean(r.base_branch or "the default branch (not read yet)")),
         ("queue", "-" if view.queue is None else f"{_clean(view.queue_name or '')} ({view.queue})"),
         ("tickets", f"{r.running} running, {r.ready} ready, {r.held} held"),
     ]

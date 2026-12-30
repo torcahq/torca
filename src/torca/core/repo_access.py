@@ -1,4 +1,4 @@
-"""Access to a repository the Bridge has not reached yet (LEAN-REPOS-DB).
+"""Access to a repository the Bridge has not reached yet, and its default branch.
 
 A repository made by a ticket or by ``torca repo add`` is not checked when it is made: the ticket
 is enough. Just before intake would use it, the publisher is asked once for the repository, with
@@ -6,8 +6,11 @@ the Bridge's read access. If it answers, the repository is marked reached and it
 kept (the base branch of a repository whose ``base_branch`` was not set). If the repository is not
 found, or the credentials are not allowed on it, every ready ticket of it becomes ``blocked`` with a
 comment that names the repository and the step to take. A blocked ticket is not tried again;
-``torca ticket requeue`` makes it ready, and the check then runs again. When the forge cannot
-answer (an outage, a rate limit), the tickets wait for the next pass. torca never creates a
+``torca ticket requeue`` makes it ready, and the check then runs again. A repository of the
+configuration file is asked the same way when it names no ``base_branch``. This is the only place
+that asks a remote for its default branch; everything else reads what the store kept. When the
+forge cannot answer (an outage, a rate limit), the tickets wait for the next pass. torca never
+creates a
 repository on the forge.
 """
 
@@ -24,10 +27,15 @@ from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.model import ItemState, WorkItem
-from torca.plugins import ItemRef, PublisherUnavailable, RepoNotReachable, RepoReader
+from torca.plugins import (
+    ItemRef,
+    PublisherUnavailable,
+    RepoNotReachable,
+    RepoReader,
+    TrackerAdapter,
+)
 from torca.redact import redact
 from torca.store import Store, StoreError
-from torca.trackers.tickets import TicketsTracker
 
 __all__ = ["BLOCKED_NOTE", "check_ready", "remote_default_branch"]
 
@@ -38,12 +46,20 @@ BLOCKED_NOTE = "the publisher cannot reach the repository"
 _PER_PASS = 8
 
 
-def remote_default_branch(url: str) -> str | None:
+def remote_default_branch(url: str, *, local: bool = False) -> str | None:
     """The branch ``HEAD`` of the remote at ``url`` points to, read with no credentials and no
-    prompt; ``None`` when it cannot be read (a private repository, no network)."""
-    env = {"GIT_TERMINAL_PROMPT": "0", "PATH": os.environ.get("PATH", ""), "GIT_ASKPASS": "true"}
+    prompt; ``None`` when it cannot be read (a private repository, no network). Git may use only
+    the network protocols of a forge, never a command (``ext::``); ``local`` also allows a path,
+    for an address the operator wrote in the configuration file."""
+    env = {
+        "GIT_TERMINAL_PROMPT": "0",
+        "PATH": os.environ.get("PATH", ""),
+        "GIT_ASKPASS": "true",
+        "GIT_ALLOW_PROTOCOL": "http:https:ssh:file" if local else "http:https:ssh",
+        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10",
+    }
     try:
-        done = subprocess.run(  # noqa: S603 - fixed arguments, the url is checked at registration
+        done = subprocess.run(  # noqa: S603 - fixed arguments; env limits the protocols
             ["git", "ls-remote", "--symref", "--", url, "HEAD"],  # noqa: S607
             capture_output=True,
             text=True,
@@ -81,6 +97,16 @@ class _Look:
     refused: str | None = None
 
 
+def _forge(config: TorcaConfig, entry: repo_store.Entry) -> str:
+    """The publisher that can ask the forge: for a repository whose results go to torca repos, the
+    one its pull requests go through."""
+    through = entry.settings.get("promote_via")
+    table = config.publishers.get(entry.publisher)
+    if table is not None and table.type == "repos" and isinstance(through, str):
+        return through
+    return entry.publisher
+
+
 def _look(publisher: object, entry: repo_store.Entry) -> _Look:
     """Ask the publisher for the repository. Only "not found" and "not allowed" stop a ticket.
 
@@ -102,24 +128,26 @@ def _look(publisher: object, entry: repo_store.Entry) -> _Look:
             _log.warning("repository %s: access could not be checked: %s", entry.name, error)
     else:
         _log.info("repository %s: its publisher has no access check", entry.name)
-    branch = remote_default_branch(entry.address)
+    branch = remote_default_branch(entry.address, local=entry.how == "file")
     return _Look(use=True, reached=branch is not None, branch=branch)
 
 
 def check_ready(
     config: TorcaConfig,
     store: Store,
-    tracker: TicketsTracker,
+    tracker: TrackerAdapter,
     items: Sequence[WorkItem],
     publisher_of: Callable[[TorcaConfig, str], object],
 ) -> list[WorkItem]:
     """The ``items`` that may go on: those of a repository that was reached or is not checked
-    (one made by the file), without the ones just blocked and those whose forge cannot answer
-    now. Writes only for repositories that were never checked. A problem with one repository
-    never stops the pass."""
+    (one of the file that names its base branch), without the ones just blocked and those whose
+    forge cannot answer now. Writes only for repositories that were never checked. A problem with
+    one repository never stops the pass."""
     with store.read() as db:
         unchecked = {
-            e.name: e for e in repo_store.rows(db) if e.how != "file" and not e.access_checked_at
+            e.name: e
+            for e in repo_store.rows(db)
+            if not e.access_checked_at and (e.how != "file" or e.base_branch is None)
         }
     if not unchecked or store.read_only:
         return list(items)
@@ -136,7 +164,7 @@ def check_ready(
             continue
         entry = unchecked[name]
         try:
-            publisher = publisher_of(config, entry.publisher)
+            publisher = publisher_of(config, _forge(config, entry))
         except Exception as error:
             _log.warning("repository %s: its publisher cannot be used: %s", name, error)
             publisher = None
@@ -148,7 +176,7 @@ def check_ready(
                 _log.warning("repository %s: %s", name, error)
         if look.use:
             if look.branch is None and entry.base_branch is None:
-                _log.warning("repository %s: no default branch found; main is used", name)
+                _log.warning("repository %s: no default branch found, set one", name)
             continue
         held_back.update(i.ref for i in waiting)
         if look.refused is None:

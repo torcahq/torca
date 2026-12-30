@@ -45,6 +45,16 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _the_default_branch_is_main(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository without a ``base_branch`` has ``main``, as if the access check had read it.
+    A test of the unknown case has the mark ``unknown_base``."""
+    if request.node.get_closest_marker("unknown_base") is None:
+        monkeypatch.setattr("torca.bases._UNREAD", "main")
+
+
+@pytest.fixture(autouse=True)
 def _never_the_real_state_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:

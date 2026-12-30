@@ -270,8 +270,14 @@ def ensure_imported(store: Store, config: TorcaConfig, actor: str = "bridge") ->
         with store.transaction() as db:
             if not imported(db):
                 at = store.clock()
+                used = db.execute(
+                    "SELECT EXISTS (SELECT 1 FROM tickets)"
+                    " OR EXISTS (SELECT 1 FROM events WHERE type LIKE 'job.%')"
+                ).fetchone()[0]
                 for name, prof in sorted(file_profiles.items()):
                     columns, settings = _split(prof)
+                    if used:  # an older version worked here, where unset meant main: keep it
+                        columns.setdefault("base_branch", "main")
                     _insert(
                         db,
                         name,

@@ -1,4 +1,4 @@
-"""The base branch of a job (LEAN-TICKET-BASE, ``docs/ticket-queues.md``).
+"""The base branch of a job (``docs/ticket-queues.md``).
 
 A ticket's base is the branch its job clones from and its pull request targets. It is the ticket's
 own ``base``, else its queue's, else the project's ``base_branch``. :func:`resolve_base` is the one
@@ -17,10 +17,22 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from torca.config.schema import ProjectConfig
     from torca.model import WorkItem
     from torca.store import Ticket
 
-__all__ = ["Base", "check_base", "item_base", "resolve_base", "ticket_base"]
+__all__ = [
+    "UNKNOWN_BASE",
+    "Base",
+    "BaseUnknown",
+    "check_base",
+    "item_base",
+    "known_base",
+    "project_base",
+    "resolve_base",
+    "shown_base",
+    "ticket_base",
+]
 
 #: What ``git check-ref-format --branch`` refuses, as :mod:`torca.codestore` has it.
 _BAD = re.compile(r"(^[-/.+])|/\.|\.\.|//|@\{|^@$|[~^:?*\[\\]|(\.lock|/|\.)$")
@@ -58,6 +70,8 @@ class Base:
 
     def describe(self) -> str:
         """``release/2 (queue ml)`` for people."""
+        if self.name == UNKNOWN_BASE:
+            return "the repository's default branch (not read yet)"
         where = (
             self.source.replace(":", " ", 1) if self.source.startswith("queue:") else self.source
         )
@@ -107,3 +121,39 @@ def item_base(item: WorkItem, project_base: str) -> Base:
         source = item.base_source or FROM_TICKET
         return Base(item.base, source, kept=bool(item.base_kept))
     return Base(project_base, FROM_PROJECT)
+
+
+#: The base while the repository's default branch is not known. It is what git and the forges call
+#: the default branch, so a call that is given it asks for the right branch or fails by itself.
+UNKNOWN_BASE = "HEAD"
+
+#: What :func:`known_base` says of a base that was never read. Only the tests give it a name.
+_UNREAD: str | None = None
+
+
+class BaseUnknown(ValueError):
+    """A repository without a ``base_branch`` whose default branch the Bridge has not read."""
+
+
+def known_base(project: ProjectConfig) -> str | None:
+    """The project's base as the Bridge knows it: its ``base_branch``, which the store fills with
+    the default branch the access check read (:mod:`torca.core.repo_access`). Never asks the
+    network, so every pass, view and web record may call it as often as it likes."""
+    return project.base_branch or _UNREAD
+
+
+def shown_base(project: ProjectConfig) -> str:
+    """:func:`known_base`, or :data:`UNKNOWN_BASE`. Never raises: one repository whose default
+    branch cannot be read must not stop the work of the others."""
+    return known_base(project) or UNKNOWN_BASE
+
+
+def project_base(name: str, project: ProjectConfig) -> str:
+    """:func:`known_base` where a job needs a real branch name; raises :class:`BaseUnknown`."""
+    base = known_base(project)
+    if base is None:
+        raise BaseUnknown(
+            f"the default branch of {project.repo} is not known yet: the Bridge reads it in its "
+            f"next pass. If this stays, set it: torca repo set {name} --base <branch>"
+        )
+    return base
