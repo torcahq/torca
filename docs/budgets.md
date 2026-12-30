@@ -25,7 +25,8 @@ web app changes them with the `queue.set` request.
 
 A project's `[projects.<p>.budget]` is not used any more: `torca config validate` warns of it. When the Bridge is
 upgraded, the windows of a project are copied once to the queue made for it, when that queue holds only that
-project; otherwise they are dropped and the queue gets none. A job counts for the queue its ticket is in now.
+project (the default queue too). When the queue holds several repositories the windows cannot be copied: the Bridge
+logs a warning that names the repository, the queue and the command that sets a budget. A job counts for the queue its ticket is in now.
 
 Every `max_jobs` and `max_usd` is optional; one that is not set is no cap. `window_tz` and `assumed_cost_usd` are
 read from `[budget]` only.

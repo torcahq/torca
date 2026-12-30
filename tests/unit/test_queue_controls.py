@@ -127,12 +127,12 @@ def test_the_order_of_every_queue_is_the_same_after_the_migration(tmp_path: Path
 
 
 def test_project_windows_are_copied_to_a_queue_that_holds_only_that_project(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     config = _config(
         solo={"month": {"max_usd": 20}, "day": {"max_jobs": 3}},
         api={"day": {"max_jobs": 5}},  # its queue holds web too: not copied
-        docs={"day": {"max_jobs": 1}},  # in the default queue: not copied
+        docs={"day": {"max_jobs": 1}},  # alone in the default queue: copied
     )
     _store_of_schema_26(tmp_path / DB_NAME)
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
@@ -142,8 +142,12 @@ def test_project_windows_are_copied_to_a_queue_that_holds_only_that_project(
         db.execute("UPDATE queue_upgrade SET done_at = '2026-06-01T00:00:00.000000Z'")
     changed = queue_store.fold_budgets(store, config)
 
-    assert [q.name for q in changed] == ["solo"]
-    solo = changed[0]
+    assert sorted(q.name for q in changed) == ["default", "solo"]
+    solo = next(q for q in changed if q.name == "solo")
+    assert next(q for q in changed if q.name == "default").budget_day_jobs == 1
+    (lost,) = [r.getMessage() for r in caplog.records if "no longer applies" in r.getMessage()]
+    assert lost.startswith("the budget of api no longer applies: its queue gold")
+    assert "torca queue set gold --budget-day-usd" in lost
     assert (solo.budget_day_jobs, solo.budget_month_usd) == (3, 20.0)
     assert (solo.budget_day_usd, solo.budget_month_jobs) == (None, None)
     gold = queue_store.find_queue(store, "gold")[0]
