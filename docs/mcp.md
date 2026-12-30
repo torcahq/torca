@@ -30,12 +30,15 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 
 | Tool | What it does |
 |---|---|
-| `torca_guide` | The text of `torca ticket guide`: the story file format, required sections, projects and an example. |
+| `torca_guide` | The text of `torca ticket guide`: the story file format, required sections, projects and an example, then one line that names `repos_list`, `queues_list` and `plan_show`. |
 | `tickets_validate` | Checks a story file (`torca.tickets/1`, YAML or JSON, given as text). Returns `valid`, every error (`ref`, `field`, `message`), `warnings` (same keys) and, when valid, what each ticket would run with, what it would wait for (`would_wait_for`, `wait_notes`: see [writing tickets](writing-tickets.md#what-a-ticket-would-wait-for)) and, per ticket, whether its `external_ref` exists (`created` false, with its `id` and `state`). Adds nothing. |
 | `tickets_add` | Adds every ticket of a story file in one batch, or none of them. Always `held`. Returns the batch id (`null` when nothing was added), `tickets` (each ref to its id), `refs` (per ref `id`, `created`, `state`), `would_wait_for` and `wait_notes` (per ref, as `tickets_validate` gives them, read before the tickets were added), `created` (how many) and `warnings`. A ticket whose `external_ref` exists is not added and not changed, so a file can be added twice. |
 | `tickets_find` | Finds tickets, newest change first, as short rows. See [Finding tickets](#finding-tickets). |
 | `tickets_list` | The older name: the first tickets by priority as short rows, with `total`. Filters: `state` (a list), `project`, `batch`; `limit` (default 20, at most 100). Use `tickets_find` to page. |
 | `ticket_show` | One short answer on a ticket: why it waits, its run, what was pushed, what failed, what can be done now. See [ticket_show](#ticket_show). |
+| `repos_list` | The repositories: `name`, `address`, `base_branch`, `queue`, what a ticket runs with when it names nothing (`model`, `timeout_s`, `max_turns`, `budget_usd`), `paused`, and the `running`, `ready` and `held` counts; with `required_sections` for the installation. Never a token, a secret's name or a local path. |
+| `queues_list` | The queues, closed ones too: `name`, `priority`, `weight`, `limit` (most running at once, `null` for none), `running`, `ready`, `held`, `paused`, `closed`. |
+| `plan_show` | What the last intake pass starts next and what it holds back. See [Looking before writing](#looking-before-writing). |
 | `capacity` | The routes and their waiting jobs, hosts with a fresh report and their free slots, the total of free slots, and the active pauses. |
 
 The resource `torca://guide` holds the same text as `torca_guide`. The prompt `plan_to_tickets` takes a plan and
@@ -72,6 +75,22 @@ The filtering, the counting and the page are done by the database, not after rea
 
 `tickets_list` answers `total` and `tickets` in the same short rows, ordered by priority. It used to
 return every matching ticket with all its fields; use `ticket_show` for those.
+
+### Looking before writing
+
+`repos_list`, `queues_list` and `plan_show` read what `torca repo list`, `torca queue list` and `torca plan`
+read, and change nothing. A field is always present; `null` means not known or not set, never a guess. `paused` is
+`null` when the Bridge's pauses cannot be read (it is not `false` then); a pause of everything counts for every
+repository and queue.
+
+`plan_show` takes `repo`, `queue` (a name or an old name still in use) and `limit` (default 20, 1 to 100, for each
+of the two lists). The answer has `at` (the time of the last pass, `null` before the first one), `age_s`, `stale`
+(the pass is older than ten intake polls, five minutes at least) and `note` (what to do when there is no pass or it
+is stale: then places and reasons are old too), `old` (the last pass could not work out a forecast), `starts_next`
+(`position`, `ticket_id`, `repo`, `queue`, `likely_host`, `eta_s`, `starts_at`) with `starts_next_total`, and
+`held_back` (`ticket_id`, `repo`, `queue` and `reason` with `code`, `text`, `ticket`, `path`) with
+`held_back_total`. Before the first pass the answer is empty with a `note`, not an error. A `path` comes from a
+ticket's `touches`, written by others: it, and the `text` that repeats it, are quoted as untrusted text.
 
 ### ticket_show
 
@@ -133,7 +152,7 @@ The server cannot approve tickets, but an agent with a shell on the workstation 
 
 ## Adding a group of tools
 
-The tools live in `src/torca/mcp/tools/`, one module per group (`guide.py`, `tickets.py`, `capacity.py`).
+The tools live in `src/torca/mcp/tools/`, one module per group (`guide.py`, `tickets.py`, `capacity.py`, `lookup.py`).
 `torca mcp` imports every module there and calls its `register(server, config_path)`; no list needs editing, a new
 group is a new file. The shared helpers (`quote_untrusted`, `tool_errors`, `mcp_creator`, the annotations) are in
 `torca/mcp/common.py`. A tool calls one `torca.control` function and holds no logic of its own.

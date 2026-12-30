@@ -24,6 +24,7 @@ from torca.config.schema import ProjectConfig, TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.control.queues import QueueError, actor_here, open_queues
 from torca.model import ItemState
+from torca.redact import redact_model
 from torca.store import Store, StoreError
 
 __all__ = [
@@ -33,6 +34,8 @@ __all__ = [
     "RepoListView",
     "RepoSetView",
     "RepoShowView",
+    "RepoSummary",
+    "RepoSummaryView",
     "RepoView",
     "add_repo",
     "fold_repo",
@@ -41,6 +44,7 @@ __all__ = [
     "remove_repo",
     "set_repo",
     "show_repo",
+    "summarize_repos",
 ]
 
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
@@ -148,6 +152,77 @@ def list_repos(config_path: str | None = None) -> RepoListView:
     config, store = open_queues(config_path)
     with _errors():
         return RepoListView(repos=_views(config, store))
+
+
+class RepoSummary(ViewModel):
+    """What a planning agent needs of a repository before it writes a ticket for it. Every
+    field is always present; ``None`` is unknown or not set (never a guess). No token, secret
+    name or local path."""
+
+    name: str
+    address: str
+    #: ``None``: the repository's default branch, which the Bridge has not read yet.
+    base_branch: str | None
+    #: The name of the queue its tickets that no person moved are in; ``None`` before the store
+    #: has queues.
+    queue: str | None
+    #: What a ticket of this repository runs with when it names nothing: the repository's own
+    #: value, else ``[defaults]``.
+    model: str
+    timeout_s: float
+    max_turns: int
+    #: ``None``: no cap.
+    budget_usd: float | None
+    #: A pause of the repository, or of everything, is in force; ``None``: the pauses could not
+    #: be read.
+    paused: bool | None
+    running: int
+    ready: int
+    held: int
+
+
+class RepoSummaryView(ViewModel):
+    repos: list[RepoSummary]
+    #: The sections every ticket body needs (one list for the installation).
+    required_sections: list[str]
+
+
+def summarize_repos(config_path: str | None = None) -> RepoSummaryView:
+    """:func:`list_repos` with the defaults a ticket gets, its queue and whether it is paused."""
+    from torca.control import pauses
+
+    config, store = open_queues(config_path)
+    with _errors():
+        views = _views(config, store)
+        try:
+            lookup: queue_store.QueueMap | None = queue_store.queue_map(store, config)
+        except queue_store.QueueNotFound:
+            lookup = None
+    scopes = pauses.active_scopes(config)
+    defaults = config.defaults
+    out = []
+    for view in views:
+        profile = config.projects[view.name]
+        budget = profile.budget_usd if profile.budget_usd is not None else defaults.budget_usd
+        out.append(
+            RepoSummary(
+                name=view.name,
+                address=view.address,
+                base_branch=view.base_branch,
+                queue=None if lookup is None else lookup.project_queue(view.name).name,
+                model=profile.model or defaults.model,
+                timeout_s=profile.timeout_s or defaults.timeout_s,
+                max_turns=profile.max_turns or defaults.max_turns,
+                budget_usd=budget,
+                paused=None if scopes is None else bool({"all", f"repo:{view.name}"} & scopes),
+                running=view.running,
+                ready=view.ready,
+                held=view.held,
+            )
+        )
+    return redact_model(
+        RepoSummaryView(repos=out, required_sections=list(config.tickets.required_sections))
+    )
 
 
 def read_repos(config: TorcaConfig, store: Store) -> list[RepoView]:
