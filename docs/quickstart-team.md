@@ -103,7 +103,7 @@ accepting.
 
 | In `torca.toml` | Effect |
 |---|---|
-| `weight = 2` and `weight = 1` | `app` gets about two jobs for each job of `site` when both have work ([fair share](configuration.md#fair-share)) |
+| `torca queue set app --weight 2` | the queue of `app` gets about two jobs for each job of the queue of `site` when both have work ([fair share](configuration.md#fair-share)) |
 | `[tiers.standard]` `chain` | Claude first; Codex when Claude is paused, busy or has no free machine ([tier chains](tiers.md)) |
 | `publisher = "store"` | workers push to torca repos on the Bridge and hold no GitHub token ([torca repos](repos.md)) |
 | `promote = "on_pass"` | a passing result of `app` is pushed to GitHub and gets a pull request ([promote](promote.md)) |

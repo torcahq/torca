@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import itertools
 import random
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from tests.unit.test_plan import INTERVAL, NOW, cand, host, ref
 from torca.contracts.hostreport import HostReport
-from torca.plan import Candidate, Plan, PlanInputs, plan
+from torca.plan import Candidate, Plan, PlanInputs, PlanQueue, plan
 
 FAIR = {"web": 1, "api": 1}
 
 
 def run(candidates: list[Candidate], hosts: list[HostReport], **kw: Any) -> Plan:
+    shares = kw.pop("weights", None)
+    if shares:  # a queue of its own for each project, as the upgrade makes them
+        kw["queues"] = {
+            f"q_{n}": PlanQueue(id=f"q_{n}", name=n, weight=w) for n, w in shares.items()
+        }
+        candidates = [replace(c, queue=f"q_{c.spec.project}") for c in candidates]
     return plan(
         PlanInputs(
             candidates=candidates,
@@ -61,7 +68,7 @@ def test_behind_counts_runs_of_other_routes_on_the_same_hosts() -> None:
     cs, hosts = two_routes()
     got = run(cs, hosts, weights=FAIR)
     # w2 comes before a1 in priority order, but api was behind and took the shared slot.
-    assert got.waiting[ref("w2")] == "fair share: project api is behind"
+    assert got.waiting[ref("w2")] == "behind queue api"
 
 
 @pytest.mark.parametrize("first", ["x", "y"])

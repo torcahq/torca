@@ -51,7 +51,9 @@ def _with_versions(
             )
     if not found:
         return view
-    return control.ValidationView(ok=False, failures=[*found, *view.failures])
+    return control.ValidationView(
+        ok=False, failures=[*found, *view.failures], warnings=view.warnings
+    )
 
 
 @app.command()

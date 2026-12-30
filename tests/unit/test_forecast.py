@@ -10,10 +10,22 @@ from typing import Any
 from tests.unit.test_plan import INTERVAL, NOW, cand, host
 from torca.contracts.hostreport import HostReport
 from torca.forecast import Forecast, ForecastInputs, Job, forecast, usual_time
-from torca.plan import Candidate, PlanInputs, plan
+from torca.plan import Candidate, PlanInputs, PlanQueue, plan
+
+
+def qs(by_project: dict[str, int]) -> dict[str, int]:
+    """Running jobs per project as per queue: each project has a queue ``q_<project>``."""
+    return {f"q_{p}": n for p, n in by_project.items()}
 
 
 def inputs(candidates: list[Candidate], hosts: list[HostReport], **kw: Any) -> PlanInputs:
+    shares = kw.pop("weights", None)
+    if shares:  # a queue of its own for each project, as the upgrade makes them
+        kw["queues"] = {
+            f"q_{n}": PlanQueue(id=f"q_{n}", name=n, weight=w) for n, w in shares.items()
+        }
+        candidates = [replace(c, queue=f"q_{c.spec.project}") for c in candidates]
+        kw["running_by_queue"] = qs(kw.get("running_by_project", {}))
     base: dict[str, Any] = {
         "candidates": candidates,
         "unmatched": [],
@@ -33,6 +45,7 @@ def running(project: str, host_name: str, minutes_ago: float) -> Job:
         project=project,
         route="default",
         runner="claude",
+        queue=f"q_{project}",
         host=host_name,
         started_at=NOW - timedelta(minutes=minutes_ago),
     )
@@ -64,6 +77,7 @@ def test_first_positions_are_what_the_next_pass_starts() -> None:
     candidates = [cand(f"{p}{i}", project=p, age_min=i) for i in range(4) for p in "abc"]
     by_project = {"a": 2, "b": 1, "c": 1}
     base = inputs(candidates, hosts, weights=weights, running_by_project=by_project)
+    candidates = list(base.candidates)  # each in the queue of its project
     durations = {"a": [3600.0] * 3, "b": [1200.0] * 3, "c": [7200.0] * 3}
     found = forecast(
         ForecastInputs(plan=base, running=jobs, durations=durations, pool_durations=[600.0] * 9)
@@ -80,6 +94,7 @@ def test_first_positions_are_what_the_next_pass_starts() -> None:
             host("h2", limit=2, used=1).model_copy(update={"ts": NOW + timedelta(minutes=5)}),
         ],
         running_by_project={"a": 2, "c": 1},
+        running_by_queue=qs({"a": 2, "c": 1}),
     )
     really = plan(later)
     assert [c.item.ref for c in really.selected] == [p.ref for p in first]
@@ -98,6 +113,7 @@ def test_first_positions_are_what_the_next_pass_starts() -> None:
             host("h2", limit=2, used=2).model_copy(update={"ts": NOW + timedelta(minutes=10)}),
         ],
         running_by_project={"a": 1, "b": 1, "c": 1},
+        running_by_queue=qs({"a": 1, "b": 1, "c": 1}),
     )
     assert [c.item.ref for c in plan(after).selected] == [p.ref for p in second]
     assert [p.host for p in second] == ["h1"]
@@ -219,6 +235,7 @@ def test_200_tickets_and_16_slots_well_under_a_second() -> None:
         max_claims_per_pass=5,
         weights={"a": 3, "b": 2, "c": 1},
         running_by_project={"a": 16},
+        running_by_queue=qs({"a": 16}),
     )
     given = ForecastInputs(
         plan=base,

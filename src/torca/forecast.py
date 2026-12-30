@@ -197,7 +197,6 @@ class _Copy:
         self.by_project: dict[str, int] = dict(base.running_by_project)
         self.by_runner: dict[str, int] = dict(base.running_by_runner)
         self.by_queue: dict[str, int] = dict(base.running_by_queue)
-        self.by_queue_project: dict[tuple[str, str], int] = dict(base.running_by_queue_project)
         self.inflight: list[InflightItem] = list(base.inflight)
         self.placed: list[Placed] = []
         # Other moments the planner's answer can change: a pause or a quota window ends.
@@ -233,7 +232,6 @@ class _Copy:
                 _add(self.by_runner, job.runner, -1)
             if job.queue:
                 _add(self.by_queue, job.queue, -1)
-                _add(self.by_queue_project, (job.queue, job.project), -1)
             host = run.host
             if host is not None and host.used > 0:
                 host.used -= 1
@@ -326,7 +324,6 @@ class _Copy:
             running_by_project=self.by_project,
             running_by_runner=self.by_runner,
             running_by_queue=self.by_queue,
-            running_by_queue_project=self.by_queue_project,
             inflight=self.inflight,
         )
 
@@ -347,7 +344,6 @@ class _Copy:
             _add(self.by_runner, spec.runner.name, 1)
             if c.queue:
                 _add(self.by_queue, c.queue, 1)
-                _add(self.by_queue_project, (c.queue, spec.project), 1)
             if c.item.touches:
                 repo = spec.repo.slug or spec.repo.url
                 self.inflight.append(

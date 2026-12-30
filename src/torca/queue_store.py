@@ -43,6 +43,7 @@ __all__ = [
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
+    "fold_projects",
     "hand_over_in",
     "list_queues",
     "project_queue_in",
@@ -50,7 +51,6 @@ __all__ = [
     "queue_id_of_item",
     "queue_map",
     "queue_of_ticket",
-    "queue_shares_in_effect",
     "queue_spec_problem",
     "reconcile_closing",
     "rename_queue",
@@ -64,6 +64,8 @@ __all__ = [
 
 #: Who made the queues of the configured routes.
 CONFIG_ACTOR = "torca:config"
+#: Who makes the queues of projects at the upgrade to one rule.
+UPGRADE_ACTOR = "torca:upgrade"
 #: Who closes and opens the queues in a reconcile pass.
 RECONCILE_ACTOR = "torca:reconcile"
 #: The queue a hand-over made closes by itself when none of its tickets is in one of these states.
@@ -519,29 +521,6 @@ def share_pct(queue: Queue, queues: Iterable[Queue]) -> float:
         and q.id != queue.id
     ) + max(1, queue.weight)
     return round(100 * max(1, queue.weight) / total, 1)
-
-
-#: The settings whose change by a person turns on the queue rule of the planner.
-_SHARE_SETTINGS = ("priority", "weight", "max_running")
-
-
-def queue_shares_in_effect(store: Store) -> bool:
-    """Whether the planner chooses by queue priority, queue share and then project share
-    (``docs/ticket-queues.md``): from the first time a person made a queue or changed a queue's
-    priority, weight or limit, even if it was changed back or deleted later. Before that, the
-    queues of an upgrade (one per route, all alike) decide nothing and the fair share runs over all
-    projects, as before queues existed."""
-    with store.read() as db:
-        for row in db.execute(
-            "SELECT what, new_json FROM queue_events WHERE actor != ? AND what IN ('add', 'set')",
-            (CONFIG_ACTOR,),
-        ):
-            if row["what"] == "add":
-                return True
-            new = json.loads(row["new_json"] or "{}")
-            if any(k in new for k in _SHARE_SETTINGS):
-                return True
-    return False
 
 
 # ---------------------------------------------------------------------------------- changes
@@ -1278,6 +1257,16 @@ def _route_queue_name(db: sqlite3.Connection, route: str, now: datetime, *, defa
 def ensure_route_queues(
     store: Store, config: TorcaConfig, *, rng: random.Random | None = None
 ) -> list[Queue]:
+    """The queues of the configured routes and the default queue (:func:`_ensure_routes`), then
+    the one-time step of the upgrade to one rule (:func:`fold_projects`). Returns the queues made.
+    """
+    made = _ensure_routes(store, config, rng=rng)
+    return [*made, *fold_projects(store, config, rng=rng)]
+
+
+def _ensure_routes(
+    store: Store, config: TorcaConfig, *, rng: random.Random | None = None
+) -> list[Queue]:
     """One queue for every configured route that never had one, and the default queue.
 
     The queue of a route has the route's name (made valid if need be), priority normal, weight 1,
@@ -1344,3 +1333,128 @@ def ensure_route_queues(
             _event(db, queue_id, now, CONFIG_ACTOR, "add", {}, queue.settings())
             made.append(queue)
     return made
+
+
+# ------------------------------------------------------------------------------ the one rule
+
+_FOLD_STATES = (ItemState.HELD, ItemState.READY, ItemState.CLAIMED, ItemState.RUNNING)
+
+
+def fold_projects(
+    store: Store, config: TorcaConfig, *, rng: random.Random | None = None
+) -> list[Queue]:
+    """The one-time step of the upgrade to one rule (``docs/ticket-queues.md``), run once, in one
+    transaction, by the first pass that has the configuration. Returns the queues it made.
+
+    When the fair share over projects was in use at the migration (``queue_upgrade.in_use``): one
+    queue per project that has a ticket held, ready, claimed or running, named after the project
+    (made valid as a route's is), with the weight and the limit in effect
+    (:func:`torca.project_store.values_in_effect`), priority normal, made by a person. The
+    project is stored in it; a ticket of it that a person had moved to another queue goes back
+    to it, or the order would change. Then every queue but the default that holds no project and
+    no such ticket is closed (never deleted). Otherwise the queues stay as they are. Either way the
+    step is marked done; it never runs again."""
+    from torca import project_store
+
+    with store.read() as db:
+        if (
+            db.execute("SELECT 1 FROM sqlite_master WHERE name = 'queue_upgrade'").fetchone()
+            is None
+        ):
+            return []  # a store of an older schema version, not migrated yet
+        row = db.execute("SELECT in_use, done_at FROM queue_upgrade WHERE id = 1").fetchone()
+        if row is None or row["done_at"] is not None or _default(db) is None:
+            return []
+    rng = rng or random.SystemRandom()
+    now = store.clock()
+    made: list[Queue] = []
+    with store.transaction() as db:
+        row = db.execute("SELECT in_use, done_at FROM queue_upgrade WHERE id = 1").fetchone()
+        if row is None or row["done_at"] is not None or _default(db) is None:
+            return []
+        if row["in_use"]:
+            marks = ", ".join("?" * len(_FOLD_STATES))
+            projects = [
+                r[0]
+                for r in db.execute(
+                    f"SELECT DISTINCT project FROM tickets WHERE state IN ({marks})"  # noqa: S608
+                    " ORDER BY project",
+                    [s.value for s in _FOLD_STATES],
+                )
+            ]
+            values = project_store.values_in_effect(config, project_store.stored_in(db))
+            for project in projects:
+                found = values.get(project)
+                weight = 1 if found is None else found.weight
+                limit = None if found is None else found.max_running
+                queue_id = _new_id(db, rng)
+                _insert(
+                    db,
+                    queue_id=queue_id,
+                    name=_route_queue_name(db, project, now, default=False),
+                    priority="normal",
+                    weight=weight,
+                    max_running=limit,
+                    route=None,
+                    now=now,
+                    actor=UPGRADE_ACTOR,
+                )
+                queue = _get(db, queue_id)
+                _event(db, queue_id, now, UPGRADE_ACTOR, "add", {}, queue.settings())
+                made.append(queue)
+                old = _assign(db, "project_queues", "project", [project], queue, now, UPGRADE_ACTOR)
+                if old:
+                    _event(
+                        db, queue_id, now, UPGRADE_ACTOR, "assign",
+                        {"projects": old}, {"projects": {project: queue_id}},
+                    )  # fmt: skip
+                _regroup_tickets(db, project, marks, queue_id, now)
+            _close_empty(db, config, {q.id for q in made}, now)
+        db.execute("UPDATE queue_upgrade SET done_at = ? WHERE id = 1", (_stamp(now),))
+    return [_reread(store, q.id) for q in made]
+
+
+def _reread(store: Store, queue_id: str) -> Queue:
+    with store.read() as db:
+        return _get(db, queue_id)
+
+
+def _regroup_tickets(
+    db: sqlite3.Connection, project: str, marks: str, queue_id: str, now: datetime
+) -> None:
+    """Forget the queue a person gave to a ticket of ``project`` that is not finished: the
+    project's queue holds it, as the project did in the share before."""
+    moved = db.execute(
+        "SELECT ticket_id, queue_id FROM ticket_queues WHERE queue_id != ? AND ticket_id IN"  # noqa: S608
+        f" (SELECT id FROM tickets WHERE project = ? AND state IN ({marks}))",
+        [queue_id, project, *[s.value for s in _FOLD_STATES]],
+    ).fetchall()
+    by_queue: dict[str, dict[str, str]] = {}
+    for r in moved:
+        db.execute("DELETE FROM ticket_queues WHERE ticket_id = ?", (r["ticket_id"],))
+        by_queue.setdefault(r["queue_id"], {})[str(r["ticket_id"])] = r["queue_id"]
+    for old_queue, tickets in by_queue.items():
+        _event(
+            db, old_queue, now, UPGRADE_ACTOR, "assign",
+            {"tickets": tickets}, {"tickets": dict.fromkeys(tickets, queue_id)},
+        )  # fmt: skip
+
+
+def _close_empty(
+    db: sqlite3.Connection, config: TorcaConfig, made: set[str], now: datetime
+) -> None:
+    """Close the open queues, but the default one and the ones just made, that hold no project
+    and no ticket that is held, ready, claimed, running or in review."""
+    busy = _tickets_by_queue(db, config, BUSY_STATES)
+    stored = {r["queue_id"] for r in db.execute("SELECT queue_id FROM project_queues")}
+    for row in db.execute(
+        "SELECT * FROM queues WHERE deleted_at IS NULL AND closed_at IS NULL ORDER BY id"
+    ).fetchall():
+        queue = _queue(row)
+        if (
+            not queue.is_default
+            and queue.id not in made
+            and queue.id not in stored
+            and queue.id not in busy
+        ):
+            _close_in(db, queue, now, UPGRADE_ACTOR)

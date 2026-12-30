@@ -143,8 +143,8 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
-| `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
-| `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
+| `weight` | integer | `1` | **not used any more** (a warning of `torca config validate`): the project's queue has the share; see [Fair share](#fair-share) |
+| `max_running` | integer | unset (no cap) | **not used any more** (a warning of `torca config validate`): the project's queue has the limit |
 
 #### The tracker key in titles and branches
 
@@ -330,7 +330,7 @@ See [queues.md](queues.md) and [Fair share](#fair-share).
 | `max_claims_per_pass` | integer | `10` | most tickets claimed in one pass |
 | `max_body_bytes` | integer | `49152` | longer ticket texts are cut |
 | `max_running_total` | integer | unset (no cap) | most jobs queued or running at once over all projects |
-| `urgent_priority` | integer 0..100 | `100` | tickets with this `priority` or higher go before the fair share |
+| `urgent_priority` | integer 0..100 | `100` | tickets with this `priority` or higher go before the queues' shares |
 
 ### torca.toml: `[reconcile]`
 
@@ -881,37 +881,34 @@ these numbers ([accounts.md](accounts.md)).
 
 ## Fair share
 
-When several projects have ready tickets, the Bridge shares the workers between them by `weight` instead of
-taking the tickets strictly by priority and age:
+Ticket queues share the workers; a project has no weight or limit of its own ([ticket queues](ticket-queues.md)):
+
+```bash
+torca queue set web --weight 2
+torca queue set api --max-running 3
+```
 
 ```toml
-[projects.web]
-weight = 2
-
-[projects.api]
-weight = 1
-max_running = 3
-
 [intake]
 max_running_total = 8
 urgent_priority = 90
 ```
 
-Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
-age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
-lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes to the
-project with the larger `weight`, then by priority and age.
-Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
+Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by queue priority and
+then the line. Then, for queue priority `high`, `normal`, `low`, it repeatedly takes the head of the line of the queue
+that is furthest behind its share: the one with the lowest number of unfinished jobs (queued or running) divided by
+its `weight`; a tie goes to the queue with the larger `weight`, then by priority and age. Here `web` gets about two
+jobs for each job of `api`.
 
-Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the
-unfinished jobs of one project and `max_running_total` those of all projects together; urgent tickets respect both
-caps. `torca intake --dry-run` shows why a ticket waits, for example `fair share: project api at max_running 3`,
-`pool at max_running_total 8` or, for a ticket passed over because another project had fewer jobs,
-`fair share: project api is behind`.
+Pauses, the quota reserve and the free slots of the route are checked first, as before. A queue's `max running` caps
+its unfinished jobs and `max_running_total` those of all queues together; urgent tickets respect both caps.
+`torca intake --dry-run` shows why a ticket waits, for example `queue api is at its limit of 3`,
+`pool at max_running_total 8` or, for a ticket passed over because another queue was further behind its share,
+`behind queue web`.
 
-The `weight` and `max_running` of a project in this file are its defaults. A value set with `torca project set`
-(or from the web app) is kept in the Bridge's store and wins from the next intake pass, without a restart, until
-it is reset; see [ticket-queues.md](ticket-queues.md#a-projects-queue-share-and-limit).
+`weight` and `max_running` in `[projects.<p>]` are not used any more: `torca config validate` warns, and a value
+set with `torca project set` before is kept in the store and not used (see
+[the upgrade](ticket-queues.md#the-upgrade-to-one-rule)).
 
 ## Event sinks
 

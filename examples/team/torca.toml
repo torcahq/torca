@@ -42,7 +42,6 @@ repo        = "https://github.com/example-org/app.git"
 publisher   = "store"
 promote     = "on_pass"                    # a result that passes verify becomes a pull request
 promote_via = "gh"
-weight      = 2                            # two jobs for every job of "site"
 
 [projects.app.verify]
 commands = ["make test"]
@@ -54,7 +53,6 @@ enabled = true                             # merge pull requests one at a time, 
 repo        = "https://github.com/example-org/site.git"
 publisher   = "store"
 promote_via = "gh"                         # promote by hand: torca promote <ticket>
-weight      = 1
 
 [projects.site.verify]
 commands = ["make test"]
