@@ -41,7 +41,7 @@ from torca.contracts.cause import CONFLICT_PREFIX, Cause, cause_of
 from torca.contracts.jobspec import RepoRef
 from torca.core.reconcile_steps import StepContext
 from torca.core.report import FINISHED_EVENT
-from torca.core.steps.landing_detect import COMMENT_PATHS, CONFLICT
+from torca.core.steps.landing_detect import COMMENT_PATHS, CONFLICT, LANDED_CHECKED
 from torca.events import (
     Blocked,
     Conflict,
@@ -111,6 +111,28 @@ def superseded(store: Store, pr_url: str) -> bool:
             (SUPERSEDED, pr_url),
         ).fetchone()
     return row is not None
+
+
+def replacement_pending(store: Store, item: WorkItem) -> bool:
+    """Whether a rebuild or merge run of this ticket may still replace its pull request.
+
+    True while an action of the landing step is queued and its run is not claimed yet
+    (``landing.rebuild`` or ``landing.merge_queued`` of a run above the ticket's ``runs``), and
+    while the last rebuild has no ``landing.landed_checked`` yet (it just ended and the landed
+    check of docs/landing.md has not run). A rebuild or merge of another ticket does not count.
+    """
+    if not (item.ref.id.isascii() and item.ref.id.isdigit()):
+        return False
+    events = store.list_events(int(item.ref.id))
+    for event in events:
+        if event.type in (REBUILD, MERGE_QUEUED):
+            run = event.data.get("run")
+            if isinstance(run, int) and run > item.runs:
+                return True
+    rebuild = _last(events, REBUILD)
+    return rebuild is not None and not any(
+        e.id > rebuild.id and e.type == LANDED_CHECKED for e in events
+    )
 
 
 def _last(events: list[Event], *types: str) -> Event | None:
