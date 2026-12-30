@@ -385,8 +385,6 @@ def test_token_scoped_to_one_repo(emulator: GithubEmulator, key_file: Path) -> N
     assert seen.status_code == 404
 
 
-
-
 def test_doctor_names_repos_without_the_app(emulator: GithubEmulator, key_file: Path) -> None:
     cfg = _publisher(auth="app", app_id=APP_ID, private_key=f"file:{key_file}")
     urls = ["https://github.com/example-org/app", "https://github.com/other-org/app"]
