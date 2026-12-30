@@ -10,6 +10,7 @@ nothing. The rules themselves (names, limits, the order of :func:`torca.queues.p
 from __future__ import annotations
 
 import json
+import logging
 import random
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -24,6 +25,8 @@ from torca.machines import check_selectors
 from torca.model import ItemState, Pause, PauseScope
 from torca.queue_spec import QueueSpec
 from torca.store import Store, Ticket
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "CONFIG_ACTOR",
@@ -1561,14 +1564,16 @@ def budget_fold_pending(store: Store) -> bool:
 
 def fold_budgets(store: Store, config: TorcaConfig) -> list[Queue]:
     """The one-time step of LEAN-QUEUE-CONTROLS: a project's ``[projects.<p>.budget]`` windows
-    are copied to the queue its tickets are in, when that queue holds only that project (and is
-    not the default queue, which holds the projects nobody placed). A queue that already has a
-    window keeps it. One ``set`` event of the upgrade per queue; the step is then marked done and
-    never runs again. Returns the queues it changed."""
+    are copied to the queue its tickets are in, when that queue holds only that project: the
+    default queue too, or somebody with one repository and no queues would lose the cap. A queue
+    that already has a window keeps it. A cap of a project that shares its queue has no place:
+    it is logged with the command that sets one. One ``set`` event of the upgrade per queue; the
+    step is then marked done and never runs again. Returns the queues it changed."""
     if not budget_fold_pending(store):
         return []
     now = store.clock()
     changed: list[str] = []
+    lost: list[tuple[str, str]] = []
     with store.transaction() as db:
         row = db.execute("SELECT budget_done_at FROM queue_upgrade WHERE id = 1").fetchone()
         if row is None or row["budget_done_at"] is not None or _default(db) is None:
@@ -1579,7 +1584,8 @@ def fold_budgets(store: Store, config: TorcaConfig) -> list[Queue]:
             held.setdefault(lookup.project_queue(project).id, set()).add(project)
         for queue_id, projects in held.items():
             queue = lookup.queues[queue_id]
-            if len(projects) != 1 or queue.is_default:
+            if len(projects) != 1:
+                lost.extend((p, queue.name) for p in sorted(projects) if _has_cap(config, p))
                 continue
             (project,) = projects
             if project not in config.projects:
@@ -1602,7 +1608,27 @@ def fold_budgets(store: Store, config: TorcaConfig) -> list[Queue]:
             _event(db, queue_id, now, UPGRADE_ACTOR, "set", dict.fromkeys(new), new)
             changed.append(queue_id)
         db.execute("UPDATE queue_upgrade SET budget_done_at = ? WHERE id = 1", (_stamp(now),))
+    for project, name in lost:
+        _log.warning(
+            "the budget of %s no longer applies: its queue %s holds other repositories too; set a "
+            "budget on the queue (torca queue set %s --budget-day-usd N) or give %s its own queue",
+            project,
+            name,
+            name,
+            project,
+        )
     return [_reread(store, q) for q in changed]
+
+
+def _has_cap(config: TorcaConfig, project: str) -> bool:
+    """True when the profile of ``project`` sets a budget window with a cap in it."""
+    if project not in config.projects:
+        return False
+    table = config.projects[project].budget
+    return any(
+        cap is not None and (cap.max_usd is not None or cap.max_jobs is not None)
+        for cap in (table.day, table.month)
+    )
 
 
 def _reread(store: Store, queue_id: str) -> Queue:

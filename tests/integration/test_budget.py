@@ -1,4 +1,5 @@
-"""A project budget of 3 jobs a day stops the fourth with reason ``budget`` and resumes after
+"""A budget of 3 jobs a day, set on the only repository and copied once to its queue (the default
+one), stops the fourth with reason ``budget`` and resumes after
 midnight in ``window_tz`` (SPEC §4.8, §13 M2 acceptance 2).
 
 Intake passes run on the real torca tickets tracker and the Prefect double, with an injected
@@ -16,7 +17,7 @@ import pytest
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
-from torca.core.report import FINISHED_EVENT
+from torca.core.report import FINISHED_EVENT, parse_job_key
 from torca.model import PauseReason
 from torca.plugins import CheckResult, Notification
 from torca.prefect_io import StateType
@@ -99,6 +100,7 @@ def test_jobs_per_day_3(tmp_path: Path) -> None:
             store.append_event(
                 FINISHED_EVENT,
                 job_key=c.spec.job_key,
+                ticket_id=int(parse_job_key(c.spec.job_key).id),
                 data={"project": "app", "outcome": "success", "cost_usd": 0.5},
             )
         now[0] += timedelta(minutes=10)
@@ -112,7 +114,7 @@ def test_jobs_per_day_3(tmp_path: Path) -> None:
     for _ in range(5):
         waiting = run_pass()
         assert waiting, "the fourth ticket should wait"
-        assert all(w.startswith("budget: project app 3/3 jobs today") for w in waiting)
+        assert all("over its day budget" in w for w in waiting), waiting
     assert len(prefect.runs) == 3
     (pause,) = prefect.read_pauses().pauses
     assert pause.reason is PauseReason.BUDGET
