@@ -3,6 +3,7 @@ fake Prefect, a scripted publisher and an injected clock."""
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1027,12 +1028,20 @@ def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool
 # ------------------------------------------------------------------------- forge outages
 
 
+def _needs(forge: str) -> pytest.MarkDecorator:
+    """Skip a case whose plug-in package is not installed: the core tests pass without any."""
+    missing = importlib.util.find_spec(f"torca_forge_{forge}") is None
+    return pytest.mark.skipif(missing, reason=f"torca-forge-{forge} is not installed")
+
+
 @pytest.mark.parametrize(
     ("forge", "publisher"),
     [
         ("GitHub", {"type": "github"}),
-        ("Gitea", {"type": "gitea", "api_url": "http://g/api/v1"}),
-        ("GitLab", {"type": "gitlab"}),
+        pytest.param(
+            "Gitea", {"type": "gitea", "api_url": "http://g/api/v1"}, marks=_needs("gitea")
+        ),
+        pytest.param("GitLab", {"type": "gitlab"}, marks=_needs("gitlab")),
     ],
 )
 def test_promote_failure_recorded(
