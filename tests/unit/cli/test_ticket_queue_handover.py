@@ -222,3 +222,39 @@ def test_story_file_with_a_refused_ticket_leaves_no_queue(store: Store, tmp_path
     assert run("ticket", "add", "--from", path).exit_code != 0
     assert "fresh" not in queue_names(store)
     assert store.list_tickets() == []
+
+
+def test_the_default_queue_can_be_named_but_not_made(store: Store, tmp_path: Path) -> None:
+    code, out = hand(item(1, queue="default"))
+    assert code == 0, out
+    assert out[0]["queue"] == "default"
+    assert out[1] == {"queues": [{"name": "default", "created": False}]}
+    assert queue_of(store, 1) == "default"
+    queue_store.rename_queue(store, "default", "main", actor="test")
+    with store.transaction() as db:
+        db.execute("DELETE FROM queue_aliases")  # the old name has run out
+    code, out = hand(item(2, queue="default"))
+    assert code != 0
+    assert "default queue only" in out[0]["error"]
+    path = story(tmp_path, [ticket("a", queue="default")])
+    result = run("ticket", "add", "--from", path, "--dry-run")
+    assert result.exit_code == 2
+    assert "default queue only" in result.output
+    assert queue_names(store) == {"main"}
+
+
+def test_a_refusal_after_the_queue_was_made_leaves_nothing(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise queue_store.QueueConflict("changed in between")
+
+    monkeypatch.setattr(queue_store, "_assign_in", refuse)
+    code, out = hand(item(1, queue="fresh"))
+    assert code != 0
+    assert "changed in between" in out[0]["error"]
+    result = run("ticket", "add", "--from", story(tmp_path, [ticket("a", queue="fresh")]))
+    assert isinstance(result.exception, SystemExit)  # an error line, no traceback
+    assert "changed in between" in result.output
+    assert "fresh" not in queue_names(store)
+    assert store.list_tickets() == []

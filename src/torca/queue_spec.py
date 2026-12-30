@@ -34,7 +34,9 @@ class QueueSpec(BaseModel):
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
-        return rules.check_name(value)
+        # ``default`` may be named when it exists; only making a queue of that name is refused
+        # (:func:`torca.queue_store.hand_over_in`).
+        return rules.check_name(value, default=True)
 
     @field_validator("priority")
     @classmethod

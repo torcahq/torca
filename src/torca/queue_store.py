@@ -877,8 +877,17 @@ def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -
     try:
         _find(db, spec.name, now)
     except QueueNotFound:
-        return _holder(db, spec.name, now)
+        return _cannot_make(db, spec.name, now)
     return None
+
+
+def _cannot_make(db: sqlite3.Connection, name: str, now: datetime) -> str | None:
+    """Why a hand-over cannot make a queue called ``name``, or ``None``."""
+    try:
+        rules.check_name(name)
+    except rules.QueueRuleError as error:
+        return str(error)
+    return _holder(db, name, now)
 
 
 def _ensure_in(
@@ -899,7 +908,7 @@ def _ensure_in(
         settings = queue.settings()
         kept = any(settings[key] != value for key, value in details.items())
         return HandOver(queue, False, kept)
-    if (why := _holder(db, spec.name, now)) is not None:
+    if (why := _cannot_make(db, spec.name, now)) is not None:
         raise QueueConflict(why)
     queue_id = _new_id(db, rng or random.SystemRandom())
     _insert(

@@ -94,7 +94,13 @@ class PreviewView(ViewModel):
 def _errors() -> Iterator[None]:
     try:
         yield
-    except (StoreError, sqlite3.Error, OSError) as error:
+    except (
+        StoreError,
+        sqlite3.Error,
+        OSError,
+        queue_store.QueueConflict,
+        queue_store.QueueNotFound,
+    ) as error:
         raise TicketError(str(error)) from error
 
 
