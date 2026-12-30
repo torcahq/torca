@@ -50,6 +50,9 @@
         "mem_pct": 41.0,
         "busy": true,
         "busy_reason": "CPU 72 %",
+        "labels": [
+          "gpu"
+        ],
         "settings": {
           "limit": 4,
           "slots_mode": "auto",
@@ -67,10 +70,7 @@
           "from_file": [
             "limit"
           ]
-        },
-        "labels": [
-          "gpu"
-        ]
+        }
       }
     },
     {
@@ -124,8 +124,8 @@
         "machine_hosts": [
           "worker-1"
         ],
-        "machines_ok": true,
         "base": "release/2",
+        "machines_ok": true,
         "budget_day_usd": 10.0,
         "budget_day_jobs": 40,
         "budget_month_usd": 200.0,
@@ -140,11 +140,12 @@
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "d4ab76f6c06480dfbdaf9522e8c5a713948553689fa92a29d0e9940630aca7d7",
+      "rev": "44ddab18a640d4b3b7253cc446959fc14899b672870c1d0ee7d842b2f339fa5c",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
         "project": "web",
+        "repo": "web",
         "state": "running",
         "priority": 1,
         "after": [
@@ -176,6 +177,7 @@
         "release": "2.0",
         "queue": "q_7fk2mz",
         "base": "release/2",
+        "base_source": "ticket",
         "band": "low",
         "priority_set_by": "cloud:mem_3Fq9",
         "priority_set_at": "2026-12-16T09:50:00Z",
@@ -198,12 +200,13 @@
     {
       "kind": "run",
       "key": "t42-r1",
-      "rev": "79cf4eb70f15147633daa957183619e93244723356b7217d0bd35125187a8425",
+      "rev": "7751ae5eebca424a0a891bcd7d23077017b6440369ba641b2a830f4135bdd909",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "job_key": "t42-r1",
         "run_id": "0b5e7c3a-run-1",
         "ticket_id": 42,
+        "repo": "web",
         "run_number": 1,
         "state": "running",
         "phase": "agent_running",
@@ -282,23 +285,40 @@
     {
       "kind": "project",
       "key": "web",
-      "rev": "dd1a16426eb490150cc7c0ec9c101eb730abeeb861e2aaab39873b93e2ef509c",
+      "rev": "a9fdac3e9259d0706d87c291b1d2370eb27b498517925905ea16855161d17f7c",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "name": "web",
         "repo": null,
         "publisher": null,
         "base_branch": null,
-        "weight": 2,
-        "max_running": 3,
+        "weight": null,
+        "max_running": null,
         "limits": null,
         "queue": "q_7fk2mz",
         "running": 1,
         "ready": 4,
         "held": 0,
-        "set_by": "cloud:mem_3Fq9",
-        "set_at": "2026-12-16T09:30:00Z",
-        "digest": "0b68335618f1676f9940e7aa8cfb7a3d019045243e5bcbd175f1ae686f812db8"
+        "set_by": null,
+        "set_at": null,
+        "digest": null
+      }
+    },
+    {
+      "kind": "repo",
+      "key": "web",
+      "rev": "b9468a3de032ed7be24eefa48fdc872309b2b12281d3bb58fc206ed22022fb78",
+      "as_of": "2026-12-16T10:00:00Z",
+      "data": {
+        "name": "web",
+        "address": "https://git.example.org/acme/web.git",
+        "route": "default",
+        "base_branch": "main",
+        "publisher": "forge",
+        "publisher_type": "github",
+        "running": 1,
+        "ready": 4,
+        "held": 0
       }
     },
     {

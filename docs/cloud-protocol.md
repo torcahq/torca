@@ -107,6 +107,7 @@ R3.0 kinds, one module each in `src/torca/contracts/cloud/kinds/`:
 | `budget` | `<scope>/<period>` | state |
 | `quota` | `<runner>/<window>` | state |
 | `project` | name | state (`repo`, `publisher`, `base_branch` and `limits` only with `config`) |
+| `repo` | profile name (the key of `project`) | state (`address`, `route`, `base_branch`, `publisher` and `publisher_type` only with `config`) |
 | `notice` | notice id | state |
 | `sample` | time, `YYYY-MM-DDTHH:MM:SSZ` | state |
 | `plan` | `current` | state (reason texts cut down as in `ticket` without `tickets`) |
@@ -134,11 +135,15 @@ queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `
 `[intake] urgent_priority`), `priority_set_by` and `priority_set_at`, `tracker_priority` (the tracker's own
 word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tracker` (`priority` follows that
 word through the project's `tracker_priorities`; `false` once a person set it, and for every ticket of an older
-Bridge). `project` carries `queue`, and in section
-`state` the values in effect (`torca project list`): `weight`, `max_running` (`null`: no limit), the counts
-`running`, `ready` and `held`, `set_by` and `set_at` of the value a person set last (both `null` while only
-`torca.toml` decides), and `digest` (below, `project.set`). `set_by` is `cloud:<member>`, or just `cli` for a
-change made at the Bridge: the local user and host name are never sent. `weight` was listed under `config` before and never filled.
+Bridge). `ticket` also carries `repo` (the same value as `project`) and `base_source` (where `base` came from:
+`ticket`, `queue:<name>` or `project`), and `run` carries `repo`; all are new optional `state` fields.
+`project` carries `queue` and, in section `state`, the counts `running`, `ready` and `held`. Its `weight`,
+`max_running`, `set_by`, `set_at` and `digest` are always `null`, the values of "not set": the share and limit
+belong to the queue (`tqueue`, `queue.set`). An older Bridge sent them; a web app must treat `null` as "none".
+The record **`repo`** is sent beside `project` for this release, one per repository profile: `name`, `address`
+(the repository address; never a user name or token), `route`, `base_branch`, `publisher` (its name),
+`publisher_type` (`github`, `gitea`, `gitlab`) and the counts `running` (claimed or running), `ready` and `held`
+(the same as `torca repo list`). A web app that does not know `repo` ignores it. `weight` was listed under `config` before and never filled.
 
 `pause` is one pause, as `torca status` shows it: `scope`, `reason`, `since`, `until` (`null`: until resumed),
 `set_by`, `auto_resume`, `note`, `active`, and `changed_at`, the pause's **mark**. A second pause of a scope
@@ -476,35 +481,23 @@ project's. Both are `state` fields and new optional ones.
 
 ### `project.set`
 
-The same `[cloud] queue_actions` setting also turns on `project.set`, the same code as `torca project set`:
+`project.set` stays in the list of requests so that an older web app's request still parses (same
+arguments as before: `project` and one or more of `queue`, `weight`, `max_running`, `reset`), but the Bridge
+**refuses every one** of them: state `refused`, code `changed`, reason "project.set is not available: the setting
+moved to the queue …", and a `result` of `{"moved_to": "queue", "use": {"queue.set": ["weight", "max_running",
+"base"], "queue.assign": ["queue"]}}`. Nothing is written and no event. Use `queue.set` for the share
+(`weight`), the limit (`max_running`), the budget windows and `base`, and `queue.assign` to choose the queue of a
+repository (`projects`). Malformed arguments are `unknown_request` as before. Examples:
+`tests/contracts/cloud/sync_project_refused.json` (the answer) and, as the previous version stored them,
+`tests/contracts/cloud/previous/` (requests that are now refused and results of the earlier `done`).
 
-| `name` | `args` | Same as |
-|---|---|---|
-| `project.set` | `{"project": "api", ...}` with one or more of `queue` (a queue id), `weight`, `max_running` (null: no limit), `reset` (a list of `weight`, `max_running`, `queue`) | `torca project set` |
-
-A member left out keeps its value; `"max_running": null` stores "no limit", which wins over a limit in
-`torca.toml`; `reset` takes a stored value away so that the file (for `queue`, the route) decides
-again. A request with `weight` or `max_running`, or a `reset` of them, is `refused`: a project has no share or limit of its own, its queue has (`queue.set`; LEAN-ONE-RULE). They are kept in the request for older services. `weight` and `max_running` are whole numbers of 1 or more: `0`, `true`, a fraction or a value
-both set and reset are `unknown_request` (to stop a project, pause it). An unknown project or queue is
-`refused`, code `changed`. `expect.changed_at`, when given, is compared with the project's `set_at`.
-`expect.digest`, when given, is compared with the project's `digest` now, inside the transaction of the change;
-it covers the share and limit in effect, every stored value with its time, and the stored queue, so it also
-notices a change of the queue and works for a project with nothing stored, where `changed_at` cannot. Like the
-digest of a ticket it is keyed by the Bridge: the service only echoes it.
-
-**Result**: `project`, `changed`, the values in effect (`queue`, `weight`, `max_running`, `set_at`), the new `digest`,
-`old` (the stored value before of each name that changed) and `old_unset` (the names that changed and
-had no stored value). **Undo**: `project.set` with `old` and `"reset": old_unset`,
-and the result's `digest` as `expect.digest`, so an Undo never overwrites what someone else set in between. The project's
-history names `cloud:<member>`; the request writes one Bridge event `cloud.project_set` with
-`project`, `changed`, the request id and `requested_by`. Examples:
-`tests/contracts/cloud/sync_answer_projects.json` and `tests/contracts/cloud/sync_project_results.json`.
+`queue.set` takes the budget windows as whole numbers: a request is signed over canonical JSON, which has no
+fractions, so a cap of `12.5` dollars cannot be signed (and an Undo of such a value cannot either). The CLI sets it.
 
 **Service obligations. Only administrators may change queues and projects.** The Bridge cannot see a member's
 role: the service must check that the member is an administrator of the account before it signs
-any `queue.*` or `project.set` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
-shown with every change of an existing queue, and `expect.digest` as shown (for an Undo, from the result) with every
-`project.set`, and name queues by id.
+any `queue.*` request, and must not offer the buttons to anyone else. Send `expect.changed_at` as
+shown with every change of an existing queue, and name queues by id.
 
 ## Canonical JSON
 

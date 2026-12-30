@@ -29,6 +29,10 @@ class TicketData(KindData):
 
     id: int = Field(ge=1)
     project: str | None = None
+    repo: str | None = Field(
+        default=None,
+        description="The repository profile of the ticket: the same value as `project`.",
+    )
     state: str = Field(min_length=1)
     priority: int = 0
     after: list[int] = Field(default_factory=list)
@@ -61,6 +65,10 @@ class TicketData(KindData):
         default=None,
         description="The base branch the ticket's job clones from and its pull request targets: "
         "the ticket's own, else its queue's, else the project's `base_branch`.",
+    )
+    base_source: str | None = Field(
+        default=None,
+        description="Where `base` came from: `ticket`, `queue:<name>` or `project`.",
     )
     band: str | None = Field(
         default=None,
