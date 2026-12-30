@@ -32,6 +32,7 @@ from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
+from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
@@ -388,6 +389,8 @@ class JobRuns(Protocol):
     def cancel_run(self, run_id: str, message: str = ...) -> bool: ...
 
     def read_pauses(self) -> PausesEnvelope: ...
+
+    def read_host_reports(self) -> dict[str, HostReport]: ...
 
 
 def connect(config: TorcaConfig, timeout_s: float = prefect_io.DEFAULT_TIMEOUT_S) -> JobRuns:
