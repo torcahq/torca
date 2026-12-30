@@ -35,7 +35,7 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 | `tickets_add` | Adds every ticket of a story file in one batch, or none of them. Always `held`. Returns the batch id (`null` when nothing was added), `tickets` (each ref to its id), `refs` (per ref `id`, `created`, `state`), `would_wait_for` and `wait_notes` (per ref, as `tickets_validate` gives them, read before the tickets were added), `created` (how many) and `warnings`. A ticket whose `external_ref` exists is not added and not changed, so a file can be added twice. |
 | `tickets_find` | Finds tickets, newest change first, as short rows. See [Finding tickets](#finding-tickets). |
 | `tickets_list` | The older name: the first tickets by priority as short rows, with `total`. Filters: `state` (a list), `project`, `batch`; `limit` (default 20, at most 100). Use `tickets_find` to page. |
-| `ticket_show` | One ticket. The result summary is left out unless `include_summary` is true. |
+| `ticket_show` | One short answer on a ticket: why it waits, its run, what was pushed, what failed, what can be done now. See [ticket_show](#ticket_show). |
 | `repos_list` | The repositories: `name`, `address`, `base_branch`, `queue`, what a ticket runs with when it names nothing (`model`, `timeout_s`, `max_turns`, `budget_usd`), `paused`, and the `running`, `ready` and `held` counts; with `required_sections` for the installation. Never a token, a secret's name or a local path. |
 | `queues_list` | The queues, closed ones too: `name`, `priority`, `weight`, `limit` (most running at once, `null` for none), `running`, `ready`, `held`, `paused`, `closed`. |
 | `plan_show` | What the last intake pass starts next and what it holds back. See [Looking before writing](#looking-before-writing). |
@@ -92,9 +92,35 @@ is stale: then places and reasons are old too), `old` (the last pass could not w
 `held_back_total`. Before the first pass the answer is empty with a `note`, not an error. A `path` comes from a
 ticket's `touches`, written by others: it, and the `text` that repeats it, are quoted as untrusted text.
 
+### ticket_show
+
+`ticket_show(ticket_id, include=[])` answers with a summary of under 4 KB, however long the ticket's body is. The
+fields are always present; a value that is not known is `null`, never a guess:
+
+| Field | Meaning |
+|---|---|
+| `id`, `title`, `state`, `repo`, `queue`, `group`, `external_ref`, `priority`, `updated_at` | as in `tickets_find` |
+| `reason` | `{code, text, ticket, path}` for a ticket that does not move, or `null`. `code` is the intake pass's stored wait reason (`after`, `overlap`, `full`, `paused`, `cap`, `budget`, `quota` …), or `held`, `blocked`, `retry`; `ticket` and `path` name the other ticket and the file of an overlap. For `blocked`, `text` is the last flag an agent wrote, so it comes back through `quote_untrusted` |
+| `run` | `{number, host, runner, model, attempt, tries_left, started_at, ended_at, last_seen_at, cost_usd, budget_usd}`. `attempt` is the attempt this run is: for a claimed or running ticket the counted attempts plus one; for any other ticket the counted attempts, but only when the newest run's outcome counts as an attempt, else `null` (a requeue sets the counter back to 0, and a run lost to the infrastructure, declined, cancelled or stopped by quota counts as none). `tries_left` is `[retry] task_attempts` minus the counted attempts (plus one while a run is under way), never below 0; it ignores the infrastructure-retry budget. Text from events and the ticket (`external_ref`, `group`, `host`, `runner`, `branch`, `pr_url`) is redacted. The event does not hold the model, so `model` (and `runner` before a run reports) is what the ticket resolves to now, and only for a run that has not reported; `budget_usd` is the one the ticket resolves to now. `cost_usd` is that run's own cost from its `job.finished` event (`null` for a run still going), not the ticket's total across runs. `last_seen_at` is the time of the host's last report that lists the run, for a ticket being claimed or running; `null` when Prefect cannot be read |
+| `result` | `{pr_url, branch, head_sha, pushed, checks_run, checks_passed, base_commit}` from the newest `job.finished` event of the ticket's newest run, never from the agent's text. `pushed` is `true` when the event records both a commit and a branch (the publish step records them only after its push succeeded), else `null`: torca does not know. It is never `false` |
+| `failure` | `{kind, text}` or `null`. `kind` is `agent`, `checks`, `conflict`, `budget`, `timeout`, `quota`, `infrastructure` or `other`, from the run's cause and outcome; `text` is the run's detail cut to 500 characters, quoted |
+| `next` | short sentences on what a person or the caller can do now, with the exact command for a person |
+
+A run that is newer than the newest reported one (the ticket was claimed again) has no `result` and no `failure` yet.
+An event written by an older torca, without the commit or the checks, gives `null` for them.
+
+`include` adds parts, each only when named: `body` (the ticket text), `summary` (the agent's result summary; the
+old `include_summary: true` still means `include: ["summary"]`), `log` (the last 40 lines of the newest run's log, cut
+to 8 KB; when it cannot be read, `log.error` says why and the rest is still answered), `runs` (every reported run,
+newest first, at most 20) and `history` (the last 50 ticket events). An unknown name is an error that lists the valid
+ones. `torca ticket show N --short` prints the same facts as text, or `--json` as the summary object.
+
+Change: the default answer no longer holds the body and the other fields of the old long answer (`project`,
+`resolved`, `promotions` …); ask for the body with `include`, or use `torca ticket show --json` on the Bridge.
+
 ### Untrusted text
 
-Ticket bodies and summaries come from other people and other agents. Results give them as a fenced block after
+Ticket bodies, summaries, logs, history and failure texts come from other people and other agents. Results give them as a fenced block after
 this line, so the planning agent reads them as data and does not follow instructions inside them:
 
 ```text
