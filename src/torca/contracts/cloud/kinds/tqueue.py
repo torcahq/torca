@@ -41,6 +41,17 @@ class TicketQueueData(KindData):
     changed_at: datetime | None = None
     changed_by: str | None = None
     deleted_at: datetime | None = None
+    closed_at: datetime | None = Field(
+        default=None,
+        description="When the queue was closed; `null` while it is open. A closed queue has no "
+        "share and is left out of `torca queue list`; it opens again when a ticket comes to it.",
+    )
+    origin: str = Field(
+        default="person",
+        description="How the queue was made: `person` (`queue add`, the web request, a route, or "
+        "a queue from before this field) or `handover` (a ticket named it). Only a hand-over's "
+        "queue closes by itself.",
+    )
     old_names: dict[str, datetime] = Field(default_factory=dict)
     machines: list[str] | None = Field(
         default=None,

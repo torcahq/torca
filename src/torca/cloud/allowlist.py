@@ -158,6 +158,8 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "changed_at",
             "changed_by",
             "deleted_at",
+            "closed_at",
+            "origin",
             "old_names",
             "machines",
             "machine_hosts",

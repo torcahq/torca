@@ -266,6 +266,7 @@ ticket's present queue.
 
 ```
 torca queue list
+torca queue list --all
 torca queue show gpu
 torca queue add
 torca queue add nightly --priority low --weight 2 --max-running 1
@@ -278,13 +279,16 @@ torca queue assign overnight --project api --project web
 torca queue assign overnight --ticket 42
 torca queue rm overnight
 torca queue restore overnight
+torca queue close overnight
+torca queue reopen overnight
 ```
 
 Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca --on <bridge> queue list`).
 
-- `list` shows each queue's name, priority, share, limit, projects, and its running, ready and held tickets, and
+- `list` shows each open queue's name, priority, share, limit, projects, and its running, ready and held tickets, and
   which rule chooses the tickets that start (see [When the queue rule starts](#when-the-queue-rule-starts)).
-- `show` adds the queue's id, route, old names and its history.
+  `--all` also shows the [closed](#closing-a-queue) queues, marked `(closed)`.
+- `show` adds the queue's id, route, how it was made, old names and its history; it works for a closed queue.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
 
@@ -332,6 +336,32 @@ other queue can take it in that time.
 There is always exactly one default queue. It can be renamed and changed, but not deleted.
 `torca queue set <q> --default` makes another queue the default. A queue named `default` must be renamed before
 another queue becomes the default, since only the default queue may have that name.
+
+## Closing a queue
+
+A planner's hand-over can make a queue for each piece of work (`ticket add --queue`, see
+[writing tickets](writing-tickets.md#handing-tickets-over-with-their-queue)). When the work is done the queue is
+closed, so a list of dead queues does not hide the live ones.
+
+- **How a queue was made.** A queue remembers it (`made by` in `show`; `origin` in `--json`): `handover` when a new
+  ticket named a queue that was missing, `person` for everything else: `torca queue add`, the web request, a queue
+  made from a route, and every queue that existed when the Bridge was upgraded.
+- **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
+  none of its tickets is held, ready, claimed, running or in review. A ticket that is done, cancelled, blocked or
+  waiting for a retry does not keep it open. The default queue, a queue a person made, a queue made from a route and
+  a queue with a project stored in it (`queue assign --project`) never close by themselves.
+- **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
+  stay. A paused queue that closes keeps its pause. The queue's name stays taken.
+- **A closed queue** is left out of `torca queue list` and has no share: the share of the other queues is worked out
+  without it. `queue list --all` shows it; `queue show` works.
+- **It opens again** when a ticket is added to it (a hand-over that names it says `created: false` and keeps its old
+  settings) or moved into it, and at a pass when a ticket of it is held, ready, claimed, running or in review (a
+  ticket of a project or route that points to it, or one that was unblocked). `torca queue reopen <q>` opens it by
+  hand. Each is one `reopen` event; opening an open queue writes nothing. A queue a hand-over made closes again
+  when its work is done again, also after `reopen` by hand with no ticket in it.
+- **`torca queue close <q>`** closes any queue by hand but the default queue. It is refused while the queue has a
+  ticket that is not done or cancelled, and writes nothing for a queue that is closed already. A person-made queue
+  closed this way stays closed until a ticket comes to it or `queue reopen`.
 
 ## Deleting and restoring
 
@@ -392,7 +422,7 @@ not start following when a tracker word arrives later; `--follow-tracker` makes 
 ## From the web app
 
 A Bridge connected to torca Cloud sends its queues to the web app (record `tqueue`: settings, share,
-counts, pause, old names, and a deleted queue while it can be restored), and each ticket's and project's
+counts, pause, old names, `closed_at`, `origin` (how it was made), and a deleted queue while it can be restored), and each ticket's and project's
 queue, and each project's share and limit in effect. With `[cloud] queue_actions = true` the web app can also
 add, set, rename, delete, restore, assign, pause and resume queues, and set a project's queue, share and limit
 (`project.set`); each request runs the same code as the command and the history names
@@ -406,5 +436,6 @@ the record `ticket` the `base` its job uses.
 
 `torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
 `torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
-`host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`). A ticket
+`host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`; schema 25 adds
+`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`). A ticket
 that was claimed before the upgrade keeps resolving to its project's base.

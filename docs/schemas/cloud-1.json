@@ -4737,6 +4737,26 @@
           "default": null,
           "title": "Deleted At"
         },
+        "closed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the queue was closed; `null` while it is open. A closed queue has no share and is left out of `torca queue list`; it opens again when a ticket comes to it.",
+          "title": "Closed At"
+        },
+        "origin": {
+          "default": "person",
+          "description": "How the queue was made: `person` (`queue add`, the web request, a route, or a queue from before this field) or `handover` (a ticket named it). Only a hand-over's queue closes by itself.",
+          "title": "Origin",
+          "type": "string"
+        },
         "old_names": {
           "additionalProperties": {
             "format": "date-time",
