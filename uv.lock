@@ -10,6 +10,14 @@ resolution-markers = [
     "python_full_version < '3.14' and platform_python_implementation == 'PyPy'",
 ]
 
+[manifest]
+members = [
+    "torca",
+    "torca-runner-codex",
+    "torca-runner-gemini",
+    "torca-runner-shell",
+]
+
 [[package]]
 name = "aiosmtpd"
 version = "1.4.6"
@@ -2944,6 +2952,9 @@ dev = [
     { name = "respx" },
     { name = "ruff" },
     { name = "starlette" },
+    { name = "torca-runner-codex" },
+    { name = "torca-runner-gemini" },
+    { name = "torca-runner-shell" },
     { name = "towncrier" },
     { name = "types-jsonschema" },
     { name = "types-pyyaml" },
@@ -2988,12 +2999,45 @@ dev = [
     { name = "respx", specifier = ">=0.22" },
     { name = "ruff", specifier = ">=0.9" },
     { name = "starlette", specifier = ">=0.40" },
+    { name = "torca-runner-codex", editable = "plugins/torca-runner-codex" },
+    { name = "torca-runner-gemini", editable = "plugins/torca-runner-gemini" },
+    { name = "torca-runner-shell", editable = "plugins/torca-runner-shell" },
     { name = "towncrier", specifier = ">=24.8" },
     { name = "types-jsonschema", specifier = ">=4" },
     { name = "types-pyyaml", specifier = ">=6" },
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=15" },
 ]
+
+[[package]]
+name = "torca-runner-codex"
+source = { editable = "plugins/torca-runner-codex" }
+dependencies = [
+    { name = "torca" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "torca", editable = "." }]
+
+[[package]]
+name = "torca-runner-gemini"
+source = { editable = "plugins/torca-runner-gemini" }
+dependencies = [
+    { name = "torca" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "torca", editable = "." }]
+
+[[package]]
+name = "torca-runner-shell"
+source = { editable = "plugins/torca-runner-shell" }
+dependencies = [
+    { name = "torca" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "torca", editable = "." }]
 
 [[package]]
 name = "towncrier"

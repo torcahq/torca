@@ -1,0 +1,31 @@
+[project]
+name = "torca-runner-codex"
+dynamic = ["version"]
+description = ""
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["torca"]
+
+# torca finds the runner by this entry point (docs/writing-plugins.md); the name is the `type` of
+# `[runners.<name>]`.
+[project.entry-points."torca.runners"]
+codex_cli = "torca_runner_codex.runner:CodexCliRunner"
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "../.." }
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torca_runner_codex"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs"]
+
+[tool.uv.sources]
+# torca from this repository (a workspace member); a released package depends on a released torca.
+torca = { workspace = true }

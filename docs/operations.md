@@ -577,7 +577,7 @@ torca resume project:app
 
 **Agent login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue and that
 worker takes no more jobs for the runner. On the worker, as `torca`, log in again with the agent's own command (for
-[Codex](runner-codex.md) and [Gemini](runner-gemini.md), see their pages). For Claude:
+[Codex](../plugins/torca-runner-codex/docs/runner-codex.md) and [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md), see their pages). For Claude:
 
 ```sh
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
@@ -808,6 +808,9 @@ Upgrade the **Bridge first, then the workers one at a time**. What a restart doe
   run is recorded as `infra_failure` and retried after a back-off; it counts towards the ticket's limit.
 
 ### 1. The Bridge
+
+If your configuration has a Codex, Gemini or `shell` runner, add its [package](runner-plugins.md) with `--with` to every
+`uv tool install` below: `--force` drops the packages that you do not name.
 
 [`torca bridge upgrade`](upgrade.md) takes a backup, migrates the store and runs `torca bridge apply`; note the
 backup path it prints. It refuses to run while `bridge run` holds its lock. Stop the gateway too (leave out its

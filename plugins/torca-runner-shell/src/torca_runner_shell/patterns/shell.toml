@@ -1,4 +1,4 @@
-# Output patterns of the `shell` runner (torca.runners.cli). They are tried, in the order
+# Output patterns of the `shell` runner (torca_runner_shell.classify). They are tried, in the order
 # auth > quota > infra, only when the agent command failed and wrote no result file. Every id needs
 # a sample output in tests/fixtures/runner_output/shell/<id>.txt.
 version = 1

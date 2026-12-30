@@ -212,7 +212,7 @@ overridden per project) says what is loaded:
 | `instructions_only` | its instruction files (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, by runner) |
 | `allow` | its settings, which can run commands: **only for repositories you trust** |
 
-What each runner does in detail: [Codex](runner-codex.md#repo_settings), [Gemini](runner-gemini.md). The Claude
+What each runner does in detail: [Codex](../plugins/torca-runner-codex/docs/runner-codex.md#repo_settings), [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md). The Claude
 runner option `setting_sources` wins over `repo_settings`. A `shell` runner runs your own command, which decides
 for itself. `ignore` does not stop the agent from reading any file of the checkout.
 

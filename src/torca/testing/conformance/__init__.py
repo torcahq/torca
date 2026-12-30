@@ -18,6 +18,7 @@ change in any release.
 from torca.testing.conformance.forge import ForgeConformance
 from torca.testing.conformance.merger import MergerForgeConformance
 from torca.testing.conformance.notifier import FAILURES, MAX_SEND_S, NotifierConformance
+from torca.testing.conformance.runner import RunnerConformance
 
 SUITE_VERSION = "1"
 """The version of the public API of the suites and the feeder kit."""
@@ -29,4 +30,5 @@ __all__ = [
     "ForgeConformance",
     "MergerForgeConformance",
     "NotifierConformance",
+    "RunnerConformance",
 ]

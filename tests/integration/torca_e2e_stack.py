@@ -2,9 +2,9 @@
 
 One harness Prefect server, ``torca bridge run``, two ``torca worker run`` processes (Worker 1 has
 no declared capability, Worker 2 declares ``special``), the fake runner, a ``codex_cli`` runner
-``codex`` whose stub binary (``tests/fixtures/bin/codex``) and login are on Worker 2 alone, and the
-fake publisher on bare repositories. Tickets are added and read with the ``torca`` command line,
-as a user would.
+``codex`` whose stub binary (``plugins/torca-runner-codex/tests/fixtures/bin/codex``) and login
+are on Worker 2 alone, and the fake publisher on bare repositories. Tickets are added and read
+with the ``torca`` command line, as a user would.
 """
 
 from __future__ import annotations
@@ -33,7 +33,10 @@ CAPABILITY = "special"
 WORKERS = ("worker-1", "worker-2")
 CODEX = "codex"
 """A second runner, available on Worker 2 only (its stub ``codex`` is on that worker's ``PATH``)."""
-FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+# The stub `codex` and its output belong to the runner package (plugins/torca-runner-codex).
+FIXTURES = (
+    Path(__file__).resolve().parents[2] / "plugins" / "torca-runner-codex" / "tests" / "fixtures"
+)
 GIT = shutil.which("git") or "git"
 TIMEOUT = 150.0
 """Longest wait for a ticket to reach a state (a job takes a few seconds on an idle machine)."""

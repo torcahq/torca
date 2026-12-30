@@ -1,9 +1,10 @@
 """The ``gemini_cli`` runner: Gemini CLI headless on ``StreamRunner``, with the user's own login.
 
 ``gemini`` writes its ``stream-json`` events to stdout, so the child of :class:`GeminiCliRunner` is
-a small wrapper, this module run as ``python -m torca.runners.gemini_cli LOG_DIR -- gemini ...``.
+a small wrapper, this module run as ``python -m torca_runner_gemini.runner LOG_DIR -- gemini ...``.
 It hands its standard input (the prompt) to ``gemini``, copies the events to ``events.jsonl``,
-appends progress lines and writes the evidence to ``result.json``. See ``docs/runner-gemini.md``.
+appends progress lines and writes the evidence to ``result.json``. See ``docs/runner-gemini.md``
+of this package.
 
 What a repository may configure is controlled by Gemini CLI's folder trust and by a per-job system
 settings file (``GEMINI_CLI_SYSTEM_SETTINGS_PATH``), which outranks user and workspace settings.
@@ -346,7 +347,7 @@ class GeminiCliRunner(StreamRunner[GeminiEvidence]):
             gemini.append("--yolo")
         # `--yolo` is dropped in an untrusted folder, so "all" needs the policy too.
         gemini += ["--policy", str(_job_config(req) / "policy.toml")]
-        wrapper = [self._python, "-P", "-m", "torca.runners.gemini_cli", str(req.log_dir), "--"]
+        wrapper = [self._python, "-P", "-m", "torca_runner_gemini.runner", str(req.log_dir), "--"]
         return wrapper + gemini
 
     def stdin(self, req: RunnerRequest) -> bytes:
