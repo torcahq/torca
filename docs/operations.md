@@ -621,6 +621,9 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
 
+**One queue starts nothing for hours** (`queue_idle` notice, a warning): see
+[ticket queues](ticket-queues.md#when-a-queue-starts-nothing).
+
 **Every ready ticket waits for one that needs a person** (`work_stuck` notice, a warning). No job runs or waits in
 Prefect, a fresh host accepts work and has a free slot, no pause of `all` and no outage explains it, and every ready
 ticket (those of a paused project left out) has waited longer than `[reconcile] work_stuck_after_s` (30 minutes),
