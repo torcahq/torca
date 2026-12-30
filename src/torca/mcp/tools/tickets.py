@@ -134,6 +134,13 @@ def show(
     data = found.summary.model_dump(mode="json")
     if data["failure"] is not None and data["failure"]["text"] is not None:
         data["failure"]["text"] = quote_untrusted(data["failure"]["text"])
+    reason = data["reason"]
+    if (
+        reason is not None
+        and reason["code"] == "blocked"
+        and reason["text"] != ticket_summary.BLOCKED_TEXT
+    ):
+        reason["text"] = quote_untrusted(reason["text"])  # a flag: an agent wrote it
     if "body" in wanted:
         data["body"] = quote_untrusted(found.body or "")
     if "summary" in wanted:

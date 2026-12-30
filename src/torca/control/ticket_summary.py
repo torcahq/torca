@@ -41,6 +41,8 @@ __all__ = [
     "summary",
 ]
 
+BLOCKED_TEXT = "blocked: it needs a person"
+"""The reason text torca writes itself; any other ``blocked`` text is a flag an agent wrote."""
 INCLUDE = ("body", "summary", "log", "runs", "history")
 """What ``include`` may name; the default answer is the summary alone."""
 LOG_LINES = 40
@@ -270,7 +272,7 @@ def _reason(
             code="held", text="held: a person has to approve it", ticket=None, path=None
         )
     if state is ItemState.BLOCKED:
-        text = flags[-1] if flags else "blocked: it needs a person"
+        text = flags[-1] if flags else BLOCKED_TEXT
         return ReasonView(code="blocked", text=redact(_cut(text, 300)), ticket=None, path=None)
     if state is ItemState.RETRY:
         return ReasonView(
@@ -294,6 +296,17 @@ def _reason(
     if paused is not None:
         return ReasonView(code="paused", text=paused, ticket=None, path=None)
     return None
+
+
+def _pause_scope(
+    ctx: tickets_control._Context,
+    ticket: Ticket,
+    queue: queue_store.Queue | None,
+    resolved: Mapping[str, object],
+) -> str | None:
+    """The scope of the pause that holds the ticket, as ``torca resume`` takes it."""
+    found = tickets_control._paused_scope(ctx, ticket.project, _text(resolved.get("runner")), queue)
+    return None if found is None else found[1]
 
 
 def _last_seen(
@@ -330,14 +343,18 @@ def _run(
     key = None
     if live and ticket.runs:
         key = f"torca:{_installation(ctx)}:{ctx.tracker.name}:{ticket.id}:r{ticket.runs}"
+    # ``ticket.attempts`` counts finished attempts; a run under way is the next one.
+    attempt = None
+    if ticket.runs:
+        attempt = ticket.attempts + 1 if live else ticket.attempts
     return RunView(
         number=ticket.runs or None,
         host=host,
         runner=_text(data.get("runner")) if current else _text(resolved.get("runner")),
         # The model is not in the event: it is the one the ticket resolves to, for a run under way.
         model=None if current else _text(resolved.get("model")),
-        attempt=ticket.attempts if ticket.runs else None,
-        tries_left=max(0, config.retry.task_attempts - ticket.attempts) if ticket.runs else None,
+        attempt=attempt,
+        tries_left=None if attempt is None else max(0, config.retry.task_attempts - attempt),
         started_at=_time(data.get("started_at")) if current else None,
         ended_at=(_time(data.get("decided_at")) or (latest.ts if latest else None))
         if current
@@ -357,7 +374,11 @@ def _installation(ctx: tickets_control._Context) -> str:
 
 
 def _next(
-    ticket: Ticket, reason: ReasonView | None, failure: FailureView | None, pr: str | None
+    ticket: Ticket,
+    reason: ReasonView | None,
+    failure: FailureView | None,
+    pr: str | None,
+    pause: str | None = None,
 ) -> list[str]:
     n = ticket.id
     state = ticket.state
@@ -372,7 +393,12 @@ def _next(
         if reason.code in ("after", "overlap") and reason.ticket is not None:
             return [f"Caller: wait for ticket {reason.ticket}; it starts when that one is done."]
         if reason.code == "paused":
-            return ["A person resumes the pause: torca pause list shows it."]
+            if pause is None:
+                return ["A person looks at the pauses: torca status", "Then: torca resume <scope>"]
+            return [
+                "A person sees the pauses with: torca status",
+                f"Lift this one with: torca resume {pause}",
+            ]
         return ["Caller: wait; it starts when a slot is free."]
     if state in (ItemState.CLAIMED, ItemState.RUNNING):
         return ["Caller: wait for the run to end and ask again."]
@@ -418,6 +444,11 @@ def _parts(
     in_step = latest is not None and _run_of(latest) == ticket.runs
     data = latest.data if latest is not None and in_step else None
     reason = _reason(ctx, ticket, stored, queue, flags, resolved)
+    pause = (
+        _pause_scope(ctx, ticket, queue, resolved)
+        if reason is not None and reason.code == "paused"
+        else None
+    )
     failure = None if data is None else _failure(data)
     result = _result(data)
     built = TicketSummary(
@@ -434,7 +465,7 @@ def _parts(
         run=_run(ctx, ticket, latest, resolved),
         result=result,
         failure=failure,
-        next=_next(ticket, reason, failure, ticket.pr_url or result.pr_url),
+        next=_next(ticket, reason, failure, ticket.pr_url or result.pr_url, pause),
     )
     return ctx, ticket, built, finished
 

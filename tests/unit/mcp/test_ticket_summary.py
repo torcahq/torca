@@ -14,6 +14,7 @@ from torca.cli.main import app
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ticket_summary, tickets
 from torca.mcp import server
+from torca.mcp.common import UNTRUSTED_NOTICE
 from torca.model import ItemState, Pause, PauseReason
 from torca.prefect_io import LogLine, StateType, key_tag
 from torca.store import Store
@@ -161,7 +162,10 @@ def test_ready_paused_without_a_stored_reason(store: Store, bridge: FakePrefectI
     pause = Pause(scope="repo:api", reason=PauseReason.MANUAL, since=WHEN, set_by="test")
     envelope = PausesEnvelope(installation="inst", pauses=[pause])
     bridge.read_pauses = lambda: envelope  # type: ignore[method-assign]
-    assert shown(ticket_id)["reason"]["code"] == "paused"
+    answer = shown(ticket_id)
+    assert answer["reason"]["code"] == "paused"
+    assert "torca resume repo:api" in answer["next"][1]
+    assert all("pause list" not in line for line in answer["next"])
 
 
 def test_running_ticket_has_its_run(store: Store) -> None:
@@ -170,9 +174,17 @@ def test_running_ticket_has_its_run(store: Store) -> None:
     exact(answer)
     assert answer["reason"] is None
     assert answer["run"]["number"] == 2
-    assert answer["run"]["attempt"] == 1
+    assert answer["run"]["attempt"] == 2  # one attempt is done; this run is the second
     assert answer["run"]["tries_left"] == 0  # one attempt is the default
     assert answer["run"]["ended_at"] is None
+
+
+def test_first_run_is_attempt_one(store: Store) -> None:
+    ticket_id = make(store, ItemState.CLAIMED, runs=1, attempts=0)
+    run = shown(ticket_id)["run"]
+    assert (run["attempt"], run["tries_left"]) == (1, 0)
+    done = shown(make(store, ItemState.BLOCKED, runs=1, attempts=1))["run"]
+    assert done["attempt"] == 1
 
 
 def test_blocked_ticket_says_why(store: Store) -> None:
@@ -182,6 +194,8 @@ def test_blocked_ticket_says_why(store: Store) -> None:
     exact(answer)
     assert answer["reason"]["code"] == "blocked"
     assert "DECIDE: pick a base branch" in answer["reason"]["text"]
+    assert answer["reason"]["text"].startswith(UNTRUSTED_NOTICE)  # an agent wrote the flag
+    assert "```text\nDECIDE: pick a base branch\n```" in answer["reason"]["text"]
     assert any(f"torca ticket requeue {ticket_id}" in line for line in answer["next"])
 
 

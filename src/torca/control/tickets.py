@@ -1027,6 +1027,15 @@ def _paused(
     ctx: _Context, project: str, runner: str | None, queue: queue_store.Queue | None = None
 ) -> str | None:
     """What an active pause holds back of this ticket; ``None`` if nothing or unknown."""
+    found = _paused_scope(ctx, project, runner, queue)
+    return None if found is None else found[0]
+
+
+def _paused_scope(
+    ctx: _Context, project: str, runner: str | None, queue: queue_store.Queue | None = None
+) -> tuple[str, str] | None:
+    """The text of the pause that holds this ticket back and its scope as ``torca resume`` takes
+    it; ``None`` if nothing or unknown."""
     try:
         held = connect(ctx.config, _SHOW_TIMEOUT_S).read_pauses().pauses
     except (prefect_io.PrefectError, OSError, ValueError):
@@ -1034,13 +1043,13 @@ def _paused(
     now = datetime.now(UTC)
     scopes = {(p.scope.kind, p.scope.value) for p in held if p.active_at(now)}
     if ("repo", project) in scopes:
-        return "repo paused"
+        return "repo paused", f"repo:{project}"
     if any(kind == "all" for kind, _ in scopes):
-        return "all work paused"
+        return "all work paused", "all"
     if ("runner", runner) in scopes:
-        return "runner paused"
+        return "runner paused", f"runner:{runner}"
     if queue is not None and ("queue", queue.id) in scopes:
-        return f"paused: queue {queue.name}"
+        return f"paused: queue {queue.name}", f"queue:{queue.name}"
     return None
 
 
