@@ -10,7 +10,7 @@ enabled = true
 listen  = "127.0.0.1:4220"                 # plain HTTP; put TLS in front of it
 
 [defaults]
-tier = "standard"
+model = "sonnet"
 
 # The agents. Each worker also needs these [runners] tables in its own torca.toml.
 [runners.claude]
@@ -18,15 +18,6 @@ type = "claude_agent"
 
 [runners.codex]
 type = "codex_cli"
-
-# A two-step chain: Claude takes a ticket, and Codex takes it when Claude is paused, busy or
-# has no free machine.
-[tiers.standard]
-describe = "Everyday changes"
-chain = [
-  { runner = "claude", model = "sonnet" },
-  { runner = "codex", model = "gpt-5" },
-]
 
 # Workers push their branches and open pull requests; the Bridge reads pull requests and merges.
 [publishers.gh]
