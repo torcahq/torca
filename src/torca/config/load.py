@@ -1,5 +1,6 @@
 """Find, read and validate ``torca.toml`` (with ``projects/*.toml``) and ``host.toml``."""
 
+import logging
 import os
 import tomllib
 from collections.abc import Container, Iterable, Iterator
@@ -11,6 +12,37 @@ from pydantic import BaseModel, ValidationError
 
 from torca.config.schema import HostConfig, TorcaConfig
 from torca.paths import config_dir
+
+log = logging.getLogger("torca.config")
+
+IGNORED = "no longer part of torca, ignored"
+"""What a warning says of a setting of a removed part (LEAN-REPOS-STORE-OUT)."""
+
+
+def _drop_removed(data: dict[str, Any], *, host: bool) -> list[tuple[str, str]]:
+    """Take the settings of removed parts out of ``data``; one warning for each.
+
+    They are warnings, not errors, for one release: a Bridge and its workers are upgraded one
+    after the other and must start on their present files. ``[repos]`` (``torca repos``) in both
+    files and ``promote`` of a project are removed; a publisher with ``type = "repos"`` is an
+    error (its job could not run), so it is left for the schema to refuse.
+    """
+    found: list[tuple[str, str]] = []
+    if "repos" in data:
+        del data["repos"]
+        found.append(("repos", f"[repos] is {IGNORED}"))
+    projects = data.get("projects")
+    if not host and isinstance(projects, dict):
+        for name, table in projects.items():
+            if isinstance(table, dict) and "promote" in table:
+                del table["promote"]
+                found.append((f"projects.{name}.promote", f"promote is {IGNORED}"))
+    return found
+
+
+def _warn(source: Path, found: list[tuple[str, str]]) -> None:
+    for path, message in found:
+        log.warning("%s: %s: %s", source, path, message)
 
 
 class ConfigError(Exception):
@@ -137,12 +169,15 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     source = Path(named).expanduser() if named else config_dir() / "torca.toml"
     data = _read_toml(source) if named or source.exists() else {}
     origins = _merge_projects(data, source.parent / "projects", source)
+    found = _drop_removed(data, host=False)
     try:
         config = _validate(TorcaConfig, data, source)
         if problems := _dangling_references(config):
             raise ConfigError(source, problems)
     except ConfigError as error:
         raise ConfigError(source, _name_files(error.problems, origins)) from None
+    config.load_warnings.extend(_name_files(found, origins))
+    _warn(source, config.load_warnings)
     return config
 
 
@@ -152,7 +187,11 @@ def load_host_config(path: str | os.PathLike[str] | None = None) -> HostConfig:
     named = path or os.environ.get(HOST_CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "host.toml"
     data = _read_toml(source) if named or source.exists() else {}
-    return _validate(HostConfig, data, source)
+    found = _drop_removed(data, host=True)
+    config = _validate(HostConfig, data, source)
+    config.load_warnings.extend(found)
+    _warn(source, found)
+    return config
 
 
 CONFIG_VAR = "TORCA_CONFIG"

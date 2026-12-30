@@ -1,7 +1,7 @@
 # Forges
 
-A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. Promote (see [promote.md](promote.md))
-talks to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
+A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The merge gate and the batch train
+talk to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
 can be named in a project's `promote_via`.
 
 ## The protocol
@@ -35,7 +35,7 @@ A forge that can run the [merger](merger.md) also has these methods (`torca.forg
 
 `torca.testing.conformance.merger.MergerForgeConformance` is their suite (it includes `ForgeConformance`).
 
-`torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
+The merge gate builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.
 
 ## GitHub

@@ -25,7 +25,8 @@ def test_builtin_table_lists_types() -> None:
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
-    assert {"fake", "github", "repos"} <= set(available("publisher"))
+    assert {"fake", "github"} <= set(available("publisher"))
+    assert "repos" not in available("publisher")
     assert available("publisher") == sorted(available("publisher"))
     # Inclusive: each plug-in adds itself (its own tests check that); listing them all here made
     # every new notifier or forge conflict with every other.
@@ -33,7 +34,7 @@ def test_builtin_table_lists_types() -> None:
     assert available("notifier") == sorted(available("notifier"))
     assert set(TRACKERS) == {"tickets"}
     assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
-    assert {"github", "repos", "fake"} <= set(PUBLISHERS)
+    assert {"github", "fake"} <= set(PUBLISHERS)
     assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)
 
 
@@ -43,7 +44,7 @@ def test_tables_filled_at_import() -> None:
         "import sys\n"
         "from torca.plugins import NOTIFIERS, PUBLISHERS, RUNNERS\n"
         "ok = {'claude_agent', 'fake'} <= set(RUNNERS)"
-        " and {'github', 'repos', 'fake'} <= set(PUBLISHERS)"
+        " and {'github', 'fake'} <= set(PUBLISHERS)"
         " and {'stdout', 'command', 'smtp', 'fake'} <= set(NOTIFIERS)\n"
         "bad = [m for m in sys.modules if m.startswith(('torca.runners.',"
         " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
@@ -124,7 +125,6 @@ def test_plugins_discovered() -> None:
         plugins._discover("torca.publishers").items()
         >= {
             "github": "torca.publishers.github.GithubPublisher",
-            "repos": "torca.publishers.repos.ReposPublisher",
         }.items()
     )
     # Sub-packages are included.

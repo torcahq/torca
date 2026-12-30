@@ -133,18 +133,19 @@ def test_worker_without_gateway_token_still_warns(respx_mock: respx.MockRouter) 
 
 
 def test_doctor_lending_row_counts_the_test_runs_of_a_merger() -> None:
-    """Jobs go to torca repos (no lending), but the merger's test runs clone with the app."""
+    """Jobs use a token (no lending), but the merger's test runs clone with the app."""
 
     def make(**merger: Any) -> TorcaConfig:
         app = {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k"}
         project = {
             "repo": "https://github.com/example-org/app",
             "publisher": "store",
+            "promote_via": "gh",
             "base_branch": "develop",
             "merger": {"publisher": "gh", **merger},
         }
         return TorcaConfig.model_validate(
-            {"publishers": {"gh": app, "store": {"type": "repos"}}, "projects": {"web": project}}
+            {"publishers": {"gh": app, "store": {"type": "github"}}, "projects": {"web": project}}
         )
 
     assert doctor.check_lending(make(enabled=False)) is None

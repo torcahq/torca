@@ -49,7 +49,7 @@ def bridge_deps(config: TorcaConfig, store: Store) -> ReconcileDeps:
         store=store,
         prefect=prefect_io,
         code_store=CodeStore(
-            paths.repos_dir(bridge.data_dir, config.repos.path),
+            paths.repos_dir(bridge.data_dir, None),
             installation=control.installation_of(config),
         ),
     )

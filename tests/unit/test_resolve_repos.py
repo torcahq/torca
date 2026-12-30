@@ -1,7 +1,6 @@
-"""``resolve_job`` for torca repos projects: the clone URL of the Bridge's entry."""
+"""``resolve_job``: the clone is the project's repository; local_path/http_path stay empty."""
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,7 +10,6 @@ from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
 from torca.contracts.parts import ItemRef
 from torca.model import WorkItem
-from torca.paths import repos_dir, repos_entry
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 REPO = "https://github.com/example-org/app.git"
@@ -26,7 +24,7 @@ def make_cfg(publisher: str, **extra: Any) -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
             "projects": {"app": {"repo": REPO, "publisher": publisher}},
-            "publishers": {"github": {"type": "github"}, "store": {"type": "repos"}},
+            "publishers": {"github": {"type": "github"}},
             **extra,
         }
     )
@@ -48,37 +46,6 @@ def resolve(cfg: TorcaConfig):
     return resolve_job(make_item(), "app", cfg, 1, "inst")
 
 
-@pytest.mark.parametrize("ssh_host", [None, "git@bridge.example.org"])
-def test_repos_project_gets_store_url_and_local_path(tmp_path: Path, ssh_host):
-    data = tmp_path / "data"
-    repos: dict[str, str] = {} if ssh_host is None else {"ssh_host": ssh_host}
-    spec = resolve(make_cfg("store", bridge={"data_dir": str(data)}, repos=repos))
-    entry = f"{data}/repos/app.git"
-    assert spec.repo.local_path == entry
-    assert spec.repo.http_path == "/git/app.git"
-    assert spec.repo.url == (f"file://{entry}" if ssh_host is None else f"ssh://{ssh_host}{entry}")
-    assert spec.repo.slug == "example-org/app"
-    assert spec.repo.base_branch == "main"
-    assert spec.publish.type == "repos"
-    assert spec.publish.publisher == "store"
-
-
-def test_repos_path_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    spec = resolve(make_cfg("store", repos={"path": "~/store"}))
-    assert spec.repo.local_path == f"{tmp_path}/store/app.git"
-    assert spec.repo.url == f"file://{tmp_path}/store/app.git"
-
-
-def test_repos_dir_is_absolute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.chdir(tmp_path)
-    assert repos_dir(None, "rel") == tmp_path / "rel"
-    assert repos_dir("data", None) == tmp_path / "data" / "repos"
-    assert repos_entry("data", None, "app") == tmp_path / "data" / "repos" / "app.git"
-    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "env"))
-    assert repos_dir("data", None) == tmp_path / "env" / "repos"
-
-
 def test_github_project_unchanged():
     spec = resolve(make_cfg("github"))
     assert spec.publish.type == "github"
@@ -95,3 +62,9 @@ def test_publish_type_none_for_fake():
     assert spec.publish.type is None
     assert spec.repo.url == REPO
     assert spec.repo.local_path is None
+
+
+def test_repo_never_gets_local_or_http_path():
+    spec = resolve(make_cfg("github"))
+    assert spec.repo.local_path is None
+    assert spec.repo.http_path is None

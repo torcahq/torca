@@ -2,6 +2,8 @@
 
 import os
 
+from pydantic import Field
+
 from torca.config.load import ConfigError, load_config, load_host_config
 from torca.config.schema import (
     PROJECT_ONLY_MERGER_KEYS,
@@ -29,6 +31,8 @@ class ValidationView(ViewModel):
 
     ok: bool
     failures: list[Failure]
+    #: Settings of removed parts that are ignored (a warning, not a failure).
+    warnings: list[Failure] = Field(default_factory=list)
 
 
 class ConfigView(ViewModel):
@@ -51,15 +55,20 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
     Secret references are checked for their form only; nothing is resolved.
     """
     failures: list[Failure] = []
+    warnings: list[Failure] = []
     for load, path in ((load_config, config_path), (load_host_config, host_config_path)):
         try:
-            load(path)
+            loaded = load(path)
+            warnings.extend(
+                Failure(file=str(path or ""), key=key, message=message)
+                for key, message in loaded.load_warnings
+            )
         except ConfigError as error:
             failures.extend(
                 Failure(file=str(error.source), key=redact(key), message=redact(message))
                 for key, message in error.problems
             )
-    return ValidationView(ok=not failures, failures=failures)
+    return ValidationView(ok=not failures, failures=failures, warnings=warnings)
 
 
 def _resolved_merger(name: str, config: TorcaConfig) -> ProjectMergerConfig | None:

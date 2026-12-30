@@ -332,7 +332,7 @@ class _Project:
 def default_code_store(config: TorcaConfig) -> CodeStore:
     bridge = config.bridge
     installation = bridge.installation or paths.installation_id(paths.data_dir(bridge.data_dir))
-    return CodeStore(paths.repos_dir(bridge.data_dir, config.repos.path), installation=installation)
+    return CodeStore(paths.repos_dir(bridge.data_dir, None), installation=installation)
 
 
 def train_step(ctx: StepContext, forge_for: Callable[[str], Forge | None]) -> None:

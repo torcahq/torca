@@ -328,7 +328,7 @@ class ProjectGateConfig(_Table):
     method: Literal["merge", "squash", "rebase"] | None = None
     required_checks: list[Name] | None = None
     #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
-    #: batch train (``docs/gate.md``; torca repos projects only).
+    #: batch train (``docs/gate.md``).
     mode: Literal["serial", "batch"] = "serial"
     #: At most this many results in one batch candidate.
     max_batch: PositiveInt = 12
@@ -559,10 +559,8 @@ class ProjectConfig(_Table):
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
-    #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
-    promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
-    #: Bridge's repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher the merge gate and the
+    #: batch train work through (no longer for torca repos, which is gone).
     promote_via: Name | None = None
     gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     merger: ProjectMergerConfig | None = None
@@ -671,12 +669,17 @@ class TrackerConfig(_Table):
         return self
 
 
+REPOS_REMOVED = (
+    'type = "repos" was removed: torca repos is no longer part of torca. Use a "github", '
+    '"gitea" or "gitlab" publisher; workers push to the forge themselves (docs/removed-repos.md)'
+)
+
+
 class PublisherConfig(_Table):
     """``[publishers.<p>]``.
 
     ``type`` is a publisher plug-in (:func:`torca.plugins.available`). ``"github"`` opens the pull
-    request from the worker; ``"repos"`` pushes to the Bridge's torca repos entry, which needs no
-    token on the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
+    request from the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -699,14 +702,9 @@ class PublisherConfig(_Table):
     _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _repos_has_no_tokens(self) -> Self:
+    def _credentials(self) -> Self:
         if self.type == "repos":
-            if self.token or self.read_token:
-                raise ValueError('a "repos" publisher takes no token or read_token')
-            app_keys = [k for k in ("auth", *_APP_KEYS) if k in self.model_fields_set]
-            if app_keys:
-                raise ValueError(f'a "repos" publisher takes no {", ".join(app_keys)}')
-            return self
+            raise ValueError(REPOS_REMOVED)
         fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token", "read_token")}
         if problem := _auth_problem(self.auth, fields, ("token", "read_token")):
             raise ValueError(problem)
@@ -867,20 +865,6 @@ class ReconcileConfig(_Table):
     queue_idle_after_s: Annotated[Duration, Field(ge=0)] = 6 * 3600
 
 
-class ReposConfig(_Table):
-    """``[repos]``: the Bridge's torca repos store.
-
-    ``ssh_host`` is how workers reach the Bridge over SSH (``host`` or ``user@host``); unset
-    means only a worker on the Bridge machine can use it. ``path`` unset means
-    ``<data dir>/repos``. ``keep_days`` is how long the result branches of a ``done`` or
-    ``cancelled`` ticket stay in the store after its last change; ``0`` never prunes them.
-    """
-
-    ssh_host: Name | None = None
-    path: Name | None = None
-    keep_days: NonNegativeInt = 30
-
-
 class GatewayConfig(_Table):
     """``[gateway]``: ``torca gateway run``, the Bridge's one inbound service (``docs/gateway.md``).
 
@@ -1021,7 +1005,6 @@ class TorcaConfig(_Table):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
-    repos: ReposConfig = Field(default_factory=ReposConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     merger: MergerConfig | None = None
@@ -1031,6 +1014,13 @@ class TorcaConfig(_Table):
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
     cloud: CloudConfig | None = None
+
+    _load_warnings: list[tuple[str, str]] = PrivateAttr(default_factory=list)
+
+    @property
+    def load_warnings(self) -> list[tuple[str, str]]:
+        """``(dotted path, message)`` of the settings the loader ignored (removed parts)."""
+        return self._load_warnings
 
     @model_validator(mode="before")
     @classmethod
@@ -1141,17 +1131,17 @@ class TorcaConfig(_Table):
     def merger_publisher(self, project: ProjectConfig) -> str:
         """The publisher the merger of ``project`` works through: ``[projects.<p>.merger]``
         ``publisher``, else ``promote_via``, else the project's own. Only the merger uses it;
-        publishing, promote, landing and test runs (:meth:`merger_test_publisher`) do not."""
+        publishing, landing and test runs (:meth:`merger_test_publisher`) do not."""
         own = project.merger.publisher if project.merger is not None else None
         return own or project.promote_via or project.publisher
 
     def merger_test_publisher(self, project: ProjectConfig) -> str:
         """The publisher the merger's test runs clone with: the project's forge publisher
         (``promote_via``, else its own), which its workers can already read with. A project whose
-        only publisher is torca repos has none, so it is the merger's (:meth:`merger_publisher`)."""
+        only publisher is unknown has none, so it is the merger's (:meth:`merger_publisher`)."""
         name = project.promote_via or project.publisher
         found = self.publishers.get(name)
-        return self.merger_publisher(project) if found is None or found.type == "repos" else name
+        return self.merger_publisher(project) if found is None else name
 
     def _merger_problems(self, project_name: str) -> list[tuple[tuple[str, ...], str]]:
         """``(key, message)`` for each problem of one project with the merger on."""
@@ -1224,7 +1214,7 @@ class TorcaConfig(_Table):
         return problems
 
     def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
-        """``(key, message)`` for each problem of one project's ``promote``/``promote_via``."""
+        """``(key, message)`` for each problem of one project's ``promote_via``."""
         problems = []
         via = project.promote_via
         if via is not None:
@@ -1239,17 +1229,6 @@ class TorcaConfig(_Table):
             elif target.type not in ("github", "gitea", "gitlab"):
                 message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
                 problems.append(("promote_via", message))
-        own = self.publishers.get(project.publisher)
-        # A project's own publisher may have auth = "app": workers hold no key, the Bridge lends
-        # them a short-lived token per job (docs/github-app.md).
-        # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
-        known = own is not None or project.publisher == "fake"
-        promotes = project.promote == "on_pass" or via is not None
-        if promotes and known and (own is None or own.type != "repos"):
-            key = "promote" if project.promote == "on_pass" else "promote_via"
-            problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
-        if project.promote == "on_pass" and via is None:
-            problems.append(("promote_via", 'required when promote = "on_pass"'))
         if project.gate.enabled and via is None:
             # The gate merges on the forge with the token of the promote_via publisher.
             problems.append(("gate", "the merge gate needs promote_via"))
@@ -1315,15 +1294,6 @@ class GuardsConfig(_Table):
         return self
 
 
-class HostReposConfig(_Table):
-    """``[repos]`` in ``host.toml``: how this worker reaches the Bridge's torca repos over SSH."""
-
-    #: The private key file; unset means ssh's own choice.
-    ssh_key: Name | None = None
-    #: A full ssh command for git (as in ``GIT_SSH_COMMAND``); unset means plain ``ssh``.
-    ssh_command: str | None = None
-
-
 class HostJanitorConfig(_Table):
     """``[janitor]`` in ``host.toml``: when finished job folders are archived and deleted."""
 
@@ -1383,6 +1353,12 @@ class HostConfig(_Table):
     pass_env: list[Name] = []
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
-    repos: HostReposConfig = Field(default_factory=HostReposConfig)
     janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
     sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)
+
+    _load_warnings: list[tuple[str, str]] = PrivateAttr(default_factory=list)
+
+    @property
+    def load_warnings(self) -> list[tuple[str, str]]:
+        """``(dotted path, message)`` of the settings the loader ignored (removed parts)."""
+        return self._load_warnings

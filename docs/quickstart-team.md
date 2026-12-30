@@ -1,8 +1,8 @@
 # Quickstart for a team
 
 One Bridge, several worker hosts (Linux, WSL2, macOS) and two projects. Claude does the tickets and Codex takes over
-when Claude cannot. Results go to torca repos on the Bridge, and passing results of `example-org/app` become pull
-requests that the merge gate merges when CI is green.
+when Claude cannot. Workers push their results to GitHub and open the pull requests, and the merge gate merges the
+pull requests of `example-org/app` when CI is green.
 
 The files used here are in [`examples/team`](../examples/team):
 
@@ -24,7 +24,8 @@ your workers reach the Bridge at. Both repositories need a `make test` target (o
 - A **TLS reverse proxy or tunnel** on `https://bridge.example.org` that forwards to `127.0.0.1:4220`, including
   websockets. torca does not ship one.
 - A **GitHub token** for the Bridge with *Contents* and *Pull requests* read and write on both repositories
-  ([Connect GitHub](connect-github.md)). The merge gate also reads check runs and commit statuses
+  ([Connect GitHub](connect-github.md)); each worker pushes and opens pull requests with a token of its own (step 2),
+  or borrows one from the Bridge with a [GitHub App](github-app.md#workers-without-a-github-token). The merge gate also reads check runs and commit statuses
   ([required checks](forges.md#required-checks)).
 - **CI on `example-org/app`.** The gate waits for checks, and blocks the ticket after an hour without any.
 - Read the [security limits](operations.md#security-limits): the agent runs without a sandbox.
@@ -45,11 +46,10 @@ torca connect github --repo example-org/app --repo example-org/site
 cp torca-source/examples/team/torca.toml ~/.config/torca/torca.toml
 torca config validate
 torca up --no-worker
-torca repos fetch
 ```
 
 `torca up` starts the Prefect server (on loopback only), the gateway and the Bridge, and applies the queues.
-`torca repos fetch` creates the two torca repos. `torca up` does not survive a reboot; for that, see
+`torca up` does not survive a reboot; for that, see
 [Operations](operations.md#bridge).
 
 ## 2. Add the workers
@@ -85,8 +85,9 @@ torca worker join https://bridge.example.org/api --token - --no-service \
   --name host-a --scratch ~/torca-jobs --limit 4
 ```
 
-`join` writes `host.toml`. Add `allowed_repos` (the gateway's URLs of the two torca repos) above its first table, and
-the `[guards]` table at the end, as in the example for the platform: [Linux](../examples/team/host-linux.toml),
+`join` writes `host.toml`. Add `allowed_repos` (the two GitHub repositories) above its first table, a `[secrets]` table with the worker's
+GitHub token (`github_token = "file:~/.config/torca/secrets/github_token"`, see [Tokens](operations.md#tokens);
+not needed with a GitHub App publisher), and the `[guards]` table at the end, as in the example for the platform: [Linux](../examples/team/host-linux.toml),
 [WSL2](../examples/team/host-wsl2.toml), [macOS](../examples/team/host-macos.toml). Then check and start:
 
 ```sh
@@ -105,13 +106,12 @@ accepting.
 |---|---|
 | `weight = 2` and `weight = 1` | `app` gets about two jobs for each job of `site` when both have work ([fair share](configuration.md#fair-share)) |
 | `[tiers.standard]` `chain` | Claude first; Codex when Claude is paused, busy or has no free machine ([tier chains](tiers.md)) |
-| `publisher = "store"` | workers push to torca repos on the Bridge and hold no GitHub token ([torca repos](repos.md)) |
-| `promote = "on_pass"` | a passing result of `app` is pushed to GitHub and gets a pull request ([promote](promote.md)) |
+| `publisher = "gh"` | the worker pushes its result branch to GitHub and opens the pull request ([connect GitHub](connect-github.md)) |
+| `promote_via = "gh"` | the forge the merge gate works through |
 | `gate` of project `app` | the Bridge merges those pull requests one at a time, when CI is green ([merge gate](gate.md)) |
 | `[budget]` | at most 40 jobs and 20 US dollars a day; then intake pauses until midnight UTC ([budgets](budgets.md)) |
 
-`site` has no `promote = "on_pass"` and no gate: you promote its results with `torca promote <ticket>` and merge the
-pull requests yourself.
+`site` has no gate: its workers open the pull requests too, and you merge them yourself.
 
 ## 4. Add the first tickets
 

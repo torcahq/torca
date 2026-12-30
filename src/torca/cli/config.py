@@ -51,7 +51,9 @@ def _with_versions(
             )
     if not found:
         return view
-    return control.ValidationView(ok=False, failures=[*found, *view.failures])
+    return control.ValidationView(
+        ok=False, failures=[*found, *view.failures], warnings=view.warnings
+    )
 
 
 @app.command()
@@ -64,10 +66,13 @@ def validate(ctx: typer.Context) -> None:
     )
     if chosen.json_output:
         emit_json(view)
-    elif not view.ok:
-        typer.echo(_table(view.failures))
-    elif not chosen.quiet:
-        typer.echo("configuration is valid")
+    else:
+        if view.warnings:
+            typer.echo(_table(view.warnings).replace("PROBLEM", "WARNING"), err=True)
+        if not view.ok:
+            typer.echo(_table(view.failures))
+        elif not chosen.quiet:
+            typer.echo("configuration is valid")
     if not view.ok:
         raise ChecksFailed(f"{len(view.failures)} configuration problem(s)")
 

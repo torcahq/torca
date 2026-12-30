@@ -198,10 +198,9 @@ For each project with the merger on, the reconcile step `merger`:
    `no test proof for this head` (or `the last verify names no commit (older torca): run the
    ticket again`), `checks pending` or `checks failed`, `not approved`, a
    conflict, `commit by an unknown author` (with `[projects.<p>.git] allowed_emails`, for the
-   author or the committer of any commit; the commits are read from the torca repos entry, and
-   without one from GitHub: one GraphQL query of 1 point per pull request that passes every
+   author or the committer of any commit; the commits are read from GitHub: one GraphQL query of 1 point per pull request that passes every
    earlier requirement, once per head commit. A pull request waits with
-   `commit authors not known` when they cannot be told: no entry and a forge that cannot list
+   `commit authors not known` when they cannot be told: a forge that cannot list
    them, a token that may not read them, more than 100 commits, or an empty e-mail. A commit made
    on GitHub itself (the "Update branch" button, an edit or a suggestion in the browser) has the
    committer `noreply@github.com`: it waits too, unless `allowed_emails` names that address, which

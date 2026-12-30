@@ -16,7 +16,7 @@ def make(project: dict[str, Any], **top: Any) -> TorcaConfig:
             "publishers": {
                 "github": {"type": "github"},
                 "gitea": {"type": "gitea", "api_url": "https://forge.example.com"},
-                "store": {"type": "repos"},
+                "store": {"type": "github"},
                 "app": {"type": "github", "auth": "app", "app_id": 7, "private_key": "file:/k"},
             },
             "projects": {"app": {"repo": REPO, "publisher": "github", **project}},
@@ -165,7 +165,7 @@ def test_a_publisher_without_the_merger_methods_says_so(inherited: bool) -> None
     assert "merge_at" in msg
 
 
-def test_a_repos_project_merges_through_promote_via() -> None:
+def test_a_project_with_promote_via_merges_through_it() -> None:
     cfg = make({**ON, "publisher": "store", "promote_via": "github"})
     assert cfg.merger_publisher(cfg.projects["app"]) == "github"
     cfg = make(ON)
@@ -198,7 +198,7 @@ def test_test_runs_clone_with_the_projects_forge_publisher() -> None:
     for project, expected in (
         ({"publisher": "github"}, "github"),  # what its workers read with already
         ({"publisher": "store", "promote_via": "github"}, "github"),
-        ({"publisher": "store"}, "app"),  # torca repos is no forge: only the merger's is left
+        ({"publisher": "store"}, "store"),  # no promote_via: the project's own
     ):
         cfg = make({**ON, **project, "merger": merger})
         assert cfg.merger_test_publisher(cfg.projects["app"]) == expected
