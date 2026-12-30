@@ -6,7 +6,7 @@ from typing import Annotated
 import typer
 
 from torca.cli.common import options
-from torca.config.load import load_config
+from torca.config.load import load_config, log_settings_notices
 from torca.control import pauses
 from torca.store import Store
 
@@ -34,7 +34,7 @@ def run(
         typer.Option(
             "--listen",
             metavar="HOST:PORT",
-            help="Address to listen on (plain HTTP). [gateway] listen.",
+            help="Address to listen on (plain HTTP). \\[gateway] listen.",
         ),
     ] = None,
 ) -> None:
@@ -59,6 +59,7 @@ def run(
         typer.echo(f"error: {error.name} is missing; install torca[gateway]", err=True)
         raise typer.Exit(1) from None
 
+    log_settings_notices(chosen.config, chosen.host_config)
     store = Store.in_data_dir(config.bridge.data_dir)
     if not chosen.quiet and chosen.verbose == 0:
         # The access log is on by default; the CLI's redacting handler writes it.

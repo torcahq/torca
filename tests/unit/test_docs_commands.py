@@ -65,7 +65,7 @@ def resolve(line: str) -> list[str]:
     for word in rest:
         if word.startswith("-") and word != "-":
             name = word.split("=")[0]
-            assert name in options | {"--help"}, f"unknown option {name} in: {line}"
+            assert name in options | {"-h", "--help"}, f"unknown option {name} in: {line}"
             if name in _ROOT_VALUE_OPTIONS and "=" not in word:
                 next(rest, None)
             continue

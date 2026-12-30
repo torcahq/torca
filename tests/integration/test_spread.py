@@ -213,7 +213,7 @@ def _accepting(host: str) -> bool:
 def _start_keeper(env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:
     with log.open("ab") as out:
         return subprocess.Popen(  # noqa: S603 - our own CLI
-            [*_torca(), "-v", "worker", "run"],
+            [*_torca(), "--verbose", "worker", "run"],
             env=env,
             stdout=out,
             stderr=subprocess.STDOUT,

@@ -76,7 +76,7 @@ def test_error_message_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_verbose_and_quiet_conflict() -> None:
-    assert CliRunner().invoke(app, ["-v", "-q", "status"]).exit_code == 2
+    assert CliRunner().invoke(app, ["--verbose", "-q", "status"]).exit_code == 2
 
 
 def test_module_sharing_an_app_is_not_a_second_command(monkeypatch: pytest.MonkeyPatch) -> None:
