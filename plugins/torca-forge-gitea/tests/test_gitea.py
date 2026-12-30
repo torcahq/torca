@@ -89,7 +89,7 @@ def test_api_url_refused(url: str) -> None:
 def test_gitea_can_be_promote_via(tmp_path: Path) -> None:
     path = tmp_path / "torca.toml"
     path.write_text(
-        '[publishers.store]\ntype = "repos"\n'
+        '[publishers.store]\ntype = "github"\n'
         f'[publishers.forge]\ntype = "gitea"\napi_url = "{API}"\ntoken = "env:TOKEN"\n'
         f'[projects.app]\nrepo = "{REPO.url}"\npublisher = "store"\npromote_via = "forge"\n',
         encoding="utf-8",

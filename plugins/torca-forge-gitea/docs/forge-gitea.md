@@ -1,15 +1,13 @@
 # Gitea and Forgejo
 
-The `gitea` publisher is a [forge](../../../docs/forges.md) for Gitea and Forgejo. It is a **promote target only**: workers push
-their results to torca repos on the Bridge and hold no forge token, and the Bridge opens the pull request (see
-[promote.md](../../../docs/promote.md)). A project cannot use it as its own `publisher`.
+The `gitea` publisher is a [forge](../../../docs/forges.md) for Gitea and Forgejo. It is a **merge-gate forge only**: it is named in
+a project's `promote_via`, and the Bridge reads and merges pull requests through it ([merge gate](../../../docs/gate.md), batch
+train). It cannot publish from a worker, so a project cannot use it as its own `publisher`. (torca repos, which used
+to push for it, is gone: see [removed-repos.md](../../../docs/removed-repos.md).)
 
 ## Configuration
 
 ```toml
-[publishers.store]
-type = "repos"
-
 [publishers.forge]
 type = "gitea"
 api_url = "http://127.0.0.1:3000/api/v1"   # required
@@ -17,7 +15,6 @@ token = "env:GITEA_TOKEN"                   # a reference, never the token itsel
 
 [projects.web]
 repo = "http://127.0.0.1:3000/example-org/app.git"
-publisher = "store"
 promote_via = "forge"
 ```
 
@@ -43,5 +40,5 @@ any user name; torca uses `x-access-token`.
 
 - `torca connect` and the pull request check of `torca doctor` know GitHub only; set the table up by hand.
 - Gitea Actions are seen only through the commit statuses they post.
-- torca is tested against an emulator of the API (`torca_forge_gitea.testing`). Check your server once: promote a
-  ticket and see that the pull request appears.
+- torca is tested against an emulator of the API (`torca_forge_gitea.testing`). Check your server once: let the merge
+  gate merge a pull request and see that it lands.

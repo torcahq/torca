@@ -1,4 +1,8 @@
-"""torca repos: the code store on the Bridge (Release 1.1, ``docs/repos.md``).
+"""torca repos: the code store on the Bridge (``docs/removed-repos.md``).
+
+No configuration can name a torca repos project any more (a ``repos`` publisher is refused), so
+nothing new is written here. The library stays because the merger, the reconciler, ``torca review``
+and ``torca backup`` still read old entries (LEAN-REPOS-STORE-OUT, GAP).
 
 The store is a folder of bare git repositories, one *entry* per repository (``<root>/<name>.git``).
 Workers push their result branches into an entry instead of to the forge, so they need no forge

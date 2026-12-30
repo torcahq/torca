@@ -110,8 +110,8 @@ integration and chaos run covers both Prefect versions: the `floor` and `latest`
 | 3–7 | _not mapped to a test in this repository_ | _to fill from PLAN (g)_ | _to fill_ | _to fill_ |
 | 8 | Jobs under the bwrap sandbox | [`test_sandbox.py`](../tests/integration/test_sandbox.py) | _to fill_ | not run on `main` yet |
 | 9 | Eviction under disk pressure | [`test_eviction.py`](../tests/integration/test_eviction.py) | _to fill_ | not run on `main` yet |
-| 10 | End to end: torca repos, promote, squash merge, `done` (SPEC acceptance 10) | [`test_repos_promote_e2e.py`](../tests/integration/test_repos_promote_e2e.py) | _not in this ticket's CI list_ | _to fill from PLAN (g)_ |
-| 11 | A remote host joins through the gateway and runs a `repos` job over HTTPS | [`test_gateway_acceptance.py`](../tests/integration/test_gateway_acceptance.py) | _to fill_ | not run on `main` yet |
+| 10 | _removed with torca repos and promote ([removed-repos.md](removed-repos.md))_ | | | |
+| 11 | _removed with the gateway's git route ([removed-repos.md](removed-repos.md))_ | | | |
 
 The numbers are those the test docstrings give (`M2 acceptance N`). Chaos C11 calls its check "acceptance item 8"
 ([`test_c11_secret_leak.py`](../tests/chaos/test_c11_secret_leak.py)), which may be a different list. Check the

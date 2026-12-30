@@ -95,7 +95,7 @@ def test_url_without_a_project(url: str) -> None:
 def test_publish_refused_on_worker() -> None:
     with respx.mock() as router, pytest.raises(PublisherError) as info:
         forge().publish(request())
-    assert str(info.value) == "gitlab is a promote target; use a repos publisher"
+    assert str(info.value) == "gitlab does not publish from a worker; use a github publisher"
     assert not router.calls
 
 
@@ -142,7 +142,7 @@ def test_self_hosted_api_url() -> None:
 def test_api_url_from_config(tmp_path: Path) -> None:
     config = tmp_path / "torca.toml"
     config.write_text(
-        '[publishers.store]\ntype = "repos"\n'
+        '[publishers.store]\ntype = "github"\n'
         '[publishers.gl]\ntype = "gitlab"\ntoken = "env:GITLAB_TOKEN"\n'
         'api_url = "https://gitlab.example.org/api/v4"\n'
         '[projects.app]\nrepo = "https://gitlab.example.org/example-org/app.git"\n'

@@ -124,12 +124,7 @@ def github(
     typer.echo(f"connected {view.name}: token stored in {view.secret_path}")
     if view.checked_repos:
         typer.echo(f"checked: {', '.join(view.checked_repos)}")
-    typer.echo(
-        "next, in a project that uses torca repos and promote:\n"
-        f'  promote_via = "{view.name}"\n'
-        '  publisher = "<repos publisher>"\n'
-        "workers on repos projects need no token."
-    )
+    typer.echo(f'next, in a project: publisher = "{view.name}"')
 
 
 def _github_app(

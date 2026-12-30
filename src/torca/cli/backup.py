@@ -38,7 +38,7 @@ def backup(
             paths.config_dir(),
             target=None if to is None else to.expanduser(),
             keep=keep,
-            repos_dir=paths.repos_dir(cfg.bridge.data_dir, cfg.repos.path),
+            repos_dir=paths.repos_dir(cfg.bridge.data_dir, cfg.legacy_repos_path),
         )
     except (logic.BackupError, OSError, sqlite3.Error) as error:
         typer.echo(redact(f"error: backup failed: {error}"), err=True)
