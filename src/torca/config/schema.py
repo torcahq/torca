@@ -180,54 +180,6 @@ class PrefectConfig(_Table):
     database_wait_s: Duration = 120
 
 
-class TierStep(_Table):
-    """One step of a tier's ``chain``."""
-
-    runner: Name
-    model: Name
-    #: The step's budget is the size's ``budget_usd`` times this (R30).
-    budget_factor: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0
-
-
-MAX_CHAIN_STEPS = 5
-
-
-def _chain(chain: list[TierStep]) -> list[TierStep]:
-    if not 1 <= len(chain) <= MAX_CHAIN_STEPS:
-        raise ValueError(f"a chain has 1 to {MAX_CHAIN_STEPS} steps")
-    runners = [step.runner for step in chain]
-    if twice := sorted({r for r in runners if runners.count(r) > 1}):
-        raise ValueError(f'runner "{twice[0]}" is in the chain twice')
-    return chain
-
-
-class TierConfig(_Table):
-    """``[tiers.<t>]``: how hard a ticket is, as the runners and models that take it, in order.
-
-    The order of the ``[tiers]`` tables is the order of strength (first = strongest); with
-    ``allow_downgrade`` the steps of the tiers below follow this tier's own.
-    """
-
-    describe: Name
-    chain: Annotated[list[TierStep], AfterValidator(_chain)]
-    allow_downgrade: bool = False
-    retry_on_next: bool = False
-
-
-class SizeConfig(_Table):
-    """``[sizes.<s>]``: how big a ticket is, as the limits it sets. At least one is set."""
-
-    timeout_s: PositiveDuration | None = None
-    max_turns: PositiveInt | None = None
-    budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
-
-    @model_validator(mode="after")
-    def _sets_a_limit(self) -> Self:
-        if self.timeout_s is None and self.max_turns is None and self.budget_usd is None:
-            raise ValueError("set at least one of timeout_s, max_turns or budget_usd")
-        return self
-
-
 class GitConfig(_Table):
     """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
 
@@ -248,8 +200,6 @@ class DefaultsConfig(_Table):
     max_turns: PositiveInt = 200
     runner: Name = "claude"
     route: Name = "default"
-    tier: Name | None = None
-    size: Name | None = None
     git: GitConfig = Field(default_factory=GitConfig)
 
 
@@ -376,8 +326,6 @@ class ProjectConfig(_Table):
     max_turns: PositiveInt | None = None
     runner: Name | None = None
     route: Name | None = None
-    tier: Name | None = None
-    size: Name | None = None
     repo: RepoUrl
     base_branch: Name = "main"
     branch_prefix: Name = "torca"
@@ -751,30 +699,13 @@ class GatewayConfig(_Table):
     prefect_url: Name | None = None
 
 
-class KindConfig(_Table):
-    """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
-
-    #: The default tier, a ``[tiers.<t>]``.
-    tier: Name
-    #: Shown by ``torca ticket guide``.
-    describe: str = ""
-
-
-class LabelPrefixConfig(_Table):
-    """``[tickets.label_prefix]``: how the labels that torca reads begin."""
-
-    kind: Name = "kind:"
-
-
 class TicketsConfig(_Table):
-    """``[tickets]``: the ticket kinds, and what a story file's tickets must hold."""
+    """``[tickets]``: what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
     required_sections: list[Name] = ["Why", "What to build", "Tests"]
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
-    kinds: dict[Name, KindConfig] = {}
-    label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
 #: Scopes a Bridge can accept in ``[cloud] accept`` (SPEC-R3-UI §4.2); ``share`` is always on.
@@ -882,8 +813,6 @@ class TorcaConfig(_Table):
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
-    tiers: dict[Name, TierConfig] = {}
-    sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
     cloud: CloudConfig | None = None
@@ -918,43 +847,6 @@ class TorcaConfig(_Table):
             for key, message in [
                 *self._promote_problems(project),
             ]
-        ]
-        if problems:
-            raise ValidationError.from_exception_data(type(self).__name__, problems)
-        return self
-
-    @model_validator(mode="after")
-    def _tier_and_size_references(self) -> Self:
-        references: list[tuple[tuple[str | int, ...], str, str, dict[str, Any]]] = [
-            (("tiers", name, "chain", index, "runner"), "runner", step.runner, self.runners)
-            for name, tier in self.tiers.items()
-            for index, step in enumerate(tier.chain)
-        ]
-        owners: list[tuple[tuple[str, ...], DefaultsConfig | ProjectConfig]] = [
-            (("defaults",), self.defaults),
-            *((("projects", name), project) for name, project in self.projects.items()),
-        ]
-        for loc, owner in owners:
-            if owner.tier is not None:
-                references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
-            if owner.size is not None:
-                references.append(((*loc, "size"), "size", owner.size, self.sizes))
-        references += [
-            (("tickets", "kinds", name, "tier"), "tier", kind.tier, self.tiers)
-            for name, kind in self.tickets.kinds.items()
-        ]
-        problems = [
-            InitErrorDetails(
-                type=PydanticCustomError(
-                    "value_error",
-                    "{message}",
-                    {"message": f'unknown {kind} "{target}": there is no [{kind}s.{target}] table'},
-                ),
-                loc=loc,
-                input=None,
-            )
-            for loc, kind, target, known in references
-            if target not in known
         ]
         if problems:
             raise ValidationError.from_exception_data(type(self).__name__, problems)

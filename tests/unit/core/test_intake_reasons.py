@@ -251,37 +251,6 @@ def test_after_names_the_unfinished_prerequisites(env: Env) -> None:
     assert int(first.id) not in env.store.wait_reasons()  # it started
 
 
-def test_several_steps_keep_the_reason_of_each(env: Env) -> None:
-    env.config = _config(
-        defaults={"tier": "high"},
-        runners={"claude": {"type": "claude_agent"}, "other": {"type": "fake"}},
-        tiers={
-            "high": {
-                "describe": "Hard",
-                "chain": [
-                    {"runner": "claude", "model": "big"},
-                    {"runner": "other", "model": "small"},
-                ],
-            }
-        },
-    )
-    _fill(env)
-    ref = env.add()
-    done = intake_pass(env.deps())
-    row = _row(env, ref)
-    assert row.code == "full"
-    assert row.args["steps"] == [
-        {"runner": "claude", "code": "full", "args": {"position": "first", "route": "default"}},
-        {
-            "runner": "other",
-            "code": "no_machine",
-            "args": {"route": "default", "runner": "other"},
-        },
-    ]
-    assert row.text == done.waiting[ref]
-    assert row.text.startswith("claude: look-ahead full; other: ")
-
-
 # ---------------------------------------------------------------------------- since and rows
 
 

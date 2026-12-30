@@ -37,7 +37,6 @@ tickets:
   - ref: export-docs
     title: Document the CSV export
     project: site
-    tier: standard
     after: [export]
     body: |
       ## Why

@@ -22,10 +22,6 @@ type = "github"
 [projects.api]
 repo = "https://example.org/example-org/api.git"
 publisher = "github"
-
-[tiers.high]
-describe = "Hard"
-chain = [{ runner = "claude", model = "example-model" }]
 """
 
 BODY = "## Why\n\nx\n\n## What to build\n\ny\n\n## Tests\n\nz\n"
@@ -161,7 +157,7 @@ def test_show_omits_summary_by_default() -> None:
 
 def test_validate_reports_errors() -> None:
     async def check(client: Client) -> None:
-        bad = document(ticket("a", project="nope", tier="huge"), ticket("b", body="no sections"))
+        bad = document(ticket("a", project="nope", tier="high"), ticket("b", body="no sections"))
         result = await call(client, "tickets_validate", {"story_file": bad})
         assert result["valid"] is False
         fields = {(e["ref"], e["field"]) for e in result["errors"]}

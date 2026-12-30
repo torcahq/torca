@@ -139,7 +139,7 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 |---|---|
 | **M0** | Spikes that check the Prefect 3 and Claude Agent SDK behaviour the design relies on |
 | **Release 1** (`v0.1.0`, released 2026-12-16) | Claude through the Agent SDK; torca tickets as the queue, with dependencies and batch import; GitHub pull requests as results; routing by machine tags; quota pause and resume; health checks and clean-up on each worker; systemd, tmux or a Windows scheduled task (WSL2) |
-| **Release 1.1** | torca repos (result branches kept on your own machines, then promoted to GitHub), `torca up` with an embedded Prefect server, remote CLI over SSH, `doctor`, backup, quota reserve, tiers and sizes that pick the model, story files, GitHub Issues as a tracker |
+| **Release 1.1** | torca repos (result branches kept on your own machines, then promoted to GitHub), `torca up` with an embedded Prefect server, remote CLI over SSH, `doctor`, backup, quota reserve, story files, GitHub Issues as a tracker |
 | **Release 2** (`v1.0.0`) | Other agents (any shell command, Codex, Gemini CLI), `torca mcp` for planning agents, a gateway for machines outside your network, budgets and fair share, sandboxing, more forges and trackers, PyPI |
 
 ## Built with the agents it runs

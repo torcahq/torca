@@ -18,6 +18,9 @@ _log = logging.getLogger(__name__)
 REMOVED_MERGER_MESSAGE = "no longer part of torca (it moved to torca-merger), ignored"
 """What a file is told about a setting of the merger, which left torca (``docs/merger.md``)."""
 
+REMOVED_MESSAGE = "no longer part of torca, ignored"
+"""What a file is told about a setting of tiers, sizes or kinds (LEAN-TIERS-OUT)."""
+
 _warned: set[tuple[str, str]] = set()
 """``(file, key)`` pairs this process has logged, so a long-lived process logs each once. Only
 the log is deduplicated; nothing else reads it."""
@@ -150,18 +153,31 @@ def _drop_removed(
     data: dict[str, Any], source: Path, origins: dict[str, Path]
 ) -> list[tuple[str, str, str]]:
     """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
-    each: ``[merger]`` and ``[projects.<name>.merger]``."""
+    each: the merger, ``[tiers]``, ``[sizes]``, ``[tickets] kinds`` and ``label_prefix``, and
+    ``tier`` and ``size`` of ``[defaults]`` and of each project."""
     found: list[tuple[str, str, str]] = []
     if "merger" in data:
         del data["merger"]
         found.append((str(source), "merger", REMOVED_MERGER_MESSAGE))
+
+    def drop(table: object, prefix: str, keys: tuple[str, ...], file: Path) -> None:
+        if isinstance(table, dict):
+            for key in keys:
+                if key in table:
+                    del table[key]
+                    found.append((str(file), f"{prefix}{key}", REMOVED_MESSAGE))
+
+    drop(data, "", ("tiers", "sizes"), source)
+    drop(data.get("tickets"), "tickets.", ("kinds", "label_prefix"), source)
+    drop(data.get("defaults"), "defaults.", ("tier", "size"), source)
     projects = data.get("projects")
     if isinstance(projects, dict):
         for name, table in projects.items():
+            file = origins.get(name, source)
             if isinstance(table, dict) and "merger" in table:
                 del table["merger"]
-                file = origins.get(name, source)
                 found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
+            drop(table, f"projects.{name}.", ("tier", "size"), file)
     return found
 
 
