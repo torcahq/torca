@@ -6,10 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
-from torca.model import Outcome
-from torca.runners import cli
-from torca.runners.cli import (
+from torca_runner_shell import classify as cli
+from torca_runner_shell.classify import (
     PatternError,
     PatternTable,
     classify,
@@ -18,8 +16,10 @@ from torca.runners.cli import (
     parse_reset,
 )
 
-ROOT = Path(__file__).resolve().parents[3]
-PATTERNS = ROOT / "src" / "torca" / "runners" / "patterns"
+from torca.model import Outcome
+
+ROOT = Path(__file__).resolve().parents[1]
+PATTERNS = ROOT / "src" / "torca_runner_shell" / "patterns"
 FIXTURES = ROOT / "tests" / "fixtures" / "runner_output"
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 

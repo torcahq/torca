@@ -1,4 +1,4 @@
-"""The result file of each stream runner is a model shared by writer and reader (ticket 3620).
+"""The result file of the claude runner is a model shared by writer and reader (ticket 3620).
 
 Evidence that does not fit the model is no evidence: the runner's no-result row, never an
 exception. Files written by the version before the models still map to the same result.
@@ -18,8 +18,6 @@ from torca.plugins import RunnerResult
 from torca.runners.claude_agent.child import _misfit, _Recorder
 from torca.runners.claude_agent.mapping import ClaudeEvidence, ClaudeResult, map_evidence
 from torca.runners.claude_agent.runner import ClaudeAgentRunner
-from torca.runners.codex_cli import CodexCliRunner
-from torca.runners.gemini_cli import GeminiCliRunner
 from torca.runners.stream import StreamEnd, StreamRunner, _write_evidence, read_evidence
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,9 +31,7 @@ ENV = {"HOME": "/nonexistent", "PATH": "/usr/bin"}
 def _runner(name: str) -> StreamRunner[Any]:
     if name == "claude":
         return ClaudeAgentRunner(environ=ENV)
-    if name == "codex":
-        return CodexCliRunner(environ=ENV)
-    return GeminiCliRunner(environ=ENV)
+    raise AssertionError(name)
 
 
 def _map(path: Path) -> RunnerResult:
@@ -62,13 +58,7 @@ def test_raw_is_the_result_as_written(name: str) -> None:
     assert _map(FIXTURES / name).raw == written["result"]
 
 
-@pytest.mark.parametrize("name", [n for n in PRESENT if n.startswith("codex")])
-def test_codex_raw_is_the_evidence_as_written(name: str) -> None:
-    written = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-    assert _map(FIXTURES / name).raw == written
-
-
-@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+@pytest.mark.parametrize("runner", ["claude"])
 @pytest.mark.parametrize(
     "result", [[{"session_id": "s"}], "done", None], ids=["list", "str", "null"]
 )
@@ -77,12 +67,7 @@ def test_a_result_that_is_not_an_object_is_no_result(
 ) -> None:
     source = next(n for n in PRESENT if n.startswith(runner) and "success" in n)
     evidence = json.loads((FIXTURES / source).read_text(encoding="utf-8"))
-    # Codex has no ``result``: its turn's ``usage`` and the rollout's ``rate_limits`` are objects.
-    keys = ["usage", "rate_limits"] if runner == "codex" else ["result"]
-    for key in keys:
-        evidence[key] = result
-    if runner == "codex":
-        evidence["completed"] = False  # no terminal event: the no-result row
+    evidence["result"] = result
     path = tmp_path / f"{runner}_result.json"
     path.write_text(json.dumps(evidence), encoding="utf-8")
 
@@ -91,7 +76,7 @@ def test_a_result_that_is_not_an_object_is_no_result(
     assert (res.outcome, res.error_kind) == (Outcome.INFRA_FAILURE, "no_result"), res.detail
 
 
-@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+@pytest.mark.parametrize("runner", ["claude"])
 @pytest.mark.parametrize("text", ["[]", '"done"', "null", "{broken", "\xff"])
 def test_a_file_that_is_not_an_object_is_no_evidence(
     tmp_path: Path, runner: str, text: str
@@ -105,7 +90,7 @@ def test_a_file_that_is_not_an_object_is_no_evidence(
 
 
 @pytest.mark.parametrize("bad", ["odd", 1.5, [], {"x": "y"}], ids=["str", "float", "list", "dict"])
-@pytest.mark.parametrize("runner", ["claude", "codex", "gemini"])
+@pytest.mark.parametrize("runner", ["claude"])
 def test_an_odd_side_field_never_costs_the_result(tmp_path: Path, runner: str, bad: object) -> None:
     """A CLI that changes a number of its usage report must not fail finished work."""
     source = next(n for n in PRESENT if n.startswith(runner) and "success" in n)
@@ -121,8 +106,6 @@ def test_an_odd_side_field_never_costs_the_result(tmp_path: Path, runner: str, b
             ("rate_limit",),
             ("windows",),
         ],
-        "codex": [("usage",), ("usage", "input_tokens"), ("rate_limits",), ("thread_id",)],
-        "gemini": [("init",), ("result", "stats"), ("result", "stats", "input_tokens")],
     }
     for keys in paths[runner]:
         evidence = json.loads((FIXTURES / source).read_text(encoding="utf-8"))

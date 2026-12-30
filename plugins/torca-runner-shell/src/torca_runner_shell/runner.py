@@ -21,7 +21,7 @@ The result file is JSON::
 Every key but ``outcome`` is optional. A valid file decides the outcome (unless torca stopped the
 command at the time limit or on cancel); a malformed one is an ``infra_failure``
 (``bad result file: …``); without one the outcome comes from
-:func:`torca.runners.cli.classify` and the ``shell`` pattern table.
+:func:`torca_runner_shell.classify.classify` and the ``shell`` pattern table.
 
 Each output line that starts with ``TORCA_PROGRESS `` is sent as a ``progress`` event (its text,
 at most :data:`PROGRESS_MAX_CHARS` characters).
@@ -58,7 +58,7 @@ from torca.plugins import (
     SecretValue,
     Usage,
 )
-from torca.runners.cli import classify, load_patterns, parse_reset
+from torca_runner_shell.classify import classify, load_patterns, parse_reset
 
 __all__ = [
     "AGENT_LOG",

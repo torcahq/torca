@@ -9,14 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_runner_codex.runner import CodexCliRunner, Collector
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult
-from torca.runners.codex_cli import CodexCliRunner, Collector
 from torca.runners.stream import StreamEnd
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "runner_output" / "codex_cli"
 BIN = ROOT / "tests" / "fixtures" / "bin"
 RESET = datetime.fromtimestamp(1797541200, tz=UTC)
@@ -92,7 +92,7 @@ def test_argv_golden(tmp_path: Path) -> None:
     with_model = runner.codex_argv(request(tmp_path, model="example-model"))
     assert with_model == [*base, *ignore, "--model", "example-model", "-"]
     argv = runner.argv(req)
-    assert argv[1:6] == ["-P", "-m", "torca.runners.codex_cli", str(req.log_dir), "--"]
+    assert argv[1:6] == ["-P", "-m", "torca_runner_codex.runner", str(req.log_dir), "--"]
     assert argv[6:] == runner.codex_argv(req)
     assert runner.stdin(req) == b"Fix the bug."
     assert runner.provider == "openai"

@@ -1,0 +1,63 @@
+{
+ "gemini_cli_no_result": {
+  "detail": "Gemini login failed; log in to Gemini CLI again as the service user on this host (run `gemini` and use `/auth`), then run `torca worker check --probe`",
+  "error_kind": "auth_expired",
+  "outcome": "auth_expired",
+  "quota": null,
+  "runner_version": null,
+  "session_ref": null,
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "gemini_cli_quota": {
+  "detail": "Gemini usage limit reached, resets at 2025-12-22T12:35:00.500000+00:00: You have exhausted your daily quota. Please retry in 2h30m.",
+  "error_kind": "rate_limit",
+  "outcome": "quota_exhausted",
+  "quota": {
+   "kind": "usage_window",
+   "resets_at": "2025-12-22T12:35:00.500000Z",
+   "scope": "daily"
+  },
+  "runner_version": "Gemini CLI 0.9.0",
+  "session_ref": "g-2",
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 10,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "gemini_cli_success": {
+  "detail": "agent finished; 1 tool call(s) refused by the policy",
+  "error_kind": null,
+  "outcome": "success",
+  "quota": null,
+  "runner_version": "Gemini CLI 0.9.0",
+  "session_ref": "g-1",
+  "summary_md": "All done.",
+  "usage": {
+   "cache_read": 300,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 400,
+   "tokens_out": 200,
+   "turns": null
+  },
+  "windows": []
+ }
+}

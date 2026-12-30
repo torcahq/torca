@@ -23,7 +23,7 @@ from torca.plugins import (
 def test_builtin_table_lists_types() -> None:
     assert available("tracker") == ["tickets"]
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
-    assert {"claude_agent", "fake", "shell"} <= set(available("runner"))
+    assert {"claude_agent", "fake"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
     assert {"fake", "github", "repos"} <= set(available("publisher"))
     assert available("publisher") == sorted(available("publisher"))
@@ -32,7 +32,7 @@ def test_builtin_table_lists_types() -> None:
     assert {"command", "fake", "smtp", "stdout", "webhook"} <= set(available("notifier"))
     assert available("notifier") == sorted(available("notifier"))
     assert set(TRACKERS) == {"tickets"}
-    assert {"claude_agent", "fake", "shell"} <= set(RUNNERS)
+    assert {"claude_agent", "fake"} <= set(RUNNERS)
     assert {"github", "repos", "fake"} <= set(PUBLISHERS)
     assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)
 
@@ -130,7 +130,6 @@ def test_plugins_discovered() -> None:
     # Sub-packages are included.
     runners = plugins._discover("torca.runners")
     assert runners["claude_agent"] == "torca.runners.claude_agent.runner.ClaudeAgentRunner"
-    assert runners["shell"] == "torca.runners.shell.ShellRunner"
     kinds: tuple[plugins.PluginKind, ...] = ("runner", "publisher", "notifier")
     for kind in kinds:
         for name in available(kind):

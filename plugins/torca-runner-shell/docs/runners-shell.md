@@ -38,7 +38,7 @@ A worker's health check reports the runner as available when
 ## What the command gets
 
 The command starts in the repository checkout, in its own process group, with the scrubbed job environment (see
-[security limits](operations.md#security-limits)) plus:
+[security limits](../../../docs/operations.md#security-limits)) plus:
 
 | Variable | Value |
 |---|---|
@@ -76,7 +76,7 @@ output).
   the detail `bad result file: …`.
 - Without a result file, the outcome comes from the exit code and the output, in this order: `timeout` (torca
   stopped the command), `auth_expired`, `quota_exhausted` or `infra_failure` when the end of the output matches a
-  pattern of `src/torca/runners/patterns/shell.toml` (only for a non-zero exit), `infra_failure` for exit 126 or 127
+  pattern of `src/torca_runner_shell/patterns/shell.toml` (only for a non-zero exit), `infra_failure` for exit 126 or 127
   (the command could not be run) or a signal, `task_failed` for any other non-zero exit, and `success` for exit 0. A run that exits 0 is a
   `success` even if its output mentions, say, a rate limit, so that such text does not pause the runner.
 
@@ -84,7 +84,7 @@ A wrapper that always writes a result file gives the most precise outcomes, usag
 
 ## A minimal agent
 
-[`examples/agents/echo_agent.py`](../examples/agents/echo_agent.py) uses only the standard library: it reads the
+[`examples/agents/echo_agent.py`](../../../examples/agents/echo_agent.py) uses only the standard library: it reads the
 prompt, writes `ECHO.md` into the checkout and reports success.
 
 ## Wrapping another agent tool
