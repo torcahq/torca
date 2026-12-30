@@ -170,6 +170,54 @@ def test_migration_host_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         upgraded.add_host_token("worker-2", "torca_h_AAAA", "scrypt$y", "cli:octo-maintainer")
 
 
+def test_migration_agent_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store of the version before gets the table; host tokens written in SQL stay."""
+    from torca.store_migrations import m0030_agent_tokens
+
+    path = tmp_path / DB_NAME
+    before = store_module.MIGRATIONS.index(m0030_agent_tokens.STATEMENTS)
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "MIGRATIONS", store_module.MIGRATIONS[:before])
+        Store(path)
+    assert "agent_tokens" not in version_and_tables(path)[1]
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            "INSERT INTO host_tokens (host, prefix, hash, created_at, created_by)"
+            " VALUES ('worker-1', 'torca_h_AAAA', 'scrypt$x', '2026-01-01T00:00:00Z', 'cli:x')"
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    upgraded = Store(path)
+    version, tables = version_and_tables(path)
+    assert (version, "agent_tokens" in tables) == (len(store_module.MIGRATIONS), True)
+    db = sqlite3.connect(path)
+    try:
+        columns = [row[1] for row in db.execute("PRAGMA table_info(agent_tokens)")]
+        hosts = db.execute("SELECT host, prefix FROM host_tokens").fetchall()
+    finally:
+        db.close()
+    assert columns == [
+        "id",
+        "name",
+        "prefix",
+        "hash",
+        "repos_json",
+        "created_at",
+        "created_by",
+        "last_used_at",
+        "revoked_at",
+    ]
+    assert hosts == [("worker-1", "torca_h_AAAA")]
+    row = upgraded.add_agent_token("planner", "torca_a_AAAA", "scrypt$x", ["api"], "cli:x")
+    assert upgraded.find_agent_token("torca_a_AAAA") == row
+    assert row.repos == ("api",)
+    with pytest.raises(sqlite3.IntegrityError):  # the prefix is unique
+        upgraded.add_agent_token("other", "torca_a_AAAA", "scrypt$y", [], "cli:x")
+
+
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / DB_NAME
     Store(path)

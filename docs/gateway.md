@@ -37,6 +37,10 @@ torca hosts token revoke worker-1
 A revoked token is refused from then on; revoked tokens stay in the list. Every command takes
 `--json`. `revoke` exits with code 6 when no valid token matches.
 
+A **host token** (`torca_h_`) is not an **agent token** (`torca_a_`, [MCP](mcp.md#agent-tokens)): the gateway's
+`/api/...` and `/metrics` refuse an agent token with `401`, and the MCP check refuses a host token. The two share
+the code that makes, hashes, caches and revokes them, not the table.
+
 ## Proxy
 
 `torca gateway run` serves the gateway: the one inbound service of the Bridge. Prefect keeps
