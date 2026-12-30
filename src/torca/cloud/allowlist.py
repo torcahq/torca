@@ -74,11 +74,23 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "set_at": STATE,
         "digest": STATE,
     },
+    "repo": {
+        "name": STATE,
+        "address": CONFIG,
+        "route": CONFIG,
+        "base_branch": CONFIG,
+        "publisher": CONFIG,
+        "publisher_type": CONFIG,
+        "running": STATE,
+        "ready": STATE,
+        "held": STATE,
+    },
     "ticket": {
         **dict.fromkeys(
             (
                 "id",
                 "project",
+                "repo",
                 "state",
                 "priority",
                 "after",
@@ -96,6 +108,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
                 "queue",
                 "band",
                 "base",
+                "base_source",
                 "priority_set_by",
                 "priority_set_at",
                 "follows_tracker",
@@ -123,6 +136,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "job_key",
             "run_id",
             "ticket_id",
+            "repo",
             "run_number",
             "state",
             "phase",
@@ -164,6 +178,15 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "machine_hosts",
             "machines_ok",
             "base",
+            "budget_day_usd",
+            "budget_day_jobs",
+            "budget_month_usd",
+            "budget_month_jobs",
+            "used_day_usd",
+            "used_day_jobs",
+            "used_month_usd",
+            "used_month_jobs",
+            "budget_resumes_at",
         ),
         STATE,
     ),
@@ -199,6 +222,7 @@ _JOB_FINISHED: Mapping[str, str] = {
     **dict.fromkeys(
         (
             "outcome",
+            "cause",  # one of torca.contracts.cause.Cause; its paths are not sent
             "decided",
             "target",
             "counted",
@@ -217,7 +241,9 @@ _JOB_FINISHED: Mapping[str, str] = {
     "summary_md": TICKETS,
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
-# The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
+# The landing steps and the removed merge gate and batch train (old events stay readable;
+# none are written now, docs/removed-gate.md): commit ids, counts, keys and ticket numbers are
+# state;
 # branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),
 # repository addresses and a rebuild's ``previous_attempt`` are never sent.
 _BATCH: Mapping[str, str] = {

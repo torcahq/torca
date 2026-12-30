@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer, wait_until
 
 from tests.integration.test_spread import (
     _accepting,
@@ -45,7 +46,6 @@ from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
 from torca.host.load import TEST_READING_ENV
 from torca.host.slots import DEFAULT_JOB_BYTES, GIB, TORCA_PROCESS_BYTES
-from torca.testing.prefect_harness import PrefectServer, wait_until
 
 pytestmark = pytest.mark.timeout(900)
 

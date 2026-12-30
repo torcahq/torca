@@ -59,19 +59,32 @@ def test_list_shows_the_file_values() -> None:
     assert "api" in ok("list").output
 
 
-def test_set_show_and_reset() -> None:
-    out = json.loads(ok("set", "api", "--weight", "4", "--max-running", "none", "--json").output)
-    assert out["changed"] is True
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--weight", "4"],
+        ["--max-running", "none"],
+        ["--max-running", "2"],
+        ["--reset", "weight"],
+        ["--reset", "max-running"],
+        ["--queue", "default", "--weight", "4"],
+    ],
+)
+def test_weight_and_limit_are_refused_with_the_pointer_to_the_queue_command(
+    args: list[str],
+) -> None:
+    result = run("set", "api", *args)
+    assert result.exit_code == 1
+    assert "torca queue set" in result.output + result.stderr
     p = shown()
-    assert (p["weight"], p["max_running"], p["file_max_running"]) == (4, None, 3)
-    assert str(p["set_by"]).startswith("cli:")
+    assert (p["weight"], p["max_running"], p["stored"]) == (1, 3, {})  # nothing was written
+
+
+def test_show_names_the_queue_and_no_share() -> None:
     text = ok("show", "api").output
-    assert "torca.toml: 3" in text
-    assert "set by cli:" in text
-    assert "no change" in ok("set", "api", "--weight", "4").output
-    ok("set", "api", "--reset", "weight", "--reset", "max-running")
-    p = shown()
-    assert (p["weight"], p["max_running"], p["stored"]) == (1, 3, {})
+    assert "queue:" in text
+    assert "weight:" not in text
+    assert "max running:" not in text
 
 
 def test_queue_is_queue_assign() -> None:
@@ -103,8 +116,7 @@ def test_bad_values(args: list[str], words: str) -> None:
 
 
 def test_unknown_project_and_queue() -> None:
-    assert run("set", "nope", "--weight", "2").exit_code != 0
+    assert run("set", "nope", "--queue", "default").exit_code != 0
     assert run("show", "nope").exit_code != 0
-    result = run("set", "api", "--queue", "nope", "--weight", "2")
+    result = run("set", "api", "--queue", "nope")
     assert result.exit_code != 0
-    assert shown()["weight"] == 1

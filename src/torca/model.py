@@ -169,6 +169,7 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T9", _I.IN_REVIEW, _I.DONE, "pull request merged"),
     _IT("T10", _I.IN_REVIEW, _I.BLOCKED, "gate failed or review rejected"),
     _IT("T11", _I.BLOCKED, _I.READY, "a person re-queues the item"),
+    _IT("T18", _I.READY, _I.BLOCKED, "intake: the publisher cannot reach the repository"),
     _IT("T13", _I.READY, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.CLAIMED, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.RUNNING, _I.CANCELLED, "torca ticket cancel"),
@@ -190,7 +191,7 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
         "landing: the old pull request of a rebuild not started yet was merged (docs/landing.md)",
     ),
 )
-"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T17), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T18), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.
@@ -271,6 +272,8 @@ class TicketOverrides(BaseModel):
     budget_usd: float | None = Field(default=None, ge=0)
     route: str | None = None
     runner: str | None = None
+    #: ``tier`` and ``size`` of tickets made before they left torca; a row keeps them, they are
+    #: ignored (LEAN-TIERS-OUT).
     tier: str | None = None
     size: str | None = None
 
@@ -437,8 +440,11 @@ class ClaimResult(BaseModel):
 
 # ---------------------------------------------------------------------------------------- pauses
 
-PauseKind = Literal["all", "project", "host", "runner", "account", "queue"]
-_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "project", "host", "runner", "account", "queue")
+PauseKind = Literal["all", "repo", "host", "runner", "account", "queue"]
+_PAUSE_KINDS: tuple[PauseKind, ...] = ("all", "repo", "host", "runner", "account", "queue")
+_OLD_REPO_KIND = "project"
+"""The form of a repository scope before ``repo:``; accepted on input, and the one workers that
+do not know ``repo:`` read (:data:`torca.contracts.pauses.WIRE_REPO_KIND`)."""
 _SCOPE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@-]*")
 _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 
@@ -447,7 +453,8 @@ _ACCOUNT_VALUE = re.compile(r"[^/]+/[^/]+")
 class PauseScope:
     """What a pause covers.
 
-    Forms: ``all``, ``project:<p>``, ``host:<h>``, ``runner:<r>``,
+    Forms: ``all``, ``repo:<r>`` (``project:<r>`` is accepted and read as ``repo:<r>``),
+    ``host:<h>``, ``runner:<r>``,
     ``account:<provider>/<label>`` (a quota account shared by the runners that name it) and
     ``queue:<id>`` (a ticket queue, ``docs/ticket-queues.md``; a person may name the queue, the
     pause commands store its id). Queue pauses are kept apart from the others in the envelope
@@ -458,6 +465,10 @@ class PauseScope:
     kind: PauseKind
     value: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind == _OLD_REPO_KIND:  # the old kind, given as a value: the same scope
+            object.__setattr__(self, "kind", "repo")
+
     @classmethod
     def parse(cls, text: str) -> PauseScope:
         """Parse a scope string; raise ``ValueError`` for any other form."""
@@ -465,6 +476,8 @@ class PauseScope:
         if text == "all":
             return cls("all")
         kind, sep, value = text.partition(":")
+        if kind == _OLD_REPO_KIND:
+            kind = "repo"
         if not sep or kind == "all":
             raise ValueError(f"invalid pause scope {text!r}: expected {_scope_forms()}")
         for known in _PAUSE_KINDS:
@@ -483,7 +496,7 @@ class PauseScope:
 
 
 def _scope_forms() -> str:
-    return "all, project:<p>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
+    return "all, repo:<r>, host:<h>, runner:<r>, account:<provider>/<label> or queue:<q>"
 
 
 def _parse_scope(value: object) -> PauseScope:

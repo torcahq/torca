@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner
 
 from torca import paths, prefect_io
@@ -14,7 +15,6 @@ from torca.control import worker as control
 from torca.host.checks import HostCheck
 from torca.host.watchkeeper import auth_flag_at, set_auth_flag
 from torca.plugins import RunnerProbe
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 @pytest.fixture(autouse=True)

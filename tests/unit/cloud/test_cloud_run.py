@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 
 import httpx
 import pytest
+from torca_testing.fake_cloud import BASE_URL, FakeCloud, FakeToken
 from typer.testing import CliRunner
 
 from torca import store as store_module
@@ -26,7 +27,6 @@ from torca.contracts.cloud.kinds.project import ProjectData
 from torca.contracts.cloud.kinds.ticket_text import TicketTextData
 from torca.contracts.cloud.messages import Limits
 from torca.store import Store
-from torca.testing.fake_cloud import BASE_URL, FakeCloud, FakeToken
 
 TOKEN = "torca_c_" + "FAKE" * 10 + "run"  # fake, made for these tests only
 

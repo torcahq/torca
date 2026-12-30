@@ -6,7 +6,9 @@ have read it.
 
 ## Ask a planning agent
 
-The guide is made from your configuration: the required sections, tiers, sizes and projects. Run it where your
+Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and `ticket add` and `ticket edit` then refuse a text without those `## ` headings.
+
+The guide is made from your configuration: the required sections (none unless `[tickets] required_sections` names some) and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
 `torca.toml` is:
 
 ```sh
@@ -17,7 +19,7 @@ torca ticket guide --json
 Then ask the agent to read it first, for example:
 
 > Run `torca ticket guide` and read all of it. Then plan the work below as small tickets and write them to
-> `stories.yaml` in the format it describes. Use only the tiers, sizes and projects it lists, give every ticket each
+> `stories.yaml` in the format it describes. Use only the projects it lists, give every ticket each
 > required section, and use `after` where a ticket needs another one first.
 
 If the agent cannot run commands on that machine, paste the guide's output into the request.
@@ -83,8 +85,7 @@ tickets:
 | `ref` | **required**: a name for the ticket, unique in the file |
 | `title` | **required**: one line of at most 256 characters |
 | `body` | **required**: markdown with a `## <name>` heading per required section, at most `[intake] max_body_bytes` |
-| `project` or `repo` | **required**, one of the two: a configured project, or its repository |
-| `tier`, `size` | a configured tier and size |
+| `project` or `repo` | one of the two: a known repository by name, or an address (`https://example.org/owner/name`, `owner/name`) that is registered with the tickets; left out, the `origin` of the checkout `torca ticket add --from` is run in |
 | `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |
@@ -122,7 +123,7 @@ torca ticket list --source example-tracker --source-type task
 
 In a story file and in a line of `torca ticket add --json -`, `source` is an object with these keys; quote values that
 look like numbers (`rev: "7"`). `external_ref` alone decides whether a ticket exists already: two tickets may have the
-same source. Imported [GitHub issues](github-issues.md) have their source filled in.
+same source. Imported [GitHub issues](../plugins/torca-tracker-github-issues/docs/github-issues.md) have their source filled in.
 
 ## Groups and releases
 
@@ -179,8 +180,7 @@ torca ticket add "Add CSV export" --repo api --queue clarify
   that already exists (same `external_ref`) is left where it is and makes no queue. Adding a story file again adds its
   tickets again, but its queue is the same one.
 - Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
-- A queue made this way switches on the queue rule
-  ([ticket queues](ticket-queues.md#when-the-queue-rule-starts)). It is marked as made by a hand-over, so it
+- A queue made this way is marked as made by a hand-over, so it
   [closes by itself](ticket-queues.md#closing-a-queue) when none of its tickets is held, ready, claimed, running or in
   review. A later ticket that names a closed queue opens it again, keeps its settings and says `created: false`.
 - `--dry-run` reports a bad name or detail, or a name a deleted queue still holds, like any other problem and makes

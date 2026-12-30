@@ -70,7 +70,7 @@ def test_config_updated_and_loads(config_folder: Path, github: respx.MockRouter)
     table = load_config().publishers["gh"]
     assert table.token == f"file:{config_folder / 'secrets' / 'github-gh.token'}"
     assert table.api_url is None
-    assert 'promote_via = "gh"' in result.output
+    assert 'publisher = "gh"' in result.output
     assert sorted(files(config_folder)) == ["secrets/github-gh.token", "torca.toml"]
 
 

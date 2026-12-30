@@ -36,6 +36,9 @@ ProjectName = Annotated[
 Priority = Literal["high", "normal", "low"]
 Weight = Annotated[int, Field(strict=True, ge=1, lt=2**31)]
 MaxRunning = Annotated[int, Field(strict=True, ge=0, lt=2**31)]
+BudgetUsd = Annotated[float, Field(gt=0, allow_inf_nan=False, lt=1e12)]
+BudgetJobs = Annotated[int, Field(strict=True, ge=1, lt=2**31)]
+BUDGET_FIELDS = ("budget_day_usd", "budget_day_jobs", "budget_month_usd", "budget_month_jobs")
 Selector = Annotated[
     str,
     Field(
@@ -83,8 +86,10 @@ class AddQueueArgs(RequestArgs):
 
 class SetQueueArgs(RequestArgs):
     """``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,
-    ``max_running``, ``default``, ``machines`` and ``base`` (a branch, or ``none``). Left out keeps
-    a setting; ``max_running`` null is no limit; ``default`` may only be ``true`` (another queue
+    ``max_running``, ``default``, ``machines``, ``base`` (a branch, or ``none``) and the budget
+    windows ``budget_day_usd``, ``budget_day_jobs``, ``budget_month_usd`` and ``budget_month_jobs``
+    (null: no cap). Left out keeps a setting; ``max_running`` null is no limit; ``default`` may only
+    be ``true`` (another queue
     is made the default to undo it); ``machines`` is ``any`` or a list of selectors."""
 
     NAME: ClassVar[str] = "queue.set"
@@ -97,14 +102,19 @@ class SetQueueArgs(RequestArgs):
     default: Literal[True] | None = None
     machines: Machines | None = None
     base: QueueBase | None = None
+    budget_day_usd: BudgetUsd | None = None
+    budget_day_jobs: BudgetJobs | None = None
+    budget_month_usd: BudgetUsd | None = None
+    budget_month_jobs: BudgetJobs | None = None
 
     @model_validator(mode="after")
     def _something(self) -> Self:
-        names = {"priority", "weight", "max_running", "default", "machines", "base"}
+        names = {"priority", "weight", "max_running", "default", "machines", "base", *BUDGET_FIELDS}
         given = self.model_fields_set & names
         if not given:
             raise ValueError(
-                "give one or more of priority, weight, max_running, default, machines and base"
+                "give one or more of priority, weight, max_running, default, machines, base "
+                "and the budget windows"
             )
         for name in ("priority", "weight", "default", "machines", "base"):
             if name in given and getattr(self, name) is None:
@@ -115,6 +125,11 @@ class SetQueueArgs(RequestArgs):
     def keeps_max_running(self) -> bool:
         """``max_running`` was left out (null is given: no limit)."""
         return "max_running" not in self.model_fields_set
+
+    @property
+    def budget(self) -> dict[str, float | None]:
+        """The budget windows that were given; null is no cap."""
+        return {k: getattr(self, k) for k in BUDGET_FIELDS if k in self.model_fields_set}
 
 
 class RenameQueueArgs(RequestArgs):

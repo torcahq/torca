@@ -1,6 +1,8 @@
 # Forges
 
-A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. Promote (see [promote.md](promote.md))
+(The GitLab and Gitea forges are packages you install: see [forge-plugins.md](forge-plugins.md).)
+
+A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The landing watch
 talks to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
 can be named in a project's `promote_via`.
 
@@ -27,7 +29,7 @@ pr_url)` (`MergedPull` or None: the base branch and the merge commit of a merged
 them works as before. The guarded merge, retarget and branch-delete methods of the old merger are gone with it
 ([merger.md](merger.md)).
 
-`torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
+The Bridge builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.
 
 ## GitHub
@@ -62,7 +64,7 @@ Reading checks needs a token that may read check runs and commit statuses. The G
 refuse `check_status` (`PublisherAuthError`).
 
 Nothing in torca calls `check_status` yet, and the publisher that torca builds from the config does not receive
-`required_checks`: it uses the default until the merge gate passes it on.
+`required_checks`: it uses the default.
 
 ### Merge
 
@@ -81,16 +83,16 @@ matches (`head_moved`).
 
 ## Testing a forge
 
-`torca.testing.fake_forge.FakeForge` is an in-memory forge for tests. Mark a branch as pushed with
+`torca_testing.fake_forge.FakeForge` is an in-memory forge for tests. Mark a branch as pushed with
 `seed_branch(repo, head)`, script the checks of a head with `script_checks(head, ["pending", "green"])` (one state per
 `check_status` call, the last one repeats), script merge results with `script_merge(pr_url, MergeResult(...))`, and
 close a pull request with `close(pr_url)`. Every protocol call is recorded in `calls`.
 
-`torca.testing.conformance.forge.ForgeConformance` is the suite every forge must pass. Subclass it in a class whose
+`torca_testing.conformance.forge.ForgeConformance` is the suite every forge must pass. Subclass it in a class whose
 name starts with `Test` and fill in the hooks; it needs nothing from torca's own `tests/`:
 
 ```python
-from torca.testing.conformance.forge import ForgeConformance
+from torca_testing.conformance.forge import ForgeConformance
 
 
 class TestMyForge(ForgeConformance):

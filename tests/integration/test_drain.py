@@ -10,6 +10,8 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+from torca_testing.prefect_harness import PrefectServer, pid_alive, wait_until
+
 from tests.integration.test_watchkeeper import (
     _report,
     _route_queues,
@@ -18,7 +20,6 @@ from tests.integration.test_watchkeeper import (
     configured,
 )
 from torca.contracts.hostreport import HostReport
-from torca.testing.prefect_harness import PrefectServer, pid_alive, wait_until
 
 __all__ = ["configured"]  # fixture shared with test_watchkeeper
 

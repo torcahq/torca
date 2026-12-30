@@ -15,7 +15,7 @@ import pytest
 import torca.store as store_module
 from torca import queue_store
 from torca.bases import check_base, resolve_base
-from torca.config.resolve import ResolveError, resolve_job
+from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.control import tickets as control
@@ -145,19 +145,6 @@ def test_a_fresh_start_takes_the_base_again(env: Env) -> None:
     assert env.base(ref) == "release/3"
 
 
-def test_a_base_other_than_the_projects_is_refused_for_torca_repos(tmp_path: Path) -> None:
-    config = TorcaConfig.model_validate(
-        {
-            "bridge": {"installation": INST},
-            "publishers": {"store": {"type": "repos"}},
-            "projects": {"api": {"repo": "https://example.org/acme/api.git", "publisher": "store"}},
-        }
-    )
-    env = Env(tmp_path, config)
-    with pytest.raises(ResolveError, match="release/2"):
-        env.base(env.add(base="release/2"))
-
-
 # --------------------------------------------------------------------------------- the input
 
 
@@ -214,10 +201,13 @@ def test_a_queue_base_is_one_event_and_the_same_value_writes_nothing(env: Env) -
         queue_store.set_queue(env.store, "ml", base="-bad", actor=ME)
 
 
-def test_a_base_alone_does_not_switch_on_the_queue_rule(env: Env) -> None:
+def test_a_base_change_is_one_queue_event_each(env: Env) -> None:
     queue_store.set_queue(env.store, "default", base="release/2", actor=ME)
     queue_store.set_queue(env.store, "default", base="release/3", actor=ME)
-    assert not queue_store.queue_shares_in_effect(env.store)
+    queue_store.set_queue(env.store, "default", base="release/3", actor=ME)  # same: nothing
+    default = queue_store.find_queue(env.store, "default")[0]
+    sets = [e for e in queue_store.queue_events(env.store, default.id) if e.what == "set"]
+    assert len(sets) == 2
 
 
 # ------------------------------------------------------------------------------------ the store

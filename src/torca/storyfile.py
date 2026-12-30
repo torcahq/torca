@@ -38,14 +38,14 @@ class _Model(BaseModel):
 
 
 def _one_target(schema: dict[str, Any]) -> None:
-    """Say in the JSON schema that a ticket names a project or a repo, not both."""
-    schema["oneOf"] = [
-        {"required": [key], "properties": {key: {"type": "string"}}} for key in ("project", "repo")
-    ]
+    """Say in the JSON schema that a ticket names a project or a repo, not both; with neither it
+    takes the repository of ``torca ticket add --from FILE --repo X``, or of the checkout's
+    ``origin`` (LEAN-REPOS-DB)."""
+    schema["not"] = {"required": ["project", "repo"]}
 
 
 class StoryTicket(_Model):
-    """One ticket. It names either `project` or `repo`."""
+    """One ticket. It names `project` or `repo`, or neither (the repository of the checkout)."""
 
     model_config = ConfigDict(json_schema_extra=_one_target)
 
@@ -56,10 +56,19 @@ class StoryTicket(_Model):
     body: str = Field(description="Markdown, with a '## <name>' heading per required section.")
     project: Text | None = Field(default=None, description="A configured project.")
     repo: Text | None = Field(
-        default=None, description="The repository of a configured project, as owner/name or URL."
+        default=None,
+        description="The address of the repository (https://example.org/owner/name or owner/name): "
+        "registered with the ticket when it is new, or the name of a known one.",
     )
-    tier: Text | None = Field(default=None, description="How hard the ticket is.")
-    size: Text | None = Field(default=None, description="How big the ticket is.")
+    model: Text | None = Field(
+        default=None, description="The model of the job; else the project's, else [defaults]'s."
+    )
+    tier: Text | None = Field(
+        default=None, description="No longer part of torca: a ticket that names it is refused."
+    )
+    size: Text | None = Field(
+        default=None, description="No longer part of torca: a ticket that names it is refused."
+    )
     after: list[int | str] = Field(
         default=[],
         description="Tickets to wait for: a ref in this file (text) or a ticket id (number).",
@@ -266,17 +275,19 @@ def _ticket_problems(
             yield "body", f'missing section "## {name}"'
 
     if (ticket.project is None) == (ticket.repo is None):
-        yield "project", "give either project or repo"
+        yield (
+            "project",
+            "give either project or repo (or run in a checkout with an origin, or give --repo)",
+        )
     elif not _knows_project(ticket, config):
         if ticket.repo is None:
             yield "project", f'unknown project "{ticket.project}"'
         else:
             yield "repo", f'no project has the repository "{ticket.repo}"'
 
-    if ticket.tier is not None and ticket.tier not in config.tiers:
-        yield "tier", f'unknown tier "{ticket.tier}"'
-    if ticket.size is not None and ticket.size not in config.sizes:
-        yield "size", f'unknown size "{ticket.size}"'
+    for name in ("tier", "size"):
+        if getattr(ticket, name) is not None:
+            yield name, "is no longer part of torca: name a `model` of the ticket or its project"
 
     for wanted in ticket.after:
         if isinstance(wanted, str) and wanted not in refs:

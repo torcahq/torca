@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import metrics
 from torca.config.schema import TorcaConfig
@@ -12,7 +13,6 @@ from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.model import Pause, PauseReason, PauseScope
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 CONFIG = TorcaConfig.model_validate({"bridge": {"installation": "inst01"}})
@@ -85,7 +85,7 @@ def prefect() -> FakePrefectIO:
     )
     fake.publish_host_report(_host("host-b", 5, draining=True))
     fake.publish_host_report(_host("host-c", 3600))
-    held = [_pause("project:api"), _pause("all", until=NOW - timedelta(hours=1))]
+    held = [_pause("repo:api"), _pause("all", until=NOW - timedelta(hours=1))]
     fake.update_pauses(lambda env: env.model_copy(update={"pauses": held}))
     return fake
 
@@ -160,8 +160,8 @@ torca_host_state{host="host-b",state="paused"} 0
 torca_pauses_active{scope_kind="account"} 0
 torca_pauses_active{scope_kind="all"} 0
 torca_pauses_active{scope_kind="host"} 0
-torca_pauses_active{scope_kind="project"} 1
 torca_pauses_active{scope_kind="queue"} 0
+torca_pauses_active{scope_kind="repo"} 1
 torca_pauses_active{scope_kind="runner"} 0
 """
 
@@ -180,7 +180,7 @@ def test_account_pause_counted(store: Store, prefect: FakePrefectIO) -> None:
     text = _text(store, prefect)
     assert 'torca_pauses_active{scope_kind="account"} 1' in text
     assert 'torca_pauses_active{scope_kind="runner"} 1' in text
-    assert 'torca_pauses_active{scope_kind="project"} 0' in text
+    assert 'torca_pauses_active{scope_kind="repo"} 0' in text
 
 
 def test_prefect_down_still_renders(store: Store, prefect: FakePrefectIO) -> None:

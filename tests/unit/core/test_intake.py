@@ -8,19 +8,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
+from torca import faults, queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.intake import IntakeDeps, intake_pass
+from torca.faults import ENV_VAR, FaultInjected
 from torca.model import ItemState, Pause, PauseReason
 from torca.plugins import ClaimResult, TrackerUnavailable, WorkItem
 from torca.prefect_io import JOB_DEPLOYMENT, RunInfo, StateType
 from torca.store import DB_NAME, Store
-from torca.testing import faults
-from torca.testing.fake_prefect_io import FakePrefectIO
-from torca.testing.faults import ENV_VAR, FaultInjected
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -351,10 +351,10 @@ def test_paused_and_unstarted_runs_limit_the_pass(env: Env) -> None:
     assert env.item(b).state is ItemState.CLAIMED
 
     pause = Pause.model_validate(
-        {"scope": "project:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:FAKE"}
+        {"scope": "repo:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:FAKE"}
     )
     env.prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [pause]}))
-    assert intake_pass(env.deps(), dry_run=True).waiting[c].startswith("paused: project:api")
+    assert intake_pass(env.deps(), dry_run=True).waiting[c].startswith("paused: repo:api")
 
 
 def test_resolve_failure_is_a_reason(env: Env) -> None:
@@ -428,21 +428,20 @@ def test_ticket_overlapping_an_inflight_one_waits(env: Env) -> None:
     }
 
 
-def test_fair_share_counts_unfinished_runs_per_project(env: Env) -> None:
+def test_queue_limit_counts_unfinished_runs_per_queue(env: Env) -> None:
     env.config = TorcaConfig.model_validate(
         {
             "bridge": {"installation": INSTALLATION},
             "publishers": {"github": {"type": "github"}},
             "projects": {
                 "api": {"repo": "https://example.org/acme/api.git", "publisher": "github"},
-                "web": {
-                    "repo": "https://example.org/acme/web.git",
-                    "publisher": "github",
-                    "max_running": 1,
-                },
+                "web": {"repo": "https://example.org/acme/web.git", "publisher": "github"},
             },
         }
     )
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "web-q", max_running=1, actor="cli:test")
+    queue_store.assign_queue(env.store, "web-q", projects=["web"], actor="cli:test")
     env.host(limit=5)
     web_old = env.add(project="web")
     assert [c.item.ref for c in intake_pass(env.deps()).selected] == [web_old]
@@ -455,7 +454,7 @@ def test_fair_share_counts_unfinished_runs_per_project(env: Env) -> None:
     done = intake_pass(env.deps(), dry_run=True)
 
     assert [c.item.ref for c in done.selected] == [api]
-    assert done.waiting[web_new] == "fair share: project web at max_running 1"
+    assert done.waiting[web_new] == "queue web-q is at its limit of 1"
 
 
 def test_busy_project_does_not_hide_others_from_the_window(
@@ -474,6 +473,9 @@ def test_busy_project_does_not_hide_others_from_the_window(
             },
         }
     )
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "web-q", actor="cli:test")
+    queue_store.assign_queue(env.store, "web-q", projects=["web"], actor="cli:test")
     env.host(limit=2)  # with the default lookahead: four starts
     busy = [env.add(f"api {n}", project="api", priority=60) for n in range(12)]
     web = [env.add(f"web {n}", project="web", priority=50) for n in range(3)]

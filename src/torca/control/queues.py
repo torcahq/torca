@@ -12,13 +12,13 @@ import getpass
 import socket
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from pydantic import Field
 
-from torca import queue_store
+from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
@@ -29,7 +29,6 @@ from torca.model import ItemState
 from torca.store import Store, StoreError
 
 __all__ = [
-    "LATER_NOTE",
     "QueueChangeView",
     "QueueError",
     "QueueEventView",
@@ -50,16 +49,6 @@ __all__ = [
     "set_queue",
     "show_queue",
 ]
-
-LATER_NOTE = (
-    "Queues decide nothing yet: tickets start as before queues, by the fair share over all "
-    "projects, until a person makes a queue or changes a queue's priority, weight or limit."
-)
-"""``note`` while :func:`torca.queue_store.queue_shares_in_effect` is False."""
-SHARES_NOTE = (
-    "Tickets start by queue priority, then queue share, then project share inside the queue."
-)
-"""``note`` once the queue rule is in effect."""
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 
 
@@ -97,14 +86,22 @@ class QueueView(ViewModel):
     machines: list[str] | None = None
     #: The base branch of its tickets that name none; ``None``: the project's decides.
     base: str | None = None
+    #: The most dollars and finished jobs per day and per month; ``None`` is no cap
+    #: (``docs/budgets.md``), and what the present window has used.
+    budget_day_usd: float | None = None
+    budget_day_jobs: int | None = None
+    budget_month_usd: float | None = None
+    budget_month_jobs: int | None = None
+    used_day_usd: float = 0.0
+    used_day_jobs: int = 0
+    used_month_usd: float = 0.0
+    used_month_jobs: int = 0
+    #: When the budget stops it from starting a ticket: the end of the window it is over.
+    budget_resumes_at: datetime | None = None
 
 
 class QueueListView(ViewModel):
     queues: list[QueueView]
-    #: ``queues`` when tickets start by queue priority and share, ``projects`` while the fair share
-    #: over all projects (the rule before queues) is used.
-    rule: str = "projects"
-    note: str = LATER_NOTE
 
 
 class QueueEventView(ViewModel):
@@ -122,7 +119,6 @@ class QueueShowView(ViewModel):
     events: list[QueueEventView]
     #: The old name given on the command line, if one was.
     old_name: str | None = None
-    note: str = LATER_NOTE
 
 
 class QueueChangeView(ViewModel):
@@ -184,6 +180,7 @@ def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
         if not store.read_only:
+            repo_store.ensure_imported(store, config, actor=_actor())
             queue_store.ensure_route_queues(store, config)
     return config, store
 
@@ -201,6 +198,7 @@ def _views(
     for project in {*config.projects, *lookup.projects}:
         projects.setdefault(lookup.project_queue(project).id, set()).add(project)
     live = [q for q in lookup.queues.values() if q.closed_at is None]
+    used = _budget_used(store, config, queues)
     return [
         QueueView(
             id=q.id,
@@ -224,9 +222,34 @@ def _views(
             origin=q.origin,
             machines=None if q.machines is None else list(q.machines),
             base=q.base,
+            **{key: getattr(q, key) for key in rules.BUDGET_KEYS},
+            **used.get(q.id, {}),
         )
         for q in queues
     ]
+
+
+def _budget_used(
+    store: Store, config: TorcaConfig, queues: Sequence[queue_store.Queue]
+) -> dict[str, dict[str, Any]]:
+    """What each queue with a budget window used in the windows holding now, by queue id."""
+    from torca.budget import reached, resumes_at
+    from torca.core.intake import budget_usages, queue_budgets
+
+    capped = queue_budgets(store, config)
+    wanted = {q.id for q in queues}
+    out: dict[str, dict[str, Any]] = {}
+    for used in budget_usages(config, store.list_events(), store.clock(), capped):
+        queue_id = used.limit.queue
+        if queue_id is None or queue_id not in wanted:
+            continue
+        row = out.setdefault(queue_id, {})
+        row[f"used_{used.limit.window}_usd"] = round(used.usd, 6)
+        row[f"used_{used.limit.window}_jobs"] = used.jobs
+        if reached(used) is not None:
+            end = resumes_at(used)
+            row["budget_resumes_at"] = max(end, row.get("budget_resumes_at", end))
+    return out
 
 
 def _change(
@@ -245,13 +268,8 @@ def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> 
     """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``)."""
     config, store = _open(config_path)
     with _errors():
-        shares = queue_store.queue_shares_in_effect(store)
         queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
-        return QueueListView(
-            queues=_views(store, config, queues),
-            rule="queues" if shares else "projects",
-            note=SHARES_NOTE if shares else LATER_NOTE,
-        )
+        return QueueListView(queues=_views(store, config, queues))
 
 
 def show_queue(config_path: str | None, ref: str) -> QueueShowView:
@@ -332,11 +350,14 @@ def set_queue(
     default: bool = False,
     machines: Sequence[str] | queue_store.Keep | None = "keep",
     base: str | queue_store.Keep | None = "keep",
+    budget: Mapping[str, float | None] | None = None,
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
     """Change a queue's settings. ``machines``: ``None`` is any machine, a list binds the queue
-    (refused while a worker of the queue's route with a fresh report runs an older torca)."""
+    (refused while a worker of the queue's route with a fresh report runs an older torca).
+    ``budget`` maps some of :data:`torca.queues.BUDGET_KEYS` to a cap, or ``None`` for no cap;
+    the same value again writes nothing."""
     config, store = _open(config_path)
     if machines != "keep" and machines is not None:
         with _errors():
@@ -354,6 +375,7 @@ def set_queue(
             default=default,
             machines=machines,
             base=base,
+            budget=budget,
             actor=actor or _actor(),
             guard=guard,
         )

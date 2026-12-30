@@ -54,7 +54,7 @@ One `POST` with a JSON body:
 
 `job_key`, `ticket_id` and `dedup_key` can be `null`. Secrets are redacted before an event is stored.
 
-Event types begin with `job.`, `item.`, `reconcile.`, `watch.` or, with a `github_issues` tracker, the feeder's own
+Event types begin with `job.`, `item.`, `reconcile.`, `watch.` or, with the `github_issues` tracker package, the feeder's own
 bookkeeping. Set `kinds` to leave out what you do not need.
 
 ## Delivery

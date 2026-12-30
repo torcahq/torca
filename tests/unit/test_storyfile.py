@@ -16,8 +16,6 @@ CONFIG = TorcaConfig.model_validate(
         "projects": {
             "app": {"repo": "https://example.org/example-org/app.git", "publisher": "fake"}
         },
-        "tiers": {"high": {"describe": "Hard", "chain": [{"runner": "claude", "model": "opus"}]}},
-        "sizes": {"M": {"max_turns": 100}},
     }
 )
 
@@ -45,7 +43,7 @@ def check(
 
 def test_valid_file_no_problems(tmp_path: Path) -> None:
     by_repo = ticket("b", project=None, repo="Example-Org/app", after=["a"], priority=90)
-    assert check(tmp_path, ticket(tier="high", size="M", labels=["x"]), by_repo) == []
+    assert check(tmp_path, ticket(labels=["x"]), by_repo) == []
 
 
 def test_all_problems_listed(tmp_path: Path) -> None:
@@ -131,16 +129,29 @@ def test_cycle_refused(tmp_path: Path) -> None:
     ]
 
 
-def test_unknown_tier_size(tmp_path: Path) -> None:
-    assert check(tmp_path, ticket(tier="huge", size="XL")) == [
-        ("a", "tier", 'unknown tier "huge"'),
-        ("a", "size", 'unknown size "XL"'),
+def test_tier_and_size_are_problems(tmp_path: Path) -> None:
+    gone = "is no longer part of torca: name a `model` of the ticket or its project"
+    assert check(tmp_path, ticket(tier="high", size="M")) == [
+        ("a", "tier", gone),
+        ("a", "size", gone),
     ]
+
+
+def test_free_text_without_headings_is_accepted(tmp_path: Path) -> None:
+    assert CONFIG.tickets.required_sections == []
+    assert check(tmp_path, ticket(body="Make the export faster; see the report page.")) == []
 
 
 def test_missing_section(tmp_path: Path) -> None:
     body = "## Why\n\n### What to build\n\n```\n## Tests\n```\n"
-    assert check(tmp_path, ticket(body=body)) == [
+    required = CONFIG.model_copy(
+        update={
+            "tickets": CONFIG.tickets.model_copy(
+                update={"required_sections": ["Why", "What to build", "Tests"]}
+            )
+        }
+    )
+    assert check(tmp_path, ticket(body=body), config=required) == [
         ("a", "body", 'missing section "## What to build"'),
         ("a", "body", 'missing section "## Tests"'),
     ]
@@ -183,3 +194,7 @@ def test_storyfile_touches_optional(tmp_path: Path) -> None:
     (problem,) = error.value.problems
     assert (problem.ref, problem.field) == ("a", "touches.1")
     assert "touches entry '/abs'" in problem.message
+
+
+def test_story_ticket_can_name_a_model(tmp_path: Path) -> None:
+    assert check(tmp_path, ticket(model="opus")) == []

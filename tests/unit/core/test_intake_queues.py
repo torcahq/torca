@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.config.schema import TorcaConfig
@@ -16,7 +17,6 @@ from torca.core.intake import IntakeDeps, _with_queues, intake_pass
 from torca.plan import Candidate
 from torca.prefect_io import RunInfo
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -84,7 +84,6 @@ def _tags(env: Env) -> dict[str, set[str]]:
 
 def test_upgrade_queues_change_nothing_and_tag_the_runs(tmp_path: Path) -> None:
     env = Env(tmp_path)
-    assert not queue_store.queue_shares_in_effect(env.store)
     env.add("api", 2)
     env.add("web", 2)
     done = intake_pass(env.deps())
@@ -98,7 +97,6 @@ def test_upgrade_queues_change_nothing_and_tag_the_runs(tmp_path: Path) -> None:
 def test_queue_limit_holds_across_a_restart(tmp_path: Path) -> None:
     env = Env(tmp_path)
     nightly = env.nightly(max_running=1)
-    assert queue_store.queue_shares_in_effect(env.store)
     env.add("api", 2)
     web = env.add("web", 3)
     first = intake_pass(env.deps())
@@ -161,8 +159,6 @@ def test_a_run_without_the_tag_counts_for_its_tickets_queue(tmp_path: Path) -> N
     _, queues = _with_queues(env.deps(), candidates, runs)
     assert queues is not None
     assert queues.running == {nightly: 2, default: 1}
-    assert queues.running_in_queue == {(nightly, "web"): 2, (default, "api"): 1}
-    assert queues.shares
 
 
 def test_a_pass_that_cannot_publish_the_bindings_holds_only_bound_queues(
@@ -191,6 +187,7 @@ def test_a_pass_that_cannot_publish_the_bindings_holds_only_bound_queues(
     assert "could not be published" in why.text
 
     monkeypatch.undo()
+    monkeypatch.setattr("torca.bases._UNREAD", "main")
     again = intake_pass(env.deps())
     assert [c.item.ref.id for c in again.selected] == [str(web[0])]
     published = env.prefect.variables["torca_machines"]

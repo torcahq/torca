@@ -104,6 +104,38 @@ def check_max_running(limit: int | None) -> int | None:
     return limit
 
 
+BUDGET_KEYS = ("budget_day_usd", "budget_day_jobs", "budget_month_usd", "budget_month_jobs")
+"""The settings of a queue's budget windows, as stored and as ``queue set`` changes them."""
+
+
+def check_budget(key: str, value: float | None) -> float | None:
+    """A budget setting: dollars (more than 0) for ``*_usd``, jobs (1 or more) for ``*_jobs``;
+    ``None`` is no cap."""
+    if key not in BUDGET_KEYS:
+        raise QueueRuleError(f"unknown budget setting {key!r}")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value != value:
+        raise QueueRuleError(f"{key} must be a number or none, not {value!r}")
+    if key.endswith("_jobs"):
+        if int(value) != value or value < 1:
+            raise QueueRuleError(f"{key} must be a whole number of 1 or more, or none, not {value}")
+        return int(value)
+    if value <= 0 or value == float("inf"):
+        raise QueueRuleError(f"{key} must be more than 0, or none, not {value}")
+    return float(value)
+
+
+def parse_budget(key: str, text: str) -> float | None:
+    """``N`` or ``none`` (no cap) for the budget setting ``key``."""
+    if text.strip().lower() == "none":
+        return None
+    try:
+        return check_budget(key, float(text))
+    except ValueError:
+        raise QueueRuleError(f'expected a number or "none", not {text!r}') from None
+
+
 def parse_max_running(text: str) -> int | None:
     """``N`` or ``none`` (no limit)."""
     if text.strip().lower() == "none":

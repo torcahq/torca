@@ -63,6 +63,7 @@ R30_KINDS = {
     "budget",
     "quota",
     "project",
+    "repo",
     "notice",
     "sample",
     "plan",
@@ -84,6 +85,7 @@ GOLDEN = [
     "sync_queue_results",
     "sync_answer_projects",
     "sync_project_results",
+    "sync_project_refused",
     "logs",
     "logs_answer",
     "rotate",
@@ -411,6 +413,7 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
         "plan",
         "project",
         "quota",
+        "repo",
         "run",
         "ticket",
         "ticket_text",
@@ -497,3 +500,77 @@ def test_project_request_examples_verify_and_fit_their_arguments() -> None:
     assert undo["old_unset"] == ["max_running"]
     model = all_requests()["project.set"]
     model.model_validate({"project": "api", **undo["old"], "reset": undo["old_unset"]})
+
+
+def test_project_set_refused_example_says_the_setting_moved_to_the_queue() -> None:
+    (result,) = Sync.model_validate(_load("sync_project_refused")).results
+    assert result.state == "refused"
+    assert result.refusal is not None
+    assert result.refusal.code == RefusalCode.CHANGED
+    assert "moved to the queue" in result.refusal.reason
+    assert result.result["moved_to"] == "queue"
+    # What it points to exists.
+    assert set(result.result["use"]) <= set(all_requests())
+
+
+# The previous version of the contract: the examples as they were stored before ``repo``.
+PREVIOUS = HERE / "previous"
+
+
+def _previous(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((PREVIOUS / f"{name}.json").read_text(encoding="utf-8"))
+    return data
+
+
+def test_previous_examples_still_pass_the_schema_and_parse() -> None:
+    validator = jsonschema.Draft202012Validator(json_schema())
+    for name in ("sync", "sync_answer_projects", "sync_project_results"):
+        validator.validate(_previous(name))
+    sync = Sync.model_validate(_previous("sync"))
+    for record in sync.records:
+        typed = parse_record(record)
+        assert typed is not None
+        sub = {**json_schema(), "$ref": json_schema()["x-torca-kinds"][record.kind]}
+        sub.pop("oneOf")
+        jsonschema.Draft202012Validator(sub).validate(record.data)
+        # Additive: every field of the old record is still there with the value it had.
+        shown = typed.model_dump(mode="json")
+        for field in record.data:
+            assert field in shown, (record.kind, field)
+
+
+def test_new_records_keep_every_field_an_older_web_app_reads() -> None:
+    """The new example against the previous one: only the project's share and limit changed."""
+    old = {(r["kind"], r["key"]): r["data"] for r in _previous("sync")["records"]}
+    new = {(r["kind"], r["key"]): r["data"] for r in _load("sync")["records"]}
+    assert set(old) <= set(new)
+    assert ("repo", "web") in new
+    assert ("repo", "web") not in old
+    fixed = {"weight", "max_running", "set_by", "set_at", "digest"}
+    for key, data in old.items():
+        for field, value in data.items():
+            if key == ("project", "web") and field in fixed:
+                assert new[key][field] is None  # the fixed value of "not set"
+            else:
+                assert new[key][field] == value, (key, field)
+    assert new[("ticket", "42")]["repo"] == new[("ticket", "42")]["project"]
+
+
+def test_a_service_that_does_not_know_repo_ignores_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from torca.contracts.cloud import kinds
+
+    older = {k: v for k, v in all_kinds().items() if k != "repo"}
+    monkeypatch.setattr(kinds, "all_kinds", lambda: older)
+    message = parse_message(_load("sync"))
+    assert isinstance(message, Sync)
+    repo = next(r for r in message.records if r.kind == "repo")
+    assert kinds.parse_record(repo) is None
+    project = next(r for r in message.records if r.kind == "project")
+    assert kinds.parse_record(project) is not None
+
+
+def test_previous_project_set_requests_still_fit_their_arguments() -> None:
+    """The new Bridge on an older web app: its stored requests parse; the Bridge refuses them
+    (``tests/unit/cloud/test_project_actions.py`` runs them)."""
+    for raw in _previous("sync_answer_projects")["requests"]:
+        all_requests()[raw["name"]].model_validate(raw["args"])

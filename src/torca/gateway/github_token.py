@@ -44,7 +44,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from torca import prefect_io
+from torca import prefect_io, repo_store
 from torca.config.schema import PublisherConfig, TorcaConfig
 from torca.plugins import PublisherError
 from torca.prefect_io import RunInfo, StateType
@@ -217,7 +217,7 @@ class Lender:
         project_name = self._store.job_project(job_key)
         if project_name is None:
             raise Refused("the Bridge recorded no project for the job")
-        project = self._config.projects.get(project_name)
+        project = repo_store.current(self._store, self._config, project_name)
         name = None
         if project is not None:
             name = project.publisher

@@ -1,4 +1,4 @@
-"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets (SPEC §5.1a, R31).
+"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets.
 
 The tickets are in the Bridge store, so these functions run on the Bridge. Only ``show`` and
 ``cancel`` talk to Prefect, and only for a ticket that has had a run.
@@ -26,8 +26,8 @@ from pydantic import (
     model_serializer,
 )
 
-from torca import prefect_io, queue_store
-from torca.bases import check_base, ticket_base
+from torca import prefect_io, queue_store, repo_store
+from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
@@ -62,7 +62,7 @@ class TicketError(Exception):
 
 
 class UnknownChoice(TicketError):
-    """A tier or size the configuration does not have (exit 2)."""
+    """A value or setting torca does not take (exit 2)."""
 
 
 class Stale(TicketError):
@@ -116,7 +116,11 @@ class LineInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     title: Filled
+    #: The name of a known repository, or an address (https://host/owner/name, git@host:owner/name,
+    #: owner/name): an unknown address is registered with the ticket.
     repo: Filled
+    #: The publisher of a repository registered by this ticket, when more than one could serve it.
+    publisher: Filled | None = None
     body: str | None = None
     priority: Annotated[int, Field(ge=0, le=100)] | None = None
     #: The tracker's own priority word. Without ``priority`` the ticket follows it through the
@@ -125,6 +129,8 @@ class LineInput(BaseModel):
     model: Filled | None = None
     timeout_s: Annotated[int, Field(gt=0)] | None = None
     max_turns: Annotated[int, Field(gt=0)] | None = None
+    #: Tiers and sizes left torca; a ticket that names one is refused, with a
+    #: message that names ``model``. The fields stay so that the refusal is that message.
     tier: Filled | None = None
     size: Filled | None = None
     labels: list[Filled] | None = None
@@ -135,7 +141,7 @@ class LineInput(BaseModel):
     start_ref: GitRef | None = None
     push_to: GitRef | None = None
     #: The branch the job clones from and its pull request targets; else the queue's, else the
-    #: project's ``base_branch`` (LEAN-TICKET-BASE).
+    #: project's ``base_branch``.
     base: BaseRef | None = None
     #: Create the ticket ``held``: it does not run until it is approved.
     held: bool | None = None
@@ -238,7 +244,7 @@ class TicketView(ViewModel):
     title: str
     project: str
     priority: int
-    #: The ticket's own tier and size, not what it resolves to.
+    #: The tier and size of a ticket made before they left torca; ignored (``ticket show`` says so).
     tier: str | None
     size: str | None
     runs: int
@@ -258,6 +264,10 @@ class TicketView(ViewModel):
     tracker_priority: str | None = None
     #: ``priority`` follows the project's ``tracker_priorities`` map; False once a person set it.
     follows_tracker: bool = False
+    #: The ticket's queue and, for a ``held`` or ``ready`` ticket, its place in that queue's line
+    #: from 1 (what ``ticket move`` changes); ``None`` for the others.
+    queue: str | None = None
+    queue_place: int | None = None
     #: ``priority`` is not what the map gives for ``tracker_priority``; ``None`` without one.
     tracker_differs: bool | None = None
     #: The base branch the ticket names itself; ``None`` leaves it to its queue and project.
@@ -407,10 +417,16 @@ def _errors() -> Iterator[None]:
         raise TicketError(str(error)) from error
 
 
+def _is_address(text: str) -> bool:
+    """Does ``text`` look like a repository address rather than the name of a repository?"""
+    return "/" in text or "@" in text or "://" in text
+
+
 def _open(config_path: str | None) -> _Context:
     config = load_config(config_path)
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
+        repo_store.ensure_imported(store, config, actor=_creator())
     return _Context(
         config, store, TicketsTracker(tracker_name(config), store=store, torca_config=config)
     )
@@ -438,10 +454,14 @@ def _creator() -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
-def _check_choice(kind: str, name: str | None, known: Collection[str]) -> None:
-    if name is not None and name not in known:
-        valid = ", ".join(sorted(known)) or f"none ([{kind}s] is empty)"
-        raise UnknownChoice(f'unknown {kind} "{name}"; valid {kind}s: {valid}')
+def _refuse_removed(ticket: LineInput) -> None:
+    """A new ticket cannot name a tier or a size: they left torca."""
+    named = [name for name in ("tier", "size") if getattr(ticket, name, None) is not None]
+    if named:
+        raise UnknownChoice(
+            f"{' and '.join(named)} {'is' if len(named) == 1 else 'are'} no longer part of torca: "
+            "name the `model` of the ticket instead (or leave it out for the project's model)"
+        )
 
 
 def _add(
@@ -452,13 +472,18 @@ def _add(
     made: set[str] | None = None,
 ) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
+    address = None
     if ticket.repo not in ctx.config.projects:
-        raise NotFound(f'no project "{ticket.repo}" in the configuration')
+        if not _is_address(ticket.repo):
+            raise NotFound(
+                f'no repository "{redact(ticket.repo)}": give the name of a known repository '
+                "or its address (https://example.org/owner/name, or owner/name)"
+            )
+        address = ticket.repo
     route = ticket.route if isinstance(ticket, NewTicket) else None
     if route is not None and route not in ctx.config.routes:
         raise NotFound(f'no route "{route}" in the configuration')
-    _check_choice("tier", ticket.tier, ctx.config.tiers)
-    _check_choice("size", ticket.size, ctx.config.sizes)
+    _refuse_removed(ticket)
     # An explicit priority stands as before; a ticket without one follows the tracker, also when
     # the tracker's first word comes later.
     if ticket.priority is not None:
@@ -470,6 +495,21 @@ def _add(
     spec = ticket.queue
     now = ctx.store.clock()
     with ctx.store.transaction() as db:
+        if address is not None:
+            # A ticket is enough: an unknown address is registered in this transaction, so the
+            # ticket and the repository are made together or not at all.
+            name, _made = repo_store.register_in(
+                db,
+                ctx.config,
+                address,
+                actor=created_by or _creator(),
+                at=now,
+                publisher=ticket.publisher,
+            )
+            ticket = ticket.model_copy(update={"repo": name})
+            found = repo_store.profile(db, name)
+            if found is not None:
+                ctx.config.projects[name] = found
         row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
         used: list[QueueUse] = []
         if spec is not None and created:
@@ -546,8 +586,6 @@ def _insert_ticket(
             timeout_s=ticket.timeout_s,
             max_turns=ticket.max_turns,
             route=route,
-            tier=ticket.tier,
-            size=ticket.size,
         ),
     )
 
@@ -563,7 +601,7 @@ def add(config_path: str | None, ticket: NewTicket) -> AddView:
 
 
 def add_lines(
-    config_path: str | None, lines: Iterable[bytes]
+    config_path: str | None, lines: Iterable[bytes], *, default_repo: str | None = None
 ) -> Iterator[LineResult | LinesQueues]:
     """Add one ticket per JSON line, in order; blank lines are skipped.
 
@@ -588,6 +626,8 @@ def add_lines(
                 raise TicketError("expected a JSON object")
             given = data.get("external_ref")
             ref = given if isinstance(given, str) else None
+            if default_repo is not None and "repo" not in data:
+                data["repo"] = default_repo  # the origin of the caller's checkout
             ticket = LineInput.model_validate(data)
             for wanted in ticket.after or ():
                 if isinstance(wanted, str) and wanted in failed:
@@ -930,8 +970,17 @@ def list_tickets(
             tickets = [t for t in tickets if t.release == release]
         # The flags of all listed tickets in one read, not one read per ticket.
         events = ctx.store.flag_events([t.id for t in tickets])
+        places = (
+            queue_store.line_places(ctx.store, ctx.config)
+            if any(t.state in _IN_LINE for t in tickets)
+            else {}
+        )
         views = [
-            TicketView(**_fields(t, _current_flags(t.state, events.get(t.id, ())), ctx.config))
+            TicketView(
+                **_fields(t, _current_flags(t.state, events.get(t.id, ())), ctx.config),
+                queue=places.get(t.id, (None, None))[0],
+                queue_place=places.get(t.id, (None, None))[1],
+            )
             for t in tickets
         ]
     return redact_model(TicketListView(tickets=views))
@@ -977,8 +1026,8 @@ def _paused(
         return None
     now = datetime.now(UTC)
     scopes = {(p.scope.kind, p.scope.value) for p in held if p.active_at(now)}
-    if ("project", project) in scopes:
-        return "project paused"
+    if ("repo", project) in scopes:
+        return "repo paused"
     if any(kind == "all" for kind, _ in scopes):
         return "all work paused"
     if ("runner", runner) in scopes:
@@ -1036,6 +1085,12 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
         queue: queue_store.Queue | None = queue_store.queue_of_ticket(ctx.store, ticket, ctx.config)
     except queue_store.QueueNotFound:
         queue = None
+    queue_place = None
+    if ticket.state in _IN_LINE:
+        with _errors():
+            queue_place = queue_store.line_places(ctx.store, ctx.config).get(ticket.id, (0, None))[
+                1
+            ]
     project_cfg = ctx.config.projects.get(ticket.project)
     shown = (
         None
@@ -1044,7 +1099,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             ticket,
             None if queue is None else queue.name,
             None if queue is None else queue.base,
-            project_cfg.base_branch,
+            shown_base(project_cfg),
         )
     )
     waiting = None
@@ -1087,6 +1142,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             waiting_checked_at=checked_at,
             held_up_by=held_up_by,
             queue=None if queue is None else queue.name,
+            queue_place=queue_place,
             resolved_base=None if shown is None else shown.name,
             base_source=None if shown is None else shown.source,
             base_kept=False if shown is None else shown.kept,
@@ -1261,7 +1317,7 @@ def priority_value(config: TorcaConfig, value: str) -> int:
         if "urgent_priority" not in config.intake.model_fields_set:
             raise TicketError(
                 '"urgent" is refused: [intake] urgent_priority is not set in the configuration, '
-                "so this installation has not chosen which priority skips the fair share; set it "
+                "so this installation has not chosen which priority skips the queues; set it "
                 "(for example 90) or give a number from 0 to 100"
             )
         return URGENT_VALUE  # urgent_priority is at most 100
@@ -1300,7 +1356,7 @@ class LineChangeView(ViewModel):
     priority: int
     old_band: str
     band: str
-    #: The ticket's place in its project's line of held and ready tickets, from 1.
+    #: The ticket's place in its queue's line of held and ready tickets, from 1.
     old_position: int
     position: int
     #: The ticket it now goes right before (``move`` only).
@@ -1404,6 +1460,14 @@ def _line_ticket(
     if ticket.state not in _IN_LINE:
         raise _not_in_line(ticket)
     return ticket
+
+
+def _line(ctx: _Context, db: sqlite3.Connection, ticket: Ticket) -> list[Ticket]:
+    """The line of the ticket's queue; before the Bridge made the queues, of its project."""
+    try:
+        return queue_store.line_in(db, ctx.config, ticket)
+    except queue_store.QueueNotFound:
+        return ctx.store.line(db, ticket.project)
 
 
 def _position(line: Sequence[Ticket], ticket_id: int) -> int:
@@ -1540,7 +1604,7 @@ def set_priority(
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
         ticket = _line_ticket(ctx, db, ticket_id, guard)
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if number == ticket.priority:
@@ -1562,7 +1626,7 @@ def set_priority(
             old_position,
             changed=True,
             priority=number,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             old_before=old_before,
         )
         _record_change(ctx, db, view, "priority", who, request_id)
@@ -1593,7 +1657,7 @@ def follow_tracker(
             raise TicketError(
                 f"ticket {ticket.id} has no tracker priority, so there is nothing to follow"
             )
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if ticket.follows_tracker:
@@ -1609,7 +1673,7 @@ def follow_tracker(
             changed=True,
             priority=number,
             follows_tracker=True,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             old_before=old_before,
         )
         _record_change(ctx, db, view, "follow", who, request_id)
@@ -1708,11 +1772,12 @@ def _move_target(
         raise NotFound(f"no ticket {before}")
     if target.id == ticket.id:
         raise TicketError("a ticket cannot be moved before itself")
-    if target.project != ticket.project:
+    mine = queue_store.queue_name_of_in(db, ticket, ctx.config)
+    theirs = queue_store.queue_name_of_in(db, target, ctx.config)
+    if mine != theirs or (mine is None and target.project != ticket.project):
         raise TicketError(
-            f"ticket {target.id} is in project {target.project}, ticket {ticket.id} in "
-            f"{ticket.project}: a move only changes the order inside a project; between "
-            "projects the fair share decides"
+            f"ticket {target.id} is in queue {theirs or target.project}, ticket {ticket.id} in "
+            f"queue {mine or ticket.project}: a move only changes the order inside a queue"
         )
     if target.state not in _IN_LINE:
         raise TicketError(
@@ -1757,12 +1822,12 @@ def move(
     request_id: str | None = None,
     guard: Guard | None = None,
 ) -> LineChangeView:
-    """Move a ``held`` or ``ready`` ticket to the top of its project's line, right before
-    ``before`` (a held or ready ticket of the same project), or with ``bottom`` to the end.
+    """Move a ``held`` or ``ready`` ticket to the top of its queue's line, right before
+    ``before`` (a held or ready ticket of the same queue), or with ``bottom`` to the end.
 
     The ticket takes the priority of the one it goes before, so going above a higher band raises
     its band. A move never makes a ticket urgent: before an urgent ticket it goes to the top of
-    the tickets that are not. The order between projects stays the fair share's. A ticket that
+    the tickets that are not. The order between queues stays the planner's. A ticket that
     is in that place already changes and records nothing.
 
     ``bottom`` never changes the priority: the ticket goes after every other ticket of its
@@ -1776,7 +1841,7 @@ def move(
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
         ticket = _line_ticket(ctx, db, ticket_id, guard)
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if bottom:
@@ -1823,7 +1888,7 @@ def move(
             old_position,
             changed=True,
             priority=priority,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             before=target.id,
             notes=notes,
             old_before=old_before,
@@ -1853,7 +1918,7 @@ def _to_bottom(
         urgent,
         old_position,
         changed=True,
-        position=_position(ctx.store.line(db, ticket.project), ticket.id),
+        position=_position(_line(ctx, db, ticket), ticket.id),
         old_before=old_before,
     )
     _record_change(ctx, db, view, "place", who, request_id)

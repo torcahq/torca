@@ -22,6 +22,9 @@ class RunData(KindData):
     job_key: str = Field(min_length=1)
     run_id: str | None = None
     ticket_id: int | None = Field(default=None, ge=1)
+    repo: str | None = Field(
+        default=None, description="The repository profile of the run's ticket."
+    )
     run_number: int | None = Field(default=None, ge=1)
     state: str = Field(min_length=1)
     phase: str | None = None

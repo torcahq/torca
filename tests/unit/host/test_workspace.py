@@ -912,3 +912,61 @@ def test_mirror_git_dir_refuses_gitfile_and_non_repos(tmp_path: Path, remote, gi
     plain.mkdir()
     (plain / "config").write_text("[core]\n")
     assert mirror_git_dir(plain) is None
+
+
+# ------------------------------------------------------------------------- protected branches
+
+
+def _publish(**over: Any) -> dict[str, Any]:
+    return {"publisher": "github", **over}
+
+
+def _clone_refusing(new_ws, remote, git: Git, ref: str, *, publish: dict[str, Any], **kw) -> None:
+    ws = new_ws(publish=publish)
+    ws.clone(remote["url"], TOKEN, "main")
+    git.commit(ws.repo, "change.txt", "change\n")
+    with pytest.raises(PushRefused):
+        ws.push(ref, TOKEN, **push_kwargs(push_to=ref, **kw))
+
+
+def test_the_remote_default_branch_is_never_pushed_to(tmp_path: Path, new_ws, remote, git: Git):
+    git(Path(remote["url"]), "symbolic-ref", "HEAD", "refs/heads/trunk")
+    # No setting names trunk, and the ticket's base is another branch.
+    _clone_refusing(
+        new_ws, remote, git, "trunk", publish=_publish(protected_branches=[]), base_branch="dev"
+    )
+
+
+def test_a_name_and_a_glob_of_protected_branches_are_refused(new_ws, remote, git: Git):
+    git(remote["seed"], "branch", "release/2")
+    git(remote["seed"], "push", "-q", remote["url"], "release/2")
+    publish = _publish(protected_branches=["refs/heads/stage", "release/*"])
+    _clone_refusing(new_ws, remote, git, "stage", publish=publish)
+    _clone_refusing(new_ws, remote, git, "release/2", publish=publish)
+
+
+def test_a_spec_without_the_field_keeps_the_three_old_names(new_ws, remote, git: Git):
+    for name in ("main", "stage", "dev"):
+        _clone_refusing(new_ws, remote, git, name, publish=_publish(), base_branch="trunk")
+
+
+def test_an_empty_list_leaves_only_base_and_default(new_ws, remote, git: Git):
+    ws = new_ws(publish=_publish(protected_branches=[]))
+    ws.clone(remote["url"], TOKEN, "main", start_ref="stage")
+    head = git.commit(ws.repo, "change.txt", "change\n")
+    assert ws.push("stage", TOKEN, **push_kwargs(push_to="stage", base_branch="trunk")) == head
+
+
+@pytest.mark.parametrize("name", ["main", "master"])
+def test_main_and_master_are_refused_when_the_default_branch_is_unknown(
+    new_ws, remote, git: Git, name: str
+):
+    ws = new_ws(publish=_publish(protected_branches=[]))
+    ws.clone(remote["url"], TOKEN, "main")
+    git(ws.repo, "remote", "set-head", "origin", "--delete")
+    assert ws.remote_default_branch() is None
+    with pytest.raises(PushRefused, match="default branch is unknown"):
+        ws.check_push_ref(name, branch_prefix=PREFIX, push_to=name, base_branch="trunk")
+    assert ws.check_push_ref(
+        "feature/x", branch_prefix=PREFIX, push_to="feature/x", base_branch="main"
+    )

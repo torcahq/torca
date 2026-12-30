@@ -18,7 +18,7 @@ from torca.contracts.hostreport import HostReport, HostSettings
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ViewModel, pauses
 from torca.control.pauses import PauseView, pause_view
-from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_usages
+from torca.core.intake import HOST_REPORT_INTERVAL_S, budget_usages, queue_budgets
 from torca.core.work_stuck import hold_up
 from torca.hoststate import host_state
 from torca.model import Pause
@@ -191,7 +191,7 @@ class BudgetView(ViewModel):
 
 
 class BudgetsView(ViewModel):
-    """``status --budgets``: every configured budget, ``[budget]`` first."""
+    """``status --budgets``: every budget, ``[budget]`` first, then each queue's."""
 
     budgets: list[BudgetView]
 
@@ -370,19 +370,19 @@ def budgets(
     *,
     clock: Callable[[], datetime] = _utc_now,
 ) -> BudgetsView:
-    """Every ``[budget]`` and ``[projects.<p>.budget]`` cap with what it used, from the store.
+    """Every ``[budget]`` cap and every queue's budget window with what it used, from the store.
 
     Writes nothing and does not ask Prefect.
     """
     config = load_config(config_path)
-    events = Store.in_data_dir(config.bridge.data_dir).list_events()
+    store = Store.in_data_dir(config.bridge.data_dir)
     views: list[BudgetView] = []
-    for used in budget_usages(config, events, clock()):
+    for used in budget_usages(config, store.list_events(), clock(), queue_budgets(store, config)):
         limit = used.limit
         hit = reached(used) is not None
         views.append(
             BudgetView(
-                scope=limit.scope,
+                scope=limit.label,
                 window=limit.window,
                 jobs=used.jobs,
                 max_jobs=limit.max_jobs,

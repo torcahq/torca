@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import prefect_io
 from torca.contracts.hostreport import (
@@ -24,7 +25,6 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.model import Outcome, Pause, PauseReason, PauseScope, job_key
 from torca.prefect_io import StateInfo, StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 FIXTURES = Path(__file__).resolve().parents[1] / "contracts" / "v1"
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)

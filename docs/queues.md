@@ -42,8 +42,8 @@ Each pass, intake counts the free slots (`limit - used`) of the hosts whose host
 slots are counted once, whatever routes it serves: two routes on the same machines share those machines' free slots,
 they do not get them twice.
 
-The slots are handed out in the order intake already uses (urgent tickets first, then the fair share between
-projects), so when routes compete for a machine the fair share decides, not the route's `priority`. A ticket is
+The slots are handed out in the order intake already uses (urgent tickets first, then the [ticket queues](ticket-queues.md#how-tickets-start)), so when routes compete for a
+machine the queues decide, not the route's `priority`. A ticket is
 submitted only if every run then fits on some host: runs already submitted but not started (Scheduled or Pending)
 hold a slot on the hosts they can run on, also against the other routes there, and the runs chosen earlier in the
 pass hold theirs. An earlier run may be counted on another of its hosts to make room, so a free slot is never left
@@ -104,8 +104,8 @@ Nothing is configured for the sharing itself; how many runs a worker may start d
 
 Intake reads the `ready` tickets in one order, the line: highest `priority` first, then the place a person gave
 with `ticket move`, then the oldest, then the lowest id. `ticket list`, the window intake reads each pass and the
-plan that picks tickets all use it. Between projects the [fair share](configuration.md#torcatoml-intake) decides whose turn it
-is; inside a project the line does. A ticket at or above `[intake] urgent_priority` goes before the fair share.
+plan that picks tickets all use it. Between [ticket queues](ticket-queues.md#how-tickets-start) their priority and share decide whose turn it
+is; inside a queue the line does. A ticket at or above `[intake] urgent_priority` goes before the queues' shares.
 
 `priority` is a number from 0 to 100 (50 unless the ticket says otherwise). It falls into a band:
 
@@ -118,8 +118,8 @@ is; inside a project the line does. A ticket at or above `[intake] urgent_priori
 
 ```sh
 torca ticket set 12 --priority high      # or urgent, normal, low, or a number such as 65
-torca ticket move 12 --top               # first in its project's line
-torca ticket move 12 --before 9          # right before ticket 9 of the same project
+torca ticket move 12 --top               # first in its queue's line
+torca ticket move 12 --before 9          # right before ticket 9 of the same queue
 torca ticket move 12 --bottom            # after every other ticket of its priority
 torca ticket hold 12                     # take it out of the line until 'ticket approve'
 ```
@@ -127,7 +127,9 @@ torca ticket hold 12                     # take it out of the line until 'ticket
 - **`set`** stores the number. `urgent` is refused while `urgent_priority` is not set in the configuration. A word
   other than `urgent` never makes a ticket urgent: if `urgent_priority` reaches into its band, the word stores the
   highest number below `urgent_priority`, and if it covers the whole band the word is refused (give a number).
-- **`move`** places a ticket inside its own project's line; `--before` a ticket of another project is refused. The
+- **`move`** places a ticket inside its own queue's line, whatever projects the queue holds; `--before` a ticket of
+  another queue is refused, and the answer names both queues. `ticket list` and `ticket show` give a ticket's place
+  in its queue's line (`queue_place` in `--json`). The
   ticket takes the priority of the ticket it goes before, so going above a higher band raises its band, and the
   answer says so. A move never makes a ticket urgent: before an urgent ticket (or with `--top` when the line starts
   with urgent ones) it goes to the top of the tickets that are not.
@@ -164,15 +166,15 @@ Each reason has a code with arguments, set where the reason is found, next to th
 
 | Code | When | Arguments |
 |---|---|---|
-| `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_project` with `project` (fair share), `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
+| `full` | no free slot or look-ahead | `position`: `first` (nothing this pass took the room), `behind_own_project`, `behind_others`, `behind_queue` with `queue`; `route`, and `runner` when only that runner has no free machine |
 | `no_machine` | no host online for the route, or the runner logged out on every host | `route`, `runner` (`null` when no host is online) |
 | `machines` | the ticket's queue is bound to machines and none of them takes work ([ticket queues](ticket-queues.md#which-machines-a-queue-may-use)) | `queue`, `machines`, `route`, `hosts` (each matching host → `offline`, `paused`, `draining` or `other_route`; empty when none matches) |
 | `paused` | a pause covers the ticket | `scope`, `value`, `until` (`null` until resumed); `queue` for a queue pause |
 | `budget` | a budget pause covers it | as `paused`, and `budget`, the budget's text |
 | `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
-| `cap` | a running cap is reached | `scope` (`project`, `queue`, `pool` or `account`), `name`, `limit` |
+| `cap` | a running cap is reached | `scope` (`queue`, `pool` or `account`), `name`, `limit` |
 | `overlap` | its `touches` overlap a ticket in flight | `ticket`, `path` |
-| `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `project` when the fair share put it back |
+| `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `queue` when another queue took the room |
 | `no_project` | no project matches | — |
 | `other` | the resolve, base refresh, claim or submit failed | — |
 | `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
@@ -220,7 +222,7 @@ POS  TICKET  PROJECT  LIKELY HOST  ABOUT WHEN
 times from the pass are guesses (~); hosts too, as workers pull their runs; looking 4 h ahead
 
 not in line:
-  44  web  paused: project:web until resumed
+  44  web  paused: repo:web until resumed
 ```
 
 `torca plan --json` gives the same with `eta_s` and `starts_at`. The forecast is stored with the reasons of the

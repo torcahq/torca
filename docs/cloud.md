@@ -300,8 +300,7 @@ queue_actions = true    # default false
 
 It can then make, change, rename, delete, restore and assign queues and pause and resume them, the
 same as `torca queue add | set | rename | rm | restore | assign` and `torca pause | resume
-queue:<q>`, and set a project's queue, share and limit (`project.set`, the same as `torca project
-set`). Nothing else.
+queue:<q>`. Nothing else. (`project.set` of older web apps is refused: the share, limit and queue are settings of the queue.)
 
 **Only administrators may change queues, and the Bridge cannot check that.** It cannot see a
 member's role: it runs any `queue.*` or `project.set` request that the service signed. Whoever
@@ -317,10 +316,8 @@ The checks are those of [host actions](#host-actions); the three settings are in
 - The queue's history names who asked (`cloud:<member>`), and each request writes one Bridge event
   (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request
   id and who asked. The result carries what the web app needs to undo the change.
-- `project.set` names the project by its name in `torca.toml`; an unknown project is refused. Its
-  `expect.changed_at` is the project's `set_at`, and its `expect.digest` the project's `digest`, which
-  also covers the queue: a project that changed since is refused. It writes one Bridge event `cloud.project_set`, and
-  the project's history names `cloud:<member>`.
+- `project.set` is always refused, with a result that says the setting moved to the queue (`queue.set`,
+  `queue.assign`); nothing is written.
 
 The protocol, results and what the service must do are in
 [cloud-protocol.md](cloud-protocol.md#queue-requests).

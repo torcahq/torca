@@ -2,29 +2,13 @@
   "$defs": {
     "StoryTicket": {
       "additionalProperties": false,
-      "description": "One ticket. It names either `project` or `repo`.",
-      "oneOf": [
-        {
-          "properties": {
-            "project": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "project"
-          ]
-        },
-        {
-          "properties": {
-            "repo": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "repo"
-          ]
-        }
-      ],
+      "description": "One ticket. It names `project` or `repo`, or neither (the repository of the checkout).",
+      "not": {
+        "required": [
+          "project",
+          "repo"
+        ]
+      },
       "properties": {
         "ref": {
           "description": "A name for this ticket, unique in the file.",
@@ -69,8 +53,22 @@
             }
           ],
           "default": null,
-          "description": "The repository of a configured project, as owner/name or URL.",
+          "description": "The address of the repository (https://example.org/owner/name or owner/name): registered with the ticket when it is new, or the name of a known one.",
           "title": "Repo"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model of the job; else the project's, else [defaults]'s.",
+          "title": "Model"
         },
         "tier": {
           "anyOf": [
@@ -83,7 +81,7 @@
             }
           ],
           "default": null,
-          "description": "How hard the ticket is.",
+          "description": "No longer part of torca: a ticket that names it is refused.",
           "title": "Tier"
         },
         "size": {
@@ -97,7 +95,7 @@
             }
           ],
           "default": null,
-          "description": "How big the ticket is.",
+          "description": "No longer part of torca: a ticket that names it is refused.",
           "title": "Size"
         },
         "after": {

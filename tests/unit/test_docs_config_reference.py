@@ -78,14 +78,19 @@ def _section(sections: dict[str, str], file: str, table: str) -> str:
     return ""
 
 
+def _documented(name: str) -> str:
+    """The word the document uses: a repository profile is ``repos`` (LEAN-REPOS-CONFIG)."""
+    return "repos" + name.removeprefix("projects") if name.split(".")[0] == "projects" else name
+
+
 def test_every_config_key_documented() -> None:
     sections = _sections()
     missing = [
-        f"{file} [{table}] {key}"
+        f"{file} [{_documented(table)}] {_documented(key)}"
         for file, root in (("torca.toml", TorcaConfig), ("host.toml", HostConfig))
         for table, model in _tables(root)
         for key in model.model_fields
-        if f"`{key}`" not in _section(sections, file, table)
+        if f"`{_documented(key)}`" not in _section(sections, file, _documented(table))
     ]
     assert missing == []
 

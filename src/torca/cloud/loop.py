@@ -262,7 +262,7 @@ class Connector:
 
     ``collectors`` defaults to every discovered collector; ``wait(seconds)`` sleeps and returns
     True when the loop must stop (default: waits on :meth:`stop`). Tests pass both, and ``client``
-    on :meth:`FakeCloud.transport <torca.testing.fake_cloud.FakeCloud.transport>`.
+    on :meth:`FakeCloud.transport <torca_testing.fake_cloud.FakeCloud.transport>`.
     """
 
     def __init__(

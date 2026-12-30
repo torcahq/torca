@@ -11,12 +11,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer
 
 from torca import prefect_io, queue_store
 from torca.flows.intake import intake
 from torca.prefect_io import StateType
 from torca.store import Store
-from torca.testing.prefect_harness import PrefectServer
 
 pytestmark = pytest.mark.integration
 

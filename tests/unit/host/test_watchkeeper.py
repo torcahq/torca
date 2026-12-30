@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import prefect_io
 from torca.config.schema import HostConfig, RunnerConfig
@@ -32,7 +33,6 @@ from torca.host.watchkeeper import (
 )
 from torca.plugins import CheckResult, RunnerProbe
 from torca.prefect_io import RouteInfo, StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 HOST = "host-a"
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC).timestamp()

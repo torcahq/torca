@@ -1,0 +1,39 @@
+[project]
+name = "torca-tracker-github-issues"
+dynamic = ["version"]
+description = ""
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["torca"]
+
+# torca finds the tracker by this entry point (docs/writing-plugins.md); the name is the `type` of
+# `[trackers.<name>]`. The flow is what the Bridge serves for it (`torca.tracker_flows`).
+[project.entry-points."torca.trackers"]
+github_issues = "torca_tracker_github_issues.tracker:GithubIssuesTracker"
+
+[project.entry-points."torca.tracker_flows"]
+github_issues = "torca_tracker_github_issues.flow:github_issues"
+
+[dependency-groups]
+# The fakes and conformance suites the tests of this package run (plugins/torca-testing).
+dev = ["torca-testing"]
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "../.." }
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torca_tracker_github_issues"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs"]
+
+[tool.uv.sources]
+# torca from this repository (a workspace member); a released package depends on a released torca.
+torca = { workspace = true }
+torca-testing = { workspace = true }

@@ -89,6 +89,15 @@ def tqueue_data(
         base=view.base,
         machine_hosts=machine_hosts or [],
         machines_ok=machines_ok,
+        budget_day_usd=view.budget_day_usd,
+        budget_day_jobs=view.budget_day_jobs,
+        budget_month_usd=view.budget_month_usd,
+        budget_month_jobs=view.budget_month_jobs,
+        used_day_usd=view.used_day_usd,
+        used_day_jobs=view.used_day_jobs,
+        used_month_usd=view.used_month_usd,
+        used_month_jobs=view.used_month_jobs,
+        budget_resumes_at=view.budget_resumes_at,
     )
 
 

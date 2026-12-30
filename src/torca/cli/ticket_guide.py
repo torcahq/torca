@@ -1,40 +1,23 @@
-"""``torca ticket guide``: how to write a story file for this installation (SPEC §5.1b, R29)."""
+"""``torca ticket guide``: how to write a story file for this installation."""
 
 from typing import Any
 
 import typer
 import yaml
 
+from torca.bases import known_base
 from torca.cli.common import emit_json, options
 from torca.cli.ticket import JsonFlag, app
 from torca.config.load import load_config
-from torca.config.schema import TierStep, TorcaConfig
+from torca.config.schema import TorcaConfig
 from torca.control import ViewModel
 from torca.redact import redact_model
 from torca.storyfile import SCHEMA_NAME, TITLE_MAX_CHARS, StoryFile, StoryTicket
 
 
-class TierGuide(ViewModel):
-    describe: str
-    chain: list[TierStep]
-
-
-class SizeGuide(ViewModel):
-    """The limits a size sets; ``None`` means the size leaves that limit alone."""
-
-    timeout_s: int | None
-    max_turns: int | None
-    budget_usd: float | None
-
-
-class KindGuide(ViewModel):
-    tier: str
-    describe: str
-
-
 class ProjectGuide(ViewModel):
     repo: str
-    base_branch: str
+    base_branch: str | None
 
 
 class GuideView(ViewModel):
@@ -45,12 +28,7 @@ class GuideView(ViewModel):
     body_template: str
     title_max_chars: int
     max_body_bytes: int
-    tiers: dict[str, TierGuide]
-    sizes: dict[str, SizeGuide]
     projects: dict[str, ProjectGuide]
-    #: A label ``<kind_label_prefix><kind>`` gives a ticket the kind's default tier.
-    kind_label_prefix: str
-    kinds: dict[str, KindGuide]
     #: A story file, with the key names the file uses.
     example: dict[str, Any]
 
@@ -62,11 +40,7 @@ def _skeleton(sections: list[str]) -> str:
 def _example(config: TorcaConfig) -> dict[str, Any]:
     body = _skeleton(config.tickets.required_sections) or "What to do."
     project = min(config.projects, default="my-project")
-    tier = min(config.tiers, default=None)
-    size = min(config.sizes, default=None)
-    first = StoryTicket(
-        ref="export", title="Add CSV export", body=body, project=project, tier=tier, size=size
-    )
+    first = StoryTicket(ref="export", title="Add CSV export", body=body, project=project)
     second = StoryTicket(
         ref="export-docs",
         title="Document CSV export",
@@ -87,19 +61,9 @@ def guide(config: TorcaConfig) -> GuideView:
         body_template=_skeleton(config.tickets.required_sections) if template is None else template,
         title_max_chars=TITLE_MAX_CHARS,
         max_body_bytes=config.intake.max_body_bytes,
-        tiers={
-            name: TierGuide(describe=tier.describe, chain=list(tier.chain))
-            for name, tier in sorted(config.tiers.items())
-        },
-        sizes={name: SizeGuide(**size.model_dump()) for name, size in sorted(config.sizes.items())},
         projects={
-            name: ProjectGuide(repo=project.repo, base_branch=project.base_branch)
+            name: ProjectGuide(repo=project.repo, base_branch=known_base(project))
             for name, project in sorted(config.projects.items())
-        },
-        kind_label_prefix=config.tickets.label_prefix.kind,
-        kinds={
-            name: KindGuide(**kind.model_dump())
-            for name, kind in sorted(config.tickets.kinds.items())
         },
         example=_example(config),
     )
@@ -127,8 +91,7 @@ def _text(view: GuideView) -> str:
         "",
         f"A title is one line of at most {view.title_max_chars} characters. A body is at most "
         f"{view.max_body_bytes} bytes.",
-        "Each ticket names one project (or its repo). tier, size, after, priority and labels are "
-        "optional.",
+        "Each ticket names one project (or its repo). after, priority and labels are optional.",
         "after lists refs of tickets in the file, or ids of existing tickets.",
         "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "source (optional) says where a ticket came from: system, id, key, type, parent, url, rev.",
@@ -142,25 +105,16 @@ def _text(view: GuideView) -> str:
         "Body template:",
         *_indented(view.body_template),
         "",
-        "Tiers (how hard):" if view.tiers else "Tiers: none configured; leave tier out.",
     ]
-    for name, tier in view.tiers.items():
-        chain = ", ".join(f"{step.runner} {step.model}" for step in tier.chain)
-        lines.append(f"  {name} ({chain}): {tier.describe}")
-    lines += ["", "Sizes (how big):" if view.sizes else "Sizes: none configured; leave size out."]
-    for name, size in view.sizes.items():
-        limits = ", ".join(f"{k}={v}" for k, v in size.model_dump(exclude_none=True).items())
-        lines.append(f"  {name}: {limits}")
-    if view.kinds:
-        lines += ["", f"Kinds (label {view.kind_label_prefix}<name>, sets the default tier):"]
-    else:
-        lines += ["", f"Kinds: none configured; add no {view.kind_label_prefix} label."]
-    for name, kind in view.kinds.items():
-        about = f": {kind.describe}" if kind.describe else ""
-        lines.append(f"  {name} (tier {kind.tier}){about}")
-    lines += ["", "Projects:" if view.projects else "Projects: none configured."]
+    lines += [
+        "",
+        "Projects:"
+        if view.projects
+        else "Projects: none configured (a ticket may name any repository address).",
+    ]
     for name, project in view.projects.items():
-        lines.append(f"  {name}: {project.repo} (base branch {project.base_branch})")
+        base = project.base_branch or "its default branch"
+        lines.append(f"  {name}: {project.repo} (base branch {base})")
     example = yaml.dump(view.example, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True)
     return "\n".join([*lines, "", "Example:", *_indented(example)])
 

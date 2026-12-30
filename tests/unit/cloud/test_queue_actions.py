@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import machine_store, queue_store
 from torca.cloud import actions, loop
@@ -23,8 +25,6 @@ from torca.control import pauses
 from torca.control import queues as control
 from torca.model import ItemState, PauseScope
 from torca.store import Store, set_read_only
-from torca.testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 TOKEN = "torca_c_" + "FAKE" * 10 + "que"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"
@@ -824,4 +824,73 @@ def test_a_malformed_base_is_never_run(env: Env, base: Any) -> None:
     queue_id = env.make()
     result = env.do("queue.set", {"queue": queue_id, "base": base})
     assert result["refusal"]["code"] == "unknown_request"
+    assert env.get(queue_id).base is None
+
+
+def test_set_budget_with_expect_and_undo(env: Env) -> None:
+    queue_id = env.make()
+    seen = env.get(queue_id).changed_at
+    assert seen is not None
+    result = done(
+        env.do(
+            "queue.set",
+            {"queue": queue_id, "budget_day_usd": 12, "budget_month_jobs": 40},
+            expect={"changed_at": seen.isoformat()},
+        )
+    )
+    assert result["changed"] is True
+    assert result["old"] == {"budget_day_usd": None, "budget_month_jobs": None}
+    assert result["new"] == {"budget_day_usd": 12, "budget_month_jobs": 40}
+    shown = env.get(queue_id)
+    assert (shown.budget_day_usd, shown.budget_month_jobs) == (12, 40)
+    assert shown.budget_day_jobs is None
+    assert env.actors(queue_id)[-1] == MEMBER
+    # The same value again writes nothing.
+    again = done(env.do("queue.set", {"queue": queue_id, "budget_day_usd": 12}))
+    assert again["changed"] is False
+    # A stale ``changed_at`` is refused and changes nothing.
+    stale = env.do(
+        "queue.set",
+        {"queue": queue_id, "budget_day_usd": 99},
+        expect={"changed_at": seen.isoformat()},
+    )
+    assert stale["refusal"]["code"] == "changed"
+    assert env.get(queue_id).budget_day_usd == 12
+    # Undo sends ``old`` back as it came; null is no cap.
+    back = done(env.do("queue.set", {"queue": queue_id, **result["old"]}))
+    assert back["changed"] is True
+    undone = env.get(queue_id)
+    assert (undone.budget_day_usd, undone.budget_month_jobs) == (None, None)
+
+
+@pytest.mark.parametrize("bad", [0, -1, "5", True])
+def test_a_malformed_budget_is_never_run(env: Env, bad: Any) -> None:
+    queue_id = env.make()
+    result = env.do("queue.set", {"queue": queue_id, "budget_day_jobs": bad})
+    assert result["refusal"]["code"] == "unknown_request"
+    assert env.get(queue_id).budget_day_jobs is None
+
+
+def test_set_base_with_expect(env: Env) -> None:
+    queue_id = env.make()
+    seen = env.get(queue_id).changed_at
+    assert seen is not None
+    result = done(
+        env.do(
+            "queue.set",
+            {"queue": queue_id, "base": "release/2"},
+            expect={"changed_at": seen.isoformat()},
+        )
+    )
+    assert result["old"] == {"base": "none"}
+    assert result["new"] == {"base": "release/2"}
+    stale = env.do(
+        "queue.set",
+        {"queue": queue_id, "base": "release/3"},
+        expect={"changed_at": seen.isoformat()},
+    )
+    assert stale["refusal"]["code"] == "changed"
+    assert env.get(queue_id).base == "release/2"
+    # Undo sends ``old`` back as it came; "none" clears the base.
+    assert done(env.do("queue.set", {"queue": queue_id, **result["old"]}))["changed"] is True
     assert env.get(queue_id).base is None

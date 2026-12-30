@@ -3,7 +3,7 @@
 `torca mcp` is an MCP (Model Context Protocol) server on stdin and stdout. A planning agent (Claude Code
 on your workstation, for example) uses it to learn how tickets are written for your installation, check a story
 file and add its tickets. The tickets are always added **held**: a person approves them with
-`torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause, promote or configure
+`torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause or configure
 anything.
 
 It runs on the Bridge, where the tickets are. The planning agent reaches it over SSH.
@@ -30,7 +30,7 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 
 | Tool | What it does |
 |---|---|
-| `torca_guide` | The text of `torca ticket guide`: the story file format, required sections, projects, tiers, sizes and an example. |
+| `torca_guide` | The text of `torca ticket guide`: the story file format, required sections, projects and an example. |
 | `tickets_validate` | Checks a story file (`torca.tickets/1`, YAML or JSON, given as text). Returns `valid`, every error (`ref`, `field`, `message`) and, when valid, what each ticket would run with. Adds nothing. |
 | `tickets_add` | Adds every ticket of a story file in one batch, or none of them. Always `held`. Returns the batch id and the ticket id of each ref. |
 | `tickets_list` | Tickets by priority. Filters: `state` (a list), `project`, `batch`. |
