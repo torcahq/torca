@@ -81,6 +81,7 @@ def test_tool_list_is_exact() -> None:
                 "torca_guide",
             ]
         )
+        assert not [t.name for t in tools if "token" in t.name or "agent" in t.name]
         resources = (await client.list_resources()).resources
         assert [str(r.uri) for r in resources] == [server.GUIDE_URI]
         prompts = (await client.list_prompts()).prompts

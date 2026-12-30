@@ -50,6 +50,7 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "DB_NAME",
     "MIGRATIONS",
+    "AgentToken",
     "DependencyCycle",
     "Event",
     "ForecastPass",
@@ -304,6 +305,33 @@ def _host_token(row: sqlite3.Row) -> HostToken:
         if values[name] is not None:
             values[name] = datetime.fromisoformat(values[name])
     return HostToken(**values)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentToken:
+    """One row of ``agent_tokens``: a token that can only be used for MCP. Never the token itself.
+
+    ``repos`` are the repositories it may add tickets to.
+    """
+
+    id: int
+    name: str
+    prefix: str
+    hash: str
+    repos: tuple[str, ...]
+    created_at: datetime | None
+    created_by: str | None
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+
+def _agent_token(row: sqlite3.Row) -> AgentToken:
+    values = dict(row)
+    values["repos"] = tuple(json.loads(values.pop("repos_json")))
+    for name in ("created_at", "last_used_at", "revoked_at"):
+        if values[name] is not None:
+            values[name] = datetime.fromisoformat(values[name])
+    return AgentToken(**values)
 
 
 def _utc_now() -> datetime:
@@ -1653,6 +1681,67 @@ class Store:
             ]
         return [_host_token(r) for r in rows]
 
+    # ------------------------------------------------------------------------------ agent tokens
+
+    def add_agent_token(
+        self, name: str, prefix: str, hash: str, repos: Sequence[str], created_by: str
+    ) -> AgentToken:
+        """Store a new agent token. Raises :class:`sqlite3.IntegrityError` if ``prefix`` is taken,
+        and :class:`StoreError` if a token with ``name`` is still valid."""
+        with self.transaction() as db:
+            taken = db.execute(
+                "SELECT 1 FROM agent_tokens WHERE name = ? AND revoked_at IS NULL", (name,)
+            ).fetchone()
+            if taken is not None:
+                raise StoreError(
+                    f'an agent token named "{name}" is still valid; revoke it first with '
+                    f"`torca mcp token revoke {name}`, or choose another name"
+                )
+            cursor = db.execute(
+                "INSERT INTO agent_tokens (name, prefix, hash, repos_json, created_at, created_by)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (name, prefix, hash, json.dumps(list(repos)), _stamp(self.clock()), created_by),
+            )
+            row = db.execute("SELECT * FROM agent_tokens WHERE id = ?", (cursor.lastrowid,))
+            return _agent_token(row.fetchone())
+
+    def find_agent_token(self, prefix: str) -> AgentToken | None:
+        """The agent token with this prefix, revoked or not."""
+        with self.read() as db:
+            row = db.execute("SELECT * FROM agent_tokens WHERE prefix = ?", (prefix,)).fetchone()
+        return None if row is None else _agent_token(row)
+
+    def list_agent_tokens(self) -> list[AgentToken]:
+        """Every agent token, revoked ones included, by creation."""
+        with self.read() as db:
+            rows = db.execute("SELECT * FROM agent_tokens ORDER BY id").fetchall()
+        return [_agent_token(r) for r in rows]
+
+    def revoke_agent_tokens(
+        self, *, name: str | None = None, prefix: str | None = None
+    ) -> list[AgentToken]:
+        """Revoke the valid agent token named ``name``, or the one with ``prefix``.
+
+        Returns the tokens it revoked (none if nothing matched).
+        """
+        if (name is None) == (prefix is None):
+            raise ValueError("give exactly one of name and prefix")
+        select = (
+            "SELECT id FROM agent_tokens WHERE name = ? AND revoked_at IS NULL ORDER BY id"
+            if name is not None
+            else "SELECT id FROM agent_tokens WHERE prefix = ? AND revoked_at IS NULL ORDER BY id"
+        )
+        now = _stamp(self.clock())
+        with self.transaction() as db:
+            ids = [r["id"] for r in db.execute(select, (name if name is not None else prefix,))]
+            db.executemany(
+                "UPDATE agent_tokens SET revoked_at = ? WHERE id = ?", [(now, i) for i in ids]
+            )
+            rows = [
+                db.execute("SELECT * FROM agent_tokens WHERE id = ?", (i,)).fetchone() for i in ids
+            ]
+        return [_agent_token(r) for r in rows]
+
     # -------------------------------------------------------------------------------- run claims
 
     def claim_run(self, flow_run_id: str, host: str, keep: timedelta = RUN_CLAIM_KEEP) -> str:
@@ -1711,9 +1800,16 @@ class Store:
 
         Returns True if it wrote.
         """
+        return self._touch_token("host_tokens", token_id, now, interval)
+
+    def touch_agent_token(self, token_id: int, now: datetime, interval: timedelta) -> bool:
+        """:meth:`touch_host_token` for an agent token."""
+        return self._touch_token("agent_tokens", token_id, now, interval)
+
+    def _touch_token(self, table: str, token_id: int, now: datetime, interval: timedelta) -> bool:
         with self.transaction() as db:
             cursor = db.execute(
-                "UPDATE host_tokens SET last_used_at = ?"
+                f"UPDATE {table} SET last_used_at = ?"  # noqa: S608 - a fixed table name
                 " WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
                 (_stamp(now), token_id, _stamp(now - interval)),
             )

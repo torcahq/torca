@@ -12,21 +12,29 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
-from datetime import timedelta
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from torca.store import HostToken, Store
+from torca.store import AgentToken, HostToken, Store
 
 __all__ = [
+    "AGENT_TOKEN_PREFIX",
     "LAST_USED_INTERVAL",
     "PREFIX_CHARS",
     "TOKEN_PREFIX",
+    "AgentIdentity",
     "hash_token",
     "issue",
+    "issue_agent",
+    "new_agent_token",
     "new_token",
     "verify",
+    "verify_agent",
 ]
 
 TOKEN_PREFIX = "torca_h_"  # noqa: S105 - the public marker of a token, not a secret
+AGENT_TOKEN_PREFIX = "torca_a_"  # noqa: S105 - the public marker of an agent token
 PREFIX_CHARS = 12
 """How much of a token is stored in clear: ``torca_h_`` and 4 random characters."""
 
@@ -46,9 +54,15 @@ _SALT_BYTES = 16
 _ADD_ATTEMPTS = 5
 
 
-def new_token() -> str:
-    """A fresh random token. Show it once; store only :func:`hash_token` of it."""
-    return TOKEN_PREFIX + secrets.token_urlsafe(32)
+def new_token(prefix: str = TOKEN_PREFIX) -> str:
+    """A fresh random host token (``prefix`` marks the kind). Show it once; store only
+    :func:`hash_token` of it."""
+    return prefix + secrets.token_urlsafe(32)
+
+
+def new_agent_token() -> str:
+    """A fresh random agent token: ``torca_a_`` and 43 characters."""
+    return new_token(AGENT_TOKEN_PREFIX)
 
 
 def _b64(data: bytes) -> str:
@@ -88,31 +102,81 @@ def _matches(token: str, stored: str) -> bool:
 _DUMMY_HASH = hash_token(TOKEN_PREFIX + "0" * 43, salt=b"\0" * _SALT_BYTES)
 
 
-def issue(store: Store, host: str, created_by: str) -> tuple[str, HostToken]:
-    """Create and store a token for ``host``. Returns the token (show it once) and its row."""
+def _issue[Row](add: Callable[[str, str], Row], draw: Callable[[], str]) -> tuple[str, Row]:
+    """Draw tokens (with ``draw``) until ``add(prefix, hash)`` finds the prefix free."""
     for _ in range(_ADD_ATTEMPTS):
-        token = new_token()
+        token = draw()
         try:
-            row = store.add_host_token(host, token[:PREFIX_CHARS], hash_token(token), created_by)
+            row = add(token[:PREFIX_CHARS], hash_token(token))
         except sqlite3.IntegrityError:  # the 4 random prefix characters are taken; draw again
             continue
         return token, row
     raise RuntimeError("could not find an unused token prefix")
 
 
-def verify(store: Store, token: str) -> str | None:
-    """The host that ``token`` belongs to, or None if it is unknown, wrong or revoked.
+def _verify[Row: (HostToken, AgentToken)](
+    store: Store,
+    token: str,
+    kind_prefix: str,
+    find: Callable[[str], Row | None],
+    touch: Callable[[int, datetime, timedelta], bool],
+) -> Row | None:
+    """The valid row of ``token`` of the kind ``kind_prefix``, or None.
 
     The hash is computed whether or not the prefix is known, and compared in constant time.
     ``last_used_at`` is updated at most once per :data:`LAST_USED_INTERVAL`.
     """
-    if len(token) > MAX_TOKEN_CHARS or not token.startswith(TOKEN_PREFIX):
+    if len(token) > MAX_TOKEN_CHARS or not token.startswith(kind_prefix):
         return None
-    row = store.find_host_token(token[:PREFIX_CHARS])
+    row = find(token[:PREFIX_CHARS])
     good = _matches(token, _DUMMY_HASH if row is None else row.hash)
     if row is None or not good or row.revoked_at is not None:
         return None
     now = store.clock()
     if row.last_used_at is None or now - row.last_used_at >= LAST_USED_INTERVAL:
-        store.touch_host_token(row.id, now, LAST_USED_INTERVAL)
-    return row.host
+        touch(row.id, now, LAST_USED_INTERVAL)
+    return row
+
+
+def issue(store: Store, host: str, created_by: str) -> tuple[str, HostToken]:
+    """Create and store a token for ``host``. Returns the token (show it once) and its row."""
+    return _issue(lambda p, h: store.add_host_token(host, p, h, created_by), lambda: new_token())
+
+
+def verify(store: Store, token: str) -> str | None:
+    """The host that ``token`` belongs to, or None if it is unknown, wrong or revoked.
+
+    A ``torca_a_`` agent token is never a host token: it is refused here.
+    """
+    row = _verify(store, token, TOKEN_PREFIX, store.find_host_token, store.touch_host_token)
+    return None if row is None else row.host
+
+
+@dataclass(frozen=True, slots=True)
+class AgentIdentity:
+    """Who a valid agent token is: its name and the repositories it may add tickets to."""
+
+    name: str
+    repos: tuple[str, ...]
+
+    def may_add_to(self, repo: str) -> bool:
+        """True if the token may add tickets to the repository ``repo``."""
+        return repo in self.repos
+
+
+def issue_agent(
+    store: Store, name: str, repos: Sequence[str], created_by: str
+) -> tuple[str, AgentToken]:
+    """Create and store an agent token. Returns the token (show it once) and its row."""
+    return _issue(
+        lambda p, h: store.add_agent_token(name, p, h, repos, created_by), lambda: new_agent_token()
+    )
+
+
+def verify_agent(store: Store, token: str) -> AgentIdentity | None:
+    """The agent behind ``token``, or None if it is unknown, wrong or revoked.
+
+    A ``torca_h_`` host token is never an agent token: it is refused here.
+    """
+    row = _verify(store, token, AGENT_TOKEN_PREFIX, store.find_agent_token, store.touch_agent_token)
+    return None if row is None else AgentIdentity(name=row.name, repos=row.repos)
