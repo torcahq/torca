@@ -174,8 +174,11 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
             for name, key in _RESOLVED_ROWS:
                 value = values[key]
                 lines.append(f"  {name}: {'-' if value is None else _clean(str(value))}")
+        if not t.created:
+            lines.append(f"  exists: ticket {t.id} ({t.state.value if t.state else '-'}); kept")
         waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
         lines.append(f"  waits on: {', '.join(waits) or '-'}")
+    lines += [f"warning: ticket {_clean(w.ref)}: {_clean(w.message)}" for w in view.warnings]
     return lines
 
 
@@ -199,20 +202,27 @@ def _add_file(
             for line in _preview_lines(preview):
                 typer.echo(redact(line))
         return
-    if approve and not yes:
-        for t in plan.tickets:
+    if approve and not yes and plan.new:
+        for t in plan.new:
             typer.echo(redact(f"{_clean(t.ref)}  {_clean(t.project)}  {_clean(t.title)}"), err=True)
-        typer.confirm(f"Add {len(plan.tickets)} ticket(s) and approve them?", abort=True, err=True)
+        typer.confirm(f"Add {len(plan.new)} ticket(s) and approve them?", abort=True, err=True)
     view = storyimport.create(plan, approve=approve)
     if chosen.json_output:
         emit_json(view)
         return
     state = "ready" if approve else "held"
-    typer.echo(f"added {len(view.tickets)} ticket(s) as {state} in batch {view.batch}")
-    for ref, ticket_id in view.tickets.items():
-        typer.echo(redact(f"  {_clean(ref)}: ticket {ticket_id}"))
+    made = sum(1 for r in view.refs.values() if r.created)
+    if view.batch is None:
+        typer.echo("nothing added: every ticket exists already (its external_ref is in use)")
+    else:
+        typer.echo(f"added {made} ticket(s) as {state} in batch {view.batch}")
+    for ref, result in view.refs.items():
+        how = "added" if result.created else f"exists, {result.state.value}, not changed"
+        typer.echo(redact(f"  {_clean(ref)}: ticket {result.id} ({how})"))
+    for note in view.warnings:
+        typer.echo(redact(f"warning: ticket {_clean(note.ref)}: {_clean(note.message)}"), err=True)
     _queue_lines(view.queues)
-    if not approve:
+    if not approve and view.batch is not None:
         typer.echo(f"approve them with: torca ticket approve --batch {view.batch}")
 
 

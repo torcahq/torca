@@ -107,6 +107,8 @@ Filled = Annotated[str, AfterValidator(_filled)]
 GitRef = Annotated[str, AfterValidator(_git_ref)]
 #: A base is a branch name only (:func:`torca.bases.check_base`).
 BaseRef = Annotated[str, AfterValidator(check_base)]
+#: A limit of a job: a whole number above zero.
+Positive = Annotated[int, Field(gt=0)]
 _TRACKER_WORD: TypeAdapter[str] = TypeAdapter(TrackerPriority)
 
 
@@ -127,8 +129,8 @@ class LineInput(BaseModel):
     #: project's ``tracker_priorities``; with it, the given ``priority`` stands.
     tracker_priority: TrackerPriority | None = None
     model: Filled | None = None
-    timeout_s: Annotated[int, Field(gt=0)] | None = None
-    max_turns: Annotated[int, Field(gt=0)] | None = None
+    timeout_s: Positive | None = None
+    max_turns: Positive | None = None
     #: Tiers and sizes left torca; a ticket that names one is refused, with a
     #: message that names ``model``. The fields stay so that the refusal is that message.
     tier: Filled | None = None
