@@ -382,6 +382,9 @@ See [outages.md](outages.md) and [hosts.md](hosts.md).
 | `queue_idle_after_s` | duration | `6h` | a `queue_idle` notice when a queue has had tickets that could start and started none this long; `0` switches it off ([ticket-queues.md](ticket-queues.md#when-a-queue-starts-nothing)) |
 | `work_stuck_after_s` | duration | `30m` | a `work_stuck` notice when every ready ticket has waited this long, with no job running and a host free, for a ticket that needs a person ([operations.md](operations.md)) |
 
+A queue a hand-over made closes at a reconcile pass when its work is done; there is nothing to set
+([ticket-queues.md](ticket-queues.md#closing-a-queue)).
+
 ### torca.toml: `[repos]`
 
 See [repos.md](repos.md) and [repos-ssh.md](repos-ssh.md).

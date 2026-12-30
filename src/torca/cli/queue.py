@@ -141,6 +141,8 @@ def _report(chosen: CliOptions, json_output: bool, view: control.QueueChangeView
         "rm": "deleted",
         "restore": "restored",
         "assign": "assigned",
+        "close": "closed",
+        "reopen": "reopened",
     }[view.action]
     typer.echo(f"queue {q.name} ({q.id}): {text}")
     for key, values in sorted(view.detail.items()):
@@ -148,11 +150,17 @@ def _report(chosen: CliOptions, json_output: bool, view: control.QueueChangeView
             typer.echo(f"  {key}: {', '.join(_clean(str(v)) for v in values)}")
 
 
-@app.command("list", help="List the queues.")
-def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
+@app.command("list", help="List the open queues (--all: the closed ones too).")
+def list_command(
+    ctx: typer.Context,
+    json_output: JsonFlag = False,
+    all_queues: Annotated[
+        bool, typer.Option("--all", help="Also the queues that are closed, marked 'closed'.")
+    ] = False,
+) -> None:
     chosen = options(ctx)
     with _failures():
-        view = control.list_queues(_config(chosen))
+        view = control.list_queues(_config(chosen), all_queues=all_queues)
     if json_output or chosen.json_output:
         emit_json(view)
         return
@@ -161,9 +169,9 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     ]
     rows += [
         (
-            q.name + (" (default)" if q.default else ""),
+            q.name + (" (default)" if q.default else "") + (" (closed)" if q.closed_at else ""),
             q.priority,
-            f"{q.share_pct:g}%",
+            "-" if q.closed_at else f"{q.share_pct:g}%",
             _limit(q.max_running),
             _clean(format_machines(q.machines)),
             _clean(", ".join(q.projects)) or "-",
@@ -195,6 +203,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("weight", f"{q.weight} ({q.share_pct:g}% share)"),
         ("max running", _limit(q.max_running)),
         ("route", q.route or "-"),
+        ("made by", "a hand-over" if q.origin == "handover" else "a person"),
         ("machines", _clean(format_machines(q.machines))),
         ("base", _clean(q.base or "-")),
         ("projects", _clean(", ".join(q.projects)) or "-"),
@@ -202,6 +211,8 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
         ("changed", f"{q.changed_at.isoformat(timespec='seconds')} by {_clean(q.changed_by)}"),
     ]
+    if q.closed_at is not None:
+        lines.append(("closed", q.closed_at.isoformat(timespec="seconds")))
     if q.deleted_at is not None:
         lines.append(("deleted", q.deleted_at.isoformat(timespec="seconds")))
     for name, until in view.aliases.items():
@@ -304,6 +315,24 @@ def rm_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fals
     chosen = options(ctx)
     with _failures():
         view = control.delete_queue(_config(chosen), queue)
+    _report(chosen, json_output, view)
+
+
+@app.command(
+    "close", help="Close a queue (not the default queue; none of its tickets may be unfinished)."
+)
+def close_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
+    chosen = options(ctx)
+    with _failures():
+        view = control.close_queue(_config(chosen), queue)
+    _report(chosen, json_output, view)
+
+
+@app.command("reopen", help="Open a closed queue again, with the settings it had.")
+def reopen_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
+    chosen = options(ctx)
+    with _failures():
+        view = control.reopen_queue(_config(chosen), queue)
     _report(chosen, json_output, view)
 
 

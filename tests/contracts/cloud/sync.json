@@ -91,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "4944230f6d75ef6c4df070df956c3db125672332448b2af11a75492468a284ba",
+      "rev": "281c844a3b9577912b2d38d2fdc7f3956c49673699278a2f3e15e5342962fcec",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -112,6 +112,8 @@
         "changed_at": "2026-12-16T09:58:00Z",
         "changed_by": "cloud:mem_3Fq9",
         "deleted_at": null,
+        "closed_at": null,
+        "origin": "person",
         "old_names": {
           "brisk-otter": "2027-01-15T09:58:00Z"
         },
