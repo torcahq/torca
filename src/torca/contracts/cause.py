@@ -32,6 +32,9 @@ class Cause(StrEnum):
     """The reconciler wrote the result: the run's host lost its lease or crashed."""
     PAUSED = "paused"
     """Declined because an active pause covers the run (``decline_reason`` ``paused``)."""
+    BASE_MISSING = "base_missing"
+    """The job's base branch does not exist on the remote; ``cause_paths`` names it. The ticket is
+    blocked at once and not retried (LEAN-TICKET-BASE)."""
 
     @classmethod
     def read(cls, raw: object) -> Cause | None:
@@ -61,6 +64,9 @@ WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
 HOST_LOST_DETAIL = "host lost:"
 """Prefix of ``JobResult.detail`` with :attr:`Cause.HOST_LOST`."""
 
+BASE_MISSING_DETAIL = "base_missing:"
+"""Prefix of ``JobResult.detail`` with :attr:`Cause.BASE_MISSING`, then the branch."""
+
 CONFLICT_PREFIX = "merge_conflict: "
 """Prefix of the detail of a merge run with :attr:`Cause.MERGE_CONFLICT`, then the files."""
 
@@ -81,6 +87,8 @@ def legacy_cause(detail: str, decline_reason: str | None = None) -> tuple[Cause 
         return Cause.PUBLISHER_AUTH, []
     if detail.startswith(WORKFLOW_PUSH_DETAIL):
         return Cause.WORKFLOW_PUSH_REFUSED, _listed(detail, WORKFLOW_PUSH_DETAIL)
+    if detail.startswith(BASE_MISSING_DETAIL):
+        return Cause.BASE_MISSING, _listed(detail, BASE_MISSING_DETAIL)[:1]
     if detail.startswith(CONFLICT_PREFIX):
         return Cause.MERGE_CONFLICT, _listed(detail, CONFLICT_PREFIX)
     if detail.startswith(BUDGET_STOP_DETAIL):

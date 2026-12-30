@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,12 @@ def test_write_config_never_overwrites(tmp_path: Path) -> None:
 def test_child_recognises_only_its_own_command(tmp_path: Path) -> None:
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "bridge", "run"])
     try:
-        assert up._Child("bridge", ("bridge", "run"), tmp_path).is_ours(proc.pid)
+        # Until it has exec'd, the child still shows this test's command line.
+        ours = up._Child("bridge", ("bridge", "run"), tmp_path)
+        end = time.monotonic() + 5
+        while not ours.is_ours(proc.pid) and time.monotonic() < end:
+            time.sleep(0.01)
+        assert ours.is_ours(proc.pid)
         assert not up._Child("worker", ("worker", "run"), tmp_path).is_ours(proc.pid)
     finally:
         proc.kill()

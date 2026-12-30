@@ -28,7 +28,7 @@ uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/to
 
 **Agent logins are per user.** Log in as the worker's user, for each agent it runs:
 [Claude](../operations.md#install-and-join) (`claude auth login`; the login is kept in that user's Keychain),
-[Codex](../runner-codex.md) (`codex login`) or [Gemini](../runner-gemini.md). Do it in a session on the Mac's
+[Codex](../../plugins/torca-runner-codex/docs/runner-codex.md) (`codex login`) or [Gemini](../../plugins/torca-runner-gemini/docs/runner-gemini.md). Do it in a session on the Mac's
 desktop: the Keychain is usually locked in an SSH session.
 
 Join the pool, then add the worker's [token](../operations.md#tokens) to `host.toml`:

@@ -19,21 +19,13 @@ can be named in a project's `promote_via`.
 Credential problems raise `PublisherAuthError`, everything else `PublisherError` (both in `torca.plugins`).
 `is_forge(obj)` tells whether an object or a plug-in class has every method.
 
-### Optional: the merger methods
+### Optional: the reads of the landing watch
 
-A forge that can run the [merger](merger.md) also has these methods (`torca.forges.MergerForge`, found with
-`isinstance`; `merger_support(obj)` says what a forge lacks). A forge without them works as before.
-
-| Method | Returns | What it does |
-|---|---|---|
-| `open_pulls(repo)` | `OpenPulls` | Every open pull request in one read, with title, author, labels, review decision, checks and base heads. |
-| `merge_at(repo, pr_url, *, base, expected_head, method, title, message)` | `GuardedMerge` | Merges only while the head is `expected_head`, with that commit title and message. `outcome` is `merged`, `head_moved`, `already_merged`, `closed`, `conflict`, `not_mergeable`, `branch_rule`, `workflow_refused`, `denied` or `refused` (a `base` of `main`, `master`, `production` or `release/*`, or not the pull request's base: no call is made). |
-| `merged_pull(repo, pr_url)` | `MergedPull` or None | The base branch and the merge commit of a merged pull request; None when it is not merged. A read: it never merges. |
-| `contains(repo, sha, commit)` | `bool` | Whether `commit` is `sha` or one of its ancestors. One read. |
-| `retarget(repo, pr_url, base)` | `Retarget` | Changes the base of an open pull request: `retargeted`, `unchanged`, `not_open`, `refused` or `denied`. |
-| `delete_branch(repo, name, expected_head, *, branch_prefix)` | `BranchDelete` | Deletes a branch under `<branch_prefix>/` that is still at `expected_head`: `deleted`, `gone`, `kept` (protected, or the base of an open pull request), `moved`, `outside_prefix` (no call) or `denied`. |
-
-`torca.testing.conformance.merger.MergerForgeConformance` is their suite (it includes `ForgeConformance`).
+A forge that can answer the [landing watch](landing.md) also has `open_pulls(repo)` (`OpenPulls`: every open pull
+request in one read, with title, author, labels, review decision, checks and base heads) and `merged_pull(repo,
+pr_url)` (`MergedPull` or None: the base branch and the merge commit of a merged pull request). A forge without
+them works as before. The guarded merge, retarget and branch-delete methods of the old merger are gone with it
+([merger.md](merger.md)).
 
 `torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.

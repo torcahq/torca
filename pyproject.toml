@@ -36,6 +36,11 @@ Issues = "https://github.com/torcahq/torca/issues"
 
 [dependency-groups]
 dev = [
+    # The runner plug-ins of `plugins/` (workspace members, see [tool.uv.workspace]): the
+    # integration tests start the `codex_cli` runner, and the plug-in job tests all of them.
+    "torca-runner-codex",
+    "torca-runner-gemini",
+    "torca-runner-shell",
     # A local SMTP server for the tests of the `smtp` notifier.
     "aiosmtpd>=1.4",
     "hypothesis>=6",
@@ -63,6 +68,14 @@ dev = [
     "uvicorn>=0.30",
     "websockets>=15",
 ]
+
+[tool.uv.workspace]
+members = ["plugins/*"]
+
+[tool.uv.sources]
+torca-runner-codex = { workspace = true }
+torca-runner-gemini = { workspace = true }
+torca-runner-shell = { workspace = true }
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
@@ -100,13 +113,14 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN", "TID251
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ANN", "TID251"]
+"plugins/*/tests/**" = ["S101", "ANN", "TID251"]
 # Throwaway Prefect experiments, not shipped.
 "spike/**" = ["S", "ANN"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "tests"]
-mypy_path = "src"
+files = ["src", "tests", "plugins"]
+mypy_path = "src:plugins/torca-runner-codex/src:plugins/torca-runner-gemini/src:plugins/torca-runner-shell/src"
 explicit_package_bases = true
 strict = true
 plugins = ["pydantic.mypy"]
@@ -123,7 +137,7 @@ disallow_any_decorated = false
 
 # Tests are type-checked, but not strictly.
 [[tool.mypy.overrides]]
-module = ["tests.*"]
+module = ["tests.*", "test_codex_cli", "test_codex_conformance", "test_codex_evidence", "test_gemini_cli", "test_gemini_conformance", "test_gemini_evidence", "test_shell", "test_classify", "test_shell_conformance"]
 check_untyped_defs = true
 disallow_any_explicit = false
 disallow_any_decorated = false
@@ -213,13 +227,13 @@ module = [
     "torca.runners.claude_agent.console",
     "torca.runners.claude_agent.mapping",
     "torca.runners.claude_agent.runner",
-    "torca.runners.cli",
-    "torca.runners.codex_cli",
-    "torca.runners.gemini_cli",
     "torca.runners.merge",
-    "torca.runners.shell",
     "torca.runners.stream",
     "torca.store",
+    # The runner plug-ins (plugins/): moved out of the core with the same typing debt.
+    "torca_runner_codex.*",
+    "torca_runner_gemini.*",
+    "torca_runner_shell.*",
     "torca.storyfile",
     "torca.trackers.github_api",
     "torca.trackers.tickets",

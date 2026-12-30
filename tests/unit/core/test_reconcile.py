@@ -29,6 +29,7 @@ from torca.core.reconcile import (
 )
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
 from torca.core.steps import landing_act
+from torca.machines import MACHINES_VARIABLE, MachinesEnvelope
 from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, WorkItem, job_key
 from torca.plugins import (
     ItemRef,
@@ -190,7 +191,12 @@ class Env:
         return None if run is None else JobResult.model_validate(run.parameters["result"])
 
     def events(self, prefix: str = "reconcile.") -> list[str]:
-        return [e.type for e in self.store.list_events() if e.type.startswith(prefix)]
+        """Event types under ``prefix``, without the ``queue_idle`` mark of a Bridge start."""
+        return [
+            e.type
+            for e in self.store.list_events()
+            if e.type.startswith(prefix) and e.data.get("why") != "bridge_start"
+        ]
 
 
 @pytest.fixture
@@ -387,6 +393,24 @@ def test_resubmitted_orphan_has_the_tag_of_its_tickets_queue(env: Env) -> None:
     assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
+def test_resubmitted_orphan_of_a_bound_queue_is_marked(env: Env) -> None:
+    """QUEUES-MACHINES: a worker that cannot read the bindings leaves the repaired run alone."""
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "gpu", actor="cli:octo", machines=["host:worker-1"])
+    queue_store.assign_queue(env.store, "gpu", projects=["api"], actor="cli:octo")
+    _orphan(env)
+    # The workers still have the bindings from before: the queue on any machine.
+    q, _ = queue_store.find_queue(env.store, "gpu")
+    old = MachinesEnvelope(queues={q.id: None})
+    env.io.write_variable(MACHINES_VARIABLE, old.model_dump(mode="json", by_alias=True))
+    assert env.reconcile().kinds() == [RepairKind.ORPHAN_CLAIM]
+    run = env.io.run_by_key(_key())
+    assert run is not None
+    assert "torca-machines" in run.tags
+    published = MachinesEnvelope.model_validate(env.io.read_variable(MACHINES_VARIABLE))
+    assert published.bound() == {q.id: ["host:worker-1"]}
+
+
 def test_orphan_of_a_requeue_is_resubmitted_as_the_next_run(env: Env) -> None:
     """A report flow that claimed run 2 and died before submitting leaves an orphan claim."""
     env.add()
@@ -579,6 +603,24 @@ def test_pr_state_moves_ticket(
         assert "torca ticket requeue 1" in comments[0]
     else:
         assert comments == []
+
+
+def test_a_person_merging_the_pull_request_frees_the_ticket_that_waited(env: Env) -> None:
+    """The landing watch stays when the merger leaves: a pull request merged by a person (not by
+    torca) marks its ticket done, and the ticket that waited for it is ready."""
+    env.add()
+    waiting, _ = env.store.add_ticket(
+        project="api", title="after it", created_by="cli:tester", after=[1]
+    )
+    env.in_review(1, "torca/1-fix-login/r1")
+    assert str(waiting.id) not in [i.ref.id for i in env.tracker.list_ready(10)]
+    env.publisher.states["torca/1-fix-login/r1"] = "merged"
+
+    out = env.reconcile()
+
+    assert out.kinds() == [RepairKind.PR_MERGED]
+    assert env.item().state is ItemState.DONE
+    assert str(waiting.id) in [i.ref.id for i in env.tracker.list_ready(10)]
 
 
 def test_ticket_without_pull_request_is_not_checked(env: Env) -> None:

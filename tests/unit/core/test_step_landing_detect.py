@@ -1445,6 +1445,66 @@ def test_old_histories_are_repaired_over_several_passes(tmp_path: Path, repos: R
     assert gets == []  # an outcome other than no_changes costs no tracker call
 
 
+def test_repair_of_an_unreadable_project_does_not_hold_up_the_others(
+    tmp_path: Path, repos: Repos
+) -> None:
+    count = landing_detect.REPAIRS_PER_PASS
+    gone = f"file://{tmp_path / 'gone.git'}"
+
+    def config(bad_repo: str) -> TorcaConfig:
+        return TorcaConfig.model_validate(
+            {
+                "publishers": {"store": {"type": "repos"}},
+                "projects": {
+                    "app": {"repo": f"file://{repos.origin}", "publisher": "store"},
+                    "bad": {"repo": bad_repo, "publisher": "store"},
+                },
+            }
+        )
+
+    run = Pass(tmp_path, config(gone), [], code_store=repos.code)
+    items = []
+    for tid in range(1, count + 2):
+        project = "bad" if tid <= count else "app"
+        items.append(
+            _blocked_item(project).model_copy(
+                update={"ref": ItemRef(tracker="tickets", id=str(tid))}
+            )
+        )
+        run.store.append_event(
+            "landing.rebuild",
+            dedup_key=f"landing.rebuild:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "previous_attempt": {"branch": BRANCH}},
+        )
+        _finished(run, 2, "no_changes", tid=str(tid))
+        run.store.append_event(
+            "landing.landed_checked",
+            dedup_key=f"landing.landed_checked:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2, "branch": BRANCH, "base": "x"},
+        )
+    run.tracker.items = items
+
+    def repaired() -> list[int]:
+        return sorted(
+            e.ticket_id
+            for e in run.store.list_events()
+            if e.type == "landing.landed_checked" and e.data.get("v") and e.ticket_id is not None
+        )
+
+    with pytest.raises(RuntimeError, match="base of bad"):
+        run.run()
+    assert repaired() == [count + 1]  # the five of the unreadable project did not take the places
+    before = len(run.store.list_events())
+    with pytest.raises(RuntimeError, match="base of bad"):
+        run.run()
+    assert len(run.store.list_events()) == before  # a put-off repair writes nothing
+    run.deps.config = config(f"file://{repos.origin}")  # the project can be read again
+    run.run()
+    assert repaired() == list(range(1, count + 2))
+
+
 # ------------------------- LANDED-WHILE-READY: the old pull request of a waiting rebuild merged
 
 
@@ -1636,3 +1696,30 @@ def test_ready_rebuild_cancelled_and_requeued_while_the_proof_is_read_is_left_al
     run.run()
     assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
     assert not [c for k, c, _ in run.history() if k == "comment" and "Already in the base" in c]
+
+
+def test_the_watch_reads_the_base_of_the_ticket_not_the_projects(tmp_path: Path) -> None:
+    """LEAN-TICKET-BASE: two tickets on different bases of one repository do not share a base."""
+    pub = _github(tmp_path)
+    on_release = item("web", pr_url=PR_URL).model_copy(
+        update={"base": "release/2", "base_source": "ticket"}
+    )
+    run = Pass(tmp_path, GITHUB_CONFIG, [on_release], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        main = router.get(f"{API}/repos/example-org/web/git/ref/heads/main").mock(
+            return_value=httpx.Response(200, json={"object": {"sha": "a" * 40}})
+        )
+        release = router.get(f"{API}/repos/example-org/web/git/ref/heads/release/2").mock(
+            return_value=httpx.Response(200, json={"object": {"sha": "d" * 40}})
+        )
+        router.get(f"{API}/repos/example-org/web/pulls/12").mock(
+            return_value=httpx.Response(
+                200, json={"state": "open", "mergeable": True, "mergeable_state": "clean"}
+            )
+        )
+        run.run()
+        assert main.call_count == 0
+        assert release.call_count >= 1
+    assert run.events("landing.checked") == [
+        {"branch": BRANCH, "base": "d" * 40, "result": "clean"}
+    ]

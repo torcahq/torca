@@ -87,6 +87,7 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import PolicyRefused
+from torca.control import machines as machines_control
 from torca.core import outage, pull_snapshots, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
@@ -144,7 +145,6 @@ __all__ = [
     "RepairKind",
     "bridge_publisher",
     "reconcile_pass",
-    "run_steps",
 ]
 
 V11_CONFIRMED = True
@@ -215,7 +215,12 @@ class PrefectPort(Protocol):
     ) -> bool: ...
 
     def submit_job(
-        self, spec: JobSpec, scheduled_time: datetime | None = None, *, queue: str | None = None
+        self,
+        spec: JobSpec,
+        scheduled_time: datetime | None = None,
+        *,
+        queue: str | None = None,
+        machines: bool = False,
     ) -> RunInfo: ...
 
     def submit_report(self, result: JobResult) -> RunInfo: ...
@@ -360,21 +365,6 @@ class _AlwaysSend:
 def reconcile_pass(deps: ReconcileDeps) -> ReconcileOutcome:
     """Run every repair once (see the module docstring); safe to call again at any time."""
     return _Pass(deps).run()
-
-
-def run_steps(
-    deps: ReconcileDeps,
-    modules: Sequence[str],
-    *,
-    notice: Callable[[Notification], None] | None = None,
-) -> ReconcileOutcome:
-    """Run only the steps ``modules`` as a pass runs them (the pass's clock, pull request
-    snapshots, notices and repairs), none of the pass's own checks (``torca merger pass``).
-    ``notice``: where the steps' notices go instead of the notifiers."""
-    one = _Pass(deps)
-    one.steps(modules, notice)
-    one.pulls.log_calls()
-    return one.out
 
 
 class _Pass:
@@ -816,7 +806,11 @@ class _Pass:
         queue = queue_id_of_item(
             self.deps.store, self.deps.config, _ticket_id(key), spec.project, spec.route
         )
-        run = self.deps.prefect.submit_job(spec, queue=queue)
+        run = self.deps.prefect.submit_job(
+            spec,
+            queue=queue,
+            machines=machines_control.marker(self.deps.prefect, self.deps.store, queue),
+        )
         self._repair(
             RepairKind.ORPHAN_CLAIM,
             key,

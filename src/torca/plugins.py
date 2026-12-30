@@ -1,9 +1,13 @@
 """Plug-in interfaces and the built-in tables (SPEC §5, R8, R31).
 
-Core code and plug-ins share the Protocols and types defined here. There are no entry points and no
-``api_version`` check: plug-ins are found by type name in the tables :data:`TRACKERS`,
-:data:`RUNNERS`, :data:`PUBLISHERS` and :data:`NOTIFIERS`, whose values are dotted paths that
-:func:`load` imports only on use. So ``available`` never imports a plug-in, and a runner that needs
+Core code and plug-ins share the Protocols and types defined here. There is no ``api_version``
+check: plug-ins are found by type name in the tables :data:`TRACKERS`, :data:`RUNNERS`,
+:data:`PUBLISHERS` and :data:`NOTIFIERS`, whose values are dotted paths that :func:`load` imports
+only on use. Runners may also come from an installed package: an entry point of the group
+``torca.runners`` (``<type> = "module:Class"``) adds ``<type>`` to :data:`RUNNERS`, without
+importing the package (``docs/writing-plugins.md``). It may not take the name of a built-in type.
+
+So ``available`` never imports a plug-in, and a runner that needs
 an optional dependency (``claude_agent``) costs nothing until it is used.
 
 The runner, publisher and notifier tables are discovered at import: every module of
@@ -27,6 +31,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import importlib
+import importlib.metadata
 import importlib.util
 import inspect
 from collections.abc import Callable, Mapping, Sequence
@@ -635,11 +640,8 @@ class Notification(BaseModel):
         "version_skew",
         "merge_conflict",
         "merge_rebuilt",
-        "merger_red",
-        "merger_needs_you",
-        "merger_green",
-        "merger_stuck",
         "work_stuck",
+        "queue_idle",
     ]
     severity: Literal["info", "warning", "error"]
     title: str
@@ -685,6 +687,39 @@ _REGISTERED: dict[str, dict[str, str]] = {
 }
 
 
+#: Runner types that are packages of this repository (``plugins/``), not part of the core wheel:
+#: the type, and the package that provides it.
+RUNNER_PACKAGES: dict[str, str] = {
+    "codex_cli": "torca-runner-codex",
+    "gemini_cli": "torca-runner-gemini",
+    "shell": "torca-runner-shell",
+}
+
+#: The entry-point group of installed runner packages.
+RUNNER_ENTRY_POINTS = "torca.runners"
+
+
+def how_to_install(package: str) -> str:
+    """How a runner package gets into the environment torca itself runs in."""
+    return (
+        f"add `--with {package}` to the `uv tool install` of torca, "
+        f"or run `pip install {package}` in torca's own environment"
+    )
+
+
+def install_hint(kind: str, type: str) -> str:
+    """A hint to install the package of a runner type that is a plug-in package, else ``""``."""
+    package = RUNNER_PACKAGES.get(type) if kind == "runner" else None
+    return f"; {how_to_install(package)}" if package else ""
+
+
+def missing_package(kind: str, type: str) -> str | None:
+    """The package to install for a runner ``type`` that is not available, or ``None``."""
+    if kind != "runner" or type in RUNNERS:
+        return None
+    return RUNNER_PACKAGES.get(type)
+
+
 class UnknownPluginError(ValueError):
     """A config names a plug-in type that is not in the table."""
 
@@ -726,6 +761,7 @@ def load(kind: PluginKind, type: str) -> Callable[..., object]:
     if path is None:
         raise UnknownPluginError(
             f"unknown {kind} type {type!r}; available: {', '.join(sorted(table))}"
+            f"{install_hint(kind, type)}"
         )
     module_name, _, attr = path.rpartition(".")
     try:
@@ -783,7 +819,39 @@ def _table(kind: str) -> dict[str, str]:
 
 def _fill_tables() -> None:
     for kind, package in _PACKAGES.items():
-        _TABLES[kind].update(_merge(kind, _discover(package), _REGISTERED.get(kind, {})))
+        found = _discover(package)
+        if kind == "runner":
+            found = _merge_entry_points(found, _entry_points())
+        _TABLES[kind].update(_merge(kind, found, _REGISTERED.get(kind, {})))
+
+
+def _entry_points() -> dict[str, str]:
+    """``{type: "module.Class"}`` of the installed ``torca.runners`` entry points (not imported)."""
+    out: dict[str, str] = {}
+    for ep in importlib.metadata.entry_points(group=RUNNER_ENTRY_POINTS):
+        module, _, attr = ep.value.partition(":")
+        if not attr:
+            raise PluginLoadError(
+                f"entry point {ep.name!r} ({ep.value}) is not of the form module:Class"
+            )
+        dotted = f"{module}.{attr.strip()}"
+        if out.get(ep.name, dotted) != dotted:
+            raise DuplicatePluginError(
+                f"two runner entry points named {ep.name!r}: {out[ep.name]} and {dotted}"
+            )
+        out[ep.name] = dotted
+    return out
+
+
+def _merge_entry_points(found: dict[str, str], installed: dict[str, str]) -> dict[str, str]:
+    table = dict(found)
+    for name, path in installed.items():
+        if table.get(name, path) != path:
+            raise DuplicatePluginError(
+                f"two runner plug-ins named {name!r}: {table[name]} and {path}"
+            )
+        table[name] = path
+    return table
 
 
 def _merge(kind: str, found: dict[str, str], registered: dict[str, str]) -> dict[str, str]:

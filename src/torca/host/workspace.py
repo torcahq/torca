@@ -384,6 +384,15 @@ class GitError(WorkspaceError):
     """A git command failed for a reason that retrying will not fix."""
 
 
+class BaseMissing(GitError):
+    """The base branch of the job does not exist on the remote (LEAN-TICKET-BASE); retrying will
+    not make it appear. ``branch`` names it."""
+
+    def __init__(self, branch: str) -> None:
+        super().__init__(f"base branch {branch!r} does not exist on the remote")
+        self.branch = branch
+
+
 class TransientGitError(GitError):
     """A git command failed because of the network (or timed out); the job flow may retry it (SPEC
     §8.7: three tries, exponential back-off)."""
@@ -861,7 +870,7 @@ class Workspace:
             raise GitError(f"start_ref {start_ref!r} not found in the clone")
         sha = self._rev(f"refs/remotes/origin/{_branch_name(base_branch)}")
         if sha is None:
-            raise GitError(f"base branch {base_branch!r} not found in the clone")
+            raise BaseMissing(base_branch)
         return sha
 
     def check_no_credentials(self, token: str | SecretValue | None = None) -> None:

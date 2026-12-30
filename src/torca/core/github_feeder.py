@@ -246,7 +246,9 @@ def import_pass(
     that would be imported, with ticket id 0.
     """
     result = FeedResult()
-    ctx = _Context(config, store, TicketsTracker(tracker_name(config), store=store))
+    ctx = _Context(
+        config, store, TicketsTracker(tracker_name(config), store=store, torca_config=config)
+    )
     # Every issue is listed before any is imported: a cycle can span repositories and trackers.
     found: list[_Issue] = []
     for name, tracker in sorted(config.trackers.items()):

@@ -67,17 +67,27 @@ class HoldTicketsArgs(RequestArgs):
 
 
 class SetPriorityArgs(RequestArgs):
-    """``ticket.set_priority``: the same as ``torca ticket set --priority``.
+    """``ticket.set_priority``: the same as ``torca ticket set --priority``, or with
+    ``follow_tracker`` the same as ``torca ticket set --follow-tracker``.
 
     A word, or a whole number from 0 to 100 (an undo sets the number the ticket had). ``urgent``
-    is refused when the Bridge has no ``[intake] urgent_priority``.
+    is refused when the Bridge has no ``[intake] urgent_priority``. Exactly one of ``priority``
+    and ``follow_tracker``; an undo of a change whose result has ``old_follows_tracker`` asks to
+    follow again, and sends no ``ticket.move`` after it (a move ends following).
     """
 
     NAME: ClassVar[str] = "ticket.set_priority"
     SCOPE: ClassVar[str] = "tickets"
 
     ticket_id: TicketId
-    priority: Literal["urgent", "high", "normal", "low"] | PriorityNumber
+    priority: Literal["urgent", "high", "normal", "low"] | PriorityNumber | None = None
+    follow_tracker: bool = False
+
+    @model_validator(mode="after")
+    def _priority_or_follow(self) -> Self:
+        if (self.priority is None) == (not self.follow_tracker):
+            raise ValueError("give exactly one of `priority` and `follow_tracker`")
+        return self
 
 
 class MoveTicketArgs(RequestArgs):

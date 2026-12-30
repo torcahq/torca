@@ -27,6 +27,7 @@ from torca.core.report import (
     report_pass,
     requeue_claim_id,
 )
+from torca.machines import MACHINES_VARIABLE, MachinesEnvelope
 from torca.model import ItemState, Outcome, PauseReason, WorkItem, job_key
 from torca.plugins import TrackerUnavailable
 from torca.policy import HOST_LOST_DETAIL
@@ -447,6 +448,31 @@ def test_requeued_run_has_the_tag_of_its_tickets_queue(tmp_path: Path) -> None:
     assert [t for t in run.tags if t.startswith("torca-queue:")] == [f"torca-queue:{nightly}"]
 
 
+def test_requeued_run_of_a_bound_queue_is_marked(tmp_path: Path) -> None:
+    """QUEUES-MACHINES: the next run of a ticket of a bound queue gets the marker too, so a worker
+    that cannot read the bindings leaves it alone; a queue on any machine gets none."""
+    env = _env(tmp_path)
+    config = env.deps.config
+    queue_store.ensure_route_queues(env.store, config)
+    queue_store.add_queue(env.store, "gpu", actor="cli:octo", machines=["host:worker-1"])
+    queue_store.assign_queue(env.store, "gpu", projects=["api"], actor="cli:octo")
+    # The workers still have the bindings from before: the queue on any machine.
+    q, _ = queue_store.find_queue(env.store, "gpu")
+    old = MachinesEnvelope(queues={q.id: None})
+    env.io.write_variable(MACHINES_VARIABLE, old.model_dump(mode="json", by_alias=True))
+    env.report(_result(Outcome.INFRA_FAILURE, detail="clone failed"))
+    run = env.io.run_by_key(_key(2))
+    assert run is not None
+    assert "torca-machines" in run.tags
+    published = MachinesEnvelope.model_validate(env.io.read_variable(MACHINES_VARIABLE))
+    assert published.bound() == {q.id: ["host:worker-1"]}
+    queue_store.set_queue(env.store, "gpu", machines=None, actor="cli:octo")
+    env.report(_result(Outcome.INFRA_FAILURE, run=2))
+    again = env.io.run_by_key(_key(3))
+    assert again is not None
+    assert "torca-machines" not in again.tags
+
+
 def test_second_infra_failure_uses_second_backoff(tmp_path: Path) -> None:
     env = _env(tmp_path)
     env.report(_result(Outcome.INFRA_FAILURE))
@@ -725,6 +751,22 @@ def test_workflow_push_refused_comment_gives_the_next_step(tmp_path: Path) -> No
     (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
     assert "a maintainer must publish it with a token that has the Workflows permission" in comment
     assert detail in comment
+
+
+def test_missing_base_comment_says_how_to_go_on(tmp_path: Path) -> None:
+    from torca.contracts.cause import Cause
+
+    env = _env(tmp_path)
+    _start_run(env, 1)
+    result = _result(Outcome.TASK_FAILED, cause=Cause.BASE_MISSING, cause_paths=["release/9"])
+    env.report(result)
+
+    assert env.item().state is ItemState.BLOCKED
+    (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+    assert "the base branch `release/9` does not exist on the remote" in comment
+    assert "Create the branch, then `torca ticket requeue 1`" in comment
+    # A plain requeue keeps the base of the first claim, so a changed queue needs --reset.
+    assert "change the queue's base, then `torca ticket requeue --reset 1`" in comment
 
 
 # ----------------------------------------------------------------------- EVENT-TYPES

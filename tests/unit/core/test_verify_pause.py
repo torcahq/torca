@@ -57,9 +57,11 @@ class Env:
             notifiers={"fake": self.notifier},
         )
 
-    def ticket(self) -> int:
+    def ticket(self, base: str | None = None) -> int:
         """A new ticket of project ``api``, claimed and submitted for run 1 (what intake does)."""
-        ticket, _ = self.store.add_ticket(project="api", title="Fix it", created_by="cli:tester")
+        ticket, _ = self.store.add_ticket(
+            project="api", title="Fix it", created_by="cli:tester", base=base
+        )
         ref = ItemRef(tracker="tickets", id=str(ticket.id))
         item = self.tracker.get(ref)
         assert item is not None
@@ -107,6 +109,22 @@ class Env:
 
     def notices(self) -> list[str]:
         return [n.body_md for n in self.notifier.sent() if n.kind == "verify_pause"]
+
+
+def test_a_broken_other_base_does_not_pause_the_project(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    other = [env.ticket(base="release/2") for _ in range(3)]
+    for ticket in other:
+        env.fail_verify(ticket)
+    assert env.pauses() == []  # one other branch is broken, not the project
+    assert env.notices() == []
+
+    own = [env.ticket() for _ in range(3)]
+    for ticket in own:
+        env.fail_verify(ticket, base="b" * 40)
+    [pause] = env.pauses()
+    assert str(pause.scope) == "project:api"
+    assert "main at " + "b" * 40 in (pause.note or "")
 
 
 def test_three_same_failures_pause_once(tmp_path: Path) -> None:

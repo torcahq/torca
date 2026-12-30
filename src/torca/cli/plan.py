@@ -70,13 +70,59 @@ def render(view: control.ForecastView) -> str:
     return "\n".join(lines)
 
 
+def render_check(view: control.ForecastCheck) -> str:
+    """The check as text: the counts, then each forecast that did not start in order."""
+    if not view.forecasts:
+        return (
+            f"no forecasts kept in the last {view.days} days: the Bridge keeps the first "
+            f"{view.places} places of each forecast whose first places changed"
+        )
+    done = view.in_order + view.out_of_order + view.dropped
+    lines = [
+        f"forecasts of the last {view.days} days: {view.forecasts}",
+        f"first {view.places} places started in that order: {view.in_order} of {done}"
+        + ("" if view.in_order_pct is None else f" ({view.in_order_pct:g} %)"),
+        f"started in another order: {view.out_of_order}",
+        f"dropped out before all started: {view.dropped}",
+        f"not all started yet: {view.open}",
+    ]
+    changed = [c for c in view.checked if c.verdict == "out_of_order"]
+    if changed:
+        lines.append("")
+        lines.append("in another order:")
+        lines += [
+            f"  {c.at.isoformat(timespec='seconds')}  forecast {_ids(c.tickets)}"
+            f"  started {_ids(c.started)}"
+            for c in changed[-10:]
+        ]
+    return "\n".join(lines)
+
+
+def _ids(ids: list[int]) -> str:
+    return ", ".join(str(i) for i in ids)
+
+
 @app.callback(invoke_without_command=True, subcommand_metavar="")
 def plan(
     ctx: typer.Context,
     json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="How often the first three places of the last 7 days' forecasts started in order.",
+        ),
+    ] = False,
 ) -> None:
     """Show what starts next and on which machine, as the last intake pass forecast it."""
     chosen = options(ctx)
+    if check:
+        result = control.check(chosen.config)
+        if json_output or chosen.json_output:
+            emit_json(result)
+        else:
+            typer.echo(render_check(result))
+        return
     view = control.forecast(chosen.config)
     if json_output or chosen.json_output:
         emit_json(view)

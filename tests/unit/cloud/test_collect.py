@@ -108,7 +108,9 @@ def kinds_of(records: list[KindData]) -> set[str]:
 
 
 def test_every_kind_has_a_collector() -> None:
-    assert set(collectors()) == set(all_kinds()) - {"queue", "result", "notice", "sample"}
+    # The merger's four kinds stay in the published contract as optional; nothing collects them.
+    removed = {"merge_lane", "merge_entry", "merge_run", "merge_cause"}
+    assert set(collectors()) == set(all_kinds()) - {"queue", "result", "notice", "sample"} - removed
     assert {"host", "project", "ticket", "ticket_text", "run", "pause", "budget", "quota"} <= set(
         collectors()
     )

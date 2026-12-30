@@ -806,6 +806,20 @@ def test_exceptions_map_to_infra_failure(
     assert acquire_slot(state, 1) is not None
 
 
+def test_a_missing_base_branch_ends_the_job_with_its_own_cause(
+    remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    spec = make_spec(remote, repo={"url": remote, "base_branch": "release/9"})
+    ports = Ports()
+    result = run(spec, ports, state=state, scratch=scratch, env=env)
+    assert result.outcome is Outcome.TASK_FAILED
+    assert result.cause is Cause.BASE_MISSING
+    assert result.cause_paths == ["release/9"]
+    assert "release/9" in result.detail
+    assert len(ports.reports) == 1
+    assert acquire_slot(state, 1) is not None
+
+
 def test_cancel_before_agent(remote: str, state: Path, scratch: Path, env: dict) -> None:
     ports = Ports()
     ports.cancel.set()

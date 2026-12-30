@@ -7,7 +7,7 @@ import pytest
 from torca.forges import CheckState
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_snapshot import clear_shared
-from torca.testing.conformance.merger import MergerForgeConformance
+from torca.testing.conformance import ForgeConformance
 
 from ..support.github_api import GithubEmulator, github_api
 
@@ -16,7 +16,7 @@ __all__ = ["github_api"]
 SLUG = "example-org/app"
 
 
-class TestGithubForge(MergerForgeConformance):
+class TestGithubForge(ForgeConformance):
     forge: GithubPublisher
     api: GithubEmulator
 
@@ -48,18 +48,3 @@ class TestGithubForge(MergerForgeConformance):
         assert pr is not None
         assert pr.number is not None
         self.api.conflict_pr(SLUG, pr.number)
-
-    def push(self, head: str) -> str:
-        return self.api.push(SLUG, head)
-
-    def add_branch_rule(self, base: str) -> None:
-        self.api.protect_branch(SLUG, base, ["ci"])
-
-    def protect(self, branch: str) -> None:
-        self.api.protect_branch(SLUG, branch, [])
-
-    def refuse_workflow_change(self, pr_url: str) -> None:
-        self.api.pull(SLUG, int(pr_url.rsplit("/", 1)[1])).changes_workflow = True
-
-    def deny_merges(self) -> None:
-        self.api.grant(SLUG, "torca-bot", "read")

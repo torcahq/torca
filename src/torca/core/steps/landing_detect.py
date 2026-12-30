@@ -91,7 +91,10 @@ VERSION = 2
 """The ``v`` of ``landing.landed_checked`` events written by this version (an older version's
 events have none and are checked again once, see :meth:`_Detect.blocked_rebuilds`)."""
 REPAIRS_PER_PASS = 5
-"""At most this many rebuilds settled by an older version are checked again per pass."""
+"""At most this many rebuilds settled by an older version are repaired per pass; one that is put
+off (nothing written) does not count."""
+REPAIR_LOOKAHEAD = 40
+"""At most this many of them are looked at per pass, those put off included: bounds the calls."""
 EVENT_CLAIMED = "item.claimed"  # intake.EVENT_CLAIMED (not imported: intake is heavy)
 REBUILD = "landing.rebuild"  # the same event as landing_act.REBUILD (not imported: it imports us)
 MERGE_QUEUED = "landing.merge_queued"  # landing_act.MERGE_QUEUED
@@ -181,13 +184,14 @@ class _Detect:
     def __init__(self, ctx: StepContext) -> None:
         self.ctx = ctx
         self.deps = ctx.deps
-        self.projects: dict[str, _Project | None] = {}
+        self.projects: dict[tuple[str, str], _Project | None] = {}
         self.publishers: dict[str, Publisher | None] = {}
         self.refresher: BaseRefresher | None = None
         self.failed: list[str] = []
         self.warned: set[str] = set()
-        self.broken: set[str] = set()
-        """Projects whose base could not be read this pass."""
+        self.broken: set[tuple[str, str]] = set()
+        """The ``(project, base branch)`` pairs whose base could not be read this pass. Two bases
+        of one repository are read, and fail, apart."""
         self.pulls = ctx.pulls
 
     # ---------------------------------------------------------------------------- per project
@@ -219,14 +223,21 @@ class _Detect:
 
     def project(self, name: str, repo: RepoRef) -> _Project | None:
         """The project's base head, read once per pass; ``None`` when it cannot be checked."""
-        if name not in self.projects:
+        key = (name, repo.base_branch)
+        if key not in self.projects:
             try:
-                self.projects[name] = self._project(name, repo)
+                self.projects[key] = self._project(name, repo)
             except (CodeStoreError, PublisherError) as exc:
-                self.failed.append(f"base of {name}: {redact(str(exc))}")
-                self.broken.add(name)
-                self.projects[name] = None
-        return self.projects[name]
+                other = repo.base_branch != self.deps.config.projects[name].base_branch
+                which = f"{repo.base_branch}: " if other else ""
+                self.failed.append(f"base of {name}: {which}{redact(str(exc))}")
+                self.broken.add(key)
+                self.projects[key] = None
+        return self.projects[key]
+
+    def is_broken(self, name: str, repo: RepoRef | None) -> bool:
+        """Whether the base ``repo`` names could not be read this pass."""
+        return repo is not None and (name, repo.base_branch) in self.broken
 
     def _project(self, name: str, repo: RepoRef) -> _Project | None:
         proj = self.deps.config.projects[name]
@@ -248,13 +259,13 @@ class _Detect:
         if self.pulls is not None and isinstance(publisher, OpenPullsReader):
             snapshot = self.pulls.snapshot(proj.publisher, repo)
             if snapshot is None:  # failed or put off (logged by the pass): next pass
-                self.broken.add(name)
+                self.broken.add((name, repo.base_branch))
                 return None
-        head = snapshot.base_heads.get(proj.base_branch) if snapshot is not None else None
+        head = snapshot.base_heads.get(repo.base_branch) if snapshot is not None else None
         if head is None:
-            head = publisher.base_head(repo, proj.base_branch)
+            head = publisher.base_head(repo, repo.base_branch)
         return _Project(
-            base=proj.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
+            base=repo.base_branch, head=head, checker=publisher, repo=repo, snapshot=snapshot
         )
 
     # ----------------------------------------------------------------------------- per ticket
@@ -405,7 +416,6 @@ class _Detect:
 
         Raises :class:`PublisherUnavailable` when the forge cannot answer now: nothing is recorded
         for the ticket and the next pass asks again."""
-        proj = self.deps.config.projects[project]
         try:
             if state.store is not None:
                 found = state.store.landed(project, branch, state.base)
@@ -416,7 +426,7 @@ class _Detect:
                 if not isinstance(checker, LandedChecker) or state.repo is None:
                     return None
                 found = checker.landed(
-                    state.repo, branch, proj.base_branch, pr_url=str(pr_url) if pr_url else None
+                    state.repo, branch, state.base, pr_url=str(pr_url) if pr_url else None
                 )
         except PublisherUnavailable:
             raise
@@ -652,7 +662,11 @@ class _Detect:
         has, snapshot = self._watch(project, repo)
         if has and snapshot is None:
             raise PublisherUnavailable("the open pull requests could not be read this pass")
-        base = self.deps.config.projects[project].base_branch
+        base = (
+            repo.base_branch
+            if repo is not None and not self._is_repos(self.deps.config.projects[project].publisher)
+            else self.deps.config.projects[project].base_branch
+        )
         tid_int = _ticket_id(item)
         for pull in pulls:
             if snapshot is not None and snapshot.with_url(pull.pr_url) is not None:
@@ -695,7 +709,8 @@ class _Detect:
           is checked again once such a pull request has left the pass's open-pull snapshot. No
           call is made while they are all open;
         - a rebuild that an older version settled (no ``v``), at most :data:`REPAIRS_PER_PASS`
-          per pass: it is checked again once with today's rules.
+          per pass: it is checked again once with today's rules. One that is put off does not
+          count; at most :data:`REPAIR_LOOKAHEAD` are looked at.
         """
         with self.deps.store.read() as db:
             pending = db.execute(
@@ -717,17 +732,20 @@ class _Detect:
             old = db.execute(
                 latest + "json_extract(d.data_json, '$.v') IS NULL"
                 " AND json_extract(d.data_json, '$.landed') IS NULL ORDER BY d.ticket_id LIMIT ?",
-                (*args, REPAIRS_PER_PASS),
+                (*args, REPAIR_LOOKAHEAD),
             ).fetchall()
         work: list[tuple[str, int | None, str]] = [(str(t), None, "new") for (t,) in pending]
         work += [(str(t), int(e), "recheck") for t, e in watched]
         work += [(str(t), int(e), "repair") for t, e in old]
+        repaired = 0
         for tid, prev, mode in work:
+            if mode == "repair" and repaired >= REPAIRS_PER_PASS:
+                break
             try:
                 if mode == "recheck":
                     self._recheck(tid, prev or 0)
-                else:
-                    self._blocked(tid, mode=mode, prev=prev)
+                elif self._blocked(tid, mode=mode, prev=prev) and mode == "repair":
+                    repaired += 1
             except (CodeStoreError, PublisherError, TrackerError, TrackerUnavailable) as exc:
                 self.failed.append(f"ticket {tid}: {redact(str(exc))}")
 
@@ -855,42 +873,44 @@ class _Detect:
         mode: str = "new",
         prev: int | None = None,
         watch: list[str] | None = None,
-    ) -> None:
+    ) -> bool:
+        """Check the rebuild of ticket ``tid``. ``True``: it was settled (an event was written);
+        ``False``: it was put off, nothing was written and it is asked again next pass."""
         events = self.deps.store.list_events(int(tid))
         rebuild = next((e for e in reversed(events) if e.type == REBUILD), None)
         if rebuild is None:
-            return
+            return False
         start = int(rebuild.data.get("run", -1))
         run, finished, wait = self._last_run(tid, events, start)
         tracker = self.deps.tracker.name
         ref = ItemRef(tracker=tracker, id=tid)
         last = {"last_run": run} if run != start else {}
         if finished is None:
-            return  # the rebuild has not finished yet
+            return False  # the rebuild has not finished yet
         if wait:  # torca requeued the run; its next run is not claimed yet
             item = self.deps.tracker.get(ref)
             if item is not None and item.state is ItemState.RETRY and item.runs == run:
-                return
+                return False
             key = job_key(self.deps.installation_id(), tracker, tid, run)
             if item is not None and item.extra.get("claim_id") == requeue_claim_id(key):
-                return  # claimed since the events were read: the next pass follows it
+                return False  # claimed since the events were read: the next pass follows it
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
-            return
+            return True
         if finished.data.get("outcome") != "no_changes":
             reason = {"skipped": "the rebuild did not end with no_changes", **last}
             self._settle(tid, start, reason, prev)
-            return
+            return True
         item = self.deps.tracker.get(ref)
         if item is not None and item.state is ItemState.RUNNING and item.runs == run:
-            return  # the outcome is recorded, the state change not yet
+            return False  # the outcome is recorded, the state change not yet
         if item is None or item.state is not ItemState.BLOCKED or item.runs != run:
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
-            return
+            return True
         branches = self._branches(tid, events, rebuild, start)
         project = project_for(item, self.deps.config)
         if not branches or project is None:
             self._settle(tid, start, {"skipped": "no old result to check", **last}, prev)
-            return
+            return True
         newest = branches[0][0]
         pr_url = rebuild.data.get("pr_url")
         for branch, _ in branches:
@@ -900,23 +920,23 @@ class _Detect:
                 self._settle(
                     tid, start, {"branch": branch, "landed": done.data.get("ref"), **last}, prev
                 )
-                return
+                return True
         state, repo = None, None
         if self.checkable(project):
             repo = self.repo(item, project)
             state = self.project(project, repo) if repo is not None else None
-            if project in self.broken:
-                return  # the base could not be read this pass: asked again next pass
+            if self.is_broken(project, repo):
+                return False  # the base could not be read this pass: asked again next pass
         has, snapshot = self._watch(project, repo)
         if has and snapshot is None:
-            return  # the open pull requests could not be read: asked again next pass
+            return False  # the open pull requests could not be read: asked again next pass
         if state is not None and state.head is not None:
             for branch, branch_pr in branches:
                 proof = self._prove(item, project, state, branch, branch_pr)
                 if proof is not None:
                     self._record_landed(item, project, branch, state, proof, pr_url)
                     self._settle(tid, start, {"branch": branch, "landed": proof.ref, **last}, prev)
-                    return
+                    return True
         if mode != "recheck":
             self.deps.tracker.comment(
                 ItemRef(tracker=item.ref.tracker, id=tid),
@@ -945,6 +965,7 @@ class _Detect:
                 repo=repo.url if repo is not None else None,
             )
         self._settle(tid, start, data, prev)
+        return True
 
     # ------------------------------------------------------- a rebuild that has not started yet
 
@@ -1061,7 +1082,7 @@ class _Detect:
         if older is None and snapshot.with_url(pr_url) is not None:
             return  # still open: no call
         state = self.project(project, repo)
-        if project in self.broken:
+        if self.is_broken(project, repo):
             return  # the base could not be read this pass: asked again next pass
         if state is None or state.head is None:
             self._ready_settle(tid, run, {"skipped": "the base cannot be read"})

@@ -577,7 +577,7 @@ torca resume project:app
 
 **Agent login** (`auth_expired` notice; `status` shows `login-failed`). The ticket goes back to the queue and that
 worker takes no more jobs for the runner. On the worker, as `torca`, log in again with the agent's own command (for
-[Codex](runner-codex.md) and [Gemini](runner-gemini.md), see their pages). For Claude:
+[Codex](../plugins/torca-runner-codex/docs/runner-codex.md) and [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md), see their pages). For Claude:
 
 ```sh
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
@@ -621,6 +621,9 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
 
+**One queue starts nothing for hours** (`queue_idle` notice, a warning): see
+[ticket queues](ticket-queues.md#when-a-queue-starts-nothing).
+
 **Every ready ticket waits for one that needs a person** (`work_stuck` notice, a warning). No job runs or waits in
 Prefect, a fresh host accepts work and has a free slot, no pause of `all` and no outage explains it, and every ready
 ticket (those of a paused project left out) has waited longer than `[reconcile] work_stuck_after_s` (30 minutes),
@@ -662,7 +665,10 @@ tickets of one project fail verify with the same failing command on the same bas
 Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
 The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
-an older worker without them they are read from the end of its verify log.
+an older worker without them they are read from the end of its verify log. The pause is one per project, so it is made
+only when the failing base is the project's own `base_branch`: tickets that fail verify on another
+[base](ticket-queues.md#the-base-branch) never pause the project. The note of the pause names the branch. Once made,
+the pause holds the whole project, tickets on other bases too.
 
 **A report that cannot replay its decision** (a `GAP: report … cannot replay the stored decision` flag on the
 ticket). The `job.finished` event of the run holds a value this version does not know (a newer Bridge wrote it) or is
@@ -802,6 +808,9 @@ Upgrade the **Bridge first, then the workers one at a time**. What a restart doe
   run is recorded as `infra_failure` and retried after a back-off; it counts towards the ticket's limit.
 
 ### 1. The Bridge
+
+If your configuration has a Codex, Gemini or `shell` runner, add its [package](runner-plugins.md) with `--with` to every
+`uv tool install` below: `--force` drops the packages that you do not name.
 
 [`torca bridge upgrade`](upgrade.md) takes a backup, migrates the store and runs `torca bridge apply`; note the
 backup path it prints. It refuses to run while `bridge run` holds its lock. Stop the gateway too (leave out its

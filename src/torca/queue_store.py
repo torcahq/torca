@@ -12,20 +12,24 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from torca import queues as rules
+from torca.bases import check_base
 from torca.config.schema import TorcaConfig
+from torca.machines import check_selectors
 from torca.model import ItemState
+from torca.queue_spec import QueueSpec
 from torca.store import Store, Ticket
 
 __all__ = [
     "CONFIG_ACTOR",
     "MOVABLE_STATES",
     "Change",
+    "HandOver",
     "Queue",
     "QueueConflict",
     "QueueEvent",
@@ -35,9 +39,11 @@ __all__ = [
     "add_queue",
     "assign_project_in",
     "assign_queue",
+    "close_queue",
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
+    "hand_over_in",
     "list_queues",
     "project_queue_in",
     "queue_events",
@@ -45,7 +51,10 @@ __all__ = [
     "queue_map",
     "queue_of_ticket",
     "queue_shares_in_effect",
+    "queue_spec_problem",
+    "reconcile_closing",
     "rename_queue",
+    "reopen_queue",
     "restore_queue",
     "set_queue",
     "share_pct",
@@ -55,6 +64,21 @@ __all__ = [
 
 #: Who made the queues of the configured routes.
 CONFIG_ACTOR = "torca:config"
+#: Who closes and opens the queues in a reconcile pass.
+RECONCILE_ACTOR = "torca:reconcile"
+#: The queue a hand-over made closes by itself when none of its tickets is in one of these states.
+BUSY_STATES = (
+    ItemState.HELD,
+    ItemState.READY,
+    ItemState.CLAIMED,
+    ItemState.RUNNING,
+    ItemState.IN_REVIEW,
+)
+#: A queue is closed by hand only when every ticket in it is in one of these states.
+FINISHED_STATES = (ItemState.DONE, ItemState.CANCELLED)
+#: ``origin`` of a queue made by a person, a route or the upgrade, and of one a hand-over made.
+PERSON = "person"
+HANDOVER = "handover"
 #: A ticket can be moved to another queue only while it waits.
 MOVABLE_STATES = (ItemState.HELD, ItemState.READY)
 
@@ -94,15 +118,28 @@ class Queue:
     changed_by: str
     deleted_at: datetime | None = None
     deleted_by: str | None = None
+    machines: tuple[str, ...] | None = None
+    """The selectors of the machines it may use; ``None`` is any machine (QUEUES-MACHINES)."""
+    base: str | None = None
+    """The base branch of its tickets that name none; ``None``: the project's (LEAN-TICKET-BASE)."""
+    closed_at: datetime | None = None
+    """When the queue was closed; ``None`` while it is open (LEAN-QUEUE-CLOSE)."""
+    origin: str = PERSON
+    """``person`` or ``handover``: how the queue was made. Only a hand-over's closes by itself."""
 
     def settings(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "priority": self.priority,
             "weight": self.weight,
             "max_running": self.max_running,
             "default": self.is_default,
         }
+        if self.machines is not None:
+            out["machines"] = list(self.machines)
+        if self.base is not None:
+            out["base"] = self.base
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +192,16 @@ def _queue(row: sqlite3.Row) -> Queue:
         changed_by=row["changed_by"],
         deleted_at=_time(row["deleted_at"]),
         deleted_by=row["deleted_by"],
+        machines=_machines(row),
+        base=row["base"] if "base" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row
+        closed_at=_time(row["closed_at"]) if "closed_at" in row.keys() else None,  # noqa: SIM118
+        origin=row["origin"] if "origin" in row.keys() else PERSON,  # noqa: SIM118 - sqlite3.Row
     )
+
+
+def _machines(row: sqlite3.Row) -> tuple[str, ...] | None:
+    text = row["machines"] if "machines" in row.keys() else None  # noqa: SIM118 - sqlite3.Row
+    return None if text is None else tuple(json.loads(text))
 
 
 def _get(db: sqlite3.Connection, queue_id: str) -> Queue:
@@ -387,6 +433,57 @@ def queue_map(store: Store, config: TorcaConfig) -> QueueMap:
         return _queue_map(db, config)
 
 
+def queue_bases(
+    store: Store, tickets: Iterable[Ticket], config: TorcaConfig | None
+) -> dict[int, tuple[str, str]]:
+    """The queue name and base branch of each of ``tickets`` whose queue has a base.
+
+    With the configuration the queue is the one of :meth:`QueueMap.of`. Without it (a tracker
+    built without one) the queue a person moved the ticket to, else its project's stored queue,
+    else the default queue decides: the queue made from a route needs the configuration. A store
+    without queues yet gives nothing."""
+    wanted = list(tickets)
+    if not wanted:
+        return {}
+    with store.read() as db:
+        if config is not None:
+            try:
+                lookup = _queue_map(db, config)
+            except QueueNotFound:
+                return {}
+            queues, of = lookup.queues, lookup.of
+        else:
+            live = {
+                q.id: q
+                for q in map(_queue, db.execute("SELECT * FROM queues WHERE deleted_at IS NULL"))
+            }
+            default = next((q for q in live.values() if q.is_default), None)
+            if default is None or not any(q.base for q in live.values()):
+                return {}
+            moved = {
+                r["ticket_id"]: r["queue_id"] for r in db.execute("SELECT * FROM ticket_queues")
+            }
+            stored = {
+                r["project"]: r["queue_id"] for r in db.execute("SELECT * FROM project_queues")
+            }
+
+            def of(ticket: Ticket) -> Queue:
+                for found in (moved.get(ticket.id), stored.get(ticket.project)):
+                    if found in live:
+                        return live[found]
+                return default
+
+            queues = live
+    out: dict[int, tuple[str, str]] = {}
+    if not any(q.base for q in queues.values()):
+        return out
+    for ticket in wanted:
+        queue = of(ticket)
+        if queue.base:
+            out[ticket.id] = (queue.name, queue.base)
+    return out
+
+
 def queue_of_ticket(store: Store, ticket: Ticket, config: TorcaConfig) -> Queue:
     """The queue of one ticket: the queue a person moved it to, else its project's stored queue,
     else the queue made from its route, else the default queue."""
@@ -408,15 +505,18 @@ def queue_id_of_item(
 
 def share_pct(queue: Queue, queues: Iterable[Queue]) -> float:
     """The share of ``queue``, in per cent, as the planner gives it: its weight over the weights
-    of the live queues of the same priority (a higher priority goes first, whatever the weights).
-    A deleted queue has none. Rounded to one place, so the same queues always give the same
-    number."""
-    if queue.deleted_at is not None:
+    of the open queues of the same priority (a higher priority goes first, whatever the weights).
+    A deleted or closed queue has none, and does not count for the others.
+    Rounded to one place, so the same queues always give the same number."""
+    if queue.deleted_at is not None or queue.closed_at is not None:
         return 0.0
     total = sum(
         max(1, q.weight)
         for q in queues
-        if q.deleted_at is None and q.priority == queue.priority and q.id != queue.id
+        if q.deleted_at is None
+        and q.closed_at is None
+        and q.priority == queue.priority
+        and q.id != queue.id
     ) + max(1, queue.weight)
     return round(100 * max(1, queue.weight) / total, 1)
 
@@ -474,6 +574,7 @@ def _insert(
     route: str | None,
     now: datetime,
     actor: str,
+    origin: str = PERSON,
 ) -> None:
     db.execute(
         "INSERT INTO queues (id, name, priority, weight, max_running, route, is_default,"
@@ -491,6 +592,15 @@ def _insert(
             actor,
         ),
     )
+    if origin != PERSON:  # a store of the version before has no such column
+        db.execute("UPDATE queues SET origin = ? WHERE id = ?", (origin, queue_id))
+
+
+def _check_base(base: str) -> str:
+    try:
+        return check_base(base)
+    except ValueError as error:
+        raise rules.QueueRuleError(f"base: {error}") from None
 
 
 def _check_priority(priority: str) -> str:
@@ -513,8 +623,12 @@ def add_queue(
     rng: random.Random | None = None,
     projects: Sequence[str] = (),
     config: TorcaConfig | None = None,
+    machines: Sequence[str] | None = None,
+    base: str | None = None,
 ) -> Change:
     """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`).
+    ``machines`` ``None`` lets it use any machine. ``base`` is the base branch of its tickets that
+    name none.
 
     ``projects`` are stored in the new queue in the same transaction (an ``assign`` event): all of
     it is done, or nothing. The caller checks that they exist."""
@@ -522,6 +636,8 @@ def add_queue(
     _check_priority(priority)
     rules.check_weight(weight)
     rules.check_max_running(max_running)
+    if base is not None:
+        base = _check_base(base)
     if name is not None:
         rules.check_name(name, default=default)
     now = store.clock()
@@ -542,6 +658,13 @@ def add_queue(
             now=now,
             actor=actor,
         )
+        if machines is not None:
+            db.execute(
+                "UPDATE queues SET machines = ? WHERE id = ?",
+                (json.dumps(list(check_selectors(machines))), queue_id),
+            )
+        if base is not None:
+            db.execute("UPDATE queues SET base = ? WHERE id = ?", (base, queue_id))
         old: dict[str, Any] = {}
         if default:
             old["default_was"] = _make_default(db, queue_id, now, actor)
@@ -564,10 +687,14 @@ def set_queue(
     weight: int | None = None,
     max_running: int | Keep | None = "keep",
     default: bool = False,
+    machines: Sequence[str] | Keep | None = "keep",
+    base: str | Keep | None = "keep",
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
-    """Change a queue's settings; ``default`` moves the default flag to it.
+    """Change a queue's settings; ``default`` moves the default flag to it. ``machines``
+    ``None`` lets the queue use any machine again, a list binds it (``"keep"``: unchanged).
+    ``base`` ``None`` clears the queue's base branch (``"keep"``: unchanged).
 
     ``detail`` holds ``old`` and ``new``: the settings that changed, before and after
     (``default_was`` is the queue that was the default before)."""
@@ -577,6 +704,10 @@ def set_queue(
         rules.check_weight(weight)
     if max_running != "keep":
         rules.check_max_running(max_running)
+    if machines != "keep" and machines is not None:
+        machines = list(check_selectors(machines))
+    if base != "keep" and base is not None:
+        base = _check_base(base)
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
@@ -589,7 +720,13 @@ def set_queue(
             wanted["weight"] = weight
         if max_running != "keep":
             wanted["max_running"] = max_running
+        if machines != "keep":
+            wanted["machines"] = machines
+        if base != "keep":
+            wanted["base"] = base
         have = queue.settings()
+        have.setdefault("machines", None)
+        have.setdefault("base", None)
         new = {k: v for k, v in wanted.items() if have[k] != v}
         old = {k: have[k] for k in new}
         if default and not queue.is_default:
@@ -601,6 +738,11 @@ def set_queue(
         for column, value in columns.items():
             # ``column`` is one of three names above; values go through parameters.
             db.execute(f"UPDATE queues SET {column} = ? WHERE id = ?", (value, queue.id))  # noqa: S608
+        if "machines" in new:
+            text = None if new["machines"] is None else json.dumps(new["machines"])
+            db.execute("UPDATE queues SET machines = ? WHERE id = ?", (text, queue.id))
+        if "base" in new:
+            db.execute("UPDATE queues SET base = ? WHERE id = ?", (new["base"], queue.id))
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
         return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
@@ -824,7 +966,131 @@ def _assign_in(
     if not new:
         return Change(queue, False, alias)
     _event(db, queue.id, now, actor, "assign", old, new)
+    if "tickets" in new and queue.closed_at is not None:
+        _reopen_in(db, queue, now, actor)
+        queue = _get(db, queue.id)
     return Change(queue, True, alias, detail=detail)
+
+
+@dataclass(frozen=True, slots=True)
+class HandOver:
+    """The queue a new ticket named. ``created``: it was made for this ticket (or earlier in the
+    same call); ``settings_kept``: details were given for a queue that already existed and differ
+    from its own, and were not applied."""
+
+    queue: Queue
+    created: bool
+    settings_kept: bool = False
+
+
+def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -> str | None:
+    """Why a hand-over naming ``spec`` would be refused (a name held by a deleted queue, or an old
+    name of one), or ``None``. Writes nothing; an existing live queue is no problem."""
+    try:
+        _find(db, spec.name, now)
+    except QueueNotFound:
+        return _cannot_make(db, spec.name, now)
+    return None
+
+
+def _cannot_make(db: sqlite3.Connection, name: str, now: datetime) -> str | None:
+    """Why a hand-over cannot make a queue called ``name``, or ``None``."""
+    try:
+        rules.check_name(name)
+    except rules.QueueRuleError as error:
+        return str(error)
+    return _holder(db, name, now)
+
+
+def _ensure_in(
+    db: sqlite3.Connection,
+    spec: QueueSpec,
+    now: datetime,
+    actor: str,
+    rng: random.Random | None,
+) -> HandOver:
+    """The live queue ``spec`` names (its name or an old name within 30 days), made with the given
+    details when there is none. An existing queue is never changed."""
+    details = spec.details()
+    try:
+        queue, _ = _find(db, spec.name, now)
+    except QueueNotFound:
+        pass
+    else:
+        settings = queue.settings()
+        settings.setdefault("base", None)
+        kept = any(settings[key] != value for key, value in details.items())
+        return HandOver(queue, False, kept)
+    if (why := _cannot_make(db, spec.name, now)) is not None:
+        raise QueueConflict(why)
+    queue_id = _new_id(db, rng or random.SystemRandom())
+    _insert(
+        db,
+        queue_id=queue_id,
+        name=spec.name,
+        priority=spec.priority or "normal",
+        weight=spec.weight or 1,
+        max_running=None if spec.max_running in (None, "none") else int(spec.max_running),
+        route=None,
+        now=now,
+        actor=actor,
+        origin=HANDOVER,
+    )
+    if spec.base is not None:
+        db.execute("UPDATE queues SET base = ? WHERE id = ?", (spec.base, queue_id))
+    queue = _get(db, queue_id)
+    _event(db, queue_id, now, actor, "add", {}, queue.settings())
+    return HandOver(queue, True)
+
+
+def hand_over_in(
+    db: sqlite3.Connection,
+    ticket_id: int,
+    spec: QueueSpec,
+    *,
+    now: datetime,
+    actor: str,
+    config: TorcaConfig | None = None,
+    rng: random.Random | None = None,
+    made: Collection[str] = (),
+) -> HandOver:
+    """Put a new ticket in the queue ``spec`` names, inside the caller's transaction: the queue is
+    made first when it is missing, then the ticket is assigned as ``torca queue assign <q>
+    --ticket <id>`` does (:func:`_assign_in`). Nothing is left when the caller's transaction is
+    rolled back, so a refused ticket leaves no queue.
+
+    ``made`` holds the ids of the queues made earlier in the same call: they stay ``created``."""
+    result = _ensure_in(db, spec, now, actor, rng)
+    if result.queue.id in made:
+        result = HandOver(result.queue, True, result.settings_kept)
+    _assign_in(db, result.queue, None, (), (ticket_id,), now, actor, config)
+    # The ticket opened a closed queue again; the answer shows the queue as it is now.
+    return HandOver(_get(db, result.queue.id), result.created, result.settings_kept)
+
+
+def queue_name_of_in(db: sqlite3.Connection, ticket: Ticket, config: TorcaConfig) -> str | None:
+    """The name of the queue ``ticket`` is in, read inside a transaction the caller holds;
+    ``None`` while the store has no queues."""
+    try:
+        return _queue_map(db, config).of(ticket).name
+    except QueueNotFound:
+        return None
+
+
+def move_ticket_in(
+    db: sqlite3.Connection,
+    ticket_id: int,
+    ref: str,
+    *,
+    now: datetime,
+    actor: str,
+    config: TorcaConfig,
+) -> Change:
+    """Move one held or ready ticket to the existing queue ``ref`` (a name, an old name or an id)
+    inside a transaction the caller holds. A queue is never made here: an unknown ``ref`` raises
+    :class:`QueueNotFound`."""
+    queue, alias = _find(db, ref, now)
+    return _assign_in(db, queue, alias, (), (ticket_id,), now, actor, config)
 
 
 def assign_project_in(
@@ -871,6 +1137,126 @@ def unassign_project_in(
         db, old, now, actor, "unassign", {"projects": {project: old}}, {"projects": {project: None}}
     )
     return old
+
+
+# ------------------------------------------------------------------------------ close and open
+
+
+def _tickets_by_queue(
+    db: sqlite3.Connection, config: TorcaConfig, states: Sequence[ItemState]
+) -> dict[str, int]:
+    """How many tickets in ``states`` each queue (by id) has, by :meth:`QueueMap.of`."""
+    lookup = _queue_map(db, config)
+    marks = ", ".join("?" * len(states))
+    ids = [
+        r[0]
+        for r in db.execute(
+            f"SELECT id FROM tickets WHERE state IN ({marks})",  # noqa: S608 - only marks
+            [s.value for s in states],
+        )
+    ]
+    counts: dict[str, int] = {}
+    for ticket_id in ids:
+        ticket = Store.find_ticket(db, ticket_id)
+        if ticket is not None:
+            queue_id = lookup.of(ticket).id
+            counts[queue_id] = counts.get(queue_id, 0) + 1
+    return counts
+
+
+def _close_in(db: sqlite3.Connection, queue: Queue, now: datetime, actor: str) -> None:
+    db.execute("UPDATE queues SET closed_at = ? WHERE id = ?", (_stamp(now), queue.id))
+    _touch(db, queue.id, now, actor)
+    _event(db, queue.id, now, actor, "close", {"closed_at": None}, {"closed_at": _stamp(now)})
+
+
+def _reopen_in(db: sqlite3.Connection, queue: Queue, now: datetime, actor: str) -> None:
+    db.execute("UPDATE queues SET closed_at = NULL WHERE id = ?", (queue.id,))
+    _touch(db, queue.id, now, actor)
+    old = None if queue.closed_at is None else _stamp(queue.closed_at)
+    _event(db, queue.id, now, actor, "reopen", {"closed_at": old}, {"closed_at": None})
+
+
+def close_queue(
+    store: Store,
+    ref: str,
+    *,
+    config: TorcaConfig,
+    actor: str,
+    guard: Guard | None = None,
+) -> Change:
+    """Close any queue by hand but the default queue; refused while it has a ticket that is not
+    done or cancelled. Nothing is deleted. A queue that is closed already is left as it is."""
+    now = store.clock()
+    with store.transaction() as db:
+        queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
+        if queue.is_default:
+            raise QueueConflict(f"queue {queue.name!r} is the default queue and cannot be closed")
+        if queue.closed_at is not None:
+            return Change(queue, False, alias)
+        unfinished = [s for s in ItemState if s not in FINISHED_STATES]
+        if (n := _tickets_by_queue(db, config, unfinished).get(queue.id, 0)) > 0:
+            raise QueueConflict(
+                f"queue {queue.name!r} has {n} ticket{'s' if n != 1 else ''} that "
+                "is not done or cancelled; finish or move them first"
+            )
+        _close_in(db, queue, now, actor)
+        return Change(_get(db, queue.id), True, alias)
+
+
+def reopen_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = None) -> Change:
+    """Open a closed queue again, with its settings as they were. An open queue is left as it is."""
+    now = store.clock()
+    with store.transaction() as db:
+        queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
+        if queue.closed_at is None:
+            return Change(queue, False, alias)
+        _reopen_in(db, queue, now, actor)
+        return Change(_get(db, queue.id), True, alias)
+
+
+def reconcile_closing(
+    store: Store, config: TorcaConfig, *, actor: str = RECONCILE_ACTOR
+) -> tuple[list[Queue], list[Queue]]:
+    """One reconcile pass over the queues, in one transaction: close the queues a hand-over made
+    that have no ticket held, ready, claimed, running or in review, and open again a closed queue
+    that has one (a ticket that came to it by its project or route). Returns the queues closed and
+    the queues opened. A second run over the same state does nothing.
+
+    Left open, whatever their tickets: the default queue, a queue a person made, a queue of a
+    route, a queue with a project stored in it (its tickets of other trackers are not counted), and
+    a deleted queue."""
+    now = store.clock()
+    closed: list[Queue] = []
+    reopened: list[Queue] = []
+    with store.transaction() as db:
+        try:
+            busy = _tickets_by_queue(db, config, BUSY_STATES)
+        except QueueNotFound:
+            return closed, reopened
+        stored = {r["queue_id"] for r in db.execute("SELECT queue_id FROM project_queues")}
+        for row in db.execute(
+            "SELECT * FROM queues WHERE deleted_at IS NULL ORDER BY id"
+        ).fetchall():
+            queue = _queue(row)
+            if queue.closed_at is not None:
+                if queue.id in busy:
+                    _reopen_in(db, queue, now, actor)
+                    reopened.append(_get(db, queue.id))
+            elif (
+                queue.origin == HANDOVER
+                and not queue.is_default
+                and queue.route is None
+                and queue.id not in busy
+                and queue.id not in stored
+            ):
+                _close_in(db, queue, now, actor)
+                closed.append(_get(db, queue.id))
+    return closed, reopened
 
 
 # ----------------------------------------------------------------------------- from config

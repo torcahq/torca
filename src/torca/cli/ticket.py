@@ -123,11 +123,27 @@ def _body(body: str | None, body_file: str | None) -> str | None:
 def _add_lines(config_path: str | None) -> None:
     failed = total = 0
     for result in control.add_lines(config_path, typer.get_binary_stream("stdin")):
+        if isinstance(result, control.LinesQueues):
+            typer.echo(json.dumps(result.model_dump(mode="json")))
+            continue
         total += 1
         failed += result.error is not None
         typer.echo(json.dumps(result.model_dump(mode="json", exclude_none=True)))
     if failed:
         raise PartialSuccess(f"{failed} of {total} line(s) failed")
+
+
+def _queue_lines(queues: list[control.QueueUse]) -> None:
+    """One line per queue the call made, and one for each whose given details were not applied."""
+    for use in queues:
+        if use.created:
+            typer.echo(redact(f"made queue {_clean(use.name)}"))
+        if use.settings_kept:
+            typer.echo(
+                redact(
+                    f"queue {_clean(use.name)} exists: its settings were kept, not the given ones"
+                )
+            )
 
 
 def _preview_lines(view: storyimport.PreviewView) -> list[str]:
@@ -171,6 +187,7 @@ def _add_file(chosen: CliOptions, source: str, *, dry_run: bool, approve: bool, 
     typer.echo(f"added {len(view.tickets)} ticket(s) as {state} in batch {view.batch}")
     for ref, ticket_id in view.tickets.items():
         typer.echo(redact(f"  {_clean(ref)}: ticket {ticket_id}"))
+    _queue_lines(view.queues)
     if not approve:
         typer.echo(f"approve them with: torca ticket approve --batch {view.batch}")
 
@@ -195,6 +212,13 @@ def add(
     priority: Annotated[
         int | None, typer.Option(metavar="N", help="0 to 100, higher first (default 50).")
     ] = None,
+    tracker_priority: Annotated[
+        str | None,
+        typer.Option(
+            metavar="WORD",
+            help="The tracker's own priority, such as P1. Without --priority, torca's follows it.",
+        ),
+    ] = None,
     after: Annotated[
         list[str] | None,
         typer.Option(metavar="ID", help="Wait for this ticket (ID or ref:X). Repeatable."),
@@ -212,6 +236,14 @@ def add(
         str | None,
         typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
     ] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            metavar="B",
+            help="Clone from this branch and open the pull request against it "
+            "(else the queue's, else the project's).",
+        ),
+    ] = None,
     external_ref: Annotated[
         str | None,
         typer.Option(metavar="X", help="Your own id; adding it twice makes one ticket."),
@@ -228,6 +260,10 @@ def add(
     ] = None,
     release: Annotated[
         str | None, typer.Option(metavar="KEY", help="The release it belongs to.")
+    ] = None,
+    queue: Annotated[
+        str | None,
+        typer.Option(metavar="NAME", help="Put it in this queue; made with defaults if missing."),
     ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
@@ -261,6 +297,7 @@ def add(
         "labels": label or None,
         "touches": touches or None,
         "priority": priority,
+        "tracker_priority": tracker_priority,
         "after": _after(after or []) or None,
         "model": model,
         "timeout_s": timeout,
@@ -270,10 +307,12 @@ def add(
         "size": size,
         "start_ref": start_ref,
         "push_to": push_to,
+        "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
         "group": group,
         "release": release,
+        "queue": queue,
         "held": held or None,
     }
     if from_file is not None:
@@ -302,8 +341,104 @@ def add(
         emit_json(view)
     elif view.created:
         typer.echo(f"added ticket {view.id}")
+        _queue_lines(view.queues)
+    elif view.tracker_changed:
+        typer.echo(f"ticket {view.id} already has this external ref; its tracker priority changed")
     else:
         typer.echo(f"ticket {view.id} already has this external ref; nothing added")
+
+
+# ---------------------------------------------------------------------------------------- edit
+
+
+def _edit_lines(config_path: str | None) -> None:
+    failed = total = 0
+    for result in control.edit_lines(config_path, typer.get_binary_stream("stdin")):
+        total += 1
+        failed += result.error is not None
+        typer.echo(json.dumps(result.model_dump(mode="json", exclude_none=True)))
+    if failed:
+        raise PartialSuccess(f"{failed} of {total} line(s) failed")
+
+
+def _change_text(field: str, change: dict[str, Any]) -> str:
+    if field == "body":
+        return f"text changed ({change['old_length']} -> {change['new_length']} characters)"
+    return f"{field}: {change['old']!r} -> {change['new']!r}"
+
+
+@app.command()
+def edit(
+    ctx: typer.Context,
+    ticket_id: Annotated[
+        int | None, typer.Argument(metavar="ID", help="The ticket's number.")
+    ] = None,
+    title: Annotated[str | None, typer.Option(metavar="TITLE")] = None,
+    body: Annotated[str | None, typer.Option(metavar="TEXT", help="The new ticket text.")] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("-F", "--body-file", metavar="FILE", help="Read the text from FILE or -."),
+    ] = None,
+    touches: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="PATH", help="Replace the files it will change; 'none' clears. Repeatable."
+        ),
+    ] = None,
+    after: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="ID", help="Replace what it waits for (ID or ref:X); 'none' clears. Repeatable."
+        ),
+    ] = None,
+    model: Annotated[str | None, typer.Option(metavar="M")] = None,
+    queue: Annotated[
+        str | None, typer.Option(metavar="NAME", help="Move it to this queue, which must exist.")
+    ] = None,
+    base: Annotated[
+        str | None, typer.Option(metavar="B", help="The base branch; 'none' clears.")
+    ] = None,
+    json_source: Annotated[
+        str | None,
+        typer.Option("--json", metavar="-", help="With -: read one edit per JSON line from stdin."),
+    ] = None,
+) -> None:
+    """Change a held or ready ticket; a field left out stays as it is."""
+    chosen = options(ctx)
+    cleared = ["none"]
+    given: dict[str, Any] = {
+        "title": title,
+        "body": _body(body, body_file),
+        "model": model,
+        "queue": queue,
+    }
+    if touches is not None:
+        given["touches"] = "none" if touches == cleared else touches
+    if after is not None:
+        given["after"] = "none" if after == cleared else _after(after)
+    if base is not None:
+        given["base"] = base
+    given = {k: v for k, v in given.items() if v is not None}
+    if json_source is not None:
+        if json_source != "-":
+            raise typer.BadParameter("--json reads from stdin: use --json -")
+        if ticket_id is not None or given:
+            raise typer.BadParameter("--json - takes everything from its lines: give no ID")
+        with _failures():
+            _edit_lines(_config(chosen))
+        return
+    if ticket_id is None:
+        raise typer.BadParameter("ID is required")
+    with _failures():
+        view = control.edit(_config(chosen), ticket_id, control.parse_edit(given))
+    if chosen.json_output:
+        emit_json(view)
+    elif not view.changed:
+        typer.echo(f"ticket {view.id} already has these values; nothing changed")
+    else:
+        typer.echo(f"edited ticket {view.id}")
+        for field, change in view.changes.items():
+            typer.echo(f"  {_clean(_change_text(field, change))}")
 
 
 # ------------------------------------------------------------------------------- list and show
@@ -413,6 +548,23 @@ def _waiting_text(view: control.TicketDetailView) -> str | None:
     return f"{view.waiting} (since {view.waiting_since.isoformat()})"
 
 
+def _base_line(view: control.TicketDetailView) -> str | None:
+    """The base branch a job of the ticket uses, and where that came from."""
+    if view.resolved_base is None:
+        return None
+    source = (view.base_source or "project").replace(":", " ", 1)
+    kept = ", kept from the first claim" if view.base_kept else ""
+    return redact(f"{view.resolved_base} ({source}{kept})")
+
+
+def _tracker_text(view: control.TicketDetailView) -> str | None:
+    if view.tracker_priority is None:
+        return None
+    how = "followed" if view.follows_tracker else "set by hand"
+    differs = ", differs from the map" if view.tracker_differs else ""
+    return f"{view.tracker_priority!r} ({how}{differs})"
+
+
 @app.command()
 def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
@@ -432,6 +584,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("priority", f"{view.priority} ({view.band})"),
         ("priority set by", view.priority_set_by),
         ("priority set", view.priority_set_at.isoformat() if view.priority_set_at else None),
+        ("tracker priority", _tracker_text(view)),
         ("labels", ", ".join(view.labels) or None),
         ("touches", ", ".join(view.touches) or None),
         ("external ref", view.external_ref),
@@ -442,6 +595,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         ("start ref", view.start_ref),
         ("push to", view.push_to),
+        ("base", _base_line(view)),
         ("runs", view.runs),
         ("attempts", view.attempts),
         ("infra failures", view.infra_failures),
@@ -572,20 +726,59 @@ def set_command(
     ctx: typer.Context,
     ticket_id: TicketId,
     priority: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--priority",
             metavar="urgent|high|normal|low|N",
             help="A band, or a number from 0 to 100.",
         ),
-    ],
+    ] = None,
+    follow_tracker: Annotated[
+        bool,
+        typer.Option(
+            "--follow-tracker",
+            help="Let the priority follow the tracker's again, through tracker_priorities.",
+        ),
+    ] = False,
+    tracker_priority: Annotated[
+        str | None,
+        typer.Option(
+            "--tracker-priority",
+            metavar="WORD",
+            help="Store the tracker's new priority word (for a tracker sync); any state.",
+        ),
+    ] = None,
     json_output: JsonFlag = False,
 ) -> None:
-    """Change the priority of a held or ready ticket."""
+    """Change the priority of a held or ready ticket, or the tracker's priority of a ticket."""
     chosen = options(ctx)
+    as_json = json_output or chosen.json_output
+    if sum((priority is not None, follow_tracker, tracker_priority is not None)) != 1:
+        raise typer.BadParameter(
+            "give exactly one of --priority, --follow-tracker and --tracker-priority"
+        )
+    if tracker_priority is not None:
+        with _failures():
+            change = control.set_tracker_priority(_config(chosen), ticket_id, tracker_priority)
+        if as_json:
+            emit_json(change)
+        elif not change.changed:
+            word = change.tracker_priority
+            typer.echo(f"ticket {change.id} has tracker priority {word!r} already")
+        else:
+            typer.echo(
+                f"tracker priority of ticket {change.id} is {change.tracker_priority!r}; "
+                f"priority {change.old_priority} -> {change.priority}"
+                + ("" if change.follows_tracker else " (set by hand, kept)")
+            )
+        return
     with _failures():
-        view = control.set_priority(_config(chosen), ticket_id, priority)
-    _line_change(view, json_output or chosen.json_output, "changed")
+        if follow_tracker:
+            view = control.follow_tracker(_config(chosen), ticket_id)
+        else:
+            assert priority is not None  # noqa: S101 - one of the three, checked above
+            view = control.set_priority(_config(chosen), ticket_id, priority)
+    _line_change(view, as_json, "changed")
 
 
 @app.command("move")

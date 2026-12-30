@@ -49,7 +49,6 @@ See [config-migrate.md](config-migrate.md).
 | `repos` | table | empty | torca repos |
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | empty | the merge gate |
-| `merger` | table | empty | the merger: merges ready pull requests; testing the head comes later ([merger.md](merger.md)) |
 | `gateway` | table | empty | the gateway |
 | `tiers` | tables | none | how hard a ticket is |
 | `sizes` | tables | none | how big a ticket is |
@@ -119,7 +118,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `tier` | string | from `[defaults]` | a `[tiers.<name>]` |
 | `size` | string | from `[defaults]` | a `[sizes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
-| `base_branch` | string | `main` | where work starts and pull requests go |
+| `base_branch` | string | `main` | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
 | `branch_slug` | string | `{title}` | the readable part of the result branch; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `publisher` | string | **required** | a `[publishers.<name>]` |
@@ -136,6 +135,7 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `context_repos` | list of tables | `[]` | extra repositories cloned into the workspace |
 | `repo_settings` | `ignore`, `instructions_only` or `allow` | from the runner | what of the repository's agent settings is loaded; `instructions_only` is its `CLAUDE.md` files |
 | `cleanup` | table | empty | what is deleted from a finished job's workspace |
+| `tracker_priorities` | table of word = 0-100 | empty | torca's priority for each tracker priority word, such as `P1 = 80`, for tickets that follow their tracker; a word not in it gives 50, and no value reaches Urgent. See [ticket queues](ticket-queues.md#the-trackers-priority) |
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
 | `budget` | table | empty | this project's caps per day and month |
@@ -143,7 +143,6 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
-| `merger` | table | empty | torca merges this project's pull requests into its integration branch; testing the head comes later; see [merger.md](merger.md) |
 | `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
 | `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
 
@@ -214,37 +213,6 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 | `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
 | `max_batch` | integer | `12` | at most this many results in one batch candidate |
 | `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
-
-### torca.toml: `[projects.<name>.merger]`
-
-See [merger.md](merger.md). **Partly active in this version**: ready pull requests are merged; testing the
-head of the base branch comes later. Start with `dry_run = true`. Unset keys take the value of [`[merger]`](#torcatoml-merger). With the merger
-on, `base_branch` may not be one of `never_merge_into`, `[projects.<name>.gate]` must be off, and
-the forge publisher (`publisher` of this table, else `promote_via`, else the project's `publisher`)
-must have the merger methods.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `enabled` | boolean | from `[merger]` | let torca merge this project's pull requests into its base branch |
-| `policy` | `merge_first` | from `[merger]` | merge, then test the head of the base branch |
-| `batch_size` | integer 1-100 | from `[merger]` | most merges per pass |
-| `interval` | duration | from `[merger]` | least time between two merge rounds; `0` = every pass |
-| `test_delay` | duration | from `[merger]` | wait this long after the last merge before testing the head |
-| `max_untested` | integer | from `[merger]` | stop merging while more merged pull requests than this have no test result |
-| `method` | `merge` or `squash` | from `[merger]` | how a pull request is merged |
-| `test` | list of strings | the `verify` commands | what a test run runs |
-| `test_timeout` | duration | the project's `timeout_s` | how long a test run may take |
-| `require` | list of `proof`, `checks`, `approved`, `ticket` | from `[merger]` | what makes a pull request ready |
-| `while_red` | `hold` or `merge` | from `[merger]` | whether ordinary pull requests merge while the head is red |
-| `on_red` | `fix` | from `[merger]` | after the breaking pull request is found: open a fix ticket |
-| `retest_red` | integer 0-2 | from `[merger]` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | from `[merger]` | fix tickets while the head stays red before it needs a person |
-| `on_draft` | `leave` or `rebuild` | from `[merger]` | a draft pull request (verify failed): rebuild its ticket, or only list it |
-| `retarget_from` | list of strings | from `[merger]` | a pull request still aimed at one of these branches is retargeted to the base once |
-| `delete_branch` | boolean | from `[merger]` | delete the head branch after the merge (only under `branch_prefix`) |
-| `hold_paths` | list of globs | from `[merger]` | a pull request that changes such a file waits for a person (`!` takes files out; the last match wins) |
-| `dry_run` | boolean | from `[merger]` | write what would be merged as rows and events; call nothing that writes to the forge |
-| `publisher` | string | `promote_via`, else the project's `publisher` | this table only, not `[merger]`: the `[publishers.<name>]` the merger works through, e.g. a GitHub App made for merging; it must be able to merge in the project's `repo`. Publishing, promote, landing, test runs and the tokens lent to jobs keep the project's publishers |
 
 ### torca.toml: `[projects.<name>.landing]`
 
@@ -378,7 +346,11 @@ See [outages.md](outages.md) and [hosts.md](hosts.md).
 | `route_starved_after_s` | duration | `15m` | a `route_starved` notice when a ready ticket's route has had no fresh, accepting host this long |
 | `api_grace_s` | duration | `10m` | accepted, not passed to workers in Release 1 |
 | `host_forget_after_s` | duration | `7d` | a host silent this long is forgotten |
+| `queue_idle_after_s` | duration | `6h` | a `queue_idle` notice when a queue has had tickets that could start and started none this long; `0` switches it off ([ticket-queues.md](ticket-queues.md#when-a-queue-starts-nothing)) |
 | `work_stuck_after_s` | duration | `30m` | a `work_stuck` notice when every ready ticket has waited this long, with no job running and a host free, for a ticket that needs a person ([operations.md](operations.md)) |
+
+A queue a hand-over made closes at a reconcile pass when its work is done; there is nothing to set
+([ticket-queues.md](ticket-queues.md#closing-a-queue)).
 
 ### torca.toml: `[repos]`
 
@@ -420,34 +392,11 @@ See [gate.md](gate.md).
 | `method` | `merge`, `squash` or `rebase` | `squash` | how the gate merges |
 | `required_checks` | list of strings | unset (every check) | names of the checks whose failure blocks |
 
-### torca.toml: `[merger]`
+### torca.toml: `[merger]` and `[projects.<name>.merger]` (removed)
 
-See [merger.md](merger.md). **Partly active in this version** (see above). The defaults of every
-[`[projects.<name>.merger]`](#torcatoml-projectsnamemerger), and two keys of the merger as a whole.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `enabled` | boolean | `false` | the merger is on for every project that does not say otherwise |
-| `policy` | `merge_first` | `merge_first` | merge, then test the head of the base branch |
-| `batch_size` | integer 1-100 | `12` | most merges per pass |
-| `interval` | duration | `0` | least time between two merge rounds; `0` = every pass |
-| `test_delay` | duration | `2m` | wait this long after the last merge before testing the head, so a burst is tested once |
-| `max_untested` | integer | `24` | stop merging while more merged pull requests than this have no test result |
-| `method` | `merge` or `squash` | `merge` | how a pull request is merged; `rebase` is refused |
-| `test` | list of strings | unset (the project's `verify` commands) | what a test run runs |
-| `test_timeout` | duration | unset (the project's `timeout_s`) | how long a test run may take |
-| `require` | list of `proof`, `checks`, `approved`, `ticket` | `["proof", "ticket"]` | what makes a pull request ready |
-| `while_red` | `hold` or `merge` | `hold` | whether ordinary pull requests merge while the head is red |
-| `on_red` | `fix` | `fix` | after the breaking pull request is found: open a fix ticket |
-| `retest_red` | integer 0-2 | `1` | retries of a red run on the same commit before it counts |
-| `max_fix_attempts` | integer 0-5 | `2` | fix tickets while the head stays red before it needs a person |
-| `on_draft` | `leave` or `rebuild` | `rebuild` | a draft pull request (verify failed): rebuild its ticket, or only list it |
-| `retarget_from` | list of strings | `[]` | a pull request still aimed at one of these branches is retargeted to the base once |
-| `delete_branch` | boolean | `true` | delete the head branch after the merge (only under `branch_prefix`) |
-| `hold_paths` | list of globs | `[]` | a pull request that changes such a file waits for a person (`!` takes files out; the last match wins); see [merger.md](merger.md#paths-that-wait-for-a-person) |
-| `dry_run` | boolean | `false` | write what would be merged as rows and events; call nothing that writes to the forge (how the merger is first switched on) |
-| `api_reserve` | integer | `1000` | GitHub calls per hour the merger leaves to the rest of torca |
-| `never_merge_into` | list of strings | `["main", "master", "production", "release/*"]` | branches (or globs) the merger never merges into; you may add to the list, not take these four out |
+The merger moved to `torca-merger` ([merger.md](merger.md)). A file that still has `[merger]` or a project's
+`merger` table loads: `torca config validate` exits 0 and names each such table as a warning, and torca logs the
+same warning at start-up. The settings are ignored. Take them out when every Bridge and worker runs this version.
 
 ### torca.toml: `[gateway]`
 
@@ -496,7 +445,7 @@ See [writing-tickets.md](writing-tickets.md) and [kinds.md](kinds.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body; `[]` for none |
+| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
 | `kinds` | tables | none | `[tickets.kinds]`, one entry per `kind:<name>` label |
 | `label_prefix` | table | empty | how the labels torca reads begin |
@@ -740,7 +689,7 @@ See [accounts.md](accounts.md) and [sandbox.md](sandbox.md).
 
 ### Runner `codex_cli`
 
-See [runner-codex.md](runner-codex.md).
+See [runner-codex.md](../plugins/torca-runner-codex/docs/runner-codex.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -751,21 +700,21 @@ See [runner-codex.md](runner-codex.md).
 
 ### Runner `gemini_cli`
 
-See [runner-gemini.md](runner-gemini.md).
+See [runner-gemini.md](../plugins/torca-runner-gemini/docs/runner-gemini.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `credentials` | `host_login` or secret ref | `host_login` | the service user's own login, or an API key |
 | `options` | table | `{}` | the `options.` keys below |
 | `repo_settings` | `ignore`, `instructions_only` or `allow` | the runner's or project's `repo_settings` | `options.`: what of the repository's agent settings is loaded |
-| `approval` | `allowlist` or `all` | `allowlist` | `options.`: `all` runs every tool; [needs `bwrap`](runner-gemini.md#options) |
+| `approval` | `allowlist` or `all` | `allowlist` | `options.`: `all` runs every tool; [needs `bwrap`](../plugins/torca-runner-gemini/docs/runner-gemini.md#options) |
 | `allowed_tools` | list of strings | read and edit files | `options.`: tool names; `run_shell_command(<prefix>)` limits shell commands |
 | `cli_path` | string | `gemini` on `PATH` | `options.`: the binary to run |
 | `permission_mode` | string | the runner's `permission_mode` | `options.`: set by torca; not used by Gemini |
 
 ### Runner `shell`
 
-All keys are in `[runners.<name>.options]`. See [runners-shell.md](runners-shell.md), also for which of them reach workers.
+All keys are in `[runners.<name>.options]`. See [runners-shell.md](../plugins/torca-runner-shell/docs/runners-shell.md), also for which of them reach workers.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

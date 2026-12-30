@@ -54,12 +54,15 @@ kind.
 
 ## Agents and forges
 
+Runners other than Claude are packages: `pip install torca-runner-codex` (or `-gemini`, `-shell`), see
+[where the runners went](docs/runner-plugins.md).
+
 | Agent | Runner `type` | Notes |
 |---|---|---|
 | Claude | `claude_agent` | the default; uses the worker's own Claude login or an API key |
-| [Codex CLI](docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
-| [Gemini CLI](docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
-| [Any command](docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
+| [Codex CLI](plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
+| [Gemini CLI](plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
+| [Any command](plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
 
 | Forge | Publisher `type` | Notes |
 |---|---|---|

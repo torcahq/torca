@@ -1,0 +1,80 @@
+{
+ "codex_cli_spawn_failed": {
+  "detail": "could not start codex: No such file or directory",
+  "error_kind": "spawn_failed",
+  "outcome": "infra_failure",
+  "quota": null,
+  "runner_version": null,
+  "session_ref": null,
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": []
+ },
+ "codex_cli_success": {
+  "detail": "agent finished",
+  "error_kind": null,
+  "outcome": "success",
+  "quota": null,
+  "runner_version": "0.46.0",
+  "session_ref": "0199a213-81c0-7800-8aa1-bbab2a035a53",
+  "summary_md": "Repo contains docs, sdk, and examples directories.",
+  "usage": {
+   "cache_read": 24448,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": 315,
+   "tokens_out": 122,
+   "turns": 1
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-22T10:40:00Z",
+    "utilization": 0.12,
+    "window": "five_hour"
+   },
+   {
+    "resets_at": "2025-12-28T05:33:20Z",
+    "utilization": 0.405,
+    "window": "seven_day"
+   }
+  ]
+ },
+ "codex_cli_usage_limit": {
+  "detail": "Codex: You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.",
+  "error_kind": "usage_limit",
+  "outcome": "quota_exhausted",
+  "quota": {
+   "kind": "usage_window",
+   "resets_at": "2025-12-22T10:40:00Z",
+   "scope": "five_hour"
+  },
+  "runner_version": "0.46.0",
+  "session_ref": "t-2",
+  "summary_md": "",
+  "usage": {
+   "cache_read": null,
+   "cache_write": null,
+   "cost_is_estimate": true,
+   "cost_usd": null,
+   "tokens_in": null,
+   "tokens_out": null,
+   "turns": null
+  },
+  "windows": [
+   {
+    "resets_at": "2025-12-22T10:40:00Z",
+    "utilization": 1.0,
+    "window": "five_hour"
+   }
+  ]
+ }
+}
