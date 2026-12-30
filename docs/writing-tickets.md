@@ -142,6 +142,36 @@ torca release show 2.0
 neither number and are shown apart; the cost includes them. In YAML, quote a release that looks like a number
 (`release: "2.0"`).
 
+## Adding a file again, and fix tickets
+
+A ticket of a story file may also give `external_ref`, `push_to`, `start_ref`, `timeout_s`, `max_turns` and
+`publisher`, with the meaning and checks they have in a line of `torca ticket add --json -`. (`budget_usd` is not
+one of them: a budget belongs to a queue, see [budgets](budgets.md).) `publisher` only counts for a repository
+the file names by its address and that is not known yet: it picks the publisher when more than one could serve
+the host, and tickets of one new repository must give the same one. For a known repository it is ignored.
+
+```yaml
+schema: torca.tickets/1
+tickets:
+  - ref: fix-header
+    title: Fix the CSV export header
+    project: api
+    external_ref: export-fix-1     # the same file added again makes no second ticket
+    push_to: add-csv-export        # the branch of the open pull request it fixes
+    body: ...
+```
+
+- **Adding again is safe.** A ticket whose `external_ref` is in the store is not added and not changed (its state,
+  text and queue stay); its id serves the `after` of the other tickets of the file. A file whose tickets all exist adds
+  nothing: no queue, no batch (`batch` is `null`).
+- The answer has, per ref, `id`, `created` (true or false) and `state`, in `refs` beside `tickets` (ref to id, as
+  before).
+- The same `external_ref` twice in one file is a problem of the file, and so is one that belongs to a ticket of another
+  repository (the problem names that ticket).
+- `after` also takes `ref:<external_ref>` for an existing ticket, as `torca ticket add --after ref:X` does.
+- `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). With `touches` the ticket would
+  wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
+
 ## Handing tickets over with their queue
 
 A planner can name the [ticket queue](ticket-queues.md) of the tickets it writes, so that one command hands the work
@@ -177,8 +207,8 @@ torca ticket add "Add CSV export" --repo api --queue clarify
 - **An existing queue is never changed.** Details that differ from its own are not applied; the answer says
   `settings_kept`, and the text form says so too.
 - The ticket is put in the queue as `torca queue assign <q> --ticket <id>` does it (same table, same event). A ticket
-  that already exists (same `external_ref`) is left where it is and makes no queue. Adding a story file again adds its
-  tickets again, but its queue is the same one.
+  that already exists (same `external_ref`) is left where it is and makes no queue; see
+  [Adding a file again](#adding-a-file-again-and-fix-tickets).
 - Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
 - A queue made this way is marked as made by a hand-over, so it
   [closes by itself](ticket-queues.md#closing-a-queue) when none of its tickets is held, ready, claimed, running or in

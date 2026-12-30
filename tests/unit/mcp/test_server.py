@@ -189,3 +189,27 @@ def test_validate_reports_errors() -> None:
 
     session(check)
     assert Store.in_data_dir().list_tickets() == []
+
+
+def test_tickets_add_twice_and_fix_ticket_warning() -> None:
+    async def check(client: Client) -> None:
+        story = document(ticket("one", external_ref="x-one"))
+        first = await call(client, "tickets_add", {"story_file": story})
+        again = await call(client, "tickets_add", {"story_file": story})
+        assert again["batch"] is None
+        assert again["approve_with"] is None
+        assert again["created"] == 0
+        assert again["tickets"] == first["tickets"]
+        assert again["refs"]["one"] == {
+            "id": first["tickets"]["one"],
+            "created": False,
+            "state": "held",
+        }
+        fix = document(ticket("fix", push_to="feature", touches=["src/"]))
+        checked = await call(client, "tickets_validate", {"story_file": fix})
+        assert checked["valid"] is True
+        assert [w["field"] for w in checked["warnings"]] == ["push_to"]
+        known = await call(client, "tickets_validate", {"story_file": story})
+        assert known["tickets"][0]["created"] is False
+
+    session(check)

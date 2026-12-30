@@ -48,7 +48,15 @@ def _example(config: TorcaConfig) -> dict[str, Any]:
         project=project,
         after=["export"],
     )
-    story = StoryFile.model_validate({"schema": SCHEMA_NAME, "tickets": [first, second]})
+    fix = StoryTicket(
+        ref="export-fix",
+        title="Fix the CSV export header",
+        body=body,
+        project=project,
+        external_ref="export-fix-1",
+        push_to="add-csv-export",
+    )
+    story = StoryFile.model_validate({"schema": SCHEMA_NAME, "tickets": [first, second, fix]})
     return story.model_dump(mode="json", by_alias=True, exclude_defaults=True)
 
 
@@ -98,6 +106,11 @@ def _text(view: GuideView) -> str:
         "queue (optional, on a ticket or once for the file) names the queue, or gives name, "
         "priority, weight and max_running; a missing queue is made. Without it the default rules "
         "choose.",
+        "external_ref (optional) is your own id: a ticket whose external_ref exists is not added "
+        "and not changed, so a file can be added again safely; after may name it as "
+        "ref:<external_ref>.",
+        "push_to (optional) is an open pull request's branch: the ticket is a fix that pushes onto "
+        "it (leave touches out). start_ref, timeout_s, max_turns and publisher are optional too.",
         "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",
