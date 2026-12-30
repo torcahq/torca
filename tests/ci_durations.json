@@ -14,7 +14,6 @@
   "tests/integration/test_budget.py": 0.1,
   "tests/integration/test_drain.py": 43.1,
   "tests/integration/test_e2e.py": 38.5,
-  "tests/integration/test_e2e_fallback.py": 8.6,
   "tests/integration/test_e2e_outcomes.py": 137.6,
   "tests/integration/test_e2e_pause.py": 186.9,
   "tests/integration/test_e2e_routing.py": 144.3,

@@ -25,7 +25,7 @@ def read(name: str) -> dict[str, Any]:
 
 
 def test_team_example_files() -> None:
-    """Every TOML file validates, no file names anything private, and the chain has two steps."""
+    """Every TOML file validates, no file names anything private, and the default model is set."""
     for host in HOSTS:
         args = ["--config", str(TEAM / "torca.toml"), "--host-config", str(TEAM / host)]
         done = CliRunner().invoke(app, [*args, "config", "validate"])
@@ -35,5 +35,5 @@ def test_team_example_files() -> None:
         text = re.sub(r"(?m)^\[.*$", "", path.read_text(encoding="utf-8"))
         assert problems(text) == [], path.name
     config = read("torca.toml")
-    chain = config["tiers"][config["defaults"]["tier"]]["chain"]
-    assert [step["runner"] for step in chain] == ["claude", "codex"]
+    assert config["defaults"]["model"] == "sonnet"
+    assert "tiers" not in config
