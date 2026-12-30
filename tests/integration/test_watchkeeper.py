@@ -208,7 +208,7 @@ def test_run_starts_worker_child_and_stops_on_sigterm(
     env = _setup(tmp_path, configured)
     log = (tmp_path / "watchkeeper.log").open("wb")
     keeper = subprocess.Popen(  # noqa: S603 - our own CLI
-        [*_torca(), "-v", "worker", "run"],
+        [*_torca(), "--verbose", "worker", "run"],
         env=env,
         stdout=log,
         stderr=subprocess.STDOUT,

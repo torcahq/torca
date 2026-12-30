@@ -1,7 +1,6 @@
 """``[repos.<name>]`` and the old ``[projects.<name>]`` (LEAN-REPOS-CONFIG)."""
 
 import json
-import logging
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,7 @@ from typer.testing import CliRunner
 
 from torca.cli.main import app
 from torca.config import migrate as migration
-from torca.config.load import ConfigError, load_config
+from torca.config.load import ConfigError, load_config, settings_notices
 
 PUBLISHER = '\n[publishers.github]\ntype = "github"\n'
 
@@ -34,16 +33,12 @@ def test_a_file_with_repos_tables(tmp_path: Path) -> None:
     assert config.profile_section("api") == "repos"
 
 
-def test_a_file_with_projects_tables_warns_once_per_file(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_file_with_projects_tables_is_named_once_per_file(tmp_path: Path) -> None:
     main = write(tmp_path / "torca.toml", PUBLISHER + profile("projects", "api"))
     write(tmp_path / "projects" / "web.toml", profile("projects", "web"))
-    with caplog.at_level(logging.WARNING):
-        config = load_config(main)
-    assert sorted(config.projects) == ["api", "web"]
-    warned = [r.getMessage() for r in caplog.records if "old name of [repos" in r.getMessage()]
-    assert len(warned) == 2
+    assert sorted(load_config(main).projects) == ["api", "web"]
+    named = [n for n in settings_notices(main) if "old name of [repos" in n]
+    assert len(named) == 2
 
 
 def test_two_names_in_the_two_tables_and_the_folder(tmp_path: Path) -> None:

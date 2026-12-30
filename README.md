@@ -74,6 +74,7 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
+- [CLI reference](docs/cli.md): the options of `torca`, help and the version
 - [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
 - [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
 - [The merge gate, the batch train and `torca review`: where they went](docs/removed-gate.md)

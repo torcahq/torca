@@ -29,10 +29,6 @@ REMOVED_MESSAGE = "no longer part of torca, ignored"
 REMOVED_REPOS_MESSAGE = "no longer part of torca, ignored (docs/removed-repos.md)"
 """What a file is told about ``[repos]`` and ``promote``, which left torca with torca repos."""
 
-_warned: set[tuple[str, str]] = set()
-"""``(file, key)`` pairs this process has logged, so a long-lived process logs each once. Only
-the log is deduplicated; nothing else reads it."""
-
 
 class ConfigError(Exception):
     """A configuration that cannot be used.
@@ -277,14 +273,37 @@ def legacy_tables(path: str | os.PathLike[str] | None = None) -> list[tuple[str,
     return [(str(file), PROJECTS_TABLE_MESSAGE) for file in profiles.legacy_files]
 
 
+def settings_notices(
+    path: str | os.PathLike[str] | None = None,
+    host_path: str | os.PathLike[str] | None = None,
+) -> list[str]:
+    """One line for each old name and each setting of a removed part in ``torca.toml`` (with
+    ``projects/``) and ``host.toml``. None of them is an error, so loading a file says nothing:
+    ``config validate``, ``config migrate``, ``doctor`` and the start of a service do."""
+    removed = [*removed_settings(path), *removed_settings(host_path, host=True)]
+    return [
+        *(f"{file}: {message}" for file, message in legacy_tables(path)),
+        *(f"{file}: [{key}] is {message}" for file, key, message in removed),
+    ]
+
+
+def log_settings_notices(
+    path: str | os.PathLike[str] | None = None,
+    host_path: str | os.PathLike[str] | None = None,
+) -> None:
+    """Log :func:`settings_notices`; a long-running service calls this once, when it starts."""
+    for notice in settings_notices(path, host_path):
+        _log.warning("%s", notice)
+
+
 def load_config(path: str | os.PathLike[str] | None = None, *, store: bool = True) -> TorcaConfig:
     """Load ``torca.toml``.
 
     The file is ``path`` (the ``--config`` option), else ``TORCA_CONFIG``, else ``torca.toml``
     in the config folder. Only the last may be absent, which gives the built-in defaults.
     The profiles (``[repos.<name>]``, and the old ``[projects.<name>]``) of the files of
-    ``projects/`` next to it are merged in. Settings of a removed part are ignored
-    with a warning in the log (:func:`removed_settings`). Raises :class:`ConfigError`.
+    ``projects/`` next to it are merged in. Settings of a removed part are ignored, and old
+    names are read, without a word here (:func:`settings_notices`). Raises :class:`ConfigError`.
 
     Once the repositories were imported into the Bridge's store, ``projects`` is what the store
     holds (LEAN-REPOS-DB); ``store=False`` does not look at the store (``torca restore`` must not
@@ -293,14 +312,7 @@ def load_config(path: str | os.PathLike[str] | None = None, *, store: bool = Tru
     data, source, profiles = _load_data(path)
     old_repos = data.get("repos")
     legacy_path = old_repos.get("path") if isinstance(old_repos, dict) else None
-    for file, key, message in _drop_removed(data, source, profiles):
-        if (file, key) not in _warned:
-            _warned.add((file, key))
-            _log.warning("%s: [%s] is %s", file, key, message)
-    for legacy in profiles.legacy_files:
-        if (str(legacy), "projects") not in _warned:
-            _warned.add((str(legacy), "projects"))
-            _log.warning("%s: %s", legacy, PROJECTS_TABLE_MESSAGE)
+    _drop_removed(data, source, profiles)
     try:
         config = _validate(TorcaConfig, data, source)
         if problems := _dangling_references(config):
@@ -324,10 +336,7 @@ def load_host_config(path: str | os.PathLike[str] | None = None) -> HostConfig:
     named = path or os.environ.get(HOST_CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "host.toml"
     data = _read_toml(source) if named or source.exists() else {}
-    for file, key, message in _drop_removed(data, source):
-        if (file, key) not in _warned:
-            _warned.add((file, key))
-            _log.warning("%s: [%s] is %s", file, key, message)
+    _drop_removed(data, source)
     return _validate(HostConfig, data, source)
 
 

@@ -207,7 +207,7 @@ def test_token_never_printed(
     # A server that echoes the token back must not get it into the output.
     http.get(REPO).mock(return_value=httpx.Response(401, json={"message": token}))
 
-    for arguments in (["doctor"], ["doctor", "--json"], ["-vv", "doctor"]):
+    for arguments in (["doctor"], ["doctor", "--json"], ["--verbose", "--verbose", "doctor"]):
         result = _run(*arguments)
         assert result.exit_code == 4, result.output
         for part in ("FAKE", "second-line"):
