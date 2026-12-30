@@ -1,0 +1,36 @@
+[project]
+name = "torca-forge-gitlab"
+dynamic = ["version"]
+description = ""
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["torca"]
+
+# torca finds the forge by this entry point (docs/writing-plugins.md); the name is the `type` of
+# `[publishers.<name>]`.
+[project.entry-points."torca.publishers"]
+gitlab = "torca_forge_gitlab.publisher:GitlabPublisher"
+
+[dependency-groups]
+# The fakes and conformance suites the tests of this package run (plugins/torca-testing).
+dev = ["torca-testing"]
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "../.." }
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/torca_forge_gitlab"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs"]
+
+[tool.uv.sources]
+# torca from this repository (a workspace member); a released package depends on a released torca.
+torca = { workspace = true }
+torca-testing = { workspace = true }

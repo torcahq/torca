@@ -14,8 +14,8 @@ _MARKED_DIRS = ("integration", "chaos")
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Mark tests by directory, so that an unmarked one never runs in a plain ``pytest``, and
     stretch each test's own time limit (``@pytest.mark.timeout``) by ``TORCA_TEST_TIME_SCALE``,
-    as its waits are (see :func:`torca.testing.prefect_harness.time_scale`)."""
-    from torca.testing.prefect_harness import time_scale
+    as its waits are (see :func:`torca_testing.prefect_harness.time_scale`)."""
+    from torca_testing.prefect_harness import time_scale
 
     scale = time_scale()
     for item in items:
@@ -42,6 +42,16 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     """A developer's ``TORCA_BRIDGE`` would send the commands under test to a live Bridge."""
     monkeypatch.delenv("TORCA_BRIDGE", raising=False)
     monkeypatch.delenv("TORCA_REMOTE_CMD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _the_default_branch_is_main(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository without a ``base_branch`` has ``main``, as if the access check had read it.
+    A test of the unknown case has the mark ``unknown_base``."""
+    if request.node.get_closest_marker("unknown_base") is None:
+        monkeypatch.setattr("torca.bases._UNREAD", "main")
 
 
 @pytest.fixture(autouse=True)

@@ -17,7 +17,10 @@ from torca.plugins import (
     Publisher,
     PublisherAuthError,
     PublisherError,
+    PublisherUnavailable,
     PublishRequest,
+    RepoNotReachable,
+    RepoReader,
     WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
@@ -322,6 +325,40 @@ def test_healthcheck_reports_admin_warning(
 
 
 @respx.mock
+def test_default_branch_needs_only_the_read_token(tmp_path: Path):
+    """A Bridge holds a read token, often no push token (docs/configuration.md)."""
+    ref = secret_file(tmp_path, "read-only", READ_TOKEN)
+    reader = GithubPublisher(read_token=ref, resolver=SecretResolver())
+    assert isinstance(reader, RepoReader)
+    route = respx.get(f"{API}/repos/acme/web").mock(
+        return_value=httpx.Response(
+            200, json={"default_branch": "trunk", "permissions": {"pull": True, "push": False}}
+        )
+    )
+    assert reader.default_branch(REPO) == "trunk"
+    assert route.calls.last.request.headers["Authorization"] == f"Bearer {READ_TOKEN}"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (httpx.Response(404, json={"message": "Not Found"}), RepoNotReachable),
+        (httpx.Response(403, json={"message": "not accessible"}), RepoNotReachable),
+        (httpx.Response(401, json={}), PublisherAuthError),
+        (httpx.Response(502), PublisherUnavailable),
+        (httpx.Response(429, headers={"Retry-After": "5"}), PublisherUnavailable),
+    ],
+)
+def test_default_branch_tells_no_access_from_an_outage(
+    pub: GithubPublisher, answer: httpx.Response, error: type[Exception]
+):
+    respx.get(f"{API}/repos/acme/web").mock(return_value=answer)
+    with pytest.raises(error):
+        pub.default_branch(REPO)
+
+
+@respx.mock
 def test_healthcheck_bad_token(pub: GithubPublisher):
     respx.get(f"{API}/user").mock(return_value=httpx.Response(401, json={}))
     result = pub.healthcheck()
@@ -438,3 +475,17 @@ def test_workflow_change_is_pushed_with_the_right(tmp_path: Path, ws: Workspace)
     allowed = GithubPublisher(token=secret_file(tmp_path, "t", TOKEN), workflow_push=True)
     result = allowed.publish(request(open_pr=False), workspace=ws)
     assert git(tmp_path / "remote.git", "rev-parse", BRANCH, home=ws.home) == result.commit
+
+
+@respx.mock
+def test_a_pull_request_without_a_label_is_found_by_its_branch(pub: GithubPublisher, ws: Workspace):
+    listing = respx.get(PULLS).mock(
+        side_effect=[httpx.Response(200, json=[]), httpx.Response(200, json=[pr_json(8)])]
+    )
+    respx.post(PULLS).mock(return_value=httpx.Response(201, json=pr_json(8)))
+    labels = respx.post(f"{API}/repos/acme/web/issues/8/labels")
+    result = pub.publish(request(labels=[]), workspace=ws)
+    assert result.pr_url == "https://github.com/acme/web/pull/8"
+    assert not labels.called
+    assert pub.pr_state(REPO, BRANCH) == "open"
+    assert listing.calls[-1].request.url.params["head"] == f"acme:{BRANCH}"

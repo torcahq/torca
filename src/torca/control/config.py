@@ -4,7 +4,13 @@ import os
 
 from pydantic import Field
 
-from torca.config.load import ConfigError, load_config, load_host_config, removed_settings
+from torca.config.load import (
+    ConfigError,
+    legacy_tables,
+    load_config,
+    load_host_config,
+    removed_settings,
+)
 from torca.config.schema import (
     HostConfig,
     ProjectConfig,
@@ -53,19 +59,51 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
     Secret references are checked for their form only; nothing is resolved.
     """
     failures: list[Failure] = []
+    warnings: list[Failure] = []
     for load, path in ((load_config, config_path), (load_host_config, host_config_path)):
         try:
-            load(path)
+            loaded = load(path)
+            if isinstance(loaded, TorcaConfig):
+                warnings.extend(_unused_project_keys(loaded, path))
         except ConfigError as error:
             failures.extend(
                 Failure(file=str(error.source), key=redact(key), message=redact(message))
                 for key, message in error.problems
             )
-    warnings = [
+    warnings.extend(
+        Failure(file=file, key="projects", message=message)
+        for file, message in legacy_tables(config_path)
+    )
+    warnings.extend(
         Failure(file=file, key=redact(key), message=message)
-        for file, key, message in removed_settings(config_path)
-    ]
+        for file, key, message in [
+            *removed_settings(config_path),
+            *removed_settings(host_config_path, host=True),
+        ]
+    )
     return ValidationView(ok=not failures, failures=failures, warnings=warnings)
+
+
+def _unused_project_keys(config: TorcaConfig, path: StrPath | None) -> list[Failure]:
+    """A warning for each key a repository profile still sets that means nothing in a profile:
+    ``weight`` and ``max_running`` (its queue decides, ``docs/ticket-queues.md``) and the
+    ``budget`` windows (``docs/configuration.md``)."""
+    advice = {
+        "weight": "set it on its queue (torca queue set --weight)",
+        "max_running": "set it on its queue (torca queue set --max-running)",
+        "budget": "set budget windows on its queue (torca queue set --budget-day-usd / "
+        "--budget-day-jobs and the month ones)",
+    }
+    return [
+        Failure(
+            file=str(path) if path is not None else "torca.toml",
+            key=f"{config.profile_section(name)}.{name}.{key}",
+            message=f"{key} of a repository profile is not used any more: {text}",
+        )
+        for name, project in config.projects.items()
+        for key, text in advice.items()
+        if key in project.model_fields_set
+    ]
 
 
 def _resolve(name: str, project: ProjectConfig, config: TorcaConfig) -> ProjectConfig:

@@ -152,8 +152,8 @@ def _set_by() -> str:
 
 def _check_named(scope: PauseScope, config: TorcaConfig) -> None:
     """Refuse a project or runner that does not exist: pausing a typo would pause nothing."""
-    if scope.kind == "project" and scope.value not in config.projects:
-        raise NotFound(f'no project "{scope.value}" in the configuration')
+    if scope.kind == "repo" and scope.value not in config.projects:
+        raise NotFound(f'no repository "{scope.value}" in the configuration')
     if scope.kind == "runner" and scope.value not in config.runners:
         raise NotFound(f'no runner "{scope.value}" in the configuration')
 

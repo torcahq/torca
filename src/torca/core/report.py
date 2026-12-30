@@ -1,6 +1,6 @@
 """The report pass: write one finished job back to its ticket, the store and the notices.
 
-SPEC §3.3 (report part), §3.5, §4.6 T4-T8, §9.1, §8.7, §8.4; R31. The thin Prefect flow is
+The thin Prefect flow is
 :func:`torca.flows.report.report`; everything it does is here, with its I/O passed in as
 :class:`ReportDeps`, so it runs the same against the real services and their doubles.
 
@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
-from torca.bases import item_base
+from torca.bases import known_base, shown_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
@@ -42,7 +42,6 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import machines as machines_control
 from torca.core import verify_pause
-from torca.core.train import TRAIN_TRACKER, record_report
 from torca.events import (
     EventDataError,
     EventKind,
@@ -441,25 +440,26 @@ def _store_windows(plan: _Plan, result: JobResult, deps: ReportDeps) -> None:
 REMOVED_MERGER_TRACKER = "merger"
 """The tracker name in the job keys of the merger's old test runs."""
 
+REMOVED_TRAIN_TRACKER = "train"
+"""The tracker name in the job keys of the batch train's old test runs."""
+
+REMOVED_TRACKERS = (REMOVED_MERGER_TRACKER, REMOVED_TRAIN_TRACKER)
+
 
 # ------------------------------------------------------------------------------- the pass
 
 
 def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
-    """Carry out what follows ``result`` (SPEC §9.1) exactly once; safe to call again.
+    """Carry out what follows ``result`` exactly once; safe to call again.
 
     Raises :class:`~torca.plugins.TrackerUnavailable` (and Prefect's ``PrefectUnavailable``) so
     that the flow retries; nothing is half done in a way a retry cannot finish.
     """
     key = parse_job_key(result.job_key)
-    if key.tracker == TRAIN_TRACKER:
-        # A batch train's test job (docs/gate.md): its result belongs to a candidate, not a ticket.
-        record_report(deps.store, key.id, key.run, result)
-        return ReportOutcome(result.job_key, result.outcome, None)
-    if key.tracker == REMOVED_MERGER_TRACKER:
-        # A test run of the merger, which left torca (docs/merger.md): a result that arrives late
-        # has no ticket and nothing to record here.
-        _log.info("report %s: the merger is no longer part of torca; ignored", result.job_key)
+    if key.tracker in REMOVED_TRACKERS:
+        # A test run of the merger or of the batch train, which left torca (docs/merger.md,
+        # docs/removed-gate.md): a result that arrives late has no ticket and nothing to record.
+        _log.info("report %s: that part is no longer part of torca; ignored", result.job_key)
         return ReportOutcome(result.job_key, result.outcome, None)
     ref = ItemRef(tracker=key.tracker, id=key.id)
     item = deps.tracker.get(ref)
@@ -540,10 +540,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,
-        base=item_base(item, cfg.projects[plan.project].base_branch).name
+        base=item.base or known_base(cfg.projects[plan.project])
         if plan.project in cfg.projects
         else None,
-        project_base=cfg.projects[plan.project].base_branch
+        project_base=shown_base(cfg.projects[plan.project])
         if plan.project in cfg.projects
         else None,
     )
@@ -669,7 +669,7 @@ def _apply_transition(plan: _Plan, result: JobResult, key: JobKey, deps: ReportD
         return
     counted: _CountedLit = _COUNTED_LIT[plan.counted]
     note = f"run r{key.run}: {plan.outcome.value}"
-    # T2 first when the outcome's edge does not start at `claimed` (reviewer note, SPEC §4.6).
+    # T2 first when the outcome's edge does not start at `claimed`.
     if item.state is ItemState.CLAIMED and not _edge_allowed(ItemState.CLAIMED, target):
         tracker.set_state(ref, ItemState.RUNNING, f"run r{key.run} accepted")
     ticket_id = _ticket_id(ref)
@@ -718,36 +718,9 @@ def _requeue(
         return None  # Not ours (cancelled, or claimed by someone else meanwhile).
     if project is None:
         raise ResolveError(f"ticket {ref} belongs to no configured project")
-    # Imported here: intake imports this module.
-    from torca.core.intake import downgrade_comment, first_step, step_specs
-
     cfg = deps.config
-    first = resolve_job(item, project, cfg, next_run, key.installation)
-    specs, tiers, downgrade = step_specs(item, project, cfg, first)
+    spec = resolve_job(item, project, cfg, next_run, key.installation)
     ticket_id = _ticket_id(ref)
-    events = deps.store.list_events(ticket_id) if ticket_id is not None else []
-    # retry_on_next (R29): after a counted failure the next run starts at the step after the one
-    # that failed, and that index is recorded for later runs. Infra failures, declines and quota
-    # keep the step order (and any step recorded before).
-    tier = cfg.tiers.get(tiers[0]) if tiers[0] is not None else None
-    failed: int | None = None
-    if plan.counted is Counted.ATTEMPT and tier is not None and tier.retry_on_next:
-        submitted = next(
-            (
-                e
-                for e in events
-                if e.type == EventKind.JOB_SUBMITTED and e.job_key == result.job_key
-            ),
-            None,
-        )
-        # A row that does not fit counts as one without a step: the first step failed.
-        found = payload(submitted, JobSubmitted) if submitted is not None else None
-        step = found.tier_step if found is not None else None
-        failed = step if step is not None else 0
-        index = failed + 1 if failed + 1 < len(specs) else 0
-    else:
-        index = first_step(events, len(specs))
-    spec = specs[index]
     queue = queue_id_of_item(deps.store, cfg, ticket_id, spec.project, spec.route)
     run = deps.prefect.submit_job(
         spec,
@@ -766,19 +739,8 @@ def _requeue(
         run_id=run.id,
         scheduled_at=None if plan.scheduled_at is None else plan.scheduled_at.isoformat(),
         runner=spec.runner.name,
-        tier=tiers[index],
-        tier_step=index,
     )
-    if failed is not None:
-        submit = submit.model_copy(update={"failed_step": failed})
     _event(deps, ticket_id, EventKind.JOB_SUBMITTED, next_key, submit)
-    if downgrade[index]:  # R29: a downgrade is never silent, here as at intake.
-        why = (
-            f"run {key.run} failed on tier step {failed} and the tier has `retry_on_next`"
-            if failed is not None
-            else f"tier step {index} is next after an earlier failed step"
-        )
-        downgrade_comment(tracker, ref, spec, tiers[index], tiers[0], why)
     return next_key
 
 

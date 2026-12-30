@@ -1,4 +1,8 @@
-"""torca repos: the code store on the Bridge (Release 1.1, ``docs/repos.md``).
+"""torca repos: the code store on the Bridge (``docs/removed-repos.md``).
+
+No configuration can name a torca repos project any more (a ``repos`` publisher is refused), so
+nothing new is written here. The library stays because the merger, the reconciler
+and ``torca backup`` still read old entries (LEAN-REPOS-STORE-OUT, GAP).
 
 The store is a folder of bare git repositories, one *entry* per repository (``<root>/<name>.git``).
 Workers push their result branches into an entry instead of to the forge, so they need no forge
@@ -69,7 +73,7 @@ ASKPASS_NAME = ".torca-askpass.sh"
 _LOG_NAME = ".torca-git.log"
 _FETCH_LOCK = ".{name}.fetch.lock"
 """Lock file in the store root that serialises the fetches into one entry: the Bridge's landing
-step and a ``torca review --merged`` may refresh the same base branch at the same moment, and
+step and another refresh may touch the same base branch at the same moment, and
 git refuses the second ref update (``cannot lock ref``)."""
 _TOKEN_VAR = "TORCA_GIT_TOKEN"  # noqa: S105 - the variable name, not a token
 

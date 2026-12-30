@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 import torca.store as store_module
 from torca import backup, project_store, queue_store
@@ -21,7 +22,6 @@ from torca.core.intake import IntakeDeps, intake_pass
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.project_store import FILE, ProjectNotFound, ProjectSettingError
 from torca.store import DB_NAME, MIGRATIONS, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -238,11 +238,15 @@ def _runs(io: FakePrefectIO, project: str) -> int:
     return len([r for r in io.find_runs(["torca"]) if f"torca-project:{project}" in r.tags])
 
 
-@pytest.mark.parametrize("where", ["file", "store"])
-def test_a_limit_of_3_holds_over_two_workers_and_passes(store: Store, where: str) -> None:
-    config = _config({"max_running": 3} if where == "file" else {})
-    if where == "store":
-        project_store.set_project(store, config, "api", max_running=3, actor=ME)
+def _limited(store: Store, limit: int) -> None:
+    """The limit of a project is the limit of its queue now."""
+    queue_store.add_queue(store, "api-q", max_running=limit, actor=ME)
+    queue_store.assign_queue(store, "api-q", projects=["api"], actor=ME)
+
+
+def test_a_queue_limit_of_3_holds_over_two_workers_and_passes(store: Store) -> None:
+    config = _config()
+    _limited(store, 3)
     for n in range(10):
         store.add_ticket(project="api", title=f"t{n}", created_by=ME)
     deps, io = _deps(store, config)
@@ -250,21 +254,22 @@ def test_a_limit_of_3_holds_over_two_workers_and_passes(store: Store, where: str
         intake_pass(deps)
         assert _runs(io, "api") == 3
     plan = intake_pass(deps, dry_run=True)
-    assert "project api at max_running 3" in next(iter(plan.waiting.values()))
+    assert "queue api-q is at its limit of 3" in next(iter(plan.waiting.values()))
 
 
 def test_a_change_between_two_passes_applies_in_the_second(store: Store) -> None:
-    config = _config({"max_running": 1})
+    config = _config()
+    _limited(store, 1)
     for n in range(6):
         store.add_ticket(project="api", title=f"t{n}", created_by=ME)
     deps, io = _deps(store, config)
     intake_pass(deps)
     assert _runs(io, "api") == 1
-    project_store.set_project(store, config, "api", max_running=4, actor=ME)
+    queue_store.set_queue(store, "api-q", max_running=4, actor=ME)
     intake_pass(deps)
     assert _runs(io, "api") == 4
     # Lowering the limit stops no job: nothing new starts, the 4 keep running.
-    project_store.set_project(store, config, "api", max_running=2, actor=ME)
+    queue_store.set_queue(store, "api-q", max_running=2, actor=ME)
     intake_pass(deps)
     assert _runs(io, "api") == 4
 
@@ -276,7 +281,7 @@ def _order(store: Store, config: TorcaConfig) -> list[str]:
     return [c.spec.project for c in plan.selected]
 
 
-def test_a_stored_weight_orders_as_the_same_weight_in_the_file(tmp_path: Path) -> None:
+def test_a_weight_of_a_project_decides_nothing_in_the_file_or_the_store(tmp_path: Path) -> None:
     def fresh(name: str) -> Store:
         s = Store(tmp_path / name / DB_NAME, clock=lambda: NOW)
         queue_store.ensure_route_queues(s, _config())
@@ -284,16 +289,13 @@ def test_a_stored_weight_orders_as_the_same_weight_in_the_file(tmp_path: Path) -
             s.add_ticket(project=project, title="t", created_by=ME)
         return s
 
-    in_file = fresh("file")
     in_store = fresh("store")
     project_store.set_project(in_store, _config(), "web", weight=9, actor=ME)
     plain = fresh("plain")
-    assert _order(in_file, _config()) == _order(plain, _config())
     file_config = _config()
     file_config.projects["web"] = file_config.projects["web"].model_copy(update={"weight": 9})
-    assert _order(in_file, file_config) == _order(in_store, _config())
-    assert _order(in_store, _config()) != _order(plain, _config())
-    assert _order(in_store, _config())[0] == "web"
+    assert _order(in_store, _config()) == _order(plain, _config())
+    assert _order(plain, file_config) == _order(plain, _config())
 
 
 def test_an_empty_store_plans_exactly_as_the_file_alone(store: Store) -> None:

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import backup, metrics
@@ -18,7 +19,6 @@ from torca.config.schema import TorcaConfig
 from torca.control import pauses
 from torca.prefect_io import INTAKE_DEPLOYMENT
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 CONFIG = """

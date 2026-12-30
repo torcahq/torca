@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from tests.unit.test_fake_prefect_io import make_spec
 from torca import prefect_io
 from torca.model import Outcome
 from torca.prefect_io import StateInfo, StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 def _s(kind: StateType, name: str = "", message: str | None = None) -> StateInfo:

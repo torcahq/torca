@@ -1,22 +1,18 @@
 """The dispatcher's pure decision: which ready items start, and why the others wait (SPEC §8.4).
 
 ``plan()`` does no I/O. It covers priority order, host capacity shared by routes, pauses, the quota
-reserve, the per-pass claim cap, the per-account running cap, the weighted fair share between
-projects (step 4) and the tier fallback at hand-out (R29): of a candidate's steps, the first that
-can start now is taken. A job that is already running is never moved to another step.
+reserve, the per-pass claim cap, the per-account running cap and the share between ticket queues.
 
-Ticket queues (``docs/ticket-queues.md``): urgent tickets of every queue go first, by queue priority
-and then the line order. With :attr:`PlanInputs.queue_shares` the rest goes by queue priority
-(strict), then the queue furthest behind its weight among the queues of that priority, then the
-project furthest behind its weight inside that queue. Without it, the fair share runs over all
-projects as before queues existed; a queue's pause and limit hold either way.
+Ticket queues (``docs/ticket-queues.md``) are the one rule: urgent tickets of every queue go first,
+by queue priority and then the line order. The rest goes by queue priority (strict), then the queue
+furthest behind its weight among the queues of that priority, then the head of that queue's line.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,42 +35,12 @@ FRESH_INTERVALS = 3
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """A ready item with its resolved job spec (route, runner, project).
-
-    ``steps`` are the specs of every tier step in order (``resolve_steps``), the same job with
-    another runner each; empty means just ``spec``. A candidate that :func:`plan` selects has
-    ``spec`` set to the chosen step and ``step`` to its index.
-    """
+    """A ready item with its resolved job spec (route, runner, project)."""
 
     item: WorkItem
     spec: JobSpec
-    steps: Sequence[JobSpec] = ()
-    tiers: Sequence[str | None] = ()
-    """The tier of each step (``None`` when no tier chose the runner); may be empty."""
-    downgrade: Sequence[bool] = ()
-    """Whether each step comes from a lower tier (``allow_downgrade``); may be empty."""
-    first_step: int = 0
-    """The first step this run may use (``retry_on_next`` after a counted failure)."""
-    step: int = 0
-    """The index of ``spec`` in ``steps``."""
-    skipped: str = ""
-    """Set on selection: why each step before the chosen one was skipped."""
     queue: str = ""
     """The id of the ticket's queue (``docs/ticket-queues.md``); empty when queues are unknown."""
-
-    def __post_init__(self) -> None:
-        if not self.steps:
-            object.__setattr__(self, "steps", (self.spec,))
-
-    @property
-    def tier(self) -> str | None:
-        """The tier of the chosen step."""
-        return self.tiers[self.step] if self.step < len(self.tiers) else None
-
-    @property
-    def downgraded(self) -> bool:
-        """Whether the chosen step comes from a lower tier."""
-        return self.step < len(self.downgrade) and self.downgrade[self.step]
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,12 +81,8 @@ class PlanInputs:
     landing: Mapping[str, LandingConfig] = field(default_factory=dict)
     """``[projects.<p>.landing]`` per project; a project not listed uses the defaults."""
     running_by_project: Mapping[str, int] = field(default_factory=dict)
-    """Unfinished job runs per project (queued or running)."""
-    weights: Mapping[str, int] = field(default_factory=dict)
-    """``[projects.<p>] weight``; a project not listed weighs 1. Empty keeps the plain priority
-    order (no weighted fair share)."""
-    max_running: Mapping[str, int | None] = field(default_factory=dict)
-    """``[projects.<p>] max_running``; a project not listed has no cap."""
+    """Unfinished job runs per project (queued or running); only their sum counts, for
+    ``max_running_total``."""
     max_running_total: int | None = None
     """``[intake] max_running_total``; ``None`` means no cap."""
     urgent_priority: int | None = None
@@ -138,11 +100,6 @@ class PlanInputs:
     """Ticket queues by id; a candidate's ``queue`` not listed is a queue with the defaults."""
     running_by_queue: Mapping[str, int] = field(default_factory=dict)
     """Unfinished job runs per queue id (queued or running)."""
-    running_by_queue_project: Mapping[tuple[str, str], int] = field(default_factory=dict)
-    """Unfinished job runs per ``(queue id, project)``."""
-    queue_shares: bool = False
-    """Choose by queue priority, queue share, then project share inside the queue. False keeps
-    the fair share over all projects (the rule before queues; see ``docs/ticket-queues.md``)."""
     host_labels: Mapping[str, Sequence[str]] = field(default_factory=dict)
     """The labels of each host (QUEUES-MACHINES)."""
     unstarted_bound: Mapping[tuple[str, str, str], int] = field(default_factory=dict)
@@ -228,7 +185,7 @@ def _paused_reason(
     """The reason for the first active pause covering the item: ``all``, project, queue, runner,
     then account. Host pauses are left to the hosts. A queue pause holds the tickets of that
     queue (by id, so a renamed queue stays paused) and names the queue by its present name."""
-    rank = {"all": 0, "project": 1, "queue": 2, "runner": 3, "account": 4}
+    rank = {"all": 0, "repo": 1, "queue": 2, "runner": 3, "account": 4}
     covering = [
         p
         for p in pauses
@@ -344,7 +301,7 @@ def _is_urgent(c: Candidate, inputs: PlanInputs) -> bool:
 
 
 class _Picker:
-    """Hands out candidates in fair-share order, counting only those the caller accepts."""
+    """Hands out candidates in queue order, counting only those the caller accepts."""
 
     def __init__(self, inputs: PlanInputs) -> None:
         self.inputs = inputs
@@ -354,90 +311,47 @@ class _Picker:
         urgent = [c for c in ordered if _is_urgent(c, inputs)]
         urgent.sort(key=lambda c: _queue_rank(inputs, c.queue))  # stable: keeps the line order
         self.urgent = deque(urgent)
-        self.queues: dict[str, deque[Candidate]] = {}
-        # With queue shares: priority → queue id → project → its line in that queue.
-        self.lines: dict[int, dict[str, dict[str, deque[Candidate]]]] = {}
+        # Queue priority → queue id → its line.
+        self.lines: dict[int, dict[str, deque[Candidate]]] = {}
         for c in ordered:
-            if _is_urgent(c, inputs):
-                continue
-            if inputs.queue_shares:
+            if not _is_urgent(c, inputs):
                 by_queue = self.lines.setdefault(_queue_rank(inputs, c.queue), {})
-                by_queue.setdefault(c.queue, {}).setdefault(c.spec.project, deque()).append(c)
-            else:
-                key = c.spec.project if inputs.weights else ""
-                self.queues.setdefault(key, deque()).append(c)
+                by_queue.setdefault(c.queue, deque()).append(c)
         self.taken: dict[str, int] = dict(inputs.running_by_project)
         self.taken_queue: dict[str, int] = dict(inputs.running_by_queue)
-        self.taken_in_queue: dict[tuple[str, str], int] = dict(inputs.running_by_queue_project)
-
-    def _load(self, project: str) -> float:
-        return self.taken.get(project, 0) / self.inputs.weights.get(project, 1)
 
     def _next_by_queue(self) -> Candidate | None:
         """Strict queue priority; inside one priority the queue furthest behind its weight, then
-        inside that queue the project furthest behind its weight. Ties as in :meth:`_next`."""
+        the head of its line. Between queues that are equally far behind, the heavier one goes
+        first: by age alone, a lighter queue with older tickets would win every tie, and few slots
+        are mostly ties."""
         if not self.lines:
             return None
         level = min(self.lines)
         by_queue = self.lines[level]
-        weights = self.inputs.weights
-
-        def head(lines: Mapping[str, deque[Candidate]]) -> int:
-            return min(self.rank[id(line[0])] for line in lines.values())
 
         def queue_key(q: str) -> tuple[float, int, int]:
             weight = max(1, _queue(self.inputs, q).weight)
-            return (self.taken_queue.get(q, 0) / weight, -weight, head(by_queue[q]))
+            return (self.taken_queue.get(q, 0) / weight, -weight, self.rank[id(by_queue[q][0])])
 
         q = min(by_queue, key=queue_key)
-        lines = by_queue[q]
-        p = min(
-            lines,
-            key=lambda p: (
-                self.taken_in_queue.get((q, p), 0) / weights.get(p, 1),
-                -weights.get(p, 1),
-                self.rank[id(lines[p][0])],
-            ),
-        )
-        line = lines[p]
+        line = by_queue[q]
         c = line.popleft()
         if not line:
-            del lines[p]
-            if not lines:
-                del by_queue[q]
-                if not by_queue:
-                    del self.lines[level]
+            del by_queue[q]
+            if not by_queue:
+                del self.lines[level]
         return c
 
     def _next(self) -> tuple[Candidate, bool] | None:
         if self.urgent:
             return self.urgent.popleft(), True
-        if self.inputs.queue_shares:
-            c = self._next_by_queue()
-            return None if c is None else (c, False)
-        if not self.queues:
-            return None
-        # Between projects that are equally far behind, the heavier one goes first: by age alone, a
-        # lighter project with older tickets would win every tie, and few slots are mostly ties.
-        key = min(
-            self.queues,
-            key=lambda p: (
-                self._load(p),
-                -self.inputs.weights.get(p, 1),
-                self.rank[id(self.queues[p][0])],
-            ),
-        )
-        queue = self.queues[key]
-        c = queue.popleft()
-        if not queue:
-            del self.queues[key]
-        return c, False
+        c = self._next_by_queue()
+        return None if c is None else (c, False)
 
     def take(self, c: Candidate) -> None:
         self.taken[c.spec.project] = self.taken.get(c.spec.project, 0) + 1
         self.taken_queue[c.queue] = self.taken_queue.get(c.queue, 0) + 1
-        key = (c.queue, c.spec.project)
-        self.taken_in_queue[key] = self.taken_in_queue.get(key, 0) + 1
 
     def iterate(self, accept: Callable[[Candidate], bool]) -> Iterator[Candidate]:
         while (picked := self._next()) is not None:
@@ -453,17 +367,8 @@ def _cap_reason(
     taken: Mapping[str, int],
     taken_queue: Mapping[str, int] | None = None,
 ) -> Reason | None:
-    """The reason when the candidate's project, its queue, or the whole pool is at its running
-    cap. A project's cap counts its jobs in every queue; a queue's its running and submitted
-    jobs."""
-    project = c.spec.project
-    cap = inputs.max_running.get(project)
-    if cap is not None and taken.get(project, 0) >= cap:
-        return Reason(
-            "cap",
-            {"scope": "project", "name": project, "limit": cap},
-            f"fair share: project {project} at max_running {cap}",
-        )
+    """The reason when the candidate's queue or the whole pool is at its running cap. A queue's
+    cap counts its running and submitted jobs."""
     if c.queue and taken_queue is not None:
         queue = _queue(inputs, c.queue)
         limit = queue.max_running
@@ -539,7 +444,7 @@ class _Slots:
         for h in hosts:
             for r in h.routes[1:]:
                 parent[find(r)] = find(h.routes[0])
-        routes = {s.route for c in inputs.candidates for s in c.steps}
+        routes = {c.spec.route for c in inputs.candidates}
         routes |= set(inputs.unstarted_by_route) | {r for r, _ in inputs.unstarted_by_queue}
         routes |= {r for h in hosts for r in h.routes}
         roots = sorted({find(r) for r in routes})
@@ -670,33 +575,23 @@ def _behind_reason(
     *,
     shares: Callable[[str, str], bool] | None = None,
 ) -> Reason | None:
-    """``fair share: project <q> is behind`` when the candidate ran out of room only because a
-    candidate of project ``q`` that comes later in priority order was taken first (on a route
-    that shares hosts with the candidate's when ``shares`` is given, i.e. when the room is the
-    free slots and look-ahead of those hosts).
-
-    With queue shares, ``behind queue <q>`` when a candidate of another queue took the room: one
-    of a higher priority, or of the same priority that comes later in order (the queue share).
+    """``behind queue <q>`` when the candidate ran out of room only because a candidate of another
+    queue took it first: one of a higher priority, or of the same priority that comes later in
+    order (the queue share). Only tickets on a route that shares hosts with the candidate's count
+    when ``shares`` is given, i.e. when the room is the free slots and look-ahead of those hosts.
     """
-    if _is_urgent(c, inputs) or not (inputs.weights or inputs.queue_shares):
+    if _is_urgent(c, inputs):
         return None
     for s in selected:
         if _is_urgent(s, inputs) or (shares is not None and not shares(s.spec.route, c.spec.route)):
             continue
-        if inputs.queue_shares and s.queue != c.queue:
+        if s.queue != c.queue:
             own, other = _queue_rank(inputs, c.queue), _queue_rank(inputs, s.queue)
             if other < own or (other == own and rank[id(s)] > rank[id(c)]):
                 name = _queue(inputs, s.queue).name
                 return Reason(
                     "full", {"position": "behind_queue", "queue": name}, f"behind queue {name}"
                 )
-            continue
-        if s.spec.project != c.spec.project and rank[id(s)] > rank[id(c)]:
-            return Reason(
-                "full",
-                {"position": "behind_project", "project": s.spec.project},
-                f"fair share: project {s.spec.project} is behind",
-            )
     return None
 
 
@@ -804,38 +699,13 @@ def _machines_reason(c: Candidate, inputs: PlanInputs, machines: Sequence[str]) 
     return Reason("machines", args, text)
 
 
-def _named(skipped: Sequence[tuple[Candidate, Reason]]) -> str:
-    """``<runner>: <reason>`` of each skipped step, joined by ``; ``."""
-    return "; ".join(f"{s.spec.runner.name}: {why.text}" for s, why in skipped)
-
-
-def _steps_reason(skipped: Sequence[tuple[Candidate, Reason]]) -> Reason:
-    """Why a ticket waits: a lone step's reason as is, else the reason of each step.
-
-    With several steps, the code and arguments are the first step's, and ``steps`` holds the
-    runner, code and arguments of each step in order."""
-    if len(skipped) == 1:
-        return skipped[0][1]
-    first = skipped[0][1]
-    steps = [
-        {"runner": s.spec.runner.name, "code": why.code, "args": dict(why.args)}
-        for s, why in skipped
-    ]
-    return Reason(first.code, {**first.args, "steps": steps}, _named(skipped))
-
-
 def plan(inputs: PlanInputs) -> Plan:
     """Decide which candidates start now and why each other item waits.
 
-    Candidates are considered in fair-share order (urgent ones first, then the project that is
-    furthest behind its weight; with queue shares, by queue priority, queue share and project
-    share inside the queue, see the module docstring). For each, its steps are tried in order
-    from ``first_step``: pause, quota reserve, a logged-in host and free capacity for the step's
-    runner, and the account's running cap. The first step that passes is taken (steps of a lower
-    tier come last, so only after every own step failed); then the running caps of the project,
-    its queue and the pool, and the overlap with tickets in flight, are checked once for the
-    ticket. A ticket whose steps all fail
-    waits with the reason of each step.
+    Candidates are considered in queue order (urgent ones first, then by queue priority and queue
+    share, see the module docstring). For each: pause, quota reserve, a logged-in host and free
+    capacity for its runner, and the account's running cap; then the running caps of its queue
+    and the pool, and the overlap with tickets in flight.
     """
     reasons: dict[ItemRef, Reason] = {
         w.ref: Reason("no_project", {}, "no project matches") for w in inputs.unmatched
@@ -849,19 +719,10 @@ def plan(inputs: PlanInputs) -> Plan:
     chosen: set[int] = set()
     for c in picker.iterate(lambda c: id(c) in chosen):
         ref = c.item.ref
-        skipped: list[tuple[Candidate, Reason]] = []
-        pick: Candidate | None = None
-        for i in range(min(c.first_step, len(c.steps) - 1), len(c.steps)):
-            step = replace(c, spec=c.steps[i], step=i)
-            picker.rank[id(step)] = picker.rank[id(c)]
-            why = _step_reason(step, inputs, hosts, slots, selected, picker.rank)
-            if why is None:
-                pick = step
-                break
-            skipped.append((step, why))
+        why = _step_reason(c, inputs, hosts, slots, selected, picker.rank)
         reason: Reason | None
-        if pick is None:
-            reason = _steps_reason(skipped)
+        if why is not None:
+            reason = why
         elif len(selected) >= inputs.max_claims_per_pass:
             limit = {"limit": inputs.max_claims_per_pass}
             behind = _behind_reason(c, inputs, selected, picker.rank)
@@ -874,14 +735,11 @@ def plan(inputs: PlanInputs) -> Plan:
             reason = _cap_reason(c, inputs, picker.taken, picker.taken_queue) or _overlap_reason(
                 c, inputs, selected
             )
-        if pick is None or reason is not None:
+        if why is not None or reason is not None:
             reasons[ref] = reason or _other("not started")
             continue
-        if skipped:
-            pick = replace(pick, skipped=_named(skipped))
-            picker.rank[id(pick)] = picker.rank[id(c)]
-        slots.add(pick.spec.route, pick.spec.runner.name, pick.queue)
-        selected.append(pick)
+        slots.add(c.spec.route, c.spec.runner.name, c.queue)
+        selected.append(c)
         chosen.add(id(c))
     queue_of = {c.item.ref: _queue(inputs, c.queue).name for c in inputs.candidates if c.queue}
     waiting = {ref: r.text for ref, r in reasons.items()}

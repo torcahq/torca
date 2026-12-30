@@ -1,4 +1,4 @@
-"""The reconcile pass: find what a crash left behind and repair it (SPEC §9, §3.4, §4.7, R31).
+"""The reconcile pass: find what a crash left behind and repair it.
 
 The thin Prefect flow is :func:`torca.flows.reconcile.reconcile`, served by ``torca bridge run``
 every ``[reconcile] interval_s`` with concurrency 1. Everything it does is here, with its I/O passed
@@ -27,13 +27,6 @@ One pass makes these repairs, in this order:
     forced to ``Crashed`` and reported as ``infra_failure`` instead.
 (e) **Orphan claim** (§9.3): a ``claimed`` ticket with no job run for its key ``claim_grace_s``
     after the claim gets its job submitted with the same key.
-(f0) **Promote on pass** (R27, T9): for each project with ``promote = "on_pass"``, every
-    ``in_review`` ticket with a result branch and no pull request whose newest ``job.finished``
-    event passed verify (or whose project has no verify commands) is promoted with
-    :func:`torca.promote.promote`: its branch is pushed to GitHub and its pull request opened. At
-    most :data:`PROMOTE_LIMIT` per pass. A rejected forge token is logged at ERROR once per pass
-    and stops that project's promotions for the pass. The ticket stays ``in_review``. Each pass is
-    recorded per forge publisher for :mod:`torca.core.outage`.
 (f) **Pull requests** (F15, T9): an ``in_review`` ticket with a pull request becomes ``done`` when
     the forge reports the pull request merged (by any merge method), and ``blocked`` (with a
     comment) when it was closed without a merge. ``open`` and ``none`` change nothing. For a
@@ -70,7 +63,6 @@ expired login.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -78,6 +70,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import pass_time, paths, plugins
+from torca.bases import shown_base
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -86,9 +79,8 @@ from torca.contracts.hostreport import HostReport
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.contracts.pauses import PausesEnvelope
-from torca.control import PolicyRefused
 from torca.control import machines as machines_control
-from torca.core import outage, pull_snapshots, reconcile_steps
+from torca.core import pull_snapshots, reconcile_steps
 from torca.core.code_refresh import BaseRefresher
 from torca.core.intake import HOST_REPORT_INTERVAL_S, READY_LIMIT
 from torca.core.pull_snapshots import PassPulls
@@ -103,7 +95,6 @@ from torca.plugins import (
     Notification,
     Notifier,
     Publisher,
-    PublisherAuthError,
     PublisherError,
     TrackerAdapter,
     TrackerError,
@@ -122,21 +113,12 @@ from torca.prefect_io import (
     key_tag,
     report_tag,
 )
-from torca.promote import (
-    PromoteError,
-    PromoteTarget,
-    candidates,
-    last_finished,
-    promote,
-    verify_ok,
-)
 from torca.publishers.github_app import app_kwargs
 from torca.queue_store import queue_id_of_item
 from torca.redact import redact
-from torca.store import Event, Store, StoreError
+from torca.store import Event, Store
 
 __all__ = [
-    "PROMOTE_LIMIT",
     "V11_CONFIRMED",
     "PrefectPort",
     "ReconcileDeps",
@@ -156,9 +138,6 @@ REPORT_MISSING_DETAIL = "report missing:"
 
 PENDING_DETAIL = "declined:"
 """Detail prefix of the result synthesised for a run that stayed Pending too often (J3)."""
-
-PROMOTE_LIMIT = 10
-"""At most this many on_pass promotions are tried in one pass; the rest wait for the next."""
 
 SLOW_PASS_S = 20.0
 """A pass that takes longer than this logs a warning naming its slowest steps."""
@@ -270,8 +249,6 @@ class ReconcileDeps:
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
     pool: str | None = None
     """The work pool whose workers the lease reads; default ``[prefect].pool``."""
-    promote_target: Callable[[str], PromoteTarget] | None = None
-    """Where a project's result branches are promoted to (f0); ``None`` turns (f0) off."""
     code_store: CodeStore | None = None
     """torca repos, to find results merged without a pull request (f2); ``None`` turns (f2) off."""
     monotonic: Callable[[], float] = time.monotonic
@@ -411,8 +388,6 @@ class _Pass:
         if tickets is not None:
             with part("claims"):
                 self._claims(tickets)
-        with part("promote"):
-            self._promote_on_pass()
         if tickets is not None:
             with part("pull_requests"):
                 self._pull_requests(tickets)
@@ -835,7 +810,7 @@ class _Pass:
         ended = kind if state.name == kind else f"{kind} ({state.name})"
         cause: Cause | None = None
         if state.type is StateType.CRASHED:
-            # A fenced run, or one whose process died: the host lost the job (M1-E7-S5).
+            # A fenced run, or one whose process died: the host lost the job.
             where = host or "its host"
             detail = f"{HOST_LOST_DETAIL} the run ended {ended} on {where} without a report"
             cause = Cause.HOST_LOST
@@ -874,7 +849,7 @@ class _Pass:
                     continue
                 name = proj.promote_via
                 publisher = self._publisher(name)
-                repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+                repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
             else:
                 name = proj.publisher
                 publisher = self._publisher(name)
@@ -957,119 +932,6 @@ class _Pass:
         cfg = self.deps.config.publishers.get(publisher)
         return cfg is not None and cfg.type == "repos"
 
-    # --------------------------------------------------------------- (f0) promote on pass
-
-    def _promote_on_pass(self) -> None:
-        projects = sorted(
-            name for name, proj in self.deps.config.projects.items() if proj.promote == "on_pass"
-        )
-        build = self.deps.promote_target
-        if not projects or build is None:
-            return
-        try:
-            waiting = sorted(candidates(self.deps.store, projects), key=lambda t: t.id)
-        except (StoreError, sqlite3.Error) as exc:
-            self._skip("promote on pass", exc)
-            return
-        targets: dict[str, PromoteTarget | None] = {}
-        rejected: set[str] = set()  # projects whose forge token was rejected in this pass
-        tried = 0
-        reached: dict[str, str] = {}  # forge publisher -> the outage error, "" if it worked
-        for ticket in waiting:
-            if ticket.project in rejected:
-                continue
-            if ticket.project not in targets:
-                try:
-                    targets[ticket.project] = build(ticket.project)
-                except PolicyRefused as exc:
-                    _log.warning("reconcile: project %s cannot promote: %s", ticket.project, exc)
-                    targets[ticket.project] = None
-            target = targets[ticket.project]
-            if target is None:
-                continue
-            try:
-                passed = verify_ok(last_finished(self.deps.store, ticket), target.has_verify)
-            except (StoreError, sqlite3.Error) as exc:
-                self._skip(f"promote of ticket {ticket.id}", exc)
-                continue
-            if not passed:
-                continue
-            if tried >= PROMOTE_LIMIT:
-                _log.info("reconcile: %d promotions this pass; the rest wait", PROMOTE_LIMIT)
-                break
-            tried += 1
-            via = str(self.deps.config.projects[ticket.project].promote_via)
-            try:
-                result = promote(
-                    ticket,
-                    target,
-                    store=self.deps.store,
-                    tracker=self.deps.tracker,
-                    source="bridge",
-                    mode="on_pass",
-                )
-            except PublisherAuthError as exc:
-                self._token_rejected(ticket.project, exc, first=not rejected)
-                rejected.add(ticket.project)
-                continue
-            except PromoteError as exc:
-                _log.warning("reconcile: ticket %s not promoted: %s", ticket.id, exc)
-                continue
-            except (
-                PublisherError,
-                CodeStoreError,
-                TrackerError,
-                TrackerUnavailable,
-                StoreError,
-                sqlite3.Error,
-            ) as exc:
-                self._skip(f"promote of ticket {ticket.id}", exc)
-                if outage.is_outage(exc):
-                    reached[via] = redact(str(exc))
-                continue
-            if result.skipped_reason is not None or result.pr_url is None:
-                continue
-            reached.setdefault(via, "")
-            self._repair(
-                RepairKind.PROMOTED,
-                f"{self.deps.tracker.name}:{ticket.id}",
-                f"pull request opened: {result.pr_url}",
-                dedup_key=f"promoted:{ticket.id}:{result.branch}",
-                ticket_id=ticket.id,
-                data={
-                    "branch": result.branch,
-                    "pr_url": result.pr_url,
-                    "commit": result.pushed_commit,
-                },
-            )
-        self._record_forges(reached)
-
-    def _record_forges(self, reached: Mapping[str, str]) -> None:
-        for via, error in reached.items():
-            try:
-                cfg = self.deps.config.publishers.get(via)
-                forge = outage.forge_name(cfg.type if cfg is not None else "github")
-                notice = outage.record(
-                    self.deps.store, f"forge:{via}", not error, self.now, error, forge
-                )
-            except (StoreError, sqlite3.Error) as exc:
-                self._skip(f"outage state of {via}", exc)
-                continue
-            if notice is not None:
-                self._notice(notice)
-
-    def _token_rejected(self, project: str, exc: PublisherAuthError, *, first: bool) -> None:
-        """A rejected forge token: no notice kind of its own (yet), one ERROR line per pass."""
-        reason = redact(str(exc)) or type(exc).__name__
-        if first:
-            _log.error(
-                "reconcile: GitHub rejected the forge token while promoting (project %s): %s; "
-                "check it, or replace it with: torca connect github --force",
-                project,
-                reason,
-            )
-        self.out.skipped.append(f"promote of project {project}: {reason}")
-
     # ----------------------------------------------------- (f2) merged without a pull request
 
     def _merged_without_pr(self, tickets: list[WorkItem]) -> None:
@@ -1092,7 +954,7 @@ class _Pass:
                     failed.add(project)
                     self._skip(f"merged results of {project}", CodeStoreError(refreshed.reason))
                 continue
-            base = proj.base_branch
+            base = shown_base(proj)
             try:
                 merged = code_store.is_merged(project, str(head), base)
             except CodeStoreError as exc:
@@ -1134,7 +996,7 @@ class _Pass:
             self._routes(reports, watched, wanted)
 
     def _wanted_routes(self) -> set[str] | None:
-        """Routes a ready ticket waits for (SPEC §8.4 step 3); ``None`` if the tracker failed."""
+        """Routes a ready ticket waits for; ``None`` if the tracker failed."""
         try:
             items = self.deps.tracker.list_ready(READY_LIMIT)
         except (TrackerUnavailable, TrackerError) as exc:

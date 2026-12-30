@@ -24,13 +24,13 @@ from prefect.settings import (
     PREFECT_CLIENT_CUSTOM_HEADERS,
     temporary_settings,
 )
+from torca_testing.prefect_harness import PrefectServer, free_port, scaled
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from torca.gateway import tokens
 from torca.gateway.app import create_app, store_verifier
 from torca.store import DB_NAME, Store
-from torca.testing.prefect_harness import PrefectServer, free_port, scaled
 
 
 @flow(name="gateway-probe")

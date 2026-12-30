@@ -355,7 +355,7 @@ class PauseGuard:
     """No active pause may cover this host, one of its runners, or the job's project.
 
     With a job, :func:`torca.pauses.covers` decides (``all``, ``host:<this host's name>``,
-    ``runner:<r>``, ``project:<p>``, ``account:<provider>/<label>``). In the periodic check
+    ``runner:<r>``, ``repo:<r>``, ``account:<provider>/<label>``). In the periodic check
     without a job: ``all``, this host, or ``runner:<r>`` for any of ``runners``.
     """
 

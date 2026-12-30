@@ -143,8 +143,8 @@ REASON_CASES: list[tuple[str, dict[str, Any], str | None]] = [
     ("paused all", {"pauses": [pause("all", UNTIL)]}, f"paused: all until {UNTIL.isoformat()}"),
     (
         "paused project",
-        {"pauses": [pause("project:web", UNTIL)]},
-        f"paused: project:web until {UNTIL.isoformat()}",
+        {"pauses": [pause("repo:web", UNTIL)]},
+        f"paused: repo:web until {UNTIL.isoformat()}",
     ),
     (
         "paused runner",
@@ -188,7 +188,7 @@ def test_plan_reason_no_project_matches() -> None:
 
 def test_expired_and_inactive_pauses_do_not_apply() -> None:
     expired = pause("all", NOW - timedelta(minutes=1))
-    other = pause("project:api", UNTIL)
+    other = pause("repo:api", UNTIL)
     result = run([cand("a")], pauses=[expired, other, pause("host:h1", UNTIL)])
     assert [c.item.ref.id for c in result.selected] == ["a"]
 
@@ -232,11 +232,11 @@ def test_capacity_and_claim_caps(
         unstarted={"default": unstarted},
         lookahead=look,
         cap=cap,
-        pauses=[pause("project:api", UNTIL)],
+        pauses=[pause("repo:api", UNTIL)],
     )
     assert len(result.selected) == expected
     assert paused not in result.selected
-    assert result.waiting[ref("paused")].startswith("paused: project:api")
+    assert result.waiting[ref("paused")].startswith("paused: repo:api")
 
 
 def test_capacity_is_per_route() -> None:
@@ -295,7 +295,7 @@ def _random_inputs(seed: int) -> tuple[list[Candidate], dict[str, Any]]:
     ]
     kw: dict[str, Any] = {
         "hosts": hosts,
-        "pauses": [pause("project:api", UNTIL)] if rng.random() < 0.5 else [],
+        "pauses": [pause("repo:api", UNTIL)] if rng.random() < 0.5 else [],
         "unstarted": {"default": rng.randrange(3)},
         "lookahead": rng.randrange(3),
         "cap": rng.randrange(1, 6),

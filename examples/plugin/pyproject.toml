@@ -7,15 +7,17 @@ requires-python = ">=3.12"
 dependencies = ["torca"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "torca-testing"]
 
 [tool.uv]
 # Two scripts and their tests: nothing to build.
 package = false
 
 [tool.uv.sources]
-# torca from this repository. Your own package drops this and depends on a released torca.
-torca = { path = "../.." }
+# torca and its test kits from this repository. Your own package drops these two lines and depends
+# on the released packages.
+torca = { path = "../..", editable = true }
+torca-testing = { path = "../../plugins/torca-testing" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -21,19 +21,21 @@ from torca.plugins import (
 
 
 def test_builtin_table_lists_types() -> None:
-    assert available("tracker") == ["tickets"]
+    assert "tickets" in available("tracker")
+    assert available("tracker") == sorted(available("tracker"))
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
-    assert {"fake", "github", "repos"} <= set(available("publisher"))
+    assert {"fake", "github"} <= set(available("publisher"))
+    assert "repos" not in available("publisher")
     assert available("publisher") == sorted(available("publisher"))
     # Inclusive: each plug-in adds itself (its own tests check that); listing them all here made
     # every new notifier or forge conflict with every other.
     assert {"command", "fake", "smtp", "stdout", "webhook"} <= set(available("notifier"))
     assert available("notifier") == sorted(available("notifier"))
-    assert set(TRACKERS) == {"tickets"}
+    assert "tickets" in TRACKERS
     assert {"claude_agent", "fake"} <= set(RUNNERS)
-    assert {"github", "repos", "fake"} <= set(PUBLISHERS)
+    assert {"github", "fake"} <= set(PUBLISHERS)
     assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)
 
 
@@ -43,7 +45,7 @@ def test_tables_filled_at_import() -> None:
         "import sys\n"
         "from torca.plugins import NOTIFIERS, PUBLISHERS, RUNNERS\n"
         "ok = {'claude_agent', 'fake'} <= set(RUNNERS)"
-        " and {'github', 'repos', 'fake'} <= set(PUBLISHERS)"
+        " and {'github', 'fake'} <= set(PUBLISHERS)"
         " and {'stdout', 'command', 'smtp', 'fake'} <= set(NOTIFIERS)\n"
         "bad = [m for m in sys.modules if m.startswith(('torca.runners.',"
         " 'torca.publishers.', 'torca.notifiers.')) or m == 'claude_agent_sdk']\n"
@@ -85,9 +87,9 @@ def test_lazy_load(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeRunner:
         pass
 
-    module = types.ModuleType("torca.runners.fake")
+    module = types.ModuleType("torca_testing.fake_runner")
     module.FakeRunner = FakeRunner  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "torca.runners.fake", module)
+    monkeypatch.setitem(sys.modules, "torca_testing.fake_runner", module)
     for name in ("claude_agent_sdk", "torca.runners.claude_agent"):
         monkeypatch.delitem(sys.modules, name, raising=False)
 
@@ -124,7 +126,6 @@ def test_plugins_discovered() -> None:
         plugins._discover("torca.publishers").items()
         >= {
             "github": "torca.publishers.github.GithubPublisher",
-            "repos": "torca.publishers.repos.ReposPublisher",
         }.items()
     )
     # Sub-packages are included.

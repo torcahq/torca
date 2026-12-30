@@ -109,6 +109,16 @@ def _relative_dest(value: str) -> str:
     return value
 
 
+def _branch_pattern(value: str) -> str:
+    """A branch name or glob. A mistake here would protect nothing, so it is refused."""
+    name = value.removeprefix("refs/heads/")
+    if not name or name.startswith("refs/") or any(c.isspace() for c in name):
+        raise ValueError("expected a branch name or a glob, such as stage or release/*")
+    if name.count("[") != name.count("]"):
+        raise ValueError("expected a glob with every '[' closed")
+    return name
+
+
 def _installation(value: str) -> str:
     if not INSTALLATION_ID_PATTERN.fullmatch(value):
         raise ValueError("expected 1 to 32 letters, digits, '_' or '-'")
@@ -132,6 +142,7 @@ RepoUrl = Annotated[str, AfterValidator(_repo_url)]
 PositiveInt = Annotated[int, Field(gt=0)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
+BranchPattern = Annotated[str, AfterValidator(_branch_pattern)]
 
 
 def _title_template(value: str) -> str:
@@ -180,54 +191,6 @@ class PrefectConfig(_Table):
     database_wait_s: Duration = 120
 
 
-class TierStep(_Table):
-    """One step of a tier's ``chain``."""
-
-    runner: Name
-    model: Name
-    #: The step's budget is the size's ``budget_usd`` times this (R30).
-    budget_factor: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 1.0
-
-
-MAX_CHAIN_STEPS = 5
-
-
-def _chain(chain: list[TierStep]) -> list[TierStep]:
-    if not 1 <= len(chain) <= MAX_CHAIN_STEPS:
-        raise ValueError(f"a chain has 1 to {MAX_CHAIN_STEPS} steps")
-    runners = [step.runner for step in chain]
-    if twice := sorted({r for r in runners if runners.count(r) > 1}):
-        raise ValueError(f'runner "{twice[0]}" is in the chain twice')
-    return chain
-
-
-class TierConfig(_Table):
-    """``[tiers.<t>]``: how hard a ticket is, as the runners and models that take it, in order.
-
-    The order of the ``[tiers]`` tables is the order of strength (first = strongest); with
-    ``allow_downgrade`` the steps of the tiers below follow this tier's own.
-    """
-
-    describe: Name
-    chain: Annotated[list[TierStep], AfterValidator(_chain)]
-    allow_downgrade: bool = False
-    retry_on_next: bool = False
-
-
-class SizeConfig(_Table):
-    """``[sizes.<s>]``: how big a ticket is, as the limits it sets. At least one is set."""
-
-    timeout_s: PositiveDuration | None = None
-    max_turns: PositiveInt | None = None
-    budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
-
-    @model_validator(mode="after")
-    def _sets_a_limit(self) -> Self:
-        if self.timeout_s is None and self.max_turns is None and self.budget_usd is None:
-            raise ValueError("set at least one of timeout_s, max_turns or budget_usd")
-        return self
-
-
 class GitConfig(_Table):
     """``[defaults.git]`` and ``[projects.<p>.git]``: the commit identity of the project's jobs.
 
@@ -246,11 +209,17 @@ class DefaultsConfig(_Table):
     model: Name = "sonnet"
     timeout_s: PositiveDuration = 7200
     max_turns: PositiveInt = 200
+    #: Cost limit per job; none means no cap. Passed only if the runner enforces budgets.
+    budget_usd: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
     runner: Name = "claude"
     route: Name = "default"
-    tier: Name | None = None
-    size: Name | None = None
+    #: The publisher a repository registered by a ticket gets when more than one could serve it;
+    #: unset means the only one there is.
+    publisher: Name | None = None
     git: GitConfig = Field(default_factory=GitConfig)
+    #: Branches a job never pushes to, besides the ticket's base and the remote's default branch;
+    #: names and globs (``release/*``).
+    protected_branches: list[BranchPattern] = []
 
 
 class VerifyConfig(_Table):
@@ -293,33 +262,6 @@ class CleanupConfig(_Table):
     ]
     delete_repo_on: list[JobOutcome] = [Outcome.SUCCESS, Outcome.NO_CHANGES]
     keep_failed_h: NonNegativeInt = 48
-
-
-class GateConfig(_Table):
-    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
-
-    #: How long a pull request's checks may stay pending before its ticket is blocked.
-    ci_timeout_s: PositiveDuration = 3600
-    method: Literal["merge", "squash", "rebase"] = "squash"
-    #: Checks whose failure blocks; unset means every check the forge reports.
-    required_checks: list[Name] | None = None
-
-
-class ProjectGateConfig(_Table):
-    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
-    ``[gate]``."""
-
-    enabled: bool = False
-    ci_timeout_s: PositiveDuration | None = None
-    method: Literal["merge", "squash", "rebase"] | None = None
-    required_checks: list[Name] | None = None
-    #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
-    #: batch train (``docs/gate.md``; torca repos projects only).
-    mode: Literal["serial", "batch"] = "serial"
-    #: At most this many results in one batch candidate.
-    max_batch: PositiveInt = 12
-    #: The commands the batch train runs on a candidate; unset: the project's verify commands.
-    test: list[Name] | None = None
 
 
 class LandingConfig(_Table):
@@ -369,17 +311,20 @@ class BudgetConfig(ProjectBudgetConfig):
 
 
 class ProjectConfig(_Table):
-    """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
+    """``[repos.<name>]`` (also ``[projects.<name>]``): a repository profile. Unset job keys are
+    inherited from ``[defaults]``."""
 
     model: Name | None = None
     timeout_s: PositiveDuration | None = None
     max_turns: PositiveInt | None = None
     runner: Name | None = None
     route: Name | None = None
-    tier: Name | None = None
-    size: Name | None = None
     repo: RepoUrl
-    base_branch: Name = "main"
+    #: Unset means the repository's default branch, as the remote reports it.
+    base_branch: Name | None = None
+    #: Branches a job never pushes to, besides the ticket's base and the remote's default
+    #: branch; names and globs. Added to those of ``[defaults]``.
+    protected_branches: list[BranchPattern] = []
     branch_prefix: Name = "torca"
     #: The readable part of the result branch, ``<prefix>/<id>-<slug>/r<run>``, before it is cut.
     branch_slug: TitleTemplate = "{title}"
@@ -389,7 +334,8 @@ class ProjectConfig(_Table):
     open_pr: bool = True
     draft: bool = False
     pr_title: TitleTemplate = "{title}"
-    pr_labels: list[Name] = ["agent"]
+    #: Labels put on the pull request; none by default (torca finds its pull requests by branch).
+    pr_labels: list[Name] = []
     #: The worker's GitHub token may change ``.github/workflows/``; see docs/connect-github.md.
     workflow_push: bool = False
     prompt: PromptConfig = Field(default_factory=PromptConfig)
@@ -407,14 +353,11 @@ class ProjectConfig(_Table):
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
-    #: torca repos: ``"on_pass"`` promotes a passing job's branch to GitHub without a person.
-    promote: Literal["manual", "on_pass"] = "manual"
-    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher that promotes from the
-    #: Bridge's repos entry.
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher the Bridge reads pull
+    #: requests through (the landing watch).
     promote_via: Name | None = None
-    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     landing: LandingConfig = Field(default_factory=LandingConfig)
-    #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
+    #: Fair share: the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
     #: Most jobs of the project running (or queued) at once; unset means no cap.
     max_running: PositiveInt | None = None
@@ -443,9 +386,8 @@ class RunnerConfig(_Table):
         """A runner type that is a plug-in package (``plugins/``) must be installed."""
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
-        if package := plugins.missing_package("runner", self.type):
-            hint = plugins.how_to_install(package)
-            raise ValueError(f'runner type "{self.type}" is not installed: {hint}')
+        if message := plugins.not_installed_message("runner", self.type):
+            raise ValueError(message)
         return self
 
 
@@ -457,16 +399,6 @@ def _github_repo(value: str) -> str:
 
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GithubRepo = Annotated[str, AfterValidator(_github_repo)]
-_GITHUB_ISSUES_KEYS = (
-    "repos",
-    "ready_label",
-    "allowed_actors",
-    "token",
-    "api_url",
-    "auth",
-    "app_id",
-    "private_key",
-)
 _APP_KEYS = ("app_id", "private_key")
 
 
@@ -489,51 +421,47 @@ def _auth_problem(auth: str, fields: dict[str, object], token_keys: tuple[str, .
 class TrackerConfig(_Table):
     """``[trackers.<t>]``.
 
-    ``"tickets"`` is the Bridge's own queue. ``"github_issues"`` is a feeder: it imports trusted,
-    labelled issues of ``repos`` as torca tickets (:mod:`torca.core.github_feeder`).
+    ``"tickets"`` is the Bridge's own queue and takes no key besides ``type``. Any other ``type``
+    is a tracker plug-in (:func:`torca.plugins.available`), for example ``"github_issues"`` of
+    the package ``torca-tracker-github-issues``; the keys other than ``type`` go to the plug-in's
+    ``Config`` model.
     """
 
-    type: Literal["tickets", "github_issues"]
-    #: ``github_issues``: the repositories (``owner/name``) whose issues are imported.
-    repos: list[GithubRepo] = []
-    #: ``github_issues``: the label that asks for work.
-    ready_label: Name = "agent"
-    #: ``github_issues``: GitHub logins trusted to apply the ready label without write access.
-    allowed_actors: list[Name] = []
-    #: ``github_issues``: the GitHub token, as a secret reference.
-    token: SecretRef = ""
-    #: ``github_issues``: the REST API address, for GitHub Enterprise; unset means api.github.com.
-    api_url: Name | None = None
-    #: ``github_issues``: ``"token"`` uses ``token``; ``"app"`` the GitHub App ``app_id``.
-    auth: Literal["token", "app"] = "token"
-    #: ``github_issues`` with ``auth = "app"``: the GitHub App's id.
-    app_id: PositiveInt | None = None
-    #: ``github_issues`` with ``auth = "app"``: the app's private key, as a secret reference.
-    private_key: SecretRef = ""
+    model_config = ConfigDict(extra="allow", strict=True, hide_input_in_errors=True)
+
+    type: Name
+
+    _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _keys_of_type(self) -> Self:
-        if self.type == "tickets":
-            extra = [key for key in _GITHUB_ISSUES_KEYS if key in self.model_fields_set]
-            if extra:
-                raise ValueError(f'a "tickets" tracker takes no {", ".join(extra)}')
-        else:
-            needed = ("repos",) if self.auth == "app" else ("repos", "token")
-            missing = [key for key in needed if not getattr(self, key)]
-            if missing:
-                raise ValueError(f'a "github_issues" tracker needs {" and ".join(missing)}')
-            fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token")}
-            if problem := _auth_problem(self.auth, fields, ("token",)):
-                raise ValueError(problem)
+    def _plugin_keys(self) -> Self:
+        from torca import plugins  # Here: torca.plugins imports parts of torca.config.
+
+        if message := plugins.not_installed_message("tracker", self.type):
+            raise ValueError(message)
+        keys = dict(self.model_extra or {})
+        if self.type == "tickets" and keys:
+            raise ValueError(f'a "tickets" tracker takes no {", ".join(keys)}')
+        self._plugin_config = plugins.validate_config("tracker", self.type, keys)
         return self
+
+    @property
+    def plugin_config(self) -> BaseModel | None:
+        """The validated keys for the plug-in's ``Config``, or ``None`` when it has none."""
+        return self._plugin_config
+
+
+REPOS_REMOVED = (
+    'type = "repos" was removed: torca repos is no longer part of torca. Use a "github", '
+    '"gitea" or "gitlab" publisher; workers push to the forge themselves (docs/removed-repos.md)'
+)
 
 
 class PublisherConfig(_Table):
     """``[publishers.<p>]``.
 
     ``type`` is a publisher plug-in (:func:`torca.plugins.available`). ``"github"`` opens the pull
-    request from the worker; ``"repos"`` pushes to the Bridge's torca repos entry, which needs no
-    token on the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
+    request from the worker. Keys other than the ones below go to the plug-in's ``Config`` model.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -556,14 +484,9 @@ class PublisherConfig(_Table):
     _plugin_config: BaseModel | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
-    def _repos_has_no_tokens(self) -> Self:
+    def _credentials(self) -> Self:
         if self.type == "repos":
-            if self.token or self.read_token:
-                raise ValueError('a "repos" publisher takes no token or read_token')
-            app_keys = [k for k in ("auth", *_APP_KEYS) if k in self.model_fields_set]
-            if app_keys:
-                raise ValueError(f'a "repos" publisher takes no {", ".join(app_keys)}')
-            return self
+            raise ValueError(REPOS_REMOVED)
         fields = {key: getattr(self, key) for key in (*_APP_KEYS, "token", "read_token")}
         if problem := _auth_problem(self.auth, fields, ("token", "read_token")):
             raise ValueError(problem)
@@ -573,6 +496,8 @@ class PublisherConfig(_Table):
     def _plugin_keys(self) -> Self:
         from torca import plugins  # Here: torca.plugins imports parts of torca.config.
 
+        if message := plugins.not_installed_message("publisher", self.type):
+            raise ValueError(message)
         keys = dict(self.model_extra or {})
         # ``api_url`` is a key of this table that a plug-in's ``Config`` may also declare.
         try:
@@ -724,20 +649,6 @@ class ReconcileConfig(_Table):
     queue_idle_after_s: Annotated[Duration, Field(ge=0)] = 6 * 3600
 
 
-class ReposConfig(_Table):
-    """``[repos]``: the Bridge's torca repos store.
-
-    ``ssh_host`` is how workers reach the Bridge over SSH (``host`` or ``user@host``); unset
-    means only a worker on the Bridge machine can use it. ``path`` unset means
-    ``<data dir>/repos``. ``keep_days`` is how long the result branches of a ``done`` or
-    ``cancelled`` ticket stay in the store after its last change; ``0`` never prunes them.
-    """
-
-    ssh_host: Name | None = None
-    path: Name | None = None
-    keep_days: NonNegativeInt = 30
-
-
 class GatewayConfig(_Table):
     """``[gateway]``: ``torca gateway run``, the Bridge's one inbound service (``docs/gateway.md``).
 
@@ -751,35 +662,18 @@ class GatewayConfig(_Table):
     prefect_url: Name | None = None
 
 
-class KindConfig(_Table):
-    """``[tickets.kinds]``: what a ``kind:<name>`` label gives a ticket."""
-
-    #: The default tier, a ``[tiers.<t>]``.
-    tier: Name
-    #: Shown by ``torca ticket guide``.
-    describe: str = ""
-
-
-class LabelPrefixConfig(_Table):
-    """``[tickets.label_prefix]``: how the labels that torca reads begin."""
-
-    kind: Name = "kind:"
-
-
 class TicketsConfig(_Table):
-    """``[tickets]``: the ticket kinds, and what a story file's tickets must hold."""
+    """``[tickets]``: what a story file's tickets must hold."""
 
     #: Each must be a ``## <name>`` heading in a ticket's body.
-    required_sections: list[Name] = ["Why", "What to build", "Tests"]
+    required_sections: list[Name] = []
     #: Shown by the guide; unset means one made of the required sections.
     body_template: str | None = None
-    kinds: dict[Name, KindConfig] = {}
-    label_prefix: LabelPrefixConfig = Field(default_factory=LabelPrefixConfig)
 
 
-#: Scopes a Bridge can accept in ``[cloud] accept`` (SPEC-R3-UI §4.2); ``share`` is always on.
+#: Scopes a Bridge can accept in ``[cloud] accept``; ``share`` is always on.
 CLOUD_SCOPES = ("tickets", "author", "config")
-#: Sections a Bridge can share in ``[cloud] share`` (SPEC-R3-UI §4.3); ``state`` is always shared.
+#: Sections a Bridge can share in ``[cloud] share``; ``state`` is always shared.
 CLOUD_SHARES = ("tickets", "logs", "config", "prefect")
 
 
@@ -826,7 +720,7 @@ def _unique(value: list[str]) -> list[str]:
 
 
 class CloudConfig(_Table):
-    """``[cloud]``: the connection to torca Cloud (SPEC-R3-UI §4). No table, no connection."""
+    """``[cloud]``: the connection to torca Cloud. No table, no connection."""
 
     url: Annotated[str, AfterValidator(_cloud_url)]
     #: A secret reference, never the token itself.
@@ -878,15 +772,47 @@ class TorcaConfig(_Table):
     retry: RetryConfig = Field(default_factory=RetryConfig)
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
-    repos: ReposConfig = Field(default_factory=ReposConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
-    gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
-    tiers: dict[Name, TierConfig] = {}
-    sizes: dict[Name, SizeConfig] = {}
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
     cloud: CloudConfig | None = None
+
+    #: The ``path`` of a dropped ``[repos]`` table, kept for ``torca backup`` only (set by
+    #: :func:`torca.config.load.load_config`; no setting names it).
+    _legacy_repos_path: str | None = PrivateAttr(default=None)
+
+    #: ``"repos"`` or ``"projects"`` for each profile: the table it was written in (messages).
+    _profile_sections: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    def keep_profile_sections(self, sections: dict[str, str]) -> None:
+        """Remember in which table each profile was written (the loader calls this)."""
+        self._profile_sections = dict(sections)
+
+    #: The profiles the files gave, kept when the store is laid over ``projects``.
+    _file_projects: dict[str, ProjectConfig] = PrivateAttr(default_factory=dict)
+
+    def keep_file_projects(self) -> None:
+        """Remember the profiles of the files (the loader calls this before the store's)."""
+        self._file_projects = dict(self.projects)
+
+    @property
+    def file_projects(self) -> dict[str, ProjectConfig]:
+        """The profiles the files gave; ``projects`` is what the store holds after the import."""
+        return self._file_projects
+
+    def profile_section(self, name: str) -> str:
+        """``repos`` or ``projects``: the table the profile ``name`` was written in."""
+        return self._profile_sections.get(name, "repos")
+
+    @property
+    def legacy_repos_path(self) -> str | None:
+        """Where an old ``[repos]`` table put the code store, or None (``<data dir>/repos``)."""
+        return self._legacy_repos_path
+
+    def keep_legacy_repos_path(self, path: str) -> None:
+        """Remember the ``path`` of a dropped ``[repos]`` table (the loader calls this)."""
+        self._legacy_repos_path = path
 
     @model_validator(mode="before")
     @classmethod
@@ -923,45 +849,8 @@ class TorcaConfig(_Table):
             raise ValidationError.from_exception_data(type(self).__name__, problems)
         return self
 
-    @model_validator(mode="after")
-    def _tier_and_size_references(self) -> Self:
-        references: list[tuple[tuple[str | int, ...], str, str, dict[str, Any]]] = [
-            (("tiers", name, "chain", index, "runner"), "runner", step.runner, self.runners)
-            for name, tier in self.tiers.items()
-            for index, step in enumerate(tier.chain)
-        ]
-        owners: list[tuple[tuple[str, ...], DefaultsConfig | ProjectConfig]] = [
-            (("defaults",), self.defaults),
-            *((("projects", name), project) for name, project in self.projects.items()),
-        ]
-        for loc, owner in owners:
-            if owner.tier is not None:
-                references.append(((*loc, "tier"), "tier", owner.tier, self.tiers))
-            if owner.size is not None:
-                references.append(((*loc, "size"), "size", owner.size, self.sizes))
-        references += [
-            (("tickets", "kinds", name, "tier"), "tier", kind.tier, self.tiers)
-            for name, kind in self.tickets.kinds.items()
-        ]
-        problems = [
-            InitErrorDetails(
-                type=PydanticCustomError(
-                    "value_error",
-                    "{message}",
-                    {"message": f'unknown {kind} "{target}": there is no [{kind}s.{target}] table'},
-                ),
-                loc=loc,
-                input=None,
-            )
-            for loc, kind, target, known in references
-            if target not in known
-        ]
-        if problems:
-            raise ValidationError.from_exception_data(type(self).__name__, problems)
-        return self
-
     def _promote_problems(self, project: ProjectConfig) -> list[tuple[str, str]]:
-        """``(key, message)`` for each problem of one project's ``promote``/``promote_via``."""
+        """``(key, message)`` for each problem of one project's ``promote_via``."""
         problems = []
         via = project.promote_via
         if via is not None:
@@ -976,20 +865,6 @@ class TorcaConfig(_Table):
             elif target.type not in ("github", "gitea", "gitlab"):
                 message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
                 problems.append(("promote_via", message))
-        own = self.publishers.get(project.publisher)
-        # A project's own publisher may have auth = "app": workers hold no key, the Bridge lends
-        # them a short-lived token per job (docs/github-app.md).
-        # An unknown publisher is reported by the loader; "fake" is never a repos publisher.
-        known = own is not None or project.publisher == "fake"
-        promotes = project.promote == "on_pass" or via is not None
-        if promotes and known and (own is None or own.type != "repos"):
-            key = "promote" if project.promote == "on_pass" else "promote_via"
-            problems.append((key, 'needs the project\'s publisher to have type = "repos"'))
-        if project.promote == "on_pass" and via is None:
-            problems.append(("promote_via", 'required when promote = "on_pass"'))
-        if project.gate.enabled and via is None:
-            # The gate merges on the forge with the token of the promote_via publisher.
-            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 
@@ -1052,15 +927,6 @@ class GuardsConfig(_Table):
         return self
 
 
-class HostReposConfig(_Table):
-    """``[repos]`` in ``host.toml``: how this worker reaches the Bridge's torca repos over SSH."""
-
-    #: The private key file; unset means ssh's own choice.
-    ssh_key: Name | None = None
-    #: A full ssh command for git (as in ``GIT_SSH_COMMAND``); unset means plain ``ssh``.
-    ssh_command: str | None = None
-
-
 class HostJanitorConfig(_Table):
     """``[janitor]`` in ``host.toml``: when finished job folders are archived and deleted."""
 
@@ -1082,7 +948,7 @@ class HostJanitorConfig(_Table):
 
 
 class HostSandboxConfig(_Table):
-    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed (SPEC §10.3).
+    """``[sandbox]`` in ``host.toml``: how agent and verify commands are sandboxed.
 
     See ``docs/sandbox.md``. The limits apply to the ``systemd`` modes only.
     """
@@ -1120,6 +986,5 @@ class HostConfig(_Table):
     pass_env: list[Name] = []
     guards: GuardsConfig = Field(default_factory=GuardsConfig)
     secrets: dict[Name, SecretRef] = {}
-    repos: HostReposConfig = Field(default_factory=HostReposConfig)
     janitor: HostJanitorConfig = Field(default_factory=HostJanitorConfig)
     sandbox: HostSandboxConfig = Field(default_factory=HostSandboxConfig)

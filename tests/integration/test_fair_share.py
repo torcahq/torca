@@ -1,5 +1,5 @@
-"""Fair share over many jobs: two projects with weights 2:1 split the work about 40:20 (SPEC §13
-M2 acceptance 1).
+"""Fair share over many jobs: two queues, one per project, with weights 2:1 split the work about
+40:20 (SPEC §13 M2 acceptance 1).
 
 Intake passes run on the real torca tickets tracker and the Prefect double. A fake host with three
 slots runs the jobs: after each pass the oldest running job completes, queued jobs start while a
@@ -13,13 +13,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
+from torca import queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.prefect_io import StateType
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 pytestmark = pytest.mark.integration
@@ -39,12 +40,10 @@ def _config() -> TorcaConfig:
                 "web": {
                     "repo": "https://example.org/example-org/web.git",
                     "publisher": "github",
-                    "weight": 2,
                 },
                 "api": {
                     "repo": "https://example.org/example-org/app.git",
                     "publisher": "github",
-                    "weight": 1,
                 },
             },
             "intake": {"lookahead": 1},
@@ -81,6 +80,11 @@ def test_fair_share_2_to_1(tmp_path: Path) -> None:
         store=store,
         clock=lambda: NOW,
     )
+    queue_store.ensure_route_queues(store, deps.config)
+    for project, weight in (("web", 2), ("api", 1)):  # the share is a queue's weight now
+        queue_store.add_queue(
+            store, project, weight=weight, projects=[project], config=deps.config, actor="cli:test"
+        )
     # "api" has the older tickets, so the plain priority order would serve only "api".
     for project in ("api", "web"):
         for i in range(TICKETS_PER_PROJECT):

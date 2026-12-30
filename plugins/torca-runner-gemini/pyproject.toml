@@ -11,6 +11,10 @@ dependencies = ["torca"]
 [project.entry-points."torca.runners"]
 gemini_cli = "torca_runner_gemini.runner:GeminiCliRunner"
 
+[dependency-groups]
+# The fakes and conformance suites the tests of this package run (plugins/torca-testing).
+dev = ["torca-testing"]
+
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
 build-backend = "hatchling.build"
@@ -29,3 +33,4 @@ include = ["/src", "/tests", "/docs"]
 [tool.uv.sources]
 # torca from this repository (a workspace member); a released package depends on a released torca.
 torca = { workspace = true }
+torca-testing = { workspace = true }

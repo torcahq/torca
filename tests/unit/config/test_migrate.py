@@ -8,8 +8,7 @@ from typer.testing import CliRunner, Result
 from tests.migrations.registry import MIGRATIONS
 from torca.cli.main import app
 from torca.config import migrate as migration
-from torca.config.load import ConfigError
-from torca.config.schema import TorcaConfig
+from torca.config.load import ConfigError, load_config
 
 OLD = Path(__file__).resolve().parents[2] / "migrations" / "torca-0"
 COMMENTED = (OLD / "commented.toml").read_text(encoding="utf-8")
@@ -46,7 +45,7 @@ def test_every_old_example_migrates_to_valid_current(tmp_path: Path, example: Pa
     path = _old(tmp_path, example.read_text(encoding="utf-8"))
     result = _migrate(path, write=True)
     assert (result.old, result.new) == (0, migration.CURRENT["torca"])
-    TorcaConfig.model_validate(tomllib.loads(path.read_text(encoding="utf-8")))
+    load_config(path)
 
 
 def test_write_keeps_backup(tmp_path: Path) -> None:
@@ -75,7 +74,11 @@ def test_without_write_nothing_changes(tmp_path: Path) -> None:
 def test_migrate_preserves_comments(tmp_path: Path, newline: str) -> None:
     path = _old(tmp_path, COMMENTED.replace("\n", newline))
     _migrate(path, write=True)
-    expected = COMMENTED.replace("version = 0", "version = 1").replace("engine =", "model =")
+    expected = (
+        COMMENTED.replace("version = 0", "version = 1")
+        .replace("engine =", "model =")
+        .replace("[projects.", "[repos.")
+    )
     assert path.read_bytes() == expected.replace("\n", newline).encode()
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import doctor, prefect_io
@@ -16,7 +17,6 @@ from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.control import pauses
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 HEALTH = "http://127.0.0.1:4210/api/health"
 REPO = "https://api.github.com/repos/example-org/app"
@@ -28,7 +28,7 @@ CONFIG = """
 type = "github"
 read_token = "env:DOCTOR_TEST_TOKEN"
 
-[projects.app]
+[repos.app]
 repo = "https://github.com/example-org/app.git"
 publisher = "github"
 """
@@ -301,7 +301,7 @@ def test_public_repo_without_identity_warns(
     assert (row["ok"], row["hard"]) == (False, False)
     assert "app" in str(row["detail"])
 
-    config_file.write_text(CONFIG + '[projects.app.git]\nemail = "bot@example.org"\n')
+    config_file.write_text(CONFIG + '[repos.app.git]\nemail = "bot@example.org"\n')
     row = _rows(_run("--json", "doctor"))["identity"]
     assert row["ok"] is True
 
@@ -319,7 +319,7 @@ OLD_MERGER_CONFIG = """
 type = "github"
 token = "env:DOCTOR_TEST_TOKEN"
 
-[projects.app]
+[repos.app]
 repo = "https://github.com/example-org/app.git"
 publisher = "github"
 base_branch = "stage"

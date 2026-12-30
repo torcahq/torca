@@ -5,7 +5,7 @@ and how to run them. Every configuration key is listed in [configuration.md](con
 
 Read [security.md](security.md) before you add a worker.
 
-Day to day: [Runbook](#runbook), [Merge gate](#merge-gate-day-to-day), [Monitoring](#monitoring),
+Day to day: [Runbook](#runbook), [Monitoring](#monitoring),
 [Upgrade](#upgrade), [Backup](#backup) and [Restore](#restore).
 
 Placeholders used below:
@@ -104,11 +104,11 @@ api_url = "http://127.0.0.1:4210/api"     # or http://<private-address>:4210/api
 type       = "github"
 read_token = "file:~/.config/torca/secrets/github_read_token"
 
-[projects.api]
+[repos.api]
 repo      = "https://github.com/example-org/api.git"
 publisher = "github"
 
-[projects.api.verify]
+[repos.api.verify]
 commands = ["make test"]
 ```
 
@@ -190,11 +190,8 @@ oldest backup folders beyond `--keep` in the target folder, and nothing else the
 Only the config folder is archived. A `torca.toml` named with `--config` or `TORCA_CONFIG`, and secret files outside
 the config folder, are not in the backup.
 
-For every [torca repos](repos.md) entry in `<data dir>/repos` that has result branches, the backup also holds
-`repos/<entry>.bundle`: a git bundle of those branches and the base branch, listed in `manifest.json` like the other
-files. Entries without result branches are skipped, and a bundle that cannot be written fails the whole backup.
-`torca restore` does not unpack bundles; after restoring, it prints one `git fetch` command per bundle, to run in a
-fresh entry.
+A store that still has torca repos entries from an older version keeps their bundles in the backup
+([removed-repos.md](removed-repos.md)); `torca restore` does not unpack them.
 
 Secrets kept in the OS keyring (`keyring:` references) and secret files outside the config folder are not
 included either; note where they come from. The store holds gateway tokens only as hashes.
@@ -304,10 +301,8 @@ torca worker join https://bridge.example.org/api --token - --no-service --name h
   --scratch ~/torca-jobs --limit 2
 ```
 
-A project on [torca repos](repos.md) needs no forge token on the worker: skip the `[secrets]` below. Through the
-gateway it needs no SSH key either; without the gateway, set up [Git over SSH](repos-ssh.md).
-
-For a project that publishes to the forge itself, add the worker's token (see [Tokens](#tokens)) to `host.toml`:
+A worker that publishes to the forge itself needs a token (unless the project's publisher is a
+[GitHub App](github-app.md#workers-without-a-github-token)): add the worker's token (see [Tokens](#tokens)) to `host.toml`:
 
 ```toml
 [secrets]
@@ -325,12 +320,6 @@ torca worker check --probe
 `worker check` also warns (`forge_tokens`) when no `[secrets]` token can read a GitHub repository in `allowed_repos`;
 it sends the `[secrets]` whose names start with `github` (`github_token`, or named like a `github` publisher) to
 the GitHub API to find out, never other secrets, and does not check write access.
-
-`worker join` and `worker check` also warn (`code_store`) when this host cannot reach torca repos on the Bridge: they
-run `git ls-remote` over SSH (with `host.toml` `[repos]`, 10 s timeout) on every `allowed_repos` entry that is an
-`ssh://` URL with `/repos/` in its path and `.git` at the end. Other forms, such as `host:repos/app.git`, are not
-checked. It tests read access only, not a push. See [Git over SSH for torca repos](repos-ssh.md) for the key and
-`known_hosts`.
 
 Capabilities are declared with `--capability` (repeatable) and matched against a route's `requires`. A worker needs a
 `torca.toml` of its own only if the Bridge changes `[prefect].pool` or `[reconcile].lease_timeout_s`.
@@ -448,7 +437,7 @@ mkdir -p ~/.config/torca/secrets && chmod 700 ~/.config/torca/secrets
 
 On the Bridge, do the same with the file name `github_read_token`.
 
-These are for a project that publishes to GitHub from its workers. For torca repos, the other forges and the
+These are for a project that publishes to GitHub from its workers. For the other forges and the
 GitHub App, see [the forge token on the Bridge](security.md#the-forge-token-on-the-bridge).
 
 | Token | Where | GitHub fine-grained permissions |
@@ -468,7 +457,7 @@ with `TORCA_JOB_ID` and `TORCA_JOB_SLOT` set. Label containers in your project's
 (`docker run --label torca.job="$TORCA_JOB_ID" …`, or `labels:` in a Compose file), then:
 
 ```toml
-[projects.api]
+[repos.api]
 repo      = "https://github.com/example-org/api.git"
 publisher = "github"
 after_job = ["docker ps -aq --filter label=torca.job=\"$TORCA_JOB_ID\" | xargs -r docker rm -f"]
@@ -557,7 +546,7 @@ otherwise lift themselves.
    torca hosts forget host-a
    ```
 
-   Also remove its SSH key from `authorized_keys` on the Bridge ([repos over SSH](repos-ssh.md)) and revoke any
+   Also revoke any
    forge token and agent login it held.
 
 ### R2: Quota
@@ -570,7 +559,7 @@ day or month. To let more work through, raise the cap in `torca.toml`, then lift
 
 ```sh
 torca status --budgets
-torca resume project:app
+torca resume repo:app
 ```
 
 ### R3: Auth expired
@@ -586,10 +575,10 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
-**Worker's forge token** (`auth_expired` and a `project:<name>` pause that never lifts itself). Replace the token
-file on the worker, then `torca resume project:<name>` on the Bridge.
+**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). Replace the token
+file on the worker, then `torca resume repo:<name>` on the Bridge.
 
-**Bridge's forge token** (`torca promote` exits 4, `gate_failed`, or `torca doctor` fails a `publisher:` check).
+**Bridge's forge token** (`gate_failed`, or `torca doctor` fails a `publisher:` check).
 Replace it with [`torca connect github --force`](connect-github.md) (the same `--name`), or edit the secret file.
 A [GitHub App](github-app.md) has no token to renew; check its installation and key.
 
@@ -601,8 +590,8 @@ worker service and undrain. Then revoke the old token by its prefix.
 
 1. `torca ticket show <id>` gives the state, the reason and the run's URL.
 2. **It waits in `ready`.** `torca intake --dry-run` names why: a pause, a budget, no host online for its route or
-   [sandbox](sandbox.md#requiring-a-sandbox), [overlap with a ticket in flight](landing.md#holding-tickets-that-change-the-same-files),
-   or `code store: …` ([torca repos](repos.md#refreshing-before-intake-submits)). A `held` ticket needs
+   [sandbox](sandbox.md#requiring-a-sandbox), [overlap with a ticket in flight](landing.md#holding-tickets-that-change-the-same-files).
+   A `held` ticket needs
    [approval](#held-tickets).
 3. **It is `claimed` or `running` too long.** Find the run, read its logs, and stop it if needed. `--release` queues
    the ticket again:
@@ -615,8 +604,7 @@ worker service and undrain. Then revoke the old token by its prefix.
 
 4. **It is `blocked`.** Fix the cause, then `torca ticket requeue <id>` (add `--reset` to clear the failure
    counts).
-5. **It is `in_review`.** It waits for a person, [promote](promote.md) or the [merge gate](#merge-gate-day-to-day).
-   `torca review` lists what is waiting on torca repos.
+5. **It is `in_review`.** It waits for its pull request to be merged ([landing](landing.md)); `torca ticket list --state in_review` lists them.
 
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
@@ -660,9 +648,9 @@ declined as paused: it counts nowhere either, and the next run is submitted afte
 (default 90 s, ± 30 %), so it never loops fast and never becomes an `infra_failure`. Runs declined by a worker of an
 earlier version still count as ordinary declines.
 
-**Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
+**Broken base branch** (`verify_pause` notice and a `repo:<name>` pause that never lifts itself). When 3 different
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
-Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
+Fix the base branch, `torca resume repo:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
 The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
 an older worker without them they are read from the end of its verify log. The pause is one per project, so it is made
@@ -679,7 +667,7 @@ the Bridge version that wrote it, or set the ticket's state by hand (`torca tick
 result branch or base commit, so the step does not act on it; the other tickets go on. Requeue or block the ticket by
 hand.
 
-**The forge is down** (`feeder_down`, `forge_down`): [nothing is lost or paused](outages.md).
+**The forge is down** (`feeder_down`): [nothing is lost or paused](outages.md).
 
 ### R5: Restore the Bridge
 
@@ -691,35 +679,7 @@ For a lost disk or a damaged store:
 3. **A restored store is older than the world.** Tokens revoked after the backup are valid again: run
    `torca hosts token list` and revoke them again. Tokens added after it are gone: add new ones. Tickets added later
    are missing, and finished ones may show as unfinished.
-4. For torca repos, fetch the result branches from the `repos/<entry>.bundle` files with the commands that
-   `torca restore` prints.
-5. Check with `torca doctor` and `torca status` before you lift any pause.
-
-## Merge gate day to day
-
-The [merge gate](gate.md) merges a gated project's pull requests one at a time, or as a
-[batch train](gate.md#batch-train), from the reconcile pass. It needs torca repos and `promote_via`; results get
-their pull request from [`torca promote`](promote.md) or `promote = "on_pass"`.
-
-```sh
-torca ticket list --attention       # blocked by the gate, among others
-torca ticket show 12                # the reason, the comment and the pull request
-torca ticket requeue 12             # after the cause is fixed
-torca review                        # what waits on torca repos
-torca promote --all --dry-run       # results without a pull request
-```
-
-- A `gate_failed` notice names a blocked or refused merge. Red or late checks block the ticket (`ci_timeout_s`); a
-  token that may not merge changes nothing and is tried again.
-- A conflict with the moved base is [acted on](landing.md#acting-on-a-conflict) by itself: a merge run, then a
-  rebuild, then `blocked`.
-- In batch mode only **approved** results land: the ticket has the label `approved` (`torca ticket add --label
-  approved`), or a forge plug-in reports approval; the built-in forges do not.
-- **`torca pause` does not stop the gate.** It stops new jobs; the gate keeps merging what already waits. To stop
-  merging, set `enabled = false` under `[projects.<name>.gate]`; the next reconcile pass reads it.
-- Merging a pull request by hand is fine: the ticket becomes `done` and the gate takes the next one.
-- Old result branches are pruned by themselves after `[repos] keep_days`;
-  `torca repos prune --dry-run` shows what would go ([pruning](repos.md#pruning-old-result-branches)).
+4. Check with `torca doctor` and `torca status` before you lift any pause.
 
 ## Monitoring
 
@@ -758,7 +718,7 @@ slow reconcile pass: 24.3 s (limit 20 s); step landing_act 19.1 s, pull_requests
   The parts are the collectors (the record kinds). After a warning, the next one comes only after an hour, or when
   a pass takes twice as long as the one last warned about.
 - **Reconcile** warns when a pass takes more than 20 seconds. The parts are its checks (`pauses`, `runs`,
-  `leases`, `cancelled`, `pending`, `tickets`, `claims`, `promote`, `pull_requests`, `merged`, `host_notices`)
+  `leases`, `cancelled`, `pending`, `tickets`, `claims`, `pull_requests`, `merged`, `host_notices`)
   and its extra steps (`step <name>`); a check or step that failed or was skipped is timed too. `torca bridge run`
   runs each pass in a new process, so every slow pass warns: there is no hour between them.
 
@@ -867,8 +827,7 @@ Keep the same order: the Bridge first, because its `min_worker_version` must dro
 ### Minimum worker version
 
 `torca bridge apply` publishes the oldest torca a worker may run (`min_worker_version` in the Prefect variable
-`torca_install`). It follows from the features the configuration uses: a project with a `type = "repos"` publisher
-needs `0.2.0`. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
+`torca_install`). It follows from the features the configuration uses. The apply plan shows `min_worker_version <old> -> <new>` when the value changes.
 
 A worker checks it at `worker join`, at `worker check` (the row `version`) and, from the Release 2 Watchkeeper on,
 once a minute while it runs. A worker that is too old takes no new jobs from that minute on (the `hold` file), stops

@@ -1,219 +1,347 @@
-"""``torca repos list``, ``fetch`` and ``url``: the entries of torca repos (SPEC §8.2a).
+"""``torca repo``: the repository profiles, read-only, and ``repo fold``.
 
-A project is in torca repos when its publisher has ``type = "repos"``; its entry carries the
-project's name. These functions read the Bridge's configuration, store and repos folder, so they
-run on the Bridge.
+A profile is a ``[repos.<name>]`` table of ``torca.toml`` (also ``[projects.<name>]``, the old
+name). The name stays the stored key of its tickets, tags and job keys; only what people read
+says "repository". The command line calls these functions.
 """
 
 from __future__ import annotations
 
-import os
+import contextlib
+import re
 import sqlite3
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterator
+from urllib.parse import urlsplit
 
-from torca import paths
-from torca.codestore import CodeStore, CodeStoreError, clone_url
-from torca.config.load import load_config
+from pydantic import JsonValue
+
+from torca import queue_store, repo_store
+from torca import queues as rules
+from torca.bases import check_base, known_base
+from torca.config.resolve import _repo_slug
 from torca.config.schema import ProjectConfig, TorcaConfig
-from torca.config.secrets import SecretError, SecretValue
-from torca.contracts.jobspec import RepoRef
 from torca.control import NotFound, ViewModel
+from torca.control.queues import QueueError, actor_here, open_queues
 from torca.model import ItemState
-from torca.plugins import PublisherError
-from torca.publishers.github import origin_auth
-from torca.redact import redact, redact_model
-from torca.store import Store, StoreError, Ticket
+from torca.store import Store, StoreError
 
 __all__ = [
-    "EntryView",
-    "FetchRow",
-    "FetchView",
-    "ListView",
-    "NoSshHost",
-    "ReposError",
-    "UrlView",
-    "fetch",
-    "list_entries",
-    "url",
+    "FoldTicket",
+    "FoldView",
+    "RepoAddView",
+    "RepoListView",
+    "RepoSetView",
+    "RepoShowView",
+    "RepoView",
+    "add_repo",
+    "fold_repo",
+    "list_repos",
+    "read_repos",
+    "remove_repo",
+    "set_repo",
+    "show_repo",
 ]
 
-
-class ReposError(Exception):
-    """The tickets or the repos folder cannot be read (exit 1)."""
-
-
-class NoSshHost(Exception):
-    """``[repos].ssh_host`` is unset, so there is no URL for other machines (exit 2)."""
-
-
-class EntryView(ViewModel):
-    """One project of torca repos. ``waiting`` counts the result branches whose ticket is
-    ``in_review`` without a pull request. ``error`` says why the entry could not be read."""
-
-    project: str
-    path: str
-    exists: bool
-    origin: str | None = None
-    base_branch: str
-    base_commit: str | None = None
-    result_branches: int = 0
-    waiting: int = 0
-    error: str | None = None
+_RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
+#: Tickets of the old profile that ``fold`` leaves alone: they run, or may run again.
+_LEFT = (
+    ItemState.CLAIMED,
+    ItemState.RUNNING,
+    ItemState.IN_REVIEW,
+    ItemState.BLOCKED,
+    ItemState.RETRY,
+)
 
 
-class ListView(ViewModel):
-    entries: list[EntryView]
+class RepoView(ViewModel):
+    """One repository profile, with the tickets it holds."""
+
+    name: str
+    #: The repository address (``repo`` of the profile).
+    address: str
+    publisher: str
+    #: ``None``: the repository's default branch, which the Bridge has not read yet.
+    base_branch: str | None
+    #: ``None``: the route of ``[defaults]``.
+    route: str | None = None
+    #: How it came to be: ``file`` (imported), ``ticket`` or ``cli``; ``None`` before the import.
+    how: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+    running: int
+    ready: int
+    held: int
 
 
-class FetchRow(ViewModel):
-    """What ``fetch`` did for one project: ``commit`` of the base branch, or ``error``."""
-
-    project: str
-    ok: bool
-    created: bool = False
-    base_branch: str
-    commit: str | None = None
-    error: str | None = None
+class RepoListView(ViewModel):
+    repos: list[RepoView]
 
 
-class FetchView(ViewModel):
-    projects: list[FetchRow]
+class RepoShowView(ViewModel):
+    repo: RepoView
+    #: The id and name of the queue its tickets that no person moved are in; ``None`` before the
+    #: store has queues.
+    queue: str | None
+    queue_name: str | None
+    #: The profile's own settings, secrets as references.
+    settings: ProjectConfig
 
 
-class UrlView(ViewModel):
-    project: str
-    url: str
-    """The clone URL, or with ``--local`` the path of the entry."""
+class FoldTicket(ViewModel):
+    id: int
+    state: str
+    title: str
 
 
-def _repos_projects(config: TorcaConfig) -> dict[str, ProjectConfig]:
-    """The projects whose publisher has ``type = "repos"``, by name."""
-    return {
-        name: project
-        for name, project in sorted(config.projects.items())
-        if (publisher := config.publishers.get(project.publisher)) and publisher.type == "repos"
-    }
+class FoldView(ViewModel):
+    old: str
+    into: str
+    queue: str
+    base: str | None
+    dry_run: bool
+    #: The held and ready tickets that moved (``dry_run``: that would move), in line order.
+    moved: list[FoldTicket]
+    #: The tickets of ``old`` that were left alone because they run, or may run again.
+    left: list[FoldTicket]
 
 
-def _require(config: TorcaConfig, name: str) -> ProjectConfig:
-    project = _repos_projects(config).get(name)
-    if project is not None:
-        return project
-    if name in config.projects:
-        raise NotFound(f'project "{name}" does not use a "repos" publisher')
-    raise NotFound(f'no project "{name}" in the configuration')
-
-
-def _code_store(config: TorcaConfig) -> CodeStore:
-    installation = config.bridge.installation or paths.installation_id(
-        paths.data_dir(config.bridge.data_dir)
-    )
-    root = paths.repos_dir(config.bridge.data_dir, config.repos.path)
-    return CodeStore(root, installation=installation)
-
-
-def _token(config: TorcaConfig, project: ProjectConfig) -> SecretValue | None:
-    """The token that reads the project's origin, for its ``promote_via`` publisher
-    (:func:`~torca.publishers.github.origin_auth`), else none, which leaves git to the Bridge
-    user's set-up."""
-    if project.promote_via is None:
-        return None
-    publisher = config.publishers[project.promote_via]
-    return origin_auth(publisher, RepoRef(url=project.repo, base_branch=project.base_branch))
-
-
-def _entry(store: CodeStore, name: str, project: ProjectConfig, held: list[Ticket]) -> EntryView:
-    path = paths.repos_entry(None, str(store.root), name)
-    base = project.base_branch
+@contextlib.contextmanager
+def _errors() -> Iterator[None]:
     try:
-        if not store.exists(name):
-            return EntryView(project=name, path=str(path), exists=False, base_branch=base)
-        origin = next((e.origin for e in store.list_entries() if e.name == name), None)
-        branches = store.result_branches(name, project.branch_prefix)
-        # CodeStore has no public "commit of a branch".
-        commit = store._commit(name, f"refs/heads/{base}")
-    except (CodeStoreError, OSError) as error:
-        return EntryView(
-            project=name, path=str(path), exists=True, base_branch=base, error=str(error)
+        yield
+    except queue_store.QueueNotFound as error:
+        raise NotFound(str(error)) from error
+    except (rules.QueueRuleError, queue_store.QueueConflict) as error:
+        raise QueueError(str(error)) from error
+    except (StoreError, sqlite3.Error, OSError) as error:
+        raise QueueError(str(error)) from error
+
+
+def _views(config: TorcaConfig, store: Store) -> list[RepoView]:
+    counts: Counter[tuple[str, str]] = Counter()
+    for ticket in store.list_tickets([ItemState.HELD, ItemState.READY, *_RUNNING], bodies=False):
+        kind = "running" if ticket.state in _RUNNING else ticket.state.value
+        counts[(ticket.project, kind)] += 1
+    with store.read() as db:
+        made = {e.name: e for e in repo_store.rows(db)} if repo_store.imported(db) else {}
+    return [
+        RepoView(
+            name=name,
+            address=config.projects[name].repo,
+            publisher=config.projects[name].publisher,
+            base_branch=known_base(config.projects[name]),
+            route=config.projects[name].route,
+            how=made[name].how if name in made else None,
+            created_by=made[name].created_by if name in made else None,
+            created_at=made[name].created_at if name in made else None,
+            running=counts[(name, "running")],
+            ready=counts[(name, "ready")],
+            held=counts[(name, "held")],
         )
-    waiting = {t.branch for t in held if t.project == name and not t.pr_url} & branches.keys()
-    return EntryView(
-        project=name,
-        path=str(path),
-        exists=True,
-        origin=None if origin is None else redact(origin),
-        base_branch=base,
-        base_commit=commit,
-        result_branches=len(branches),
-        waiting=len(waiting),
-    )
+        for name in sorted(config.projects)
+    ]
 
 
-def list_entries(config_path: str | os.PathLike[str] | None) -> ListView:
-    """Every project of torca repos with the state of its entry. Creates no entry."""
-    config = load_config(config_path)
-    projects = _repos_projects(config)
-    try:
-        held = Store.in_data_dir(config.bridge.data_dir).list_tickets([ItemState.IN_REVIEW])
-        store = _code_store(config)
-    except (StoreError, sqlite3.Error, OSError, ValueError) as error:
-        raise ReposError(redact(str(error))) from error
-    return redact_model(
-        ListView(entries=[_entry(store, name, p, held) for name, p in projects.items()])
-    )
+def list_repos(config_path: str | None = None) -> RepoListView:
+    """Every repository profile, by name, with its tickets running, ready and held."""
+    config, store = open_queues(config_path)
+    with _errors():
+        return RepoListView(repos=_views(config, store))
 
 
-def fetch(config_path: str | os.PathLike[str] | None, names: Sequence[str] = ()) -> FetchView:
-    """Create the entry of each named project (default: all) if needed and refresh its base.
+def read_repos(config: TorcaConfig, store: Store) -> list[RepoView]:
+    """:func:`list_repos` for a caller that holds the config and store, and writes nothing (the
+    web connector)."""
+    with _errors():
+        return _views(config, store)
 
-    A name that is not a project of torca repos raises before anything is fetched. A project
-    that fails gets a row with ``error`` and does not stop the others.
-    """
-    config = load_config(config_path)
-    if names:
-        projects = {name: _require(config, name) for name in names}
-    else:
-        projects = _repos_projects(config)
-    try:
-        store = _code_store(config)
-    except (OSError, ValueError) as error:
-        raise ReposError(redact(str(error))) from error
 
-    rows = []
-    for name, project in projects.items():
-        base = project.base_branch
-        created = False
+def show_repo(config_path: str | None, name: str) -> RepoShowView:
+    """One profile. Raises :class:`~torca.control.NotFound` for an unknown name."""
+    config, store = open_queues(config_path)
+    if name not in config.projects:
+        raise NotFound(f"no repository profile {name!r} in the config")
+    with _errors():
+        view = next(v for v in _views(config, store) if v.name == name)
         try:
-            existed = store.exists(name)
-            store.ensure_entry(name, project.repo, branch_prefix=project.branch_prefix)
-            created = not existed
-            commit = store.refresh_base(name, base, _token(config, project))
-        except (CodeStoreError, PublisherError, SecretError, OSError) as error:
-            rows.append(
-                FetchRow(
-                    project=name, ok=False, created=created, base_branch=base, error=str(error)
-                )
-            )
-        else:
-            rows.append(
-                FetchRow(project=name, ok=True, created=created, base_branch=base, commit=commit)
-            )
-    return redact_model(FetchView(projects=rows))
-
-
-def url(config_path: str | os.PathLike[str] | None, name: str, *, local: bool = False) -> UrlView:
-    """The clone URL workers get for the project's entry, or with ``local`` its path.
-
-    The entry need not exist yet.
-    """
-    config = load_config(config_path)
-    _require(config, name)
-    entry = paths.repos_entry(config.bridge.data_dir, config.repos.path, name)
-    if local:
-        return UrlView(project=name, url=str(entry))
-    if not config.repos.ssh_host:
-        raise NoSshHost(
-            "[repos] ssh_host is not set: set it in torca.toml to how workers reach the Bridge "
-            "over SSH, or use --local for the path on this machine"
+            queue = queue_store.queue_map(store, config).project_queue(name)
+        except queue_store.QueueNotFound:
+            queue = None
+        return RepoShowView(
+            repo=view,
+            queue=None if queue is None else queue.id,
+            queue_name=None if queue is None else queue.name,
+            settings=config.projects[name],
         )
-    return UrlView(project=name, url=clone_url(entry, config.repos.ssh_host))
+
+
+def _address_key(address: str) -> tuple[str, str]:
+    """``(host, owner/name)`` of a repository address (a URL or an scp-style one); the host is
+    empty for a bare ``owner/name``."""
+    text = address.strip().rstrip("/").removesuffix(".git")
+    host = ""
+    if "://" in text:
+        host = (urlsplit(text).hostname or "").lower()
+    elif match := re.match(r"^[^/@\s]+@([^/:\s]+):", text):
+        host = match.group(1).lower()
+    return host, _repo_slug(address)
+
+
+def _same_address(a: str, b: str) -> bool:
+    return _address_key(a) == _address_key(b)
+
+
+def fold_repo(
+    config_path: str | None,
+    old: str,
+    *,
+    into: str,
+    queue: str,
+    base: str | None = None,
+    dry_run: bool = False,
+    actor: str | None = None,
+) -> FoldView:
+    """Move the held and ready tickets of profile ``old`` into profile ``into``.
+
+    Each one gets the stored key ``into``, goes to queue ``queue`` (which must exist) and, with
+    ``base``, names that base; one ticket event says who, when, and the old and new values. The
+    line order stays: it does not depend on the profile. Both profiles must have the same
+    repository address. Tickets that are claimed, running, in review, blocked or waiting for a
+    retry are left alone and listed; running it again moves them once they are held or ready.
+    Nothing is written for ``dry_run`` or when no ticket is left to move.
+    """
+    config, store = open_queues(config_path)
+    for name in (old, into):
+        if name not in config.projects:
+            raise NotFound(f"no repository profile {name!r} in the config")
+    if old == into:
+        raise QueueError("give another profile to fold into")
+    if not _same_address(config.projects[old].repo, config.projects[into].repo):
+        raise QueueError(
+            f"{old!r} and {into!r} have different repository addresses: a fold only joins "
+            "two profiles of one repository"
+        )
+    if base is not None:
+        try:
+            base = check_base(base)
+        except ValueError as error:
+            raise QueueError(f"base: {error}") from None
+    who = actor or actor_here()
+    with _errors(), store.transaction() as db:
+        target, _ = queue_store.find_queue_in(db, queue, store.clock())
+        waiting = Store.line(db, old)
+        lookup = queue_store.queue_map_in(db, config)
+        left = [
+            FoldTicket(id=t.id, state=t.state.value, title=t.title)
+            for t in Store.tickets_of(db, old, _LEFT)
+        ]
+        moved = [FoldTicket(id=t.id, state=t.state.value, title=t.title) for t in waiting]
+        if not dry_run:
+            now = store.clock()
+            for ticket in waiting:
+                before = lookup.of(ticket)
+                Store.set_ticket_project(db, ticket.id, into)
+                if base is not None:
+                    Store.edit_ticket(db, ticket.id, base=base)
+                queue_store.move_ticket_in(
+                    db, ticket.id, target.id, now=now, actor=who, config=config
+                )
+                store.record(
+                    db,
+                    ticket.id,
+                    "comment",
+                    body=(
+                        f"folded from {old} into {into}, queue {before.name} -> {target.name}"
+                        + (f", base {ticket.base} -> {base}" if base is not None else "")
+                        + f", by {who}"
+                    ),
+                    data={
+                        "change": "fold",
+                        "by": who,
+                        "old_project": old,
+                        "new_project": into,
+                        "old_queue": before.id,
+                        "new_queue": target.id,
+                        **({"old_base": ticket.base, "new_base": base} if base is not None else {}),
+                    },
+                )
+    return FoldView(
+        old=old, into=into, queue=target.name, base=base, dry_run=dry_run, moved=moved, left=left
+    )
+
+
+class RepoAddView(ViewModel):
+    """The result of ``repo add``: the repository, and whether this call made it."""
+
+    repo: RepoView
+    created: bool
+
+
+class RepoSetView(ViewModel):
+    """The result of ``repo set``: per changed setting its ``old`` and ``new`` value; empty (and
+    nothing written) when the repository had every value already."""
+
+    name: str
+    changed: dict[str, dict[str, JsonValue]]
+
+
+def _store_of(config_path: str | None) -> tuple[TorcaConfig, Store]:
+    config, store = open_queues(config_path)
+    if store.read_only:
+        raise QueueError("the store is open read-only here; run this on the Bridge")
+    return config, store
+
+
+def add_repo(
+    config_path: str | None,
+    address: str,
+    *,
+    name: str | None = None,
+    values: dict[str, JsonValue] | None = None,
+) -> RepoAddView:
+    """``repo add``: register a repository (an address; any setting may be given). An address
+    that is a repository already returns it with ``created`` False."""
+    config, store = _store_of(config_path)
+    with _errors():
+        try:
+            entry, created = repo_store.add(
+                store, config, address, name=name, actor=actor_here(), values=values
+            )
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None
+        with store.read() as db:
+            repo_store.apply(config, db)
+        view = next(v for v in _views(config, store) if v.name == entry.name)
+    return RepoAddView(repo=view, created=created)
+
+
+def set_repo(
+    config_path: str | None,
+    name: str,
+    values: dict[str, JsonValue],
+    *,
+    unset: tuple[str, ...] = (),
+    operator: bool = True,
+) -> RepoSetView:
+    """``repo set``: change settings of ``name``. Settings that run a command or name a path need
+    ``operator`` (the command line on the Bridge, not a web request)."""
+    config, store = _store_of(config_path)
+    with _errors():
+        try:
+            changed = repo_store.set_values(
+                store, config, name, values, unset=unset, actor=actor_here(), operator=operator
+            )
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None
+    return RepoSetView(name=name, changed=changed)
+
+
+def remove_repo(config_path: str | None, name: str) -> None:
+    """``repo remove``; refused while the repository has an open ticket."""
+    _config, store = _store_of(config_path)
+    with _errors():
+        try:
+            repo_store.remove(store, name, actor=actor_here())
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None

@@ -100,7 +100,8 @@ class EventKind(StrEnum):
     LANDING_BLOCKED = "landing.blocked"
     LANDING_SUPERSEDED = "landing.superseded"
     LANDING_SUPERSEDED_CLOSED = "landing.superseded_closed"
-    # gate and batch trains (docs/gate.md)
+    # the merge gate and the batch train, no longer produced; old events stay readable
+    # (docs/removed-gate.md)
     GATE_MERGED = "gate.merged"
     GATE_BLOCKED = "gate.blocked"
     GATE_DENIED = "gate.denied"
@@ -176,6 +177,8 @@ class JobSubmitted(EventPayload):
     scheduled_at: str | None = None
     route: str | None = None
     runner: str | None = None
+    #: ``tier``, ``tier_step`` and ``failed_step`` are no longer written (LEAN-TIERS-OUT); rows
+    #: of older runs still carry them.
     tier: str | None = None
     tier_step: StrictInt | None = None
     failed_step: StrictInt | None = None

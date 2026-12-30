@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from torca_testing.conformance import ForgeConformance
 
 from torca.forges import CheckState
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_snapshot import clear_shared
-from torca.testing.conformance import ForgeConformance
 
 from ..support.github_api import GithubEmulator, github_api
 

@@ -1,4 +1,4 @@
-"""QUEUES-TICKET-CONTROL: hold, set the priority and move tickets in their project's line."""
+"""QUEUES-TICKET-CONTROL: hold, set the priority and move tickets in their queue's line."""
 
 import contextlib
 import json
@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 import torca.store as store_module
+from torca import queue_store
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
@@ -23,7 +25,6 @@ from torca.model import ItemState
 from torca.plan import _order
 from torca.plugins import ItemRef
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -318,14 +319,59 @@ def test_move_never_makes_a_ticket_urgent(store: Store, config_file: Path) -> No
     assert ready_ids(store) == [urgent, normal, low]
 
 
-def test_move_before_another_project_is_refused(store: Store, config_file: Path) -> None:
+def _queues(config_file: Path, store: Store, **by_queue: list[str]) -> None:
+    """Make the queues (``name=[projects]``) the way ``torca queue add`` does."""
+    config = load_config(str(config_file))
+    queue_store.ensure_route_queues(store, config)
+    for name, projects in by_queue.items():
+        queue_store.add_queue(store, name, projects=projects, config=config, actor="cli:test")
+
+
+def test_move_inside_a_queue_that_holds_two_repositories(store: Store, config_file: Path) -> None:
+    _queues(config_file, store, gold=["api", "web"])
+    api1, web1, api2, web2 = (
+        add(store, "api"),
+        add(store, "web"),
+        add(store, "api"),
+        add(store, "web"),
+    )
+
+    # A ticket of `web` goes before one of `api`: the queue is one line.
+    config = load_config(str(config_file))
+    view = ok_json("move", str(web2), "--before", str(api1))
+    assert view["changed"] is True
+    assert view["position"] == 1
+    assert view["before"] == api1
+    first = store.get_ticket(api1)
+    assert first is not None
+    assert [t.id for t in queue_store.line_in_store(store, config, first)] == [
+        web2,
+        api1,
+        web1,
+        api2,
+    ]
+    ok_json("move", str(api2), "--top")
+    again = ok_json("move", str(api2), "--top")
+    assert again["changed"] is False
+    assert changes(store, api2)[-1]["change"] == "place"
+    listed = ok_json("list")["tickets"]
+    assert [(t["id"], t["queue"], t["queue_place"]) for t in listed][:2] == [
+        (api2, "gold", 1),
+        (web2, "gold", 2),
+    ]
+    shown = ok_json("show", str(web1))
+    assert (shown["queue"], shown["queue_place"]) == ("gold", 4)
+
+
+def test_move_before_a_ticket_of_another_queue_is_refused(store: Store, config_file: Path) -> None:
+    _queues(config_file, store, gold=["api"], silver=["web"])
     api = add(store, project="api")
     web = add(store, project="web")
 
     result = run("move", str(api), "--before", str(web))
 
     assert result.exit_code == 1
-    assert "fair share decides" in result.stderr
+    assert f"ticket {web} is in queue silver, ticket {api} in queue gold" in result.stderr
     assert changes(store, api) == []
     with pytest.raises(NotFound):
         control.move(str(config_file), api, before=99)

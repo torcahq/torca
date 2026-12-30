@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from torca import paths, prefect_io
+from torca import paths, prefect_io, repo_store
 from torca.backup import last_backup_at
 from torca.config.load import ConfigError, load_config
 from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
@@ -252,7 +252,11 @@ def check_projects(config: TorcaConfig) -> CheckResult:
             problems.append(f"{name}: unknown publisher {project.publisher}")
     if problems:
         return CheckResult(ok=False, detail="; ".join(problems))
-    return CheckResult(ok=True, detail=f"{len(config.projects)} project(s)")
+    # Once the store holds the profiles: the entries of the file that say something else.
+    same = config.projects == config.file_projects
+    left = [] if same else repo_store.file_warnings(config)
+    detail = f"{len(config.projects)} project(s)"
+    return CheckResult(ok=True, detail="; ".join([detail, *left]))
 
 
 def check_identity(config: TorcaConfig, public: Mapping[str, bool]) -> CheckResult:

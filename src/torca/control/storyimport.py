@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
-from torca import queue_store, storyfile
+from torca import queue_store, repo_store, storyfile
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import TorcaConfig
@@ -107,7 +107,9 @@ def _errors() -> Iterator[None]:
 def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
     config = load_config(config_path)
     with _errors():
-        return config, Store.in_data_dir(config.bridge.data_dir)
+        store = Store.in_data_dir(config.bridge.data_dir)
+        repo_store.ensure_imported(store, config, actor=_creator())
+        return config, store
 
 
 def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
@@ -119,11 +121,59 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
         title=ticket.title,
         created_at=now,
         updated_at=now,
-        overrides=TicketOverrides(tier=ticket.tier, size=ticket.size),
+        overrides=TicketOverrides(model=ticket.model),
     )
 
 
-def read(config_path: str | None, source: str, *, text: str | None = None) -> ImportPlan:
+def _stage_repos(
+    config: TorcaConfig,
+    store: Store,
+    document: storyfile.StoryFile,
+    default_repo: str | None,
+    may_register: bool,
+) -> list[storyfile.Problem]:
+    """Turn the ``repo`` of each ticket into the name of its repository, as ``ticket add`` does
+    (LEAN-REPOS-DB). An address that is not known yet gets the name it will have: its profile is
+    put in ``config.projects`` for the checks and the preview, and :func:`create` registers it
+    (without ``may_register`` it is a problem). A ticket with neither ``project`` nor ``repo``
+    takes ``default_repo`` (the ``origin`` of the caller's checkout). Writes nothing."""
+    problems: list[storyfile.Problem] = []
+    new: dict[str, str] = {}  # the key of an address of this file -> the name it gets
+    with store.read() as db:
+        for ticket in document.tickets:
+            if ticket.project is None and ticket.repo is None and default_repo:
+                ticket.repo = default_repo
+            if ticket.repo is None or ticket.project is not None:
+                continue
+            if ticket.repo in config.projects:
+                ticket.project, ticket.repo = ticket.repo, None
+                continue
+            try:
+                name, key, profile, known = repo_store.planned(
+                    db, config, ticket.repo, taken=new.values()
+                )
+            except repo_store.RepoError as error:
+                problems.append(storyfile.Problem(ticket.ref, "repo", str(error)))
+                continue
+            if not known:
+                if not may_register:
+                    message = "unknown repository; add it first with `torca repo add`"
+                    problems.append(storyfile.Problem(ticket.ref, "repo", message))
+                    continue
+                name = new.setdefault(key, name)
+                config.projects.setdefault(name, profile)
+            ticket.project, ticket.repo = name, None
+    return problems
+
+
+def read(
+    config_path: str | None,
+    source: str,
+    *,
+    text: str | None = None,
+    default_repo: str | None = None,
+    may_register: bool = True,
+) -> ImportPlan:
     """Read and check the story file ``source`` (``-`` is stdin). Writes no ticket.
 
     With ``text``, that is the file and ``source`` only names it. Raises
@@ -131,9 +181,14 @@ def read(config_path: str | None, source: str, *, text: str | None = None) -> Im
     """
     config, store = _open(config_path)
     document = storyfile.load(source) if text is None else storyfile.loads(text)
+    with _errors():  # a caller with limits (the MCP server) cannot make a repository
+        unknown = _stage_repos(config, store, document, default_repo, may_register)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
-    problems = storyfile.validate(document, config, existing)
+    said = {(p.ref, p.field) for p in unknown}
+    problems = unknown + [
+        p for p in storyfile.validate(document, config, existing) if (p.ref, p.field) not in said
+    ]
     problems += _queue_problems(store, document)
     if problems:
         raise storyfile.StoryFileError(problems)
@@ -220,11 +275,23 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     used: dict[str, QueueUse] = {}
     made: set[str] = set()
     with _errors(), plan.store.transaction() as db:
+        # A repository the file named by its address is registered with the tickets.
+        names: dict[str, str] = {}
+        for project in dict.fromkeys(t.project for t in plan.tickets):
+            if db.execute("SELECT 1 FROM repos WHERE name = ?", (project,)).fetchone() is None:
+                found = plan.config.projects.get(project)
+                if found is not None and plan.config.file_projects.get(project) is None:
+                    try:
+                        names[project], _ = repo_store.register_in(
+                            db, plan.config, found.repo, actor=created_by, at=now
+                        )
+                    except repo_store.RepoError as error:
+                        raise TicketError(str(error)) from None
         for ticket in _prerequisites_first(plan.tickets):
             story = ticket.story
             row, _ = plan.store.add_ticket(
                 db=db,
-                project=ticket.project,
+                project=names.get(ticket.project, ticket.project),
                 title=ticket.title,
                 body=story.body,
                 labels=story.labels,
@@ -239,8 +306,8 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 tracker_priority=story.tracker_priority,
                 follows_tracker=story.priority is None,
                 after=[ids[a] if isinstance(a, str) else a for a in story.after],
-                overrides=TicketOverrides(tier=story.tier, size=story.size),
                 state=ItemState.READY if approve else ItemState.HELD,
+                overrides=TicketOverrides(model=story.model),
                 created_by=created_by,
                 batch=batch,
             )

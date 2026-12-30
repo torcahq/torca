@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tests.unit.core.test_intake import INSTALLATION, NOW, Env
+from torca import queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.core.intake import intake_pass
@@ -93,7 +94,7 @@ def test_full_behind_own_project(env: Env) -> None:
     assert row.text == done.waiting[third] == "look-ahead full"
 
 
-def test_full_behind_another_project_by_fair_share(env: Env) -> None:
+def test_full_behind_another_queue_by_share(env: Env) -> None:
     env.config = TorcaConfig.model_validate(
         {
             "bridge": {"installation": INSTALLATION},
@@ -105,20 +106,23 @@ def test_full_behind_another_project_by_fair_share(env: Env) -> None:
             "intake": {"lookahead": 1},
         }
     )
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "web-q", actor="cli:test")
+    queue_store.assign_queue(env.store, "web-q", projects=["web"], actor="cli:test")
     env.host(limit=0)
     running = env.add("running", priority=10)
     assert intake_pass(env.deps()).selected
     run = env.prefect.run_by_key(f"torca:{INSTALLATION}:tickets:{running.id}:r1")
     assert run is not None
     env.prefect.set_run_state(run.id, StateType.RUNNING)
-    # api runs one job, so web is furthest behind and takes the one place of the look-ahead.
+    # default (api) runs one job, so web-q is furthest behind and takes the look-ahead place.
     api = env.add("api", priority=90)
     web = env.add("web", project="web", priority=50)
     done = intake_pass(env.deps())
     assert [c.item.ref for c in done.selected] == [web]
     row = _row(env, api)
-    assert (row.code, row.args) == ("full", {"position": "behind_project", "project": "web"})
-    assert row.text == "fair share: project web is behind"
+    assert (row.code, row.args) == ("full", {"position": "behind_queue", "queue": "web-q"})
+    assert row.text == "behind queue web-q"
 
 
 def test_no_machine(env: Env) -> None:
@@ -136,44 +140,47 @@ def test_paused(env: Env) -> None:
     env.host()
     ref = env.add()
     until = NOW + timedelta(hours=1)
-    _set_pauses(env, _pause("project:api", until=until))
+    _set_pauses(env, _pause("repo:api", until=until))
     intake_pass(env.deps())
     row = _row(env, ref)
     assert row.code == "paused"
-    assert row.args == {"scope": "project", "value": "api", "until": until.isoformat()}
-    assert row.text == f"paused: project:api until {until.isoformat()}"
+    assert row.args == {"scope": "repo", "value": "api", "until": until.isoformat()}
+    assert row.text == f"paused: repo:api until {until.isoformat()}"
 
 
 def test_cap(env: Env) -> None:
-    env.config = _config({"max_running": 1})
+    env.config = _config({})
+    queue_store.ensure_route_queues(env.store, env.config)
+    queue_store.add_queue(env.store, "api-q", max_running=1, actor="cli:test")
+    queue_store.assign_queue(env.store, "api-q", projects=["api"], actor="cli:test")
     env.host(limit=3)
     first = env.add("first", priority=90)
     second = env.add("second", priority=50)
     done = intake_pass(env.deps())
     assert [c.item.ref for c in done.selected] == [first]
     row = _row(env, second)
-    assert (row.code, row.args) == ("cap", {"scope": "project", "name": "api", "limit": 1})
-    assert row.text == "fair share: project api at max_running 1"
+    assert (row.code, row.args) == ("cap", {"scope": "queue", "name": "api-q", "limit": 1})
+    assert row.text == "queue api-q is at its limit of 1"
 
 
 def test_budget(env: Env) -> None:
     env.host()
     ref = env.add()
     until = NOW + timedelta(hours=12)
-    note = "budget: project api 3/3 jobs today; resumes tomorrow"
-    pause = _pause("project:api", PauseReason.BUDGET, until=until, note=note)
+    note = "queue api is over its day budget; resumes tomorrow"
+    pause = _pause("repo:api", PauseReason.BUDGET, until=until, note=note)
     _set_pauses(env, pause.model_copy(update={"set_by": "budget"}))
     intake_pass(env.deps())
     row = _row(env, ref)
     assert row.code == "budget"
     assert row.args == {
-        "scope": "project",
+        "scope": "repo",
         "value": "api",
         "until": until.isoformat(),
-        "budget": "budget: project api 3/3 jobs today",
+        "budget": "queue api is over its day budget",
     }
     assert row.text == (
-        f"budget: project api 3/3 jobs today; paused: project:api until {until.isoformat()}"
+        f"queue api is over its day budget; paused: repo:api until {until.isoformat()}"
     )
 
 
@@ -251,37 +258,6 @@ def test_after_names_the_unfinished_prerequisites(env: Env) -> None:
     assert int(first.id) not in env.store.wait_reasons()  # it started
 
 
-def test_several_steps_keep_the_reason_of_each(env: Env) -> None:
-    env.config = _config(
-        defaults={"tier": "high"},
-        runners={"claude": {"type": "claude_agent"}, "other": {"type": "fake"}},
-        tiers={
-            "high": {
-                "describe": "Hard",
-                "chain": [
-                    {"runner": "claude", "model": "big"},
-                    {"runner": "other", "model": "small"},
-                ],
-            }
-        },
-    )
-    _fill(env)
-    ref = env.add()
-    done = intake_pass(env.deps())
-    row = _row(env, ref)
-    assert row.code == "full"
-    assert row.args["steps"] == [
-        {"runner": "claude", "code": "full", "args": {"position": "first", "route": "default"}},
-        {
-            "runner": "other",
-            "code": "no_machine",
-            "args": {"route": "default", "runner": "other"},
-        },
-    ]
-    assert row.text == done.waiting[ref]
-    assert row.text.startswith("claude: look-ahead full; other: ")
-
-
 # ---------------------------------------------------------------------------- since and rows
 
 
@@ -295,7 +271,7 @@ def test_since_stays_while_the_reason_stays_and_moves_when_it_changes(env: Env) 
     assert _row(env, ref).since == NOW
     assert env.store.wait_pass_at() == later
 
-    _set_pauses(env, _pause("project:api"))
+    _set_pauses(env, _pause("repo:api"))
     latest = NOW + timedelta(minutes=10)
     intake_pass(_at(env, latest))
     row = _row(env, ref)

@@ -7,8 +7,10 @@ from the number before it in :data:`MIGRATIONS`.
 
 import difflib
 import os
+import re
 import shutil
 import tempfile
+import tomllib
 from collections.abc import Callable, Mapping
 from itertools import count
 from pathlib import Path
@@ -130,6 +132,51 @@ def _replace(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+_HEADER = re.compile(r"^(\s*\[\[?\s*)projects(\s*[.\]])", re.MULTILINE)
+_ROOT_KEY = re.compile(r"^(\s*)projects(\s*[.=])")
+
+
+def projects_to_repos(text: str, path: Path) -> str:
+    """``text`` with ``[projects.<name>]`` renamed ``[repos.<name>]`` (LEAN-REPOS-CONFIG).
+
+    Only the names change: comments, order and spacing stay. A file that reads differently after
+    the change (a name in both tables, or a form this does not know) raises :class:`ConfigError`
+    and is left alone.
+    """
+    try:
+        before = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(path, [("", f"not valid TOML: {error}")]) from None
+    if "projects" not in before:
+        return text
+    lines, in_root = [], True
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            in_root = False
+            line = _HEADER.sub(r"\1repos\2", line)
+        elif in_root:
+            line = _ROOT_KEY.sub(r"\1repos\2", line)
+        lines.append(line)
+    after = "".join(lines)
+    expected = dict(before)
+    tables = expected.pop("projects")
+    repos = expected.get("repos", {})
+    clash = sorted(set(tables) & set(repos)) if isinstance(tables, dict) else []
+    if clash:
+        message = f"[projects.{clash[0]}] and [repos.{clash[0]}] are both there: keep one"
+        raise ConfigError(path, [(f"projects.{clash[0]}", message)])
+    if isinstance(tables, dict) and isinstance(repos, dict):
+        expected["repos"] = {**repos, **tables}
+    try:
+        renamed = tomllib.loads(after)
+    except tomllib.TOMLDecodeError:
+        renamed = None
+    if renamed != expected:
+        message = "cannot rename [projects] to [repos] here: do it by hand"
+        raise ConfigError(path, [("projects", message)])
+    return after
+
+
 def migrate(
     path: Path,
     kind: Kind,
@@ -147,8 +194,6 @@ def migrate(
     doc = read_document(path)
     old = _version(doc, kind, path, current)
     new = current[kind]
-    if old == new:
-        return MigrateResult(old=old, new=new, diff="")
     before = tomlkit.dumps(doc)
     for version in range(old, new):
         step = migrations.get(kind, {}).get(version)
@@ -158,6 +203,10 @@ def migrate(
         step(doc)
         doc["version"] = version + 1
     after = tomlkit.dumps(doc)
+    if kind == "torca":
+        after = projects_to_repos(after, path)
+    if after == before:
+        return MigrateResult(old=old, new=new, diff="")
     lines = difflib.unified_diff(
         before.splitlines(), after.splitlines(), str(path), str(path), lineterm=""
     )

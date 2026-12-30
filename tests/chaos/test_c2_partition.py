@@ -1,6 +1,6 @@
 """Chaos C2 (SPEC §12.2, §9.2): one worker is cut off from Prefect while its job runs.
 
-Each worker reaches Prefect through its own :class:`~torca.testing.net_proxy.TcpProxy`
+Each worker reaches Prefect through its own :class:`~torca_testing.net_proxy.TcpProxy`
 (``host.toml`` ``[bridge] api_url`` points through it). A ticket runs ``emit_secret``, the fake
 runner's one script whose agent is a real process that commits; ``TORCA_FAULTS`` makes that agent
 sleep :data:`AGENT_SLEEP_S` first, so the job is still working when the network comes back. Then:
@@ -26,6 +26,9 @@ from typing import Any
 
 import pytest
 import tomli_w
+from torca_testing import faults
+from torca_testing.net_proxy import TcpProxy
+from torca_testing.prefect_harness import PrefectServer, wait_until
 
 from tests.chaos.conftest import HEARTBEAT_S, LEASE_TIMEOUT_S, ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
@@ -34,9 +37,6 @@ from torca.core.reconcile import RepairKind
 from torca.host.workspace import job_dir_name
 from torca.model import job_key
 from torca.prefect_io import StateType
-from torca.testing import faults
-from torca.testing.net_proxy import TcpProxy
-from torca.testing.prefect_harness import PrefectServer, wait_until
 
 AGENT_SLEEP_S = 90
 """How long A's agent sleeps before it commits: past the lease, the requeue and B's whole run."""

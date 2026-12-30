@@ -51,12 +51,14 @@ def _with_versions(
             )
     if not found:
         return view
-    return control.ValidationView(ok=False, failures=[*found, *view.failures])
+    return control.ValidationView(
+        ok=False, failures=[*found, *view.failures], warnings=view.warnings
+    )
 
 
 @app.command()
 def validate(ctx: typer.Context) -> None:
-    """Check torca.toml (with projects/*.toml) and host.toml. Exits 4 on any failure."""
+    """Check torca.toml (with the files of projects/) and host.toml. Exits 4 on any failure."""
     chosen = options(ctx)
     view = _with_versions(
         control.validate(chosen.config, chosen.host_config),
@@ -118,7 +120,8 @@ def migrate(
         typer.Option("--write", help="Change the files, after copying each to <file>.bak-<n>."),
     ] = False,
 ) -> None:
-    """Convert torca.toml and host.toml from an older torca. Shows the changes without --write."""
+    """Convert torca.toml, projects/*.toml and host.toml from an older torca: [projects.*] becomes
+    [repos.*]. Shows the changes without --write."""
     chosen = options(ctx)
     paths = {"torca": chosen.config, "host": chosen.host_config}
     found: list[tuple[Path, migration.Kind]] = []
@@ -126,6 +129,10 @@ def migrate(
         source, named = migration.config_file(kind, paths[kind])
         if named or source.exists():
             found.append((source, kind))
+            if kind == "torca":  # the profiles of projects/ beside it are renamed too
+                found.extend(
+                    (file, kind) for file in sorted((source.parent / "projects").glob("*.toml"))
+                )
     # All files are checked before the first is written: a refusal leaves both as they were.
     results = [migration.migrate(source, kind) for source, kind in found]
     if write:
@@ -140,7 +147,11 @@ def migrate(
         return
     for item in files:
         old, new = item.result.old, item.result.new
-        if old != new:
+        if item.result.diff and old == new:
+            typer.echo(item.result.diff, nl=False)
+            verb = "renamed" if write else "would rename"
+            typer.echo(f"{item.file}: {verb} [projects.*] to [repos.*]")
+        elif old != new:
             typer.echo(item.result.diff, nl=False)
             verb = "migrated" if write else "would migrate"
             typer.echo(f"{item.file}: {verb} from version {old} to {new}")

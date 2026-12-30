@@ -268,7 +268,7 @@ TABLE: dict[str, Row] = {
         S.READY,
         Counted.NONE,
         release_to="ready",
-        pause="project:web",
+        pause="repo:web",
         notify=("auth_expired",),
         comment="publisher_auth",
         result={"detail": f"{PUBLISHER_AUTH_DETAIL} push returned 403"},
@@ -517,7 +517,7 @@ def test_agent_auth_expired_creates_no_pause() -> None:
     # The publisher's 401/403 is the one auth outcome that pauses (its project, manual resume).
     d = _decide(_result(O.AUTH_EXPIRED, detail=f"{PUBLISHER_AUTH_DETAIL} clone returned 401"))
     assert d.pause is not None
-    assert str(d.pause.scope) == "project:web"
+    assert str(d.pause.scope) == "repo:web"
     assert d.pause.reason is PauseReason.AUTH
     assert d.pause.until is None
     assert d.pause.auto_resume is False
@@ -636,7 +636,7 @@ def test_cancelled_item_is_left_alone() -> None:
     assert str(d.pause.scope) == "runner:claude"
     d = _decide(_result(O.AUTH_EXPIRED, detail=f"{PUBLISHER_AUTH_DETAIL} 403"), item)
     assert d.pause is not None
-    assert str(d.pause.scope) == "project:web"
+    assert str(d.pause.scope) == "repo:web"
 
 
 def test_result_for_a_blocked_item_never_takes_the_landing_edge() -> None:

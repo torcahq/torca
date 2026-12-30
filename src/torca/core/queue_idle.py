@@ -336,7 +336,7 @@ def check(
     if held_all:
         return []
     held_queues = {p.scope.value for p in active if p.scope.kind == "queue" and _manual(p)}
-    held_projects = {p.scope.value for p in active if p.scope.kind == "project" and _manual(p)}
+    held_projects = {p.scope.value for p in active if p.scope.kind == "repo" and _manual(p)}
     qmap = queue_map(store, config)
     tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
     changed_at = _changed_at(store, tickets)

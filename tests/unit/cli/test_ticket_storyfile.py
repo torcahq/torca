@@ -15,15 +15,15 @@ CONFIG = """
 [publishers.github]
 type = "github"
 
+[tickets]
+required_sections = ["Why", "What to build", "Tests"]
+
 [projects.api]
 repo = "https://example.org/example-org/api.git"
 publisher = "github"
 
-[tiers.high]
-describe = "Hard"
-chain = [{ runner = "claude", model = "example-model" }]
-
-[sizes.S]
+[defaults]
+model = "example-model"
 timeout_s = 600
 """
 
@@ -83,7 +83,7 @@ def test_storyfile_all_or_nothing(store: Store, story: Any) -> None:
     assert result.exit_code == 2
     for wanted in (
         'unknown project "nope"',
-        'unknown tier "huge"',
+        "is no longer part of torca: name a `model` of the ticket or its project",
         'the ref "missing"',
         "no ticket 99",
         'missing section "## Why"',
@@ -113,7 +113,7 @@ def test_after_refs_resolved(store: Store, story: Any) -> None:
         "add",
         "--from",
         story(
-            ticket("c", after=["b", 1], tier="high", size="S", labels=["x"], priority=70),
+            ticket("c", after=["b", 1], labels=["x"], priority=70),
             ticket("b", after=["a"]),
             ticket("a", project=None, repo="example-org/api"),
         ),
@@ -126,7 +126,7 @@ def test_after_refs_resolved(store: Store, story: Any) -> None:
     assert b is not None
     assert c is not None
     assert (b.after, c.after) == ((a.id,), (b.id, 1))
-    assert (c.overrides.tier, c.overrides.size, c.labels, c.priority) == ("high", "S", ("x",), 70)
+    assert (c.labels, c.priority) == (("x",), 70)
     assert a.project == "api"
     assert re.fullmatch(r"b-\d{8}T\d{6}Z-[0-9a-f]{4}", view["batch"])
     assert {a.batch, b.batch, c.batch} == {view["batch"]}
@@ -153,11 +153,13 @@ def test_approve_flag_skips_hold_with_yes(
 
 
 def test_dry_run_prints_resolved_and_writes_nothing(store: Store, story: Any) -> None:
-    path = story(ticket("a", tier="high", size="S"), ticket("b", after=["a"]))
+    path = story(ticket("a"), ticket("b", after=["a"]))
     view = ok("add", "--from", path, "--dry-run")
     first, second = view["tickets"]
     resolved = first["resolved"]
-    assert (first["project"], resolved["tier"], resolved["size"]) == ("api", "high", "S")
+    assert first["project"] == "api"
+    assert "tier" not in resolved
+    assert "size" not in resolved
     assert (resolved["runner"], resolved["model"]) == ("claude", "example-model")
     assert resolved["limits"]["timeout_s"] == 600
     assert second["after"] == ["a"]
@@ -205,3 +207,9 @@ def test_touches_storyfile_import(store: Store, story: Any) -> None:
     ok("add", "--from", story(ticket("a", touches=["./src/app/"]), ticket("b")))
 
     assert sorted(t.touches for t in store.list_tickets()) == [(), ("src/app/",)]
+
+
+def test_storyfile_model_reaches_the_ticket(store: Store, story: Any) -> None:
+    ok("add", "--from", story(ticket("a", model="opus"), ticket("b")))
+    models = {t.title: t.overrides.model for t in store.list_tickets()}
+    assert models == {"Do a": "opus", "Do b": None}

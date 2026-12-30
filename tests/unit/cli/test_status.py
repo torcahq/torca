@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
@@ -24,7 +25,6 @@ from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import JobPhase
 from torca.prefect_io import INTAKE_DEPLOYMENT, StateType
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 CONFIG = """

@@ -11,11 +11,12 @@ from torca.contracts.cloud.base import KindData
 
 
 class BudgetData(KindData):
-    """A budget. Key: ``<scope>/<period>``, e.g. ``project:web/day``."""
+    """A budget. Key: ``<scope>/<period>``, e.g. ``global/day``. A queue's budget windows are in the
+    ``tqueue`` record; a project has none (LEAN-QUEUE-CONTROLS), so none is sent for a project."""
 
     KIND: ClassVar[str] = "budget"
 
-    scope: str = Field(min_length=1, description="`global`, `project:<name>` …")
+    scope: str = Field(min_length=1, description="`global` …")
     period: str = Field(min_length=1, description="`day`, `month` …")
     limit_usd: float | None = Field(default=None, ge=0)
     spent_usd: float = Field(default=0, ge=0)

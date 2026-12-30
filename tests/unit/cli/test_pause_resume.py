@@ -7,6 +7,7 @@ from typing import ClassVar
 
 import pytest
 from pydantic import Field
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import model, prefect_io, queue_store
@@ -17,7 +18,6 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import pauses as control
 from torca.model import Pause, PauseReason, PauseScope
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 CONFIG = """
 [bridge]
@@ -35,7 +35,7 @@ repo = "https://example.org/acme/web.git"
 publisher = "github"
 """
 
-SCOPES = ["all", "project:api", "project:web", "host:host-a", "runner:claude"]
+SCOPES = ["all", "repo:api", "repo:web", "host:host-a", "runner:claude"]
 
 
 @pytest.fixture
@@ -82,9 +82,9 @@ def test_resume_everything(fake: FakePrefectIO, arguments: list[str]) -> None:
 
 def test_pause_is_manual_and_never_auto_resumes(fake: FakePrefectIO) -> None:
     before = datetime.now(UTC)
-    result = _run("pause", "project:api", "--for", "2h", "--reason", "release freeze")
+    result = _run("pause", "repo:api", "--for", "2h", "--reason", "release freeze")
     assert result.exit_code == 0, result.output
-    pause = _held(fake)["project:api"]
+    pause = _held(fake)["repo:api"]
     assert pause.reason is PauseReason.MANUAL
     assert pause.auto_resume is False
     assert pause.set_by.startswith("cli:")
@@ -153,12 +153,12 @@ def test_unknown_host_is_paused_with_a_warning(fake: FakePrefectIO) -> None:
     ("arguments", "code"),
     [
         (["pause", "queue:x"], 6),  # no such ticket queue
-        (["pause", "project:nope"], 6),
+        (["pause", "repo:nope"], 6),
         (["pause", "runner:nope"], 6),
         (["pause", "--for", "soon"], 2),
         (["pause", "--for", "0s"], 2),
         (["pause", "--reason", "x" * 201], 2),
-        (["resume", "project:api"], 6),
+        (["resume", "repo:api"], 6),
         (["resume", "all", "--all"], 2),
     ],
 )
@@ -284,3 +284,18 @@ class OldEnvelope(Contract):
     schema_: str = Field(default="torca.pauses/1", alias="schema")
     installation: str = Field(min_length=1)
     pauses: list[Pause] = Field(default_factory=list)
+
+
+def test_the_old_project_scope_still_works_and_shows_as_repo(fake: FakePrefectIO) -> None:
+    assert _run("pause", "project:api", "--json").exit_code == 0
+    assert list(_held(fake)) == ["repo:api"]
+    shown = _run("status", "--json")
+    assert "repo:api" in shown.output
+    assert "project:api" not in shown.output
+    again = _run("pause", "repo:api")
+    assert again.exit_code == 0
+    assert _run("resume", "project:api").exit_code == 0
+    assert _held(fake) == {}
+    refused = _run("pause", "project:nowhere")
+    assert refused.exit_code != 0
+    assert 'no repository "nowhere"' in refused.stderr

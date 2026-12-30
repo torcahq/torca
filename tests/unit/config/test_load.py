@@ -127,7 +127,7 @@ def test_projects_file_holds_only_projects(tmp_path):
     write(tmp_path / "projects" / "a.toml", "[quota]\n")
     [(path, message)] = problems(main)
     assert path == "quota"
-    assert "only [projects.<name>]" in message
+    assert "only [repos.<name>]" in message
 
 
 def test_errors_never_repeat_a_secret(tmp_path):

@@ -106,7 +106,7 @@ def validate(config_path: str | None, story_file: str) -> dict[str, Any]:
     """Check a story file; ``errors`` is empty when it can be added."""
     with _tool_errors():
         try:
-            plan = storyimport.read(config_path, "mcp", text=story_file)
+            plan = storyimport.read(config_path, "mcp", text=story_file, may_register=False)
         except StoryFileError as error:
             return {"valid": False, "errors": _problems(error)}
         preview = storyimport.preview(plan, approve=False)
@@ -117,7 +117,7 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
     """Add every ticket of a story file, ``held``, or none of them."""
     with _tool_errors():
         try:
-            plan = storyimport.read(config_path, "mcp", text=story_file)
+            plan = storyimport.read(config_path, "mcp", text=story_file, may_register=False)
         except StoryFileError as error:
             return {"added": False, "errors": _problems(error)}
         # Never approve: a person does that with `torca ticket approve --batch`.
@@ -192,7 +192,7 @@ def plan_prompt(plan: str) -> str:
     return (
         "Turn the plan below into torca tickets.\n\n"
         "1. Call torca_guide (or read torca://guide) to learn the story file format, the "
-        "required sections, the projects, tiers and sizes of this installation.\n"
+        "required sections and the projects of this installation.\n"
         "2. Write one torca.tickets/1 story file: one ticket per small, independent change, "
         "each body with every required section, `after` for tickets that need another first.\n"
         "3. Call tickets_validate with the file and fix every error it reports.\n"

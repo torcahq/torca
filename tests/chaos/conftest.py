@@ -28,10 +28,10 @@ from typing import Any
 
 import pytest
 import tomli_w
+from torca_testing.prefect_harness import ManagedProcess, PrefectServer, wait_until
 
 from tests.integration.torca_e2e_stack import Stack
 from torca import prefect_io
-from torca.testing.prefect_harness import ManagedProcess, PrefectServer, wait_until
 
 LEASE_TIMEOUT_S = 10
 """SPEC §12.2 C1: ``lease_timeout_s`` is 10 s in the test."""

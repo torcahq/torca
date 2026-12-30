@@ -35,6 +35,7 @@ ITEM_EDGES = {
     (S.IN_REVIEW, S.DONE): {"T9"},
     (S.IN_REVIEW, S.BLOCKED): {"T10"},
     (S.BLOCKED, S.READY): {"T11"},
+    (S.READY, S.BLOCKED): {"T18"},
     (S.READY, S.CANCELLED): {"T13"},
     (S.CLAIMED, S.CANCELLED): {"T13"},
     (S.RUNNING, S.CANCELLED): {"T13"},
@@ -83,7 +84,7 @@ def test_item_transitions(src: ItemState, dst: ItemState) -> None:
 def test_item_table_matches_spec() -> None:
     assert {(r.src, r.dst) for r in ITEM_TRANSITIONS} == set(ITEM_EDGES)
     ids = {r.id for r in ITEM_TRANSITIONS}
-    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15, 16, 17)}
+    assert ids == {f"T{n}" for n in (*range(1, 12), 13, 14, 15, 16, 17, 18)}
     assert set(ItemState) == {
         S.HELD, S.READY, S.CLAIMED, S.RUNNING, S.IN_REVIEW, S.DONE, S.BLOCKED, S.CANCELLED, S.RETRY,
     }  # fmt: skip

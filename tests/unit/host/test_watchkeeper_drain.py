@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from tests.unit.host.test_watchkeeper import (
     HOST,
@@ -26,7 +27,6 @@ from torca.control import PartialSuccess, PolicyRefused
 from torca.control import worker as control
 from torca.host.watchkeeper import DRAIN_FILE, Watchkeeper
 from torca.prefect_io import StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 # fixtures shared with test_watchkeeper
 __all__ = ["checks", "clock", "fake", "keeper", "killed", "spawner"]

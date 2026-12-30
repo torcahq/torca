@@ -4,7 +4,7 @@
 secret file and adds the connection to `torca.toml`. Run it on the Bridge.
 
 With `--app` it creates a GitHub App instead, whose tokens renew themselves: see [github-app.md](github-app.md). That is
-the recommended way for a Bridge that promotes from torca repos, and for workers that should hold no GitHub token at
+the recommended way for a Bridge, and for workers that should hold no GitHub token at
 all: with the app as a project's own publisher, the Bridge lends each job a one-hour token
 ([how](github-app.md#workers-without-a-github-token)).
 
@@ -88,18 +88,16 @@ The commits stay in the job's workspace on the worker (`repo/`, on the run's bra
 them with a token that has the Workflows permission. Do this soon: the clone of a failed job is kept for
 `keep_failed_h` hours (48 by default).
 
-`workflow_push = true` in `[projects.<name>]` makes torca attempt the push. Set it only if the token really has the
+`workflow_push = true` in `[repos.<name>]` makes torca attempt the push. Set it only if the token really has the
 permission and you accept the risk above.
 
 ## Next steps
 
-For a project that uses torca repos and promote, set these in its `[projects.<name>]` table. They need a torca
-version with repos and promote; a version without them rejects `promote_via` as an unknown key.
+To let the landing watch read pull requests, name the publisher in the project's
+`[repos.<name>]` table:
 
 ```toml
 promote_via = "gh"
-publisher = "<repos publisher>"
 ```
 
-Workers on repos projects need no token, and neither do workers of a project whose own publisher is a GitHub App
-publisher ([github-app.md](github-app.md#workers-without-a-github-token)).
+Workers need no token if the project's own publisher is a GitHub App publisher ([github-app.md](github-app.md#workers-without-a-github-token)).

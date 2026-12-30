@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer
 from typer.testing import CliRunner
 
 from torca import prefect_io
@@ -19,7 +20,6 @@ from torca.cli.main import app
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.contracts.hostreport import HostReport, host_variable_name
 from torca.control import worker as control
-from torca.testing.prefect_harness import PrefectServer
 
 
 @pytest.fixture(scope="module")

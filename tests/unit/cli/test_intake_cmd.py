@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
@@ -14,7 +15,6 @@ from torca.model import ItemState
 from torca.plugins import TrackerUnavailable
 from torca.prefect_io import INTAKE_DEPLOYMENT
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 CONFIG = """
@@ -72,7 +72,7 @@ def _host(fake: FakePrefectIO, limit: int = 1) -> None:
 
 def test_intake_dry_run_reason_per_ticket(store: Store, fake: FakePrefectIO) -> None:
     _host(fake, limit=0)
-    assert _run("pause", "project:web").exit_code == 0
+    assert _run("pause", "repo:web").exit_code == 0
     # Look-ahead 2 with no free slot: two would start, the third waits.
     started = [_ticket(store, "api", f"Task {n}") for n in range(2)]
     full = _ticket(store, "api", "Task 3")
@@ -86,7 +86,7 @@ def test_intake_dry_run_reason_per_ticket(store: Store, fake: FakePrefectIO) -> 
         f"{started[0]}  would start",
         f"{started[1]}  would start",
         f"{full}  look-ahead full",
-        f"{paused}  paused: project:web until resumed",
+        f"{paused}  paused: repo:web until resumed",
         f"{unmatched}  no project matches",
     ]
     # Nothing was claimed or submitted.

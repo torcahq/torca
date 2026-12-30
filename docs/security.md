@@ -12,14 +12,14 @@ the agent. Limit what that user holds.
 |---|---|
 | Bridge | everything: the store, the configuration, the Bridge's forge tokens, submitting jobs |
 | Prefect server | submitting jobs, so running commands on workers. **It has no authentication** |
-| Gateway | the only inbound service; it lets a host token through to Prefect and torca repos |
+| Gateway | the only inbound service; it lets a host token through to Prefect |
 | Worker | running jobs: what its user can read and write |
 | Agent and verify commands | nothing by intent; in practice, what the worker's user can read |
 
 ### Networking is pull-only
 
 The Bridge never connects to a worker. Workers connect out to the Bridge: to the [gateway](gateway.md) over HTTPS,
-or, without it, to the Prefect API on a private network and to torca repos over [SSH](repos-ssh.md). Open no
+or, without it, to the Prefect API on a private network. Open no
 inbound port on a worker.
 
 The [remote CLI](remote-cli.md) and the [MCP server](mcp.md) reach the Bridge over your own SSH login.
@@ -50,14 +50,12 @@ tokens revoked since then valid again ([R5](operations.md#r5-restore-the-bridge)
 **A host token is powerful.** It is not limited to its host:
 
 - it opens the whole Prefect API through the gateway, which includes submitting runs that other workers execute;
-- it can fetch from and push result branches to **every** torca repos entry ([git over the gateway](gateway-git.md));
 - it reads `/metrics`. There is no separate scraper token: one you made for a scraper is a full host token,
-  which can also submit runs and push to repos.
+  which can also submit runs.
 
 torca keeps it out of the environment of agent and verify processes, but it is a file the worker's user owns, so a
 job can read it. Treat a compromised worker as access to the Bridge's queue: revoke the token and check for runs
-and result branches you did not expect. With SSH instead of the gateway, limit each key to its repositories with
-`torca repos authorize --allow`.
+you did not expect.
 
 A worker on the Bridge machine reaches Prefect directly, without a token. If it runs as the Bridge's user, its
 jobs can also read the store and the Bridge's secrets. Keep agent jobs off the Bridge machine, or run that worker
@@ -142,8 +140,7 @@ Configuration files hold references, never secrets:
   see a member's role and trusts the service to sign queue requests for administrators only.
 - **torca stores no agent credentials.** The Claude, Codex or Gemini login stays where the agent's own tool put it,
   in the worker user's home. An API key you choose to use is again only a reference.
-- **With torca repos, workers hold no forge token.** They push to the Bridge, and only the Bridge talks to the
-  forge ([promote](promote.md)). A worker needs a forge token only for a project whose own publisher is the forge,
+- **A worker needs a forge token only for a project whose own publisher is the forge,**
   and not even then with a GitHub App publisher: the Bridge lends each job a token for one hour
   ([above](#what-a-host-token-gets-from-github)).
 - `torca backup` archives the config folder, **including secret files in clear text**. It is not encrypted.
@@ -179,7 +176,7 @@ wrote.
 
 ## The forge token on the Bridge
 
-The Bridge's token pushes result branches and opens pull requests; the [merge gate](gate.md) merges with it. Give
+The Bridge's token pushes result branches and opens pull requests; a person or the forge merges. Give
 it only the repositories it needs, no admin rights, and no right to change CI workflows.
 
 | Forge | Use | Scopes |
@@ -188,15 +185,16 @@ it only the repositories it needs, no admin rights, and no right to change CI wo
 | GitHub App, lent to a worker | one job's repository for one hour | Contents and Pull requests: write (project repository); Contents: read (context repositories) |
 | GitHub fine-grained token | `token` of the `promote_via` publisher | Contents and Pull requests: read and write ([connect](connect-github.md)) |
 | GitHub `read_token` | reading pull requests, fetching the base | Contents and Pull requests: read |
-| GitHub, merge gate | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
-| GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](github-issues.md)) |
-| GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](forge-gitlab.md#token)) |
-| Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](forge-gitea.md)) |
+| GitHub, landing watch | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
+| GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](../plugins/torca-tracker-github-issues/docs/github-issues.md)) |
+| GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](../plugins/torca-forge-gitlab/docs/forge-gitlab.md#token)) |
+| Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](../plugins/torca-forge-gitea/docs/forge-gitea.md)) |
 
-- The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the merge gate's check
+- The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the check
   reading with `auth = "app"`.
 - Never give a worker's token the Workflows permission, and leave `workflow_push` off
   ([why](connect-github.md#workflow-files)).
+- A job never pushes to the ticket's base branch, nor to the repository's default branch as the remote reports it. `protected_branches` (names and globs such as `release/*`, in a repository profile and in `[defaults]`) adds more. The worker checks this before it pushes, from the job spec. A job spec without the field (a Bridge older than this release) keeps `main`, `stage` and `dev`. If the remote's default branch cannot be read, a `push_to` of `main` or `master` is refused.
 - Protect base branches on the forge and require your checks there. Whoever holds a token that can merge is bound
   by that protection, not by torca.
 - The GitHub App's private key is a file in the Bridge's secrets folder, and therefore in every backup.
@@ -223,13 +221,12 @@ agent. torca cannot tell them apart from your own; the limits above are what con
 
 - **GitHub issues feeder.** A label alone runs nothing: the person who applied the ready label must have write
   access or be in `allowed_actors`, and an issue edited afterwards is not imported
-  ([who may trigger work](github-issues.md#who-may-trigger-work)). Read the whole issue before you label it.
+  ([who may trigger work](../plugins/torca-tracker-github-issues/docs/github-issues.md#who-may-trigger-work)). Read the whole issue before you label it.
 - **Other feeders and scripts.** Add their tickets with `--held` (or `"held": true`) and read them before
   `torca ticket approve` ([held tickets](operations.md#held-tickets)).
 - **MCP.** `torca mcp` only adds held tickets and quotes ticket text as untrusted data
   ([MCP](mcp.md#untrusted-text)). A planning agent with a shell could still approve them: apply the
   [deny rules](mcp.md#deny-rules-for-the-planning-agents-shell).
 - **Results.** The agent's summary, flags and commits are untrusted too. The summary goes into the pull request
-  body, so it is as public as the repository. Review the diff before it is merged; with the merge gate in serial
-  mode, a promoted pull request with green checks is merged without an approval from torca's side, so require
-  reviews or keep the gate off where a person must look.
+  body, so it is as public as the repository. Review the diff before it is merged; torca never merges, so
+  a person or the forge's own rules (required reviews) decide.

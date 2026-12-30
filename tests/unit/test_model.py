@@ -137,7 +137,8 @@ def test_outcome_read_degrades_unknown() -> None:
     ("text", "kind", "value"),
     [
         ("all", "all", None),
-        ("project:web", "project", "web"),
+        ("project:web", "repo", "web"),
+        ("repo:web", "repo", "web"),
         ("host:host-a", "host", "host-a"),
         ("runner:claude", "runner", "claude"),
         (" runner:claude ", "runner", "claude"),
@@ -146,7 +147,8 @@ def test_outcome_read_degrades_unknown() -> None:
 def test_pause_scope_parse(text: str, kind: str, value: str | None) -> None:
     scope = PauseScope.parse(text)
     assert (scope.kind, scope.value) == (kind, value)
-    assert str(scope) == text.strip()
+    # The old `project:` form is read as `repo:`; the others are shown as given.
+    assert str(scope) == text.strip().replace("project:", "repo:")
     assert PauseScope.parse(str(scope)) == scope
 
 
@@ -172,8 +174,8 @@ def test_pause_scope_rejects(text: str) -> None:
 
 def test_pause_model_scope_and_activity() -> None:
     pause = Pause(scope="project:web", reason="manual", since=NOW, set_by="cli:u@h")
-    assert pause.scope == PauseScope("project", "web")
-    assert pause.model_dump(mode="json")["scope"] == "project:web"
+    assert pause.scope == PauseScope("repo", "web")  # the old form is read as repo:
+    assert pause.model_dump(mode="json")["scope"] == "repo:web"
     assert pause.active_at(NOW)
     timed = pause.model_copy(update={"until": NOW})
     assert not timed.active_at(NOW)

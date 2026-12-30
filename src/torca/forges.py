@@ -1,6 +1,6 @@
 """The ``Forge`` protocol: pull requests, CI checks and merges on a code forge (SPEC §12.2).
 
-Promote (and later the merge gate) talks to a forge only through this protocol, so GitHub, GitLab
+The landing watch talks to a forge only through this protocol, so GitHub, GitLab
 and Gitea are interchangeable. A forge is a publisher that can also:
 
 - give the token git pushes with (:meth:`Forge.git_auth`);
@@ -9,8 +9,8 @@ and Gitea are interchangeable. A forge is a publisher that can also:
 - report the CI checks of a head (:meth:`Forge.check_status`) and merge (:meth:`Forge.merge`).
 
 Raise :class:`~torca.plugins.PublisherAuthError` for credential problems and
-:class:`~torca.plugins.PublisherError` for everything else. ``torca.testing.conformance.forge``
-holds the suite every forge must pass; ``torca.testing.fake_forge.FakeForge`` is the scripted
+:class:`~torca.plugins.PublisherError` for everything else. ``torca_testing.conformance.forge``
+holds the suite every forge must pass; ``torca_testing.fake_forge.FakeForge`` is the scripted
 in-memory one.
 """
 

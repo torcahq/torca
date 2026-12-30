@@ -52,6 +52,34 @@ BaseOpt = Annotated[
 ]
 
 
+def _budget_option(window: str, unit: str) -> object:
+    what = "dollars" if unit == "usd" else "finished jobs"
+    return typer.Option(
+        f"--budget-{window}-{unit}",
+        metavar="N|none",
+        help=f"The most {what} per {window} for the queue; 'none' removes the cap.",
+    )
+
+
+BudgetDayUsdOpt = Annotated[str | None, _budget_option("day", "usd")]
+BudgetDayJobsOpt = Annotated[str | None, _budget_option("day", "jobs")]
+BudgetMonthUsdOpt = Annotated[str | None, _budget_option("month", "usd")]
+BudgetMonthJobsOpt = Annotated[str | None, _budget_option("month", "jobs")]
+
+
+def _budget(**given: str | None) -> dict[str, float | None]:
+    """The budget settings that were given (``budget_day_usd=...``): a number, or ``none``."""
+    out: dict[str, float | None] = {}
+    for key, text in given.items():
+        if text is None:
+            continue
+        try:
+            out[key] = rules.parse_budget(key, text)
+        except rules.QueueRuleError as error:
+            raise typer.BadParameter(str(error), param_hint="--" + key.replace("_", "-")) from None
+    return out
+
+
 def _base(value: str | None) -> str | None:
     """``"keep"`` when not given, ``None`` for ``none``, else the branch."""
     if value is None:
@@ -106,6 +134,20 @@ def _max_running(value: str | None) -> int | str | None:
         return rules.parse_max_running(value)
     except rules.QueueRuleError as error:
         raise typer.BadParameter(str(error), param_hint="--max-running") from None
+
+
+def _budget_text(q: control.QueueView, window: str) -> str:
+    """``3/10 jobs, 1.20/5.00 usd`` (used/cap), ``-`` when the window has no cap."""
+    parts = []
+    for unit, label in (("jobs", "jobs"), ("usd", "usd")):
+        cap = getattr(q, f"budget_{window}_{unit}")
+        if cap is not None:
+            used = getattr(q, f"used_{window}_{unit}")
+            parts.append(f"{used:.2f}/{cap:.2f} usd" if unit == "usd" else f"{used}/{cap} {label}")
+    text = ", ".join(parts) or "-"
+    if parts and q.budget_resumes_at is not None:
+        text += f" (over; starts again {q.budget_resumes_at.isoformat(timespec='minutes')})"
+    return text
 
 
 def _limit(value: int | None) -> str:
@@ -182,8 +224,6 @@ def list_command(
         for q in view.queues
     ]
     _table(rows)
-    if not chosen.quiet:
-        typer.echo(f"rule: {view.rule}. {view.note}")
 
 
 @app.command("show", help="Show one queue, its old names and its history.")
@@ -206,6 +246,8 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("made by", "a hand-over" if q.origin == "handover" else "a person"),
         ("machines", _clean(format_machines(q.machines))),
         ("base", _clean(q.base or "-")),
+        ("budget day", _budget_text(q, "day")),
+        ("budget month", _budget_text(q, "month")),
         ("projects", _clean(", ".join(q.projects)) or "-"),
         ("tickets", f"{q.running} running, {q.ready} ready, {q.held} held"),
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
@@ -224,7 +266,6 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
             f"  {e.ts.isoformat(timespec='seconds')} {e.what} by {_clean(e.actor)}: "
             f"{_clean(str(e.old))} -> {_clean(str(e.new))}"
         )
-    typer.echo(view.note)
 
 
 @app.command("add", help="Make a queue; without a name one is made up.")
@@ -267,9 +308,19 @@ def set_command(
     default: DefaultOpt = False,
     machines: MachinesOpt = None,
     base: BaseOpt = None,
+    budget_day_usd: BudgetDayUsdOpt = None,
+    budget_day_jobs: BudgetDayJobsOpt = None,
+    budget_month_usd: BudgetMonthUsdOpt = None,
+    budget_month_jobs: BudgetMonthJobsOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
+    caps = _budget(
+        budget_day_usd=budget_day_usd,
+        budget_day_jobs=budget_day_jobs,
+        budget_month_usd=budget_month_usd,
+        budget_month_jobs=budget_month_jobs,
+    )
     if (
         priority is None
         and weight is None
@@ -277,9 +328,11 @@ def set_command(
         and not default
         and machines is None
         and base is None
+        and not caps
     ):
         raise typer.BadParameter(
-            "give --priority, --weight, --max-running, --default, --machines or --base"
+            "give --priority, --weight, --max-running, --default, --machines, --base or a "
+            "--budget-day-usd, --budget-day-jobs, --budget-month-usd or --budget-month-jobs"
         )
     limit = _max_running(max_running)
     bound = _machines(machines)
@@ -293,6 +346,7 @@ def set_command(
             default=default,
             machines=bound,
             base=_base(base),
+            budget=caps,
         )
     _report(chosen, json_output, view)
 

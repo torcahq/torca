@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca.cli import worker as cli
@@ -18,7 +19,6 @@ from torca.host import upgrade as upgrading
 from torca.host.upgrade import Step, UpgradeError, UpgradeHost, UvInstaller
 from torca.host.watchkeeper import DRAIN_FILE
 from torca.prefect_io import PrefectError
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 class FakeInstaller:

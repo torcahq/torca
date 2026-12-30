@@ -5,12 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+from torca_testing.fake_prefect_io import FakePrefectIO
+
 from torca.contracts.hostreport import DiskInfo, HostReport, SlotInfo
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import disk_notice
 from torca.plugins import Notification
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 

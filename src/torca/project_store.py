@@ -48,6 +48,7 @@ __all__ = [
     "project_events",
     "projects_in_effect",
     "set_project",
+    "stored_in",
     "stored_settings",
     "values_in_effect",
 ]
@@ -62,7 +63,7 @@ Keep = Literal["keep"]
 KEEP: Keep = "keep"
 #: In an event: no value was stored, the file's value was (or is) in effect.
 FILE = "file"
-_PAUSE = "to stop a project, pause it (torca pause project:<p>) instead of setting 0"
+_PAUSE = "to stop a project, pause it (torca pause repo:<r>) instead of setting 0"
 
 
 class ProjectSettingError(ValueError):
@@ -169,7 +170,7 @@ def _stamp(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _stored_in(db: sqlite3.Connection, project: str | None = None) -> dict[str, dict[str, Stored]]:
+def stored_in(db: sqlite3.Connection, project: str | None = None) -> dict[str, dict[str, Stored]]:
     # Two texts: SQLite cannot use the primary key through `? IS NULL OR`.
     if project is None:
         rows = db.execute("SELECT * FROM project_settings ORDER BY project, name")
@@ -188,7 +189,7 @@ def _stored_in(db: sqlite3.Connection, project: str | None = None) -> dict[str, 
 def stored_settings(store: Store) -> dict[str, dict[str, Stored]]:
     """Every stored value by project and name, of projects in the config or not."""
     with store.read() as db:
-        return _stored_in(db)
+        return stored_in(db)
 
 
 def values_in_effect(
@@ -285,7 +286,7 @@ def set_project(
     now = store.clock()
     stamp = _stamp(now)
     with store.transaction() as db:
-        before = _stored_in(db, project).get(project, {})
+        before = stored_in(db, project).get(project, {})
         if guard is not None:
             guard(
                 values_in_effect(config, {project: before})[project],
@@ -341,7 +342,7 @@ def set_project(
             queue_store.unassign_project_in(db, project, now=now, actor=actor) is not None
         ):
             undo["queue"] = stored_queue
-        after = _stored_in(db, project).get(project, {})
+        after = stored_in(db, project).get(project, {})
         values = values_in_effect(config, {project: after})[project]
         return ProjectChange(
             values=values,
