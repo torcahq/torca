@@ -111,19 +111,20 @@ def reason_label(reason: WaitReasonRow | None) -> str:
 
 
 def can_start(
-    ticket: Ticket, done_at: Mapping[int, datetime], reason: WaitReasonRow | None
+    ticket: Ticket, changed_at: Mapping[int, datetime], reason: WaitReasonRow | None
 ) -> datetime | None:
     """When ``ticket`` became a ticket that could start, or ``None`` if it cannot (not ready, or it
-    waits for another ticket). ``done_at`` holds the last change of each ``done`` prerequisite."""
+    waits for another ticket). ``changed_at`` holds when the ticket and each of its ``done``
+    prerequisites last changed state."""
     if ticket.state is not ItemState.READY:
         return None
     if reason is not None and reason.code in _WAITS_FOR_TICKET:
         return None
-    since = ticket.updated_at
+    since = changed_at.get(ticket.id, ticket.created_at)
     for dep in ticket.after:
-        if dep not in done_at:
+        if dep not in changed_at:
             return None
-        since = max(since, done_at[dep])
+        since = max(since, changed_at[dep])
     return since
 
 
@@ -193,17 +194,23 @@ def _starts(store: Store, qmap: QueueMap, floors: Mapping[str, datetime]) -> dic
     return found
 
 
-def _ready_since(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
-    """The ``updated_at`` of the prerequisites of ``tickets``, by id (one read)."""
-    ids = sorted({dep for t in tickets for dep in t.after})
+def _changed_at(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
+    """When each of ``tickets`` and their prerequisites last changed state, by id (one read).
+
+    Not ``updated_at``: a comment, a flag or a move in the line changes that too, and would start
+    the wait again. A ticket whose state never changed counts from when it was added."""
+    ids = sorted({i for t in tickets for i in (t.id, *t.after)})
     if not ids:
         return {}
     with store.read() as db:
         rows = db.execute(
-            "SELECT id, updated_at FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+            "SELECT t.id, coalesce((SELECT MAX(e.ts) FROM ticket_events e WHERE e.ticket_id = t.id"
+            " AND e.kind IN ('state', 'claim', 'release')"
+            " AND json_extract(e.data_json, '$.to') IS NOT NULL), t.created_at) AS at"
+            " FROM tickets t WHERE t.id IN (SELECT value FROM json_each(?))",
             (json.dumps(ids),),
         ).fetchall()
-    return {int(r["id"]): datetime.fromisoformat(r["updated_at"]) for r in rows}
+    return {int(r["id"]): datetime.fromisoformat(r["at"]) for r in rows}
 
 
 def notice_for(idle: Idle, key: str) -> Notification:
@@ -297,12 +304,12 @@ def check(
     held_projects = {p.scope.value for p in active if p.scope.kind == "project" and _manual(p)}
     qmap = queue_map(store, config)
     tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
-    done_at = _ready_since(store, tickets)
+    changed_at = _changed_at(store, tickets)
     reasons = store.wait_reasons()
     waiting: dict[str, list[tuple[Ticket, datetime]]] = {}
     left_out: set[str] = set()  # queues with a ticket of a project a person paused
     for ticket in tickets:
-        since = can_start(ticket, done_at, reasons.get(ticket.id))
+        since = can_start(ticket, changed_at, reasons.get(ticket.id))
         if since is None:
             continue
         queue_id = qmap.of(ticket).id

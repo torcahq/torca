@@ -16,8 +16,11 @@ from torca.redact import redact
 _log = logging.getLogger(__name__)
 
 GAP_PASSES = 3
-"""A pass more than this many reconcile intervals after the last one marks a Bridge start (the
-Bridge was off in between). Each pass runs in a new process, so the mark is in the store."""
+GAP_MIN = timedelta(minutes=30)
+"""A pass later than both (that many reconcile intervals, and this time) after the last one marks a
+Bridge start: the Bridge was off in between. A long pass makes the next ones skip, and a pass that
+cannot read Prefect leaves no mark, so a gap of a few minutes is no sign that it was off. Each pass
+runs in a new process, so the mark is in the store."""
 
 
 def step(ctx: StepContext) -> None:
@@ -38,7 +41,7 @@ def step(ctx: StepContext) -> None:
             pauses=pauses,
             now=ctx.now,
             after=after,
-            gap=timedelta(seconds=GAP_PASSES * deps.config.reconcile.interval_s),
+            gap=max(timedelta(seconds=GAP_PASSES * deps.config.reconcile.interval_s), GAP_MIN),
         )
     except (sqlite3.Error, QueueNotFound) as error:
         _log.warning("queue_idle: cannot read the store: %s", redact(str(error)))

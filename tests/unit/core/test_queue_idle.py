@@ -366,10 +366,32 @@ def test_a_bridge_off_after_the_notice_does_not_send_it_again(world: World) -> N
     world.add()
     world.later(7 * HOURS)
     assert len(world.run()) == 1
-    world.later(600, off=True)
+    world.later(HOURS, off=True)
     assert world.run(restart=True) == []
     world.later(7 * HOURS)
     assert world.run() == []
+
+
+def test_slow_passes_are_no_bridge_start(world: World) -> None:
+    world.add()
+    sent = 0
+    for _ in range(8 * HOURS // 600):
+        world.later(600, off=True)  # each pass runs long, so the next ones are skipped
+        sent += len(world.run())
+    assert sent == 1
+    starts = [e for e in world.store.list_events() if e.data.get("why") == "bridge_start"]
+    assert len(starts) == 1  # the first pass of all
+
+
+def test_a_comment_does_not_start_the_wait_again(world: World) -> None:
+    done = world.add()
+    world.set_state(done, ItemState.DONE)
+    ticket = world.add(after=(done,))
+    world.later(5 * HOURS)
+    world.store.add_ticket_event(ticket, "comment", body="any news?")
+    world.store.add_ticket_event(done, "comment", body="thanks")
+    world.later(2 * HOURS)
+    assert len(world.run()) == 1
 
 
 def test_a_start_after_the_notice_ends_the_episode(world: World) -> None:
