@@ -8,7 +8,7 @@ import typer
 
 from torca.cli.common import emit_json, options
 from torca.config import migrate as migration
-from torca.config.load import ConfigError
+from torca.config.load import ConfigError, settings_notices
 from torca.control import ChecksFailed, ViewModel
 from torca.control import config as control
 from torca.redact import redact
@@ -120,8 +120,8 @@ def migrate(
         typer.Option("--write", help="Change the files, after copying each to <file>.bak-<n>."),
     ] = False,
 ) -> None:
-    """Convert torca.toml, projects/*.toml and host.toml from an older torca: [projects.*] becomes
-    [repos.*]. Shows the changes without --write."""
+    """Convert torca.toml, projects/*.toml and host.toml from an older torca: \\[projects.<name>]
+    becomes \\[repos.<name>]. Shows the changes without --write."""
     chosen = options(ctx)
     paths = {"torca": chosen.config, "host": chosen.host_config}
     found: list[tuple[Path, migration.Kind]] = []
@@ -142,6 +142,10 @@ def migrate(
         _Migrated(file=str(source), result=r.model_copy(update={"diff": redact(r.diff)}))
         for (source, _), r in zip(found, results, strict=True)
     ]
+    if not chosen.quiet:
+        # After a write: only what is still there. On stderr, so --json stays one document.
+        for notice in settings_notices(chosen.config, chosen.host_config):
+            typer.echo(redact(notice), err=True)
     if chosen.json_output:
         emit_json(_MigrationView(written=write, files=files))
         return

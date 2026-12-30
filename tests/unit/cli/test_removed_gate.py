@@ -4,11 +4,10 @@ stay in the store and can be listed."""
 import json
 from pathlib import Path
 
-import pytest
 from typer.testing import CliRunner
 
 from torca.cli.main import app
-from torca.config.load import load_config, removed_settings
+from torca.config.load import load_config, removed_settings, settings_notices
 from torca.events import EventKind
 from torca.store import DB_NAME, Store
 
@@ -39,14 +38,12 @@ def write(folder: Path, name: str, text: str) -> Path:
     return path
 
 
-def test_a_file_with_gate_settings_loads_with_warnings(
-    config_folder: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_file_with_gate_settings_loads_with_warnings(config_folder: Path) -> None:
     path = write(config_folder, "torca.toml", OLD)
     config = load_config(path)
     assert "api" in config.projects
     assert {key for _, key, _ in removed_settings(path)} == {"gate", "repos.api.gate"}
-    assert "no longer part of torca, ignored" in caplog.text
+    assert "no longer part of torca, ignored" in "\n".join(settings_notices(path))
 
 
 def test_a_project_file_with_a_gate_table_is_named(config_folder: Path) -> None:

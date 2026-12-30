@@ -30,7 +30,8 @@ with the code.
 
 ### torca.toml: top level
 
-See [config-migrate.md](config-migrate.md).
+See [config-migrate.md](config-migrate.md). Old names and removed settings are no errors; [the CLI reference](cli.md#notices-about-the-settings-files)
+says which commands tell you about them.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

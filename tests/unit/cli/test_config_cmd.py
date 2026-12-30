@@ -117,16 +117,14 @@ def test_a_clean_file_has_no_warning(good: Path) -> None:
     assert (view["ok"], view["warnings"]) == (True, [])
 
 
-def test_the_old_merger_settings_are_ignored_and_logged(
-    good: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    from torca.config.load import load_config
+def test_the_old_merger_settings_are_ignored_and_named(good: Path) -> None:
+    from torca.config.load import load_config, settings_notices
 
     good.write_text(GOOD + OLD_SETTINGS)
     config = load_config(good)
     assert "merger" not in config.model_dump()
     assert "merge" in config.runners  # the runner of the rebuild stays
-    assert "[repos.api.merger] is no longer part of torca" in caplog.text
+    assert "[repos.api.merger] is no longer part of torca" in "\n".join(settings_notices(good))
 
 
 def test_show_has_no_merger(good: Path) -> None:

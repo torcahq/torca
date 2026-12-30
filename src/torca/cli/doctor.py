@@ -24,7 +24,7 @@ def doctor(
 ) -> None:
     """Check the Bridge installation; exit 3 if Prefect is unreachable, 4 if a check fails."""
     chosen = options(ctx)
-    view = control.diagnose(chosen.config)
+    view = control.diagnose(chosen.config, host_config_path=chosen.host_config)
     if json_output or chosen.json_output:
         emit_json(view)
     elif not chosen.quiet:
