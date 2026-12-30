@@ -4,7 +4,7 @@
 on your workstation, for example) uses it to learn how tickets are written for your installation, check a story
 file and add its tickets. The tickets are always added **held**: a person approves them with
 `torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause or configure
-anything.
+anything. It reports torca's version when a client connects.
 
 It runs on the Bridge, where the tickets are. The planning agent reaches it over SSH.
 
@@ -33,7 +33,8 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 | `torca_guide` | The text of `torca ticket guide`: the story file format, required sections, projects and an example. |
 | `tickets_validate` | Checks a story file (`torca.tickets/1`, YAML or JSON, given as text). Returns `valid`, every error (`ref`, `field`, `message`) and, when valid, what each ticket would run with. Adds nothing. |
 | `tickets_add` | Adds every ticket of a story file in one batch, or none of them. Always `held`. Returns the batch id and the ticket id of each ref. |
-| `tickets_list` | Tickets by priority. Filters: `state` (a list), `project`, `batch`. |
+| `tickets_find` | Finds tickets, newest change first, as short rows. See [Finding tickets](#finding-tickets). |
+| `tickets_list` | The older name: the first tickets by priority as short rows, with `total`. Filters: `state` (a list), `project`, `batch`; `limit` (default 20, at most 100). Use `tickets_find` to page. |
 | `ticket_show` | One ticket. The result summary is left out unless `include_summary` is true. |
 | `capacity` | The routes and their waiting jobs, hosts with a fresh report and their free slots, the total of free slots, and the active pauses. |
 
@@ -41,6 +42,36 @@ The resource `torca://guide` holds the same text as `torca_guide`. The prompt `p
 asks the agent to turn it into held tickets with these tools.
 
 Tickets added this way have `created by` set to `mcp:<user>@<host>`, the Bridge account that ran the server.
+
+### Finding tickets
+
+`tickets_find` never returns text, only short rows, so it stays small on an installation with thousands of
+tickets. The filters combine:
+
+| Argument | Meaning |
+|---|---|
+| `repo` | the repository profile (`api`, `web`) |
+| `queue` | the queue the ticket is in (a name, or an old name still in use) |
+| `state` | a list of states, for example `["held", "ready"]` |
+| `group` | the ticket's group |
+| `external_ref` | the caller's own id for the ticket |
+| `branch` | the result branch |
+| `pr` | a pull request URL, or its number (matches `/pull/N`, `/pulls/N` and `/merge_requests/N`, with or without a trailing `/`); a number needs `repo` |
+| `batch` | the batch id `tickets_add` returned |
+| `limit`, `offset` | the page: `limit` is 1 to 100 (default 20) |
+
+The answer holds `total` (rows that match), `counts` (tickets per state for the same filter **without** `state`,
+every state present, so the agent sees what else there is), `tickets` and `next_offset` (the `offset` for the next
+call, `null` on the last page). Rows are ordered by their last change, newest first, so walking with `next_offset`
+visits every row once unless tickets change meanwhile. One row has `id`, `title`, `state`, `repo`, `queue`,
+`group`, `external_ref`, `priority`, `pr_url` and `updated_at`; a value that is not known is `null`. A title over 200
+characters is cut with `…`; `ticket_show` gives all of it. An unknown state, repository or queue is an error that
+names the valid ones, as is a `limit` outside 1 to 100.
+
+The filtering, the counting and the page are done by the database, not after reading every ticket.
+
+`tickets_list` answers `total` and `tickets` in the same short rows, ordered by priority. It used to
+return every matching ticket with all its fields; use `ticket_show` for those.
 
 ### Untrusted text
 
@@ -73,3 +104,10 @@ The server cannot approve tickets, but an agent with a shell on the workstation 
   `~/.ssh/authorized_keys`, start that key's line with `command="torca mcp",restrict`. Whatever the agent asks
   for, SSH then runs `torca mcp`. Use the full path of `torca` if the non-interactive shell does not find it.
 - Do not give the planning agent the Prefect API URL or credentials, or a GitHub token that can merge.
+
+## Adding a group of tools
+
+The tools live in `src/torca/mcp/tools/`, one module per group (`guide.py`, `tickets.py`, `capacity.py`).
+`torca mcp` imports every module there and calls its `register(server, config_path)`; no list needs editing, a new
+group is a new file. The shared helpers (`quote_untrusted`, `tool_errors`, `mcp_creator`, the annotations) are in
+`torca/mcp/common.py`. A tool calls one `torca.control` function and holds no logic of its own.
