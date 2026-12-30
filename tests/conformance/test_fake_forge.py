@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from torca_testing.conformance import ForgeConformance
+from torca_testing.fake_forge import FakeForge
+
 from torca.forges import CheckState, MergeResult
-from torca.testing.conformance import ForgeConformance
-from torca.testing.fake_forge import FakeForge
 
 
 class TestFakeForge(ForgeConformance):

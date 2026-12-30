@@ -9,7 +9,7 @@ collects, and set the three hooks. ``pytest`` must be installed; torca does not 
 
     import pytest
 
-    from torca.testing.conformance.notifier import NotifierConformance
+    from torca_testing.conformance.notifier import NotifierConformance
 
 
     class TestMyNotifier(NotifierConformance):

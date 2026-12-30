@@ -4,6 +4,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from gitutil import git
+from torca_testing.fake_agent import DEFAULT_TOKEN
+from torca_testing.fake_runner import FakeRunner, Script, parse_script
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
@@ -16,10 +19,6 @@ from torca.plugins import (
     load,
 )
 from torca.redact import REDACTED, Redactor
-from torca.testing.fake_agent import DEFAULT_TOKEN
-from torca.testing.fake_runner import FakeRunner, Script, parse_script
-
-from .conftest import git
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 

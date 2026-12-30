@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_notifier import FakeNotifier
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.config.resolve import resolve_job
@@ -33,8 +35,6 @@ from torca.plugins import TrackerUnavailable
 from torca.policy import HOST_LOST_DETAIL
 from torca.prefect_io import StateType
 from torca.store import DB_NAME, Store
-from torca.testing.fake_notifier import FakeNotifier
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 INST = "ut01"

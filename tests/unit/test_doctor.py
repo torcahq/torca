@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import doctor, prefect_io
@@ -16,7 +17,6 @@ from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.control import pauses
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 HEALTH = "http://127.0.0.1:4210/api/health"
 REPO = "https://api.github.com/repos/example-org/app"

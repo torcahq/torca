@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from tests.unit.core.test_work_stuck import Clock, report
 from torca import queue_store
@@ -18,7 +19,6 @@ from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import Notification
 from torca.prefect_io import PrefectError
 from torca.store import Store, WaitReasonRow
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 HOURS = 3600
 FULL = ("full", {"position": "first", "route": "default"}, "no free slot")

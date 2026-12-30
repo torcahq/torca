@@ -7,6 +7,7 @@ from typing import ClassVar
 
 import pytest
 from pydantic import Field
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import model, prefect_io, queue_store
@@ -17,7 +18,6 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import pauses as control
 from torca.model import Pause, PauseReason, PauseScope
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 CONFIG = """
 [bridge]

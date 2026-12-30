@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 import torca.store as store_module
@@ -21,7 +22,6 @@ from torca.model import ItemState
 from torca.plugins import ItemRef
 from torca.store import DB_NAME, Store
 from torca.store_migrations import m0021_tracker_priority
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.tracker_priority import follow_map, tracker_value
 from torca.trackers.tickets import TicketsTracker
 

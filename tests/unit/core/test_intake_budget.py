@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.config.schema import TorcaConfig
@@ -18,7 +19,6 @@ from torca.core.report import FINISHED_EVENT
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import CheckResult, Notification
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

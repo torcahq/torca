@@ -8,20 +8,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
-from torca import queue_store
+from torca import faults, queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.core.intake import IntakeDeps, intake_pass
+from torca.faults import ENV_VAR, FaultInjected
 from torca.model import ItemState, Pause, PauseReason
 from torca.plugins import ClaimResult, TrackerUnavailable, WorkItem
 from torca.prefect_io import JOB_DEPLOYMENT, RunInfo, StateType
 from torca.store import DB_NAME, Store
-from torca.testing import faults
-from torca.testing.fake_prefect_io import FakePrefectIO
-from torca.testing.faults import ENV_VAR, FaultInjected
 from torca.trackers.tickets import TicketsTracker
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

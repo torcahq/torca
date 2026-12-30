@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, SlotInfo
@@ -19,7 +20,6 @@ from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.plugins import Notification
 from torca.prefect_io import INTAKE_DEPLOYMENT, key_tag
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 T0 = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
 

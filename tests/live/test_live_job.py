@@ -15,12 +15,12 @@ from typing import Any
 
 import pytest
 import tomli_w
+from torca_testing.prefect_harness import PrefectServer, wait_until
 
 from tests.integration.torca_e2e_stack import SLUG, Stack, git, torca_exe
 from torca import prefect_io
 from torca.flows.job import FAKE_PUBLISHER_ROOT_VAR
 from torca.plugins import load
-from torca.testing.prefect_harness import PrefectServer, wait_until
 
 pytestmark = [
     pytest.mark.live,

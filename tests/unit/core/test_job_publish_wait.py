@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from torca_testing.fake_publisher import FakePublisher
 
 from tests.unit.core.test_job_publish import Ports, _git, make_spec, run
 from torca.contracts.jobresult import JobResult
@@ -29,7 +30,6 @@ from torca.host.workspace import TransientGitError, Workspace
 from torca.model import JobPhase, Outcome
 from torca.plugins import RunContext, RunnerRequest, RunnerResult
 from torca.publishers.github import GithubPublisher
-from torca.testing.fake_publisher import FakePublisher
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell, flock and process groups"),

@@ -3,8 +3,7 @@
 import time
 
 import pytest
-
-from torca.testing.prefect_harness import TIME_SCALE_ENV, scaled, time_scale, wait_until
+from torca_testing.prefect_harness import TIME_SCALE_ENV, scaled, time_scale, wait_until
 
 
 @pytest.mark.parametrize(

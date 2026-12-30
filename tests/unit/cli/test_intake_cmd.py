@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
@@ -14,7 +15,6 @@ from torca.model import ItemState
 from torca.plugins import TrackerUnavailable
 from torca.prefect_io import INTAKE_DEPLOYMENT
 from torca.store import DB_NAME, Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
 CONFIG = """

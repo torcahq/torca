@@ -1,4 +1,4 @@
-"""The TCP proxy of the chaos tests (``torca.testing.net_proxy``)."""
+"""The TCP proxy of the chaos tests (``torca_testing.net_proxy``)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ import threading
 from collections.abc import Iterator
 
 import pytest
-
-from torca.testing.net_proxy import TcpProxy
+from torca_testing.net_proxy import TcpProxy
 
 
 @pytest.fixture

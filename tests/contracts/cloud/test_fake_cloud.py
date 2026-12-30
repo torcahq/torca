@@ -16,17 +16,17 @@ from typing import Any
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
-from torca.contracts.cloud.base import PROTOCOL
-from torca.contracts.cloud.messages import Limits, parse_message
-from torca.contracts.cloud.signing import b64url, from_b64url, loads_strict, signed_bytes
-from torca.testing.fake_cloud import (
+from torca_testing.fake_cloud import (
     AnswerDroppedError,
     Ed25519Signer,
     FakeCloud,
     FakeToken,
     new_ulid,
 )
+
+from torca.contracts.cloud.base import PROTOCOL
+from torca.contracts.cloud.messages import Limits, parse_message
+from torca.contracts.cloud.signing import b64url, from_b64url, loads_strict, signed_bytes
 
 HERE = Path(__file__).resolve().parent
 NOW = datetime(2026, 12, 16, 10, 0, 2, tzinfo=UTC)

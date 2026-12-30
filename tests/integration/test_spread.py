@@ -35,11 +35,11 @@ from pathlib import Path
 import pytest
 from prefect.client.orchestration import PrefectClient
 from prefect.exceptions import PrefectHTTPStatusError
+from torca_testing.prefect_harness import PrefectServer, scaled, wait_until
 
 from torca import prefect_io
 from torca.contracts.hostreport import HostReport, host_variable_name
 from torca.contracts.pauses import PausesEnvelope
-from torca.testing.prefect_harness import PrefectServer, scaled, wait_until
 
 pytestmark = pytest.mark.timeout(600)
 

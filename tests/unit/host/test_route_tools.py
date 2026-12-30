@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from tests.unit.host.test_watchkeeper import Checks, FakeClock, Spawner, make
 from torca import prefect_io
 from torca.config.schema import RouteConfig
 from torca.host.checks import accepting, route_tools
 from torca.prefect_io import RouteInfo
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 @pytest.fixture

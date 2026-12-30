@@ -42,7 +42,7 @@ from torca.plugins import (
     RunnerResult,
     Usage,
 )
-from torca.testing.fake_agent import DEFAULT_TOKEN, commit_file
+from torca_testing.fake_agent import DEFAULT_TOKEN, commit_file
 
 __all__ = ["FakeRunner", "Script", "parse_script", "script_for"]
 
@@ -201,7 +201,7 @@ class FakeRunner:
             sys.executable,
             "-I",
             "-m",
-            "torca.testing.fake_agent",
+            "torca_testing.fake_agent",
             script.name,
             *(f"{k}={v}" for k, v in script.args.items()),
         ]

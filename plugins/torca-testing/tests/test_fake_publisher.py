@@ -1,12 +1,11 @@
 from pathlib import Path
 
 import pytest
+from gitutil import git
+from torca_testing.fake_publisher import FakePublisher
 
 from torca.contracts.jobspec import RepoRef
 from torca.plugins import Publisher, PublisherError, PublishRequest, load
-from torca.testing.fake_publisher import FakePublisher
-
-from .conftest import git
 
 
 def repo(publisher: FakePublisher) -> RepoRef:

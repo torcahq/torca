@@ -1,4 +1,4 @@
-"""The child process of the fake runner: ``python -m torca.testing.fake_agent <script> [k=v ...]``.
+"""The child process of the fake runner: ``python -m torca_testing.fake_agent <script> [k=v ...]``.
 
 Used for the scripts that need a real process (``hang``, ``crash``, ``emit_secret``), so that
 timeout, kill and redaction go through the real :class:`~torca.host.process.ProcessHost`. It works
@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from torca.testing.faults import hit
+from torca_testing.faults import hit
 
 __all__ = ["DEFAULT_TOKEN", "commit_file", "main"]
 

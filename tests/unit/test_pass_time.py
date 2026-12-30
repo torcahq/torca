@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from torca_testing.fake_cloud import FakeCloud, FakeToken
 
 from tests.unit.cloud.test_cloud_run import Waits, connector, fake, store, token
 from tests.unit.core.test_reconcile import Env, env
@@ -19,7 +20,6 @@ from torca.cloud import loop, registry
 from torca.contracts.cloud.base import KindData
 from torca.core import reconcile
 from torca.store import Store
-from torca.testing.fake_cloud import FakeCloud, FakeToken
 
 __all__ = [
     "env",

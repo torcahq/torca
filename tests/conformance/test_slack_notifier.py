@@ -7,10 +7,10 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from torca_testing.conformance.notifier import NotifierConformance
 
 from torca.notifiers.slack import SlackNotifier
 from torca.plugins import SecretResolver
-from torca.testing.conformance.notifier import NotifierConformance
 
 _URL = "https://hooks.example.org/services/FAKE/FAKE/FAKE"
 

@@ -590,7 +590,7 @@ is found by scanning its package (no list to edit):
 
 ## Writing another receiver
 
-`torca.testing.fake_cloud.FakeCloud` is a complete receiver in one file, kept in memory for the
+`torca_testing.fake_cloud.FakeCloud` is a complete receiver in one file, kept in memory for the
 connector's tests. Read it as a template for another one (the service, a proxy, a recorder):
 
 1. **One `POST` route per call**, `/connect/v1/<call>`. Read the body (unpack `gzip`), refuse it
@@ -614,7 +614,7 @@ connector's tests. Read it as a template for another one (the service, a proxy, 
 Using the fake in a test:
 
 ```python
-from torca.testing.fake_cloud import FakeCloud
+from torca_testing.fake_cloud import FakeCloud
 
 fake = FakeCloud()  # signs with the FAKE test key
 token = fake.add_token(scopes=("tickets",))  # a fake torca_c_FAKE… token

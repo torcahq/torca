@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.conformance.notifier import NotifierConformance
+from torca_testing.fake_notifier import FakeNotifier
 
 from torca.notifiers.command import CommandNotifier
 from torca.notifiers.stdout import StdoutNotifier
-from torca.testing.conformance.notifier import NotifierConformance
-from torca.testing.fake_notifier import FakeNotifier
 
 
 class _BrokenStream(io.StringIO):

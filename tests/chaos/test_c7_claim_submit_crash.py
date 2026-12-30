@@ -18,13 +18,13 @@ import json
 import sys
 
 import pytest
+from torca_testing import faults
 
 from tests.chaos.conftest import ChaosStack
 from torca import prefect_io
 from torca.core.intake import AFTER_CLAIM
 from torca.core.reconcile import RepairKind
 from torca.model import job_key
-from torca.testing import faults
 
 RECOVERY_S = 480.0
 """Lease of a killed control run (300 s) plus the claim grace, a reconcile pass and the job."""

@@ -20,13 +20,13 @@ from pathlib import Path
 from typing import Any
 
 import tomli_w
+from torca_testing.fake_publisher import FakePublisher
+from torca_testing.prefect_harness import ManagedProcess, PrefectServer, build_env, wait_until
 
 from torca import prefect_io
 from torca.contracts.jobspec import RepoRef
 from torca.flows.job import FAKE_PUBLISHER_ROOT_VAR
 from torca.model import job_key
-from torca.testing.fake_publisher import FakePublisher
-from torca.testing.prefect_harness import ManagedProcess, PrefectServer, build_env, wait_until
 
 SLUG = "example-org/web"
 CAPABILITY = "special"

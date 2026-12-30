@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import prefect_io
 from torca.prefect_io import LogLine
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 T0 = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from torca_testing.fake_forge import FakeForge
 
 from torca.contracts.jobspec import RepoRef
 from torca.forges import MergeResult, is_forge
 from torca.plugins import PublisherAuthError, PublisherError, PublishRequest
-from torca.testing.fake_forge import FakeForge
 
 REPO = RepoRef(url="https://forge.example.com/example-org/app.git", base_branch="main")
 HEAD = "torca/1-fix/r1"

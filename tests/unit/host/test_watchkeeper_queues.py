@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from torca_testing.fake_prefect_io import FakePrefectIO
+
 from tests.unit.host.test_watchkeeper import (
     ROUTES,
     Checks,
@@ -25,7 +27,6 @@ from torca.config.schema import RunnerConfig
 from torca.host.watchkeeper import BACKOFF_START_S, HOLD_SETTLE_S, Watchkeeper, set_auth_flag
 from torca.plugins import RunnerProbe
 from torca.prefect_io import RouteInfo, StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 __all__ = ["checks", "clock", "fake", "killed", "spawner"]  # fixtures shared with test_watchkeeper
 

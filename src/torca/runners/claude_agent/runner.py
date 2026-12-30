@@ -85,7 +85,7 @@ AUTH_FLAG_DIR = "auth_failed"
 """``<state_dir>/auth_failed/<runner name>``: the sticky per-machine auth flag (SPEC §9.1)."""
 
 _API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-# The fake SDK transport's switches; only tests set them (torca.testing.fake_sdk_transport).
+# The fake SDK transport's switches; only tests set them (torca_testing.fake_sdk_transport).
 _TEST_ENV = (FAKE_TRANSPORT_ENV, "TORCA_TEST_FAKE_SDK_OPTIONS")
 _VERSION_TIMEOUT_S = 10.0
 _INSTALL_HINT = "install torca[claude]"

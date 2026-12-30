@@ -61,8 +61,9 @@ Do these once, before the first tag that should be published:
 - [ ] On PyPI, add a trusted publisher: owner `torcahq`, repository `torca`, workflow `release.yml`, environment
       `pypi`.
 - [ ] Do the same for the runner packages `torca-runner-codex`, `torca-runner-gemini` and `torca-runner-shell`, the forge
-      packages `torca-forge-gitea` and `torca-forge-gitlab`, and `torca-tracker-github-issues`: each is a PyPI project
-      with its own pending publisher. The `publish` job uploads all seven and fails if one has no publisher.
+      packages `torca-forge-gitea` and `torca-forge-gitlab`, `torca-tracker-github-issues`, and
+      the test kits `torca-testing`: each is a PyPI project
+      with its own pending publisher. The `publish` job uploads all eight and fails if one has no publisher.
 - [ ] On TestPyPI (a separate account and project), add the same with environment `testpypi`.
 - [ ] In **Settings → Environments**, create `pypi` and `testpypi`. Protect `pypi` with required reviewers, and limit
       both to tags matching `v*` (**Deployment branches and tags**).

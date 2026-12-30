@@ -79,7 +79,7 @@ from typing import Any, Protocol, cast, runtime_checkable  # noqa: TID251 - exis
 
 from pydantic import ValidationError
 
-from torca import __version__
+from torca import __version__, faults
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
@@ -136,7 +136,6 @@ from torca.plugins import (
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
 from torca.redact import get_redactor, redact_file, redact_model
-from torca.testing import faults
 
 __all__ = [
     "CLONE_TRIES",

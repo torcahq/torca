@@ -25,6 +25,8 @@ import json
 import sys
 
 import pytest
+from torca_testing import faults
+from torca_testing.prefect_harness import wait_until
 
 from tests.chaos.conftest import ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
@@ -33,8 +35,6 @@ from torca.core.job import AFTER_PUSH_FAULT
 from torca.core.reconcile import RepairKind
 from torca.model import job_key
 from torca.prefect_io import StateType
-from torca.testing import faults
-from torca.testing.prefect_harness import wait_until
 
 pytestmark = [
     pytest.mark.chaos,
