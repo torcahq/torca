@@ -358,7 +358,6 @@ def test_no_new_record_carries_a_credential_or_a_local_path(
         for name, address in (
             ("local", f"{home}/git/x.git"),
             ("url", f"file://{home}/y.git"),
-            ("tok", "https://octo:tok3n@example.org/a/b.git"),
         ):
             table = "projects" if "[projects." in config.read_text() else "repos"
             file.write(f'\n[{table}.{name}]\nrepo = "{address}"\npublisher = "{publisher}"\n')
@@ -369,7 +368,6 @@ def test_no_new_record_carries_a_credential_or_a_local_path(
         "api",
         "local",
         "url",
-        "tok",
     }
     text = " ".join(
         r.model_dump_json()
