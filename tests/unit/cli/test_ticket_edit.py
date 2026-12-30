@@ -55,7 +55,7 @@ def add(store: Store, title: str = "t", **keys: Any) -> int:
 def edit(ticket_id: int, *arguments: str) -> dict[str, Any]:
     result = run("ticket", "edit", str(ticket_id), *arguments, json_flag=True)
     assert result.exit_code == 0, result.output
-    return json.loads(result.stdout)  # type: ignore[no-any-return]
+    return json.loads(result.stdout)
 
 
 def edit_events(store: Store, ticket_id: int) -> list[Any]:
