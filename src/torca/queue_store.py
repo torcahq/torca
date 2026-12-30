@@ -321,6 +321,11 @@ def find_queue(store: Store, ref: str, *, deleted: bool = False) -> tuple[Queue,
         return _find(db, ref, store.clock(), deleted=deleted)
 
 
+def find_queue_in(db: sqlite3.Connection, ref: str, now: datetime) -> tuple[Queue, str | None]:
+    """:func:`find_queue` inside a transaction the caller holds."""
+    return _find(db, ref, now)
+
+
 def list_queues(store: Store, *, deleted: bool = False) -> list[Queue]:
     """The live queues by name (with ``deleted``, the deleted ones as well)."""
     where = "" if deleted else "WHERE deleted_at IS NULL"
@@ -428,6 +433,11 @@ def _queue_map(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
         if r["queue_id"] in live
     }
     return QueueMap(live, default, by_route, projects, tickets, config)
+
+
+def queue_map_in(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
+    """:func:`queue_map` inside a transaction the caller holds."""
+    return _queue_map(db, config)
 
 
 def queue_map(store: Store, config: TorcaConfig) -> QueueMap:

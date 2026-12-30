@@ -783,6 +783,16 @@ class Store:
         )
 
     @staticmethod
+    def set_ticket_project(db: sqlite3.Connection, ticket_id: int, project: str) -> None:
+        """Change the stored key (the repository profile's name) of a ticket inside a transaction.
+
+        Like :meth:`edit_ticket` it records no event: the caller says who changed it.
+        """
+        if not project.strip():
+            raise ValueError("project must not be empty")
+        db.execute("UPDATE tickets SET project = ? WHERE id = ?", (project, ticket_id))
+
+    @staticmethod
     def find_ticket(db: sqlite3.Connection, ticket_id: int) -> Ticket | None:
         """:meth:`get_ticket` inside an open connection or transaction."""
         row = db.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
@@ -973,6 +983,19 @@ class Store:
     def set_place(db: sqlite3.Connection, ticket_id: int, place: int) -> None:
         """Only renumber a ticket's place; callers keep its order among the others."""
         db.execute("UPDATE tickets SET place = ? WHERE id = ?", (place, ticket_id))
+
+    @staticmethod
+    def tickets_of(
+        db: sqlite3.Connection, project: str, states: Collection[ItemState]
+    ) -> list[Ticket]:
+        """The tickets of ``project`` in ``states`` in line order, read inside a transaction."""
+        marks = ", ".join("?" * len(states))
+        rows = db.execute(
+            f"SELECT * FROM tickets t WHERE t.project = ? AND t.state IN ({marks})"  # noqa: S608
+            f" ORDER BY {TICKET_ORDER}",
+            (project, *(ItemState(s).value for s in states)),
+        )
+        return [_ticket(row) for row in rows]
 
     @staticmethod
     def line(db: sqlite3.Connection, project: str) -> list[Ticket]:

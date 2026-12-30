@@ -100,7 +100,7 @@ store once; it changes no order:
 
 Either way, a project's stored `weight` and `max_running` stay in the store and are not used. `torca project set
 --weight` and `--max-running` (and `--reset` of them) are refused with a message that names `torca queue set`;
-`weight` and `max_running` in `[projects.<p>]` are a warning of `torca config validate`. Runs submitted before the
+`weight` and `max_running` in `[repos.<p>]` are a warning of `torca config validate`. Runs submitted before the
 upgrade count for the queue their ticket is in now, not for the queue in their tag. If the step fails, or the pauses
 cannot be read, that pass starts no ticket, says why at error level, and the next pass tries again.
 
@@ -314,6 +314,11 @@ a queue already has writes nothing.
 
 ## A project's queue
 
+A project is now called a [repository profile](configuration.md#torcatoml-reposname) in the words people read (`[repos.<name>]`
+in `torca.toml`, `torca repo list|show|fold`); `torca project` stays as an alias for this release, and the name is
+still the stored key of the tickets. To join two profiles of one repository into one queue, use
+`torca repo fold <old> --into <repo> --queue <q>`.
+
 ```
 torca project list
 torca project show api
@@ -326,7 +331,7 @@ Each takes `--json` and works through the [remote CLI](remote-cli.md).
 - A project has no share and no limit of its own: its queue has them (`torca queue set <q> --weight N
   --max-running N|none`). `torca project set --weight` and `--max-running` are refused with a message that names
   `torca queue set`; so is `--reset weight` and `--reset max-running`. A `weight` or `max_running` set before is kept in
-  the store and not used. `weight` and `max_running` in `[projects.<p>]` of `torca.toml` are a warning of
+  the store and not used. `weight` and `max_running` in `[repos.<p>]` of `torca.toml` are a warning of
   `torca config validate`, and not used.
 - `--queue` is the same change as `torca queue assign <q> --project <p>`; `--reset queue` takes the stored queue
   away, so that the project's tickets go by their route again.
@@ -390,7 +395,7 @@ stored exactly as given and never changed by torca, and torca never writes its p
 Each project maps the tracker's words to torca's 0 to 100 in `torca.toml`:
 
 ```toml
-[projects.api]
+[repos.api]
 # The tracker's word (matched ignoring case and surrounding spaces) -> torca's priority.
 tracker_priorities = { Highest = 100, High = 80, Medium = 50, Low = 20, Lowest = 10 }
 ```

@@ -19,6 +19,9 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
+ALIAS_NOTE = "note: `torca project` is now `torca repo`; the alias stays for this release"
+
+
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 ProjectArg = Annotated[str, typer.Argument(metavar="PROJECT", help="A project of torca.toml.")]
 _RESET = {
@@ -58,6 +61,8 @@ def _table(rows: Sequence[tuple[str, ...]]) -> None:
 @app.command("list", help="List the projects with their queue (* = set, not by route).")
 def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
+    if not chosen.quiet and not (json_output or chosen.json_output):
+        typer.echo(ALIAS_NOTE, err=True)
     with _failures():
         view = control.list_projects(_config(chosen))
     if json_output or chosen.json_output:
@@ -82,6 +87,8 @@ def list_command(ctx: typer.Context, json_output: JsonFlag = False) -> None:
 @app.command("show", help="Show one project: its queue, its tickets and its history.")
 def show_command(ctx: typer.Context, project: ProjectArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
+    if not chosen.quiet and not (json_output or chosen.json_output):
+        typer.echo(ALIAS_NOTE, err=True)
     with _failures():
         view = control.show_project(_config(chosen), project)
     if json_output or chosen.json_output:

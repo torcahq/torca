@@ -88,13 +88,13 @@ The commits stay in the job's workspace on the worker (`repo/`, on the run's bra
 them with a token that has the Workflows permission. Do this soon: the clone of a failed job is kept for
 `keep_failed_h` hours (48 by default).
 
-`workflow_push = true` in `[projects.<name>]` makes torca attempt the push. Set it only if the token really has the
+`workflow_push = true` in `[repos.<name>]` makes torca attempt the push. Set it only if the token really has the
 permission and you accept the risk above.
 
 ## Next steps
 
 To let the landing watch read pull requests, name the publisher in the project's
-`[projects.<name>]` table:
+`[repos.<name>]` table:
 
 ```toml
 promote_via = "gh"

@@ -36,8 +36,8 @@ priority = 10                               # lower numbers are polled first
 requires = ["os:linux", "large-ram"]
 priority = 5
 
-# A project. It can also live in its own file, projects/api.toml, as [projects.api].
-[projects.api]
+# A project. It can also live in its own file, projects/api.toml, as [repos.api].
+[repos.api]
 repo        = "https://example.com/example-org/api.git"
 base_branch = "main"
 publisher   = "github"
@@ -47,15 +47,15 @@ after_job   = ["docker rm -f $(docker ps -aq --filter label=torca.job=$TORCA_JOB
 mirror_path = "/srv/mirrors/api.git"
 context_repos = [{ url = "https://example.com/example-org/api-docs.git", dest = "docs-private" }]
 
-[projects.api.verify]
+[repos.api.verify]
 commands  = ["make test"]
 timeout_s = "30m"
 on_fail   = "draft_pr"                      # or "fail", "ignore"
 
-[projects.api.prompt]
+[repos.api.prompt]
 append = "Run the tests before you finish."
 
-[projects.api.cleanup]
+[repos.api.cleanup]
 rebuildable    = ["node_modules", ".venv"]
 delete_repo_on = ["success", "no_changes"]
 keep_failed_h  = 48

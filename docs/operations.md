@@ -104,11 +104,11 @@ api_url = "http://127.0.0.1:4210/api"     # or http://<private-address>:4210/api
 type       = "github"
 read_token = "file:~/.config/torca/secrets/github_read_token"
 
-[projects.api]
+[repos.api]
 repo      = "https://github.com/example-org/api.git"
 publisher = "github"
 
-[projects.api.verify]
+[repos.api.verify]
 commands = ["make test"]
 ```
 
@@ -457,7 +457,7 @@ with `TORCA_JOB_ID` and `TORCA_JOB_SLOT` set. Label containers in your project's
 (`docker run --label torca.job="$TORCA_JOB_ID" …`, or `labels:` in a Compose file), then:
 
 ```toml
-[projects.api]
+[repos.api]
 repo      = "https://github.com/example-org/api.git"
 publisher = "github"
 after_job = ["docker ps -aq --filter label=torca.job=\"$TORCA_JOB_ID\" | xargs -r docker rm -f"]
