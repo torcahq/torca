@@ -13,7 +13,7 @@ from typing import IO, Any, cast  # noqa: TID251 - existing cast; remove with th
 
 import typer
 
-from torca.cli.origin import origin_address
+from torca.cli.origin import NO_ORIGIN, origin_address
 
 _USAGE = 2
 _LOCAL_COMMANDS = ("worker", "up", "down", "dev")
@@ -197,7 +197,11 @@ def run(host: str, argv: Sequence[str], stdin: IO[Any] | None) -> int:
         if address is not None:
             typer.echo(f"using repository {address} (the origin of this folder)", err=True)
             scan.args += ["--repo", address]
-        # Without one, the Bridge's own `ticket add` says to give --repo.
+        elif any(a.split("=", 1)[0] in ("--json", "--from") for a in scan.args):
+            scan.args.append("--no-origin")  # each ticket names its own, or says what it lacks
+        else:
+            typer.echo(f"error: {NO_ORIGIN}", err=True)
+            return _USAGE
     source: contextlib.AbstractContextManager[IO[Any] | None] = contextlib.nullcontext(stdin)
     if scan.files:
         index, prefix, path = scan.files[0]

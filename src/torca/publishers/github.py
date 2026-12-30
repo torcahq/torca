@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
@@ -55,10 +55,11 @@ from torca.plugins import (
     PublishResult,
     PullRequest,
     PullRequestState,
+    RepoNotReachable,
     WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
-from torca.publishers.github_app import GithubApp, shared_app
+from torca.publishers.github_app import AppNotInstalled, GithubApp, shared_app
 from torca.publishers.github_limits import SECONDARY_WAIT_S, unavailable
 from torca.publishers.github_limits import message as _message
 from torca.publishers.github_models import (
@@ -882,6 +883,31 @@ class GithubPublisher:
         )
         self._request("PATCH", path, secret, json={"state": "closed"})
 
+    # ------------------------------------------------------------------------------ the repository
+
+    def default_branch(self, repo: RepoRef) -> str | None:
+        """The default branch of ``repo``, read with the read credential
+        (:class:`~torca.plugins.RepoReader`)."""
+        owner, name = self._owner_repo(repo)
+        if self._app is not None:
+            try:
+                perms = self._app.permissions(owner, name)
+            except AppNotInstalled as e:
+                raise RepoNotReachable(str(e)) from e
+            if missing := _app_missing(perms):
+                raise RepoNotReachable(_app_may_not(missing, f"{owner}/{name}"))
+        resp = self._request(
+            "GET",
+            f"/repos/{quote(owner)}/{quote(name)}",
+            self._read_secret(repo),
+            ok_statuses=(403, 404),
+        )
+        if resp.status_code == 404:
+            raise RepoNotReachable("GitHub answered 404: not found, or not allowed to see it")
+        if resp.status_code == 403:
+            raise RepoNotReachable("GitHub answered 403: the credentials are not allowed on it")
+        return read(resp, RepoAnswer).default_branch or None
+
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
@@ -924,14 +950,8 @@ class GithubPublisher:
             perms = app.permissions(owner, name)
         except PublisherError as e:
             return CheckResult(ok=False, detail=str(e))
-        missing = [
-            key for key in ("contents", "pull_requests") if perms and perms.get(key) != "write"
-        ]
-        if missing:
-            return CheckResult(
-                ok=False,
-                detail=f"the GitHub App may not write {' and '.join(missing)} on {owner}/{name}",
-            )
+        if missing := _app_missing(perms):
+            return CheckResult(ok=False, detail=_app_may_not(missing, f"{owner}/{name}"))
         if perms.get("workflows") == "write":
             return CheckResult(
                 ok=True,
@@ -939,6 +959,15 @@ class GithubPublisher:
                 "remove the workflows permission",
             )
         return CheckResult(ok=True, detail=f"GitHub App can push to {owner}/{name}")
+
+
+def _app_missing(perms: Mapping[str, str]) -> list[str]:
+    """The rights a GitHub App needs on a repository and does not have there."""
+    return [key for key in ("contents", "pull_requests") if perms and perms.get(key) != "write"]
+
+
+def _app_may_not(missing: Sequence[str], slug: str) -> str:
+    return f"the GitHub App may not write {' and '.join(missing)} on {slug}"
 
 
 def _status_state(status: CommitStatus) -> CheckState:

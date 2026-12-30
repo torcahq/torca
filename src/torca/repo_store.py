@@ -24,8 +24,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
@@ -62,6 +62,8 @@ How = Literal["file", "ticket", "cli"]
 OPERATOR_ONLY: frozenset[str] = frozenset(
     {"verify", "after_job", "mirror_path", "cleanup", "repo_settings"}
 )
+#: Where a publisher plug-in's settings may name its server.
+_URLS = ("api_url", "base_url", "url")
 _COLUMNS = ("repo", "publisher", "route", "base_branch")
 _OPEN = (
     ItemState.HELD,
@@ -295,7 +297,9 @@ def file_warnings(config: TorcaConfig) -> list[str]:
         mine = prof.model_dump(mode="json", exclude_unset=True)
         theirs = config.projects.get(name)
         if theirs is None:
-            lines.append(f"{name}: not in the store (removed there); the entry is not used")
+            lines.append(
+                f"{name}: not in the store, so it is not used; `torca repo add` adds a repository"
+            )
             continue
         stored = theirs.model_dump(mode="json", exclude_unset=True)
         differ = sorted(k for k in {*mine, *stored} if mine.get(k) != stored.get(k))
@@ -329,7 +333,7 @@ def hosts_served(config: TorcaConfig, entries: Iterable[Entry] = ()) -> dict[str
         elif host := _host(pub.api_url):
             hosts.add(host)
         plugin = pub.plugin_config
-        for attribute in ("api_url", "base_url", "url"):
+        for attribute in _URLS:
             if host := _host(getattr(plugin, attribute, None)):
                 hosts.add(host)
         served[name] = hosts
@@ -387,8 +391,33 @@ def _choose_publisher(
     return publisher, host
 
 
-def _name_for(db: sqlite3.Connection, address: Address) -> str:
-    taken = {r["name"] for r in db.execute("SELECT name FROM repos")}
+def _web_base(config: TorcaConfig, publisher: str, host: str) -> str:
+    """``scheme://host[:port]`` of the publisher's server for ``host``: a server of your own may
+    listen on another port, or on plain http."""
+    settings = config.publishers[publisher]
+    plugin = settings.plugin_config
+    for url in (settings.api_url, *(getattr(plugin, a, None) for a in _URLS)):
+        if isinstance(url, str) and "://" in url and _host(url) == host:
+            parts = urlsplit(url)
+            return f"{parts.scheme}://{parts.netloc.rpartition('@')[2].removeprefix('api.')}"
+    return f"https://{host}"
+
+
+def _full(config: TorcaConfig, address: Address, publisher: str, host: str) -> Address:
+    """``address`` with everything the publisher adds: the host of a bare ``owner/name``, and
+    plain http when the publisher's own server is http."""
+    base = _web_base(config, publisher, host)
+    if not address.host:
+        key = f"{host}{address.key}"
+        url = f"{base}/{address.owner}/{address.name}"
+        return Address(url, key, host, address.owner, address.name)
+    if base.startswith("http://") and address.url.startswith("https://"):
+        return replace(address, url="http://" + address.url.removeprefix("https://"))
+    return address
+
+
+def _name_for(db: sqlite3.Connection, address: Address, planned: Collection[str] = ()) -> str:
+    taken = {r["name"] for r in db.execute("SELECT name FROM repos")}.union(planned)
     base = re.sub(r"[^A-Za-z0-9_.-]", "-", address.name) or "repo"
     for name in (base, f"{re.sub(r'[^A-Za-z0-9_.-]', '-', address.owner)}-{base}"):
         if name not in taken:
@@ -420,10 +449,14 @@ def find_by_address(db: sqlite3.Connection, address: Address) -> list[Entry]:
 
 
 def _plan(
-    db: sqlite3.Connection, config: TorcaConfig, text: str, publisher: str | None
+    db: sqlite3.Connection,
+    config: TorcaConfig,
+    text: str,
+    publisher: str | None,
+    planned: Collection[str] = (),
 ) -> tuple[str, Entry | None, Address, str]:
     """``(name, existing, address, publisher)`` for ``text``: the record it is, or the one it
-    would be. Raises :class:`RepoError`."""
+    would be (not one of the ``planned`` names). Raises :class:`RepoError`."""
     try:
         address = parse(text)
     except AddressError as error:
@@ -437,18 +470,20 @@ def _plan(
     if found:
         return found[0].name, found[0], address, found[0].publisher
     chosen, host = _choose_publisher(config, address, rows(db), publisher)
-    full = parse(address.url if address.host else f"https://{host}/{address.owner}/{address.name}")
-    return _name_for(db, full), None, full, chosen
+    full = _full(config, address, chosen, host)
+    return _name_for(db, full, planned), None, full, chosen
 
 
 def planned(
-    db: sqlite3.Connection, config: TorcaConfig, text: str, *, publisher: str | None = None
-) -> tuple[str, ProjectConfig]:
-    """The name and profile ``text`` is or would be, writing nothing (``--dry-run``)."""
-    name, existing, address, chosen = _plan(db, config, text, publisher)
+    db: sqlite3.Connection, config: TorcaConfig, text: str, *, taken: Collection[str] = ()
+) -> tuple[str, str, ProjectConfig, bool]:
+    """``(name, key, profile, known)`` of what ``text`` is, or would be with a name that is not
+    in ``taken``; writes nothing. ``key`` is the same for every spelling of one address."""
+    name, existing, address, chosen = _plan(db, config, text, None, taken)
     if existing is not None:
-        return name, profile_of(existing)
-    return name, ProjectConfig.model_validate({"repo": address.url, "publisher": chosen})
+        return name, existing.address_key, profile_of(existing), True
+    new = ProjectConfig.model_validate({"repo": address.url, "publisher": chosen})
+    return name, address.key, new, False
 
 
 def register_in(
@@ -494,7 +529,9 @@ def add(
         wanted = given.pop("publisher", None)
         publisher = wanted if isinstance(wanted, str) else None
         chosen, host = _choose_publisher(config, parsed, rows(db), publisher)
-        full = parse(parsed.url if parsed.host else f"https://{host}/{parsed.owner}/{parsed.name}")
+        full = _full(config, parsed, chosen, host)
+        if not parsed.host and (found := find_by_address(db, full)):
+            return found[0], False
         chosen_name = name or _name_for(db, full)
         if _row(db, chosen_name) is not None:
             raise RepoError(f'a repository named "{chosen_name}" exists already')
@@ -539,6 +576,8 @@ def set_values(
     changed (empty when nothing did, and then nothing is written). ``operator`` False (a web
     request) refuses the settings in :data:`OPERATOR_ONLY`. Raises :class:`RepoError`."""
     unset = list(unset)
+    if needed := sorted({"repo", "publisher"}.intersection(unset)):
+        raise RepoError(f"{' and '.join(needed)} cannot be unset: give another value instead")
     if not operator:
         named = sorted(OPERATOR_ONLY.intersection([*changes, *unset]))
         if named:

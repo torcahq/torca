@@ -195,11 +195,19 @@ class IntakeDeps:
         return paths.installation_id(paths.data_dir(self.config.bridge.data_dir))
 
 
+def _publisher_of(config: TorcaConfig, name: str) -> object:
+    from torca.core.reconcile import bridge_publisher  # reconcile imports this module
+
+    return bridge_publisher(config, name)
+
+
 def _imported(store: Store, config: TorcaConfig) -> list[str]:
-    """Copy the profiles of the file to the store at the first Bridge start (LEAN-REPOS-DB), then
-    the warnings about what of the file is left (one message that names each differing setting)."""
+    """Copy the profiles of the file to the store at the first Bridge start (LEAN-REPOS-DB). The
+    pass that copies them returns what to say about the entries left in the file; a later one
+    says nothing (``torca doctor`` shows it at any time)."""
     try:
-        repo_store.ensure_imported(store, config)
+        if not repo_store.ensure_imported(store, config):
+            return []
     except (sqlite3.Error, StoreError) as error:
         _log.warning("could not import the repositories of the configuration: %s", error)
         return []
@@ -1005,7 +1013,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
 
     if not dry_run and isinstance(deps.tracker, TicketsTracker):
         # Repositories a ticket registered: reach them with the publisher once (LEAN-REPOS-DB).
-        items = repo_access.check_ready(cfg, deps.store, deps.tracker, items)
+        items = repo_access.check_ready(cfg, deps.store, deps.tracker, items, _publisher_of)
         with deps.store.read() as db:
             repo_store.apply(cfg, db)  # the default branch read just now
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps)

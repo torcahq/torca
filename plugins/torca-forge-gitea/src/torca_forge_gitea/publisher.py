@@ -39,6 +39,7 @@ from torca.plugins import (
     PublishResult,
     PullRequest,
     PullRequestState,
+    RepoNotReachable,
     SecretResolver,
     SecretValue,
 )
@@ -131,6 +132,7 @@ class _Permissions(Answer):
 
 class _Repo(Answer):
     permissions: _Permissions | None = None
+    default_branch: str | None = None
 
 
 class GiteaPublisher:
@@ -467,6 +469,19 @@ class GiteaPublisher:
         if _DRAFT_TITLE.match(pr.title or ""):
             return "not_mergeable"
         return "conflict" if pr.mergeable is False else "not_mergeable"
+
+    # ------------------------------------------------------------------------------ the repository
+
+    def default_branch(self, repo: RepoRef) -> str | None:
+        """The default branch of ``repo``, read with the read token
+        (:class:`~torca.plugins.RepoReader`)."""
+        path = self._repo_path(repo)
+        resp = self._request("GET", path, self._read(), ok_statuses=(403, 404))
+        if resp.status_code == 404:
+            raise RepoNotReachable("Gitea answered 404: not found, or not allowed to see it")
+        if resp.status_code == 403:
+            raise RepoNotReachable("Gitea answered 403: the token is not allowed on it")
+        return _parse(_Repo, _json(resp), f"GET {path}").default_branch or None
 
     # ------------------------------------------------------------------------------- healthcheck
 

@@ -267,3 +267,95 @@ def test_repo_commands_with_json_and_a_queue_and_group_that_do_not_exist(
     assert same["changed"] == {}
     listed = json.loads(ok("--json", "repo", "list").stdout)
     assert [r["name"] for r in listed["repos"]] == ["api", "web"]
+
+
+def _story(folder: Path, *repos: str) -> Path:
+    file = folder / "story.yaml"
+    file.write_text(
+        "schema: torca.tickets/1\ntickets:\n"
+        + "".join(
+            f"  - ref: t{n}\n    title: T{n}\n    body: b\n    repo: {repo}\n"
+            for n, repo in enumerate(repos)
+        )
+    )
+    return file
+
+
+def test_a_story_file_with_two_new_repositories_of_one_name(home: Path, tmp_path: Path) -> None:
+    home.write_text(BARE)
+    file = _story(
+        tmp_path,
+        "https://github.com/a/tool",
+        "https://github.com/b/tool",
+        "git@github.com:B/Tool.git",  # the second one again, spelled another way
+    )
+    ok("ticket", "add", "--from", str(file))
+    found = repos(tmp_path)
+    assert {n: r.address for n, r in found.items()} == {
+        "tool": "https://github.com/a/tool",
+        "b-tool": "https://github.com/b/tool",
+    }
+    with store_of(tmp_path).read() as db:
+        used = [r["project"] for r in db.execute("SELECT project FROM tickets ORDER BY id")]
+    assert used == ["tool", "b-tool", "b-tool"]
+
+
+def test_a_story_file_tells_hosts_apart_and_says_why(home: Path, tmp_path: Path) -> None:
+    home.write_text(BARE)
+    ok("ticket", "add", "x", "--repo", "https://github.com/acme/api")
+    result = run(
+        "ticket", "add", "--from", str(_story(tmp_path, "https://gitlab.example.org/acme/api"))
+    )
+    assert result.exit_code != 0
+    assert "gitlab.example.org" in result.output
+    home.write_text(BARE + '\n[publishers.second]\ntype = "github"\n')
+    result = run("ticket", "add", "--from", str(_story(tmp_path, "https://github.com/acme/new")))
+    assert result.exit_code != 0
+    assert "--publisher" in result.output
+
+
+def test_the_address_and_the_publisher_cannot_be_unset(home: Path) -> None:
+    home.write_text(BARE)
+    ok("ticket", "add", "x", "--repo", "https://github.com/acme/api")
+    for key in ("repo", "publisher"):
+        result = run("repo", "set", "api", "--unset", key)
+        assert result.exit_code != 0
+        assert "cannot be unset" in result.output
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_twenty_profiles_with_copies_of_one_address_are_all_kept(
+    home: Path, tmp_path: Path
+) -> None:
+    """Tickets, queues and pauses point at the names, so no copy may be folded by the import."""
+    names = [*(f"web-m{n}" for n in range(1, 15)), "web", "api", "docs", "infra", "app", "site"]
+    text = BARE
+    for name in names:
+        address = "web" if name.startswith("web") else name
+        text += (
+            f'\n[repos.{name}]\nrepo = "https://github.com/acme/{address}.git"\n'
+            'publisher = "github"\n'
+        )
+    home.write_text(text)
+    ok("ticket", "add", "x", "--repo", "web-m7")
+    found = repos(tmp_path)
+    assert sorted(found) == sorted(names)
+    assert found["web-m7"].address == "https://github.com/acme/web.git"
+    ok("ticket", "add", "y", "--repo", "https://github.com/acme/web")
+    assert sorted(repos(tmp_path)) == sorted(names)
+    with store_of(tmp_path).read() as db:
+        used = [r["project"] for r in db.execute("SELECT project FROM tickets ORDER BY id")]
+    assert used == ["web-m7", "web"]
+
+
+def test_a_server_of_your_own_on_plain_http_keeps_its_scheme_and_port(
+    home: Path, tmp_path: Path
+) -> None:
+    own = 'type = "github"\napi_url = "http://git.example.org:3000/api/v3"\n'
+    home.write_text(f"{BARE}\n[publishers.own]\n{own}")
+    ok("ticket", "add", "x", "--repo", "acme/one", "--publisher", "own")
+    ok("ticket", "add", "x", "--repo", "http://git.example.org:3000/acme/two")
+    assert {r.address for r in repos(tmp_path).values()} == {
+        "http://git.example.org:3000/acme/one",
+        "http://git.example.org:3000/acme/two",
+    }

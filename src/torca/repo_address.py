@@ -27,7 +27,8 @@ class AddressError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Address:
     """A checked address. ``url`` is the clone address, ``key`` the same for every spelling of
-    one repository, ``host`` empty for a bare ``owner/name``."""
+    one repository (in lower case: the forges do not tell ``Acme/API`` from ``acme/api``),
+    ``host`` empty for a bare ``owner/name``."""
 
     url: str
     key: str
@@ -80,16 +81,17 @@ def parse(text: str) -> Address:
             if scheme == "ssh"
             else f"https://{shown}/{owner}/{name}"
         )
-        return Address(url, f"{host}/{owner}/{name}", host, owner, name)
+        return Address(url, f"{host}/{owner}/{name}".lower(), host, owner, name)
     if match := _SCP.match(raw):
         if match["user"] != "git":
             raise AddressError("the address has a user name it must not have (only git@ is taken)")
         host = match["host"].lower()
         owner, name = _parts(match["path"])
-        return Address(f"git@{host}:{owner}/{name}", f"{host}/{owner}/{name}", host, owner, name)
+        key = f"{host}/{owner}/{name}".lower()
+        return Address(f"git@{host}:{owner}/{name}", key, host, owner, name)
     if _SLUG.fullmatch(raw):
         owner, name = _parts(raw)
-        return Address(f"{owner}/{name}", f"/{owner}/{name}", "", owner, name)
+        return Address(f"{owner}/{name}", f"/{owner}/{name}".lower(), "", owner, name)
     raise AddressError("not a repository address: give https://host/owner/name or owner/name")
 
 
