@@ -1,5 +1,6 @@
 """Find, read and validate ``torca.toml`` (with ``projects/*.toml``) and ``host.toml``."""
 
+import logging
 import os
 import tomllib
 from collections.abc import Container, Iterable, Iterator
@@ -11,6 +12,11 @@ from pydantic import BaseModel, ValidationError
 
 from torca.config.schema import HostConfig, TorcaConfig
 from torca.paths import config_dir
+
+_log = logging.getLogger(__name__)
+
+REMOVED_MESSAGE = "no longer part of torca, ignored"
+"""What a setting of a removed part (LEAN-TIERS-OUT) is told, as a warning."""
 
 
 class ConfigError(Exception):
@@ -55,6 +61,30 @@ def _validate[Model: BaseModel](model: type[Model], data: dict[str, Any], source
                 message = item["msg"].removeprefix("Value error, ")
             problems.append((path, message))
         raise ConfigError(source, problems) from None
+
+
+def drop_removed_settings(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Remove the settings of parts that left torca from ``data`` and return ``(dotted path,
+    message)`` for each: ``[tiers]``, ``[sizes]``, ``[tickets] kinds`` and ``label_prefix``, and
+    ``tier`` and ``size`` of ``[defaults]`` and of each project. A Bridge and its workers are
+    upgraded one after the other, so a file that still has them must load."""
+    found: list[tuple[str, str]] = []
+
+    def drop(table: object, prefix: str, keys: tuple[str, ...]) -> None:
+        if isinstance(table, dict):
+            for key in keys:
+                if key in table:
+                    del table[key]
+                    found.append((f"{prefix}{key}", REMOVED_MESSAGE))
+
+    drop(data, "", ("tiers", "sizes"))
+    drop(data.get("tickets"), "tickets.", ("kinds", "label_prefix"))
+    drop(data.get("defaults"), "defaults.", ("tier", "size"))
+    projects = data.get("projects")
+    if isinstance(projects, dict):
+        for name, project in projects.items():
+            drop(project, f"projects.{name}.", ("tier", "size"))
+    return found
 
 
 def _merge_projects(data: dict[str, Any], folder: Path, main: Path) -> dict[str, Path]:
@@ -126,17 +156,30 @@ def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     ]
 
 
-def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
+def load_config(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    warnings: list[tuple[str, str]] | None = None,
+) -> TorcaConfig:
     """Load ``torca.toml``.
 
     The file is ``path`` (the ``--config`` option), else ``TORCA_CONFIG``, else ``torca.toml``
     in the config folder. Only the last may be absent, which gives the built-in defaults.
     ``projects/*.toml`` next to the file are merged in. Raises :class:`ConfigError`.
+
+    A setting of a removed part is ignored and is a warning: added to ``warnings`` when it is
+    given, else logged.
     """
     named = path or os.environ.get(CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "torca.toml"
     data = _read_toml(source) if named or source.exists() else {}
     origins = _merge_projects(data, source.parent / "projects", source)
+    ignored = drop_removed_settings(data)
+    if warnings is not None:
+        warnings.extend(ignored)
+    for key, message in ignored:
+        if warnings is None:
+            _log.warning("%s: %s: %s", source, key, message)
     try:
         config = _validate(TorcaConfig, data, source)
         if problems := _dangling_references(config):

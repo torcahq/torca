@@ -26,8 +26,6 @@ JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable J
 
 #: The label and ``resolved_choice`` key of each line of ``show``'s "Resolved" block.
 _RESOLVED_ROWS = (
-    ("tier", "tier"),
-    ("size", "size"),
     ("runner", "runner"),
     ("model", "model"),
     ("timeout", "timeout_s"),
@@ -227,8 +225,6 @@ def add(
     timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
     max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
     route: Annotated[str | None, typer.Option(metavar="R")] = None,
-    tier: Annotated[str | None, typer.Option(metavar="T", help="A tier of torca.toml.")] = None,
-    size: Annotated[str | None, typer.Option(metavar="S", help="A size of torca.toml.")] = None,
     start_ref: Annotated[
         str | None, typer.Option(metavar="B", help="Start from this branch.")
     ] = None,
@@ -303,8 +299,6 @@ def add(
         "timeout_s": timeout,
         "max_turns": max_turns,
         "route": route,
-        "tier": tier,
-        "size": size,
         "start_ref": start_ref,
         "push_to": push_to,
         "base": base,
@@ -575,7 +569,8 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         emit_json(view)
         return
     cost = None if view.cost_usd is None else f"{view.cost_usd:.2f} USD"
-    overrides = view.overrides.model_dump(exclude_none=True)
+    overrides = view.overrides.model_dump(exclude_none=True, exclude={"tier", "size"})
+    ignored = view.overrides.model_dump(exclude_none=True, include={"tier", "size"})
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
         ("waiting", _waiting_text(view)),
@@ -593,6 +588,13 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("release", view.release),
         ("after", ", ".join(str(i) for i in view.after) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
+        (
+            "ignored",
+            ", ".join(f"{k}={v}" for k, v in ignored.items())
+            + " (no longer part of torca; name a model)"
+            if ignored
+            else None,
+        ),
         ("start ref", view.start_ref),
         ("push to", view.push_to),
         ("base", _base_line(view)),

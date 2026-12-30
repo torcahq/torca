@@ -58,8 +58,12 @@ class StoryTicket(_Model):
     repo: Text | None = Field(
         default=None, description="The repository of a configured project, as owner/name or URL."
     )
-    tier: Text | None = Field(default=None, description="How hard the ticket is.")
-    size: Text | None = Field(default=None, description="How big the ticket is.")
+    tier: Text | None = Field(
+        default=None, description="No longer part of torca: a ticket that names it is refused."
+    )
+    size: Text | None = Field(
+        default=None, description="No longer part of torca: a ticket that names it is refused."
+    )
     after: list[int | str] = Field(
         default=[],
         description="Tickets to wait for: a ref in this file (text) or a ticket id (number).",
@@ -273,10 +277,9 @@ def _ticket_problems(
         else:
             yield "repo", f'no project has the repository "{ticket.repo}"'
 
-    if ticket.tier is not None and ticket.tier not in config.tiers:
-        yield "tier", f'unknown tier "{ticket.tier}"'
-    if ticket.size is not None and ticket.size not in config.sizes:
-        yield "size", f'unknown size "{ticket.size}"'
+    for name in ("tier", "size"):
+        if getattr(ticket, name) is not None:
+            yield name, "is no longer part of torca: name a `model` of the ticket instead"
 
     for wanted in ticket.after:
         if isinstance(wanted, str) and wanted not in refs:

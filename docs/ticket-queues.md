@@ -173,7 +173,7 @@ writes nothing. All of it takes `--json` and works through the [remote CLI](remo
 so the Bridge cannot place a run itself:
 
 - Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
-  the first run from intake, the next run of a ticket (retry, next tier step) and the run the
+  the first run from intake, the next run of a ticket (retry) and the run the
   reconciler submits for a claim without a run. Runs submitted without a ticket queue (the merger's
   and a train's jobs) are never marked.
 - The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they

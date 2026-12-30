@@ -104,7 +104,7 @@ accepting.
 | In `torca.toml` | Effect |
 |---|---|
 | `weight = 2` and `weight = 1` | `app` gets about two jobs for each job of `site` when both have work ([fair share](configuration.md#fair-share)) |
-| `[tiers.standard]` `chain` | Claude first; Codex when Claude is paused, busy or has no free machine ([tier chains](tiers.md)) |
+| `[defaults]` `model` | every ticket takes this model, unless its project or the ticket names another ([models](configuration.md#which-model-a-ticket-takes)) |
 | `publisher = "store"` | workers push to torca repos on the Bridge and hold no GitHub token ([torca repos](repos.md)) |
 | `promote = "on_pass"` | a passing result of `app` is pushed to GitHub and gets a pull request ([promote](promote.md)) |
 | `gate` of project `app` | the Bridge merges those pull requests one at a time, when CI is green ([merge gate](gate.md)) |

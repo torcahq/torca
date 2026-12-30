@@ -16,8 +16,8 @@ from torca.redact import redact
 app = typer.Typer(help="Check, show and migrate the configuration.", no_args_is_help=True)
 
 
-def _table(failures: list[control.Failure]) -> str:
-    rows = [("FILE", "KEY", "PROBLEM")]
+def _table(failures: list[control.Failure], head: str = "PROBLEM") -> str:
+    rows = [("FILE", "KEY", head)]
     rows += [(failure.file, failure.key or "-", failure.message) for failure in failures]
     file_width, key_width = (max(len(row[column]) for row in rows) for column in (0, 1))
     return "\n".join(
@@ -51,7 +51,9 @@ def _with_versions(
             )
     if not found:
         return view
-    return control.ValidationView(ok=False, failures=[*found, *view.failures])
+    return control.ValidationView(
+        ok=False, failures=[*found, *view.failures], warnings=view.warnings
+    )
 
 
 @app.command()
@@ -64,10 +66,13 @@ def validate(ctx: typer.Context) -> None:
     )
     if chosen.json_output:
         emit_json(view)
-    elif not view.ok:
-        typer.echo(_table(view.failures))
-    elif not chosen.quiet:
-        typer.echo("configuration is valid")
+    else:
+        if view.warnings:
+            typer.echo(_table(view.warnings, head="WARNING"), err=True)
+        if not view.ok:
+            typer.echo(_table(view.failures))
+        elif not chosen.quiet:
+            typer.echo("configuration is valid")
     if not view.ok:
         raise ChecksFailed(f"{len(view.failures)} configuration problem(s)")
 
