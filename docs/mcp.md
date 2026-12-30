@@ -39,6 +39,7 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 | `repos_list` | The repositories: `name`, `address` (without a user name or token; `null` for a repository on the Bridge's disk), `base_branch`, `queue`, what a ticket runs with when it names nothing (`model`, `timeout_s`, `max_turns`, `budget_usd`; the values the resolver gives, so `budget_usd` is `null` when there is no cap or the runner does not enforce budgets, and all four are `null` if the repository cannot resolve), `paused`, and the `running`, `ready` and `held` counts; with `required_sections` for the installation. Never a token, a secret's name or a local path. |
 | `queues_list` | The queues, closed ones too: `name`, `priority`, `weight`, `limit` (most running at once, `null` for none), `running`, `ready`, `held`, `paused`, `closed`. |
 | `plan_show` | What the last intake pass starts next and what it holds back. See [Looking before writing](#looking-before-writing). |
+| `changes_since` | What changed on tickets since a cursor, oldest first, with an optional wait. See [Changes](#changes-since-the-last-call). |
 | `capacity` | The routes and their waiting jobs, hosts with a fresh report and their free slots, the total of free slots, and the active pauses. |
 
 The resource `torca://guide` holds the same text as `torca_guide`. The prompt `plan_to_tickets` takes a plan and
@@ -91,6 +92,45 @@ is stale: then places and reasons are old too), `old` (the last pass could not w
 `held_back` (`ticket_id`, `repo`, `queue` and `reason` with `code`, `text`, `ticket`, `path`) with
 `held_back_total`. Before the first pass the answer is empty with a `note`, not an error. A `path` comes from a
 ticket's `touches`, written by others: it is quoted as untrusted text, and so is every reason `text` (it may repeat that path or hold failure text). The Bridge's own folders are replaced by `<bridge>` in a `text`.
+
+### Changes since the last call
+
+`changes_since(cursor, tickets | group | queue | repo | batch, limit, wait_s)` tells an agent what happened after it
+added tickets. It changes nothing.
+
+- Without `cursor` it returns no changes and the cursor of now. Keep the `cursor` of every answer and give it to the next
+  call: each change comes once, in order, across calls. With `wait_s` the answer holds changes made after now.
+- One filter at most: `tickets` (a list of ids, at most 500), `group`, `queue` (a name or an old name), `repo` or `batch`.
+  A ticket outside the filter never appears. An unknown repository or queue is an error that names the valid ones.
+- `limit` is 1 to 200 (default 50). `more` is `true` when more changes wait: call again with the new cursor.
+- `wait_s` is 0 to 50 (default 0). The call returns as soon as there is a change, else after that time with no
+  changes and a cursor that is valid. The server looks at the store about once a second with a query on the primary key,
+  holds no database transaction while it waits and does not block other tools or the Bridge's writes. The wait ends when the client goes away.
+- The cursor is opaque text. It holds the newest id of the two event tables, so two changes with the same time are
+  neither lost nor repeated, also across a page border. A damaged cursor, or one from another store, is an error that
+  says to call again without a cursor and start from now. Nothing is kept on the server for the caller.
+
+A change is `{at, ticket, external_ref, kind, from, to, text}`; a value that is not known or does not apply is `null`.
+`from` and `to` are states for a change of state. `text` is the note or the pull request address that came with the
+change; it is written by others, so it comes back quoted as [untrusted text](#untrusted-text).
+
+Only what a caller acts on is a change; other events (comments, flags, claims, pauses, landing steps) are not:
+
+| `kind` | Read from | When |
+|---|---|---|
+| `added` | `ticket_events` state (held), `events` `ticket.added` (ready) | the ticket was made |
+| `approved` | `ticket_events` state | held → ready |
+| `held` | `ticket_events` state | → held |
+| `started` | `events` `job.submitted` | a run was handed to a host |
+| `in_review` | `ticket_events` state | → in_review |
+| `done` | `ticket_events` state | → done |
+| `blocked` | `ticket_events` state | → blocked |
+| `cancelled` | `ticket_events` state | → cancelled |
+| `requeued` | `ticket_events` state | → ready from any state but held |
+| `retry` | `ticket_events` state | → retry (a run failed and will run again) |
+| `pull_request` | `ticket_events` link | a pull request was linked (`text` is its address) |
+
+The same table is `CHANGE_TABLE` in `torca/control/changes.py`. Tickets made before store migration 29 have no `added` change if they were ready.
 
 ### ticket_show
 

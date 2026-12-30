@@ -190,6 +190,9 @@ turns, budget) and whether it is paused; `queues_list` gives each queue's priori
 `plan_show` says what starts next and what is held back, with the reason (`code`, `text`, `ticket`, `path`) of each,
 and says so when the last pass is old. They read what `torca repo list`, `torca queue list` and `torca plan` read.
 
+After adding, `changes_since` tells the agent when its tickets are approved, started, in review, done, blocked or
+requeued, and when they get a pull request, without asking for each ticket ([docs/mcp.md](mcp.md#changes-since-the-last-call)).
+
 ## What a ticket would wait for
 
 `torca ticket add --from FILE --dry-run` (text and `--json`), the MCP tool `tickets_validate` and the answer of

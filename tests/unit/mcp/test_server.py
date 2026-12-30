@@ -69,6 +69,7 @@ def test_tool_list_is_exact() -> None:
         assert sorted(t.name for t in tools) == sorted(
             [
                 "capacity",
+                "changes_since",
                 "plan_show",
                 "queues_list",
                 "repos_list",
