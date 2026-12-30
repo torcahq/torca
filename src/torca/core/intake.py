@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from torca import faults, machine_store, paths, queue_store
+from torca import faults, machine_store, paths, queue_store, repo_store
 from torca import queues as rules
 from torca.bases import ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
@@ -60,6 +60,7 @@ from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import machines as machines_control
+from torca.core import repo_access
 from torca.core.code_refresh import RefreshResult
 from torca.core.report import changed_files
 from torca.forecast import HISTORY, Forecast, ForecastInputs, Job, forecast
@@ -193,6 +194,25 @@ class IntakeDeps:
         return paths.installation_id(paths.data_dir(self.config.bridge.data_dir))
 
 
+def _publisher_of(config: TorcaConfig, name: str) -> object:
+    from torca.core.reconcile import bridge_publisher  # reconcile imports this module
+
+    return bridge_publisher(config, name)
+
+
+def _imported(store: Store, config: TorcaConfig) -> list[str]:
+    """Copy the profiles of the file to the store at the first Bridge start (LEAN-REPOS-DB). The
+    pass that copies them returns what to say about the entries left in the file; a later one
+    says nothing (``torca doctor`` shows it at any time)."""
+    try:
+        if not repo_store.ensure_imported(store, config):
+            return []
+    except (sqlite3.Error, StoreError) as error:
+        _log.warning("could not import the repositories of the configuration: %s", error)
+        return []
+    return repo_store.file_warnings(config)
+
+
 def default_deps(config: TorcaConfig) -> IntakeDeps:
     """The Bridge's real dependencies: its store, torca tickets and :mod:`torca.prefect_io`, and
     a base refresher for torca repos when a project uses a ``repos`` publisher."""
@@ -200,6 +220,8 @@ def default_deps(config: TorcaConfig) -> IntakeDeps:
     from torca.core.code_refresh import default_refresher
 
     store = Store.in_data_dir(config.bridge.data_dir)
+    for line in _imported(store, config):
+        _log.warning("%s", line)
     try:
         # Each route of the config has its ticket queue (docs/ticket-queues.md); idempotent.
         queue_store.ensure_route_queues(store, config)
@@ -988,6 +1010,11 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         _log.warning("tracker %s unavailable, intake pass skipped: %s", deps.tracker.name, exc)
         return Plan()
 
+    if not dry_run and isinstance(deps.tracker, TicketsTracker):
+        # Repositories a ticket registered: reach them with the publisher once (LEAN-REPOS-DB).
+        items = repo_access.check_ready(cfg, deps.store, deps.tracker, items, _publisher_of)
+        with deps.store.read() as db:
+            repo_store.apply(cfg, db)  # the default branch read just now
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps)
     now = deps.clock()
     would_pause = _enforce_budgets(deps, now, dry_run)

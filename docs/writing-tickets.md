@@ -6,7 +6,7 @@ have read it.
 
 ## Ask a planning agent
 
-The guide is made from your configuration: the required sections and repository profiles (`torca ticket add --repo <profile>`; `--project` is an alias). Run it where your
+The guide is made from your configuration: the required sections and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
 `torca.toml` is:
 
 ```sh
@@ -83,7 +83,7 @@ tickets:
 | `ref` | **required**: a name for the ticket, unique in the file |
 | `title` | **required**: one line of at most 256 characters |
 | `body` | **required**: markdown with a `## <name>` heading per required section, at most `[intake] max_body_bytes` |
-| `project` or `repo` | **required**, one of the two: a configured project, or its repository |
+| `project` or `repo` | one of the two: a known repository by name, or an address (`https://example.org/owner/name`, `owner/name`) that is registered with the tickets; left out, the `origin` of the checkout `torca ticket add --from` is run in |
 | `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |

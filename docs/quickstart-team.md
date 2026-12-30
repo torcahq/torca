@@ -47,6 +47,10 @@ torca up --no-worker
 ```
 
 `torca up` starts the Prefect server (on loopback only), the gateway and the Bridge, and applies the queues.
+No `[repos.<name>]` entry is needed for a repository: a ticket that names an address (`torca ticket add --repo
+https://example.org/example-org/app`, or just `torca ticket add` in a checkout of it) registers it, as long as a
+publisher in `torca.toml` serves its host. Entries in the file are copied to the store once
+([configuration.md](configuration.md#torcatoml-reposname)).
 `torca up` does not survive a reboot; for that, see
 [Operations](operations.md#bridge).
 

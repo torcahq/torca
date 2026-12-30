@@ -1,12 +1,15 @@
-"""``torca repo``: the repository profiles of torca.toml, and folding one into another."""
+"""``torca repo``: the repositories of the store (add, set, list, show, remove), and folding one
+profile into another."""
 
 from __future__ import annotations
 
 import contextlib
+import tomllib
 from collections.abc import Iterator, Sequence
 from typing import Annotated
 
 import typer
+from pydantic import JsonValue
 
 from torca.cli.common import CliOptions, emit_json, options
 from torca.control import repos as control
@@ -14,12 +17,13 @@ from torca.control.queues import QueueError
 from torca.redact import redact
 
 app = typer.Typer(
-    help="Repository profiles ([repos.<name>] in torca.toml): list, show, fold one into another.",
+    help="Repositories (kept in the store; no entry in torca.toml is needed): add, set, list, "
+    "show, remove, fold one into another.",
     no_args_is_help=True,
 )
 
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
-RepoArg = Annotated[str, typer.Argument(metavar="REPO", help="A repository profile of torca.toml.")]
+RepoArg = Annotated[str, typer.Argument(metavar="REPO", help="The name of a repository.")]
 
 
 @contextlib.contextmanager
@@ -43,6 +47,115 @@ def _table(rows: Sequence[tuple[str, ...]]) -> None:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
         typer.echo("  ".join(f"{c:<{w}}" for c, w in zip(row, widths, strict=True)).rstrip())
+
+
+def _value(text: str) -> JsonValue:
+    """``text`` as a TOML value (``true``, ``30``, ``["a"]``, ``{commands = ["x"]}``), else the
+    text itself."""
+    try:
+        value: JsonValue = tomllib.loads(f"v = {text}")["v"]
+    except tomllib.TOMLDecodeError:
+        return text
+    return value
+
+
+def _pairs(items: list[str] | None) -> dict[str, JsonValue]:
+    found: dict[str, JsonValue] = {}
+    for item in items or []:
+        key, equals, value = item.partition("=")
+        if not equals or not key.strip():
+            raise typer.BadParameter(f"--set takes KEY=VALUE, not {redact(item)!r}")
+        found[key.strip()] = _value(value)
+    return found
+
+
+SetOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--set",
+        metavar="KEY=VALUE",
+        help="Any setting of a repository profile (docs/configuration.md), such as "
+        "--set open_pr=false or --set 'verify={commands = [\"pytest\"]}'. Repeatable.",
+    ),
+]
+
+
+def _known(route: str | None, base: str | None, publisher: str | None) -> dict[str, JsonValue]:
+    given = {"route": route, "base_branch": base, "publisher": publisher}
+    return {k: v for k, v in given.items() if v is not None}
+
+
+@app.command(
+    "add",
+    help="Register a repository by its address (https://example.org/owner/name or owner/name). "
+    "An address that is registered already is shown, not changed.",
+)
+def add_command(
+    ctx: typer.Context,
+    address: Annotated[str, typer.Argument(metavar="ADDRESS", help="The repository's address.")],
+    name: Annotated[str | None, typer.Option("--name", metavar="NAME")] = None,
+    publisher: Annotated[str | None, typer.Option(metavar="P")] = None,
+    route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(metavar="BRANCH", help="Default: the remote's default branch."),
+    ] = None,
+    set_: SetOption = None,
+    json_output: JsonFlag = False,
+) -> None:
+    chosen = options(ctx)
+    values = {**_pairs(set_), **_known(route, base, publisher)}
+    with _failures():
+        view = control.add_repo(_config(chosen), address, name=name, values=values)
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif not chosen.quiet:
+        verb = "added" if view.created else "exists already:"
+        typer.echo(f"{verb} {_clean(view.repo.name)}  {_clean(view.repo.address)}")
+
+
+@app.command("set", help="Change settings of a repository; writing the same value changes nothing.")
+def set_command(
+    ctx: typer.Context,
+    repo: RepoArg,
+    address: Annotated[str | None, typer.Option(metavar="ADDRESS")] = None,
+    publisher: Annotated[str | None, typer.Option(metavar="P")] = None,
+    route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    base: Annotated[str | None, typer.Option(metavar="BRANCH")] = None,
+    set_: SetOption = None,
+    unset: Annotated[
+        list[str] | None,
+        typer.Option("--unset", metavar="KEY", help="Take a setting back to its default."),
+    ] = None,
+    json_output: JsonFlag = False,
+) -> None:
+    chosen = options(ctx)
+    values = {**_pairs(set_), **_known(route, base, publisher)}
+    if address is not None:
+        values["repo"] = address
+    if not values and not unset:
+        raise typer.BadParameter("nothing to change: give an option, --set or --unset")
+    with _failures():
+        view = control.set_repo(_config(chosen), repo, values, unset=tuple(unset or ()))
+    if json_output or chosen.json_output:
+        emit_json(view)
+    elif not chosen.quiet:
+        if not view.changed:
+            typer.echo(f"{_clean(repo)}: nothing changed")
+        for key, change in view.changed.items():
+            typer.echo(
+                f"{_clean(repo)}: {_clean(key)} {redact(str(change['old']))} -> "
+                f"{redact(str(change['new']))}"
+            )
+
+
+@app.command("remove", help="Remove a repository; refused while it has open tickets.")
+def remove_command(ctx: typer.Context, repo: RepoArg) -> None:
+    chosen = options(ctx)
+    with _failures():
+        control.remove_repo(_config(chosen), repo)
+    if not chosen.quiet:
+        typer.echo(f"removed {_clean(repo)}")
 
 
 @app.command("list", help="List the repository profiles with their tickets running, ready, held.")

@@ -12,6 +12,7 @@ from typing import Annotated, Any
 import typer
 
 from torca.cli.common import CliOptions, emit_json, options
+from torca.cli.origin import NO_ORIGIN, origin_address
 from torca.control import PartialSuccess, storyimport
 from torca.control import tickets as control
 from torca.model import ItemState, TicketSource
@@ -118,9 +119,26 @@ def _body(body: str | None, body_file: str | None) -> str | None:
         raise typer.BadParameter(f"cannot read {body_file}: {error}") from None
 
 
-def _add_lines(config_path: str | None) -> None:
+def _default_repo(repo: str | None, many: bool, no_origin: bool = False) -> str | None:
+    """``repo`` as given; without it, the ``origin`` of this folder's checkout (and a line saying
+    so), or an error that names ``--repo`` (LEAN-REPOS-DB). For ``many`` tickets (``--json``,
+    ``--from``) it is only a default: none found leaves each ticket to say what it lacks."""
+    if repo is not None:
+        return repo
+    address = None if no_origin else origin_address()
+    if address is None:
+        if many:
+            return None
+        raise typer.BadParameter(NO_ORIGIN)
+    typer.echo(f"using repository {address} (the origin of this folder)", err=True)
+    return address
+
+
+def _add_lines(config_path: str | None, default_repo: str | None = None) -> None:
     failed = total = 0
-    for result in control.add_lines(config_path, typer.get_binary_stream("stdin")):
+    for result in control.add_lines(
+        config_path, typer.get_binary_stream("stdin"), default_repo=default_repo
+    ):
         if isinstance(result, control.LinesQueues):
             typer.echo(json.dumps(result.model_dump(mode="json")))
             continue
@@ -161,10 +179,18 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
     return lines
 
 
-def _add_file(chosen: CliOptions, source: str, *, dry_run: bool, approve: bool, yes: bool) -> None:
+def _add_file(
+    chosen: CliOptions,
+    source: str,
+    *,
+    dry_run: bool,
+    approve: bool,
+    yes: bool,
+    default_repo: str | None = None,
+) -> None:
     if approve and not dry_run and not yes and not _is_tty():
         raise typer.BadParameter("not on a terminal: give --yes to approve without asking")
-    plan = storyimport.read(_config(chosen), source)
+    plan = storyimport.read(_config(chosen), source, default_repo=default_repo)
     if dry_run:
         preview = storyimport.preview(plan, approve=approve)
         if chosen.json_output:
@@ -202,9 +228,27 @@ def add(
     repo: Annotated[
         str | None,
         typer.Option(
-            "--repo", "--project", metavar="REPO", help="A repository profile of torca.toml."
+            "--repo",
+            "--project",
+            metavar="REPO",
+            help="The repository: its name, or its address (https://example.org/owner/name, "
+            "owner/name). Left out, the origin of this folder's checkout. With --json or --from, "
+            "the repository of every ticket that names none.",
         ),
     ] = None,
+    publisher: Annotated[
+        str | None,
+        typer.Option(
+            metavar="P",
+            help="The publisher of a new repository, when more than one could serve it.",
+        ),
+    ] = None,
+    no_origin: Annotated[
+        bool,
+        typer.Option(
+            "--no-origin", hidden=True, help="Do not take the repository from this folder."
+        ),
+    ] = False,  # `torca --on HOST` sends it: the folder here is not the caller's
     label: Annotated[list[str] | None, typer.Option(metavar="L", help="Repeatable.")] = None,
     touches: Annotated[
         list[str] | None,
@@ -292,6 +336,7 @@ def add(
     given = {
         "title": title,
         "body": _body(body, body_file) if json_source is None else body or body_file,
+        "publisher": publisher,
         "repo": repo,
         "labels": label or None,
         "touches": touches or None,
@@ -312,26 +357,39 @@ def add(
         "queue": queue,
         "held": held or None,
     }
+    many = json_source is not None or from_file is not None
+    default_repo = _default_repo(repo, True, no_origin) if many else None
     if from_file is not None:
+        given["repo"] = given["publisher"] = None  # --repo is the default of the file's tickets
         if json_source is not None or any(value is not None for value in given.values()):
             raise typer.BadParameter("--from takes everything from its file: give no TITLE")
         if yes and not approve:
             raise typer.BadParameter("--yes goes with --approve")
         with _failures():
-            _add_file(chosen, from_file, dry_run=dry_run, approve=approve, yes=yes)
+            _add_file(
+                chosen,
+                from_file,
+                dry_run=dry_run,
+                approve=approve,
+                yes=yes,
+                default_repo=default_repo,
+            )
         return
     if dry_run or approve or yes:
         raise typer.BadParameter("--dry-run, --approve and --yes need --from")
     if json_source is not None:
         if json_source != "-":
             raise typer.BadParameter("--json reads from stdin: use --json -")
+        given["repo"] = given["publisher"] = None
         if any(value is not None for value in given.values()):
             raise typer.BadParameter("--json - takes everything from its lines: give no TITLE")
         with _failures():
-            _add_lines(_config(chosen))
+            _add_lines(_config(chosen), default_repo)
         return
-    if title is None or repo is None:
-        raise typer.BadParameter("TITLE and --repo are required")
+    if title is None:
+        raise typer.BadParameter("TITLE is required")
+    if repo is None:
+        given["repo"] = _default_repo(None, False, no_origin)
     with _failures():
         view = control.add(_config(chosen), control.parse_ticket(given))
     if chosen.json_output:

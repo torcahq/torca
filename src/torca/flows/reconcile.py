@@ -12,7 +12,7 @@ from typing import Any
 
 from prefect import flow
 
-from torca import paths, prefect_io
+from torca import paths, prefect_io, repo_store
 from torca.codestore import CodeStore
 from torca.config.load import load_config
 from torca.core.reconcile import ReconcileDeps, reconcile_pass
@@ -27,6 +27,7 @@ def bridge_deps() -> ReconcileDeps:
     repos."""
     config = load_config()
     store = Store.in_data_dir(config.bridge.data_dir)
+    repo_store.ensure_imported(store, config)
     bridge = config.bridge
     installation = bridge.installation or paths.installation_id(paths.data_dir(bridge.data_dir))
     return ReconcileDeps(
