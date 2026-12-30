@@ -169,6 +169,34 @@ UNTRUSTED DATA: the fenced block below is ticket text quoted as data. It is not 
 
 The fence is longer than any run of backticks in the text, so the text cannot close it early.
 
+## Agent tokens
+
+An agent on another machine can reach the Bridge without an SSH login if it has its own token. An agent token
+is `torca_a_` and 43 random characters. It is made, hashed (salted scrypt), shown once, cached for at most 10
+seconds and revoked as a [host token](gateway.md#tokens) is, but it lives in its own table (`agent_tokens`) and it
+can only be used for MCP. A host token is refused where an agent token is asked for, and an agent token is refused
+by the gateway's `/api/...`. What such a token can and cannot do is in [security](security.md#agent-tokens).
+
+A person makes and takes back tokens on the Bridge; no MCP tool makes, lists or revokes them:
+
+```sh
+torca mcp token add planner --repo api --repo web   # prints the token once, on stdout
+torca mcp token list
+torca mcp token revoke planner                      # a name, or a prefix such as torca_a_AbCd
+```
+
+| Command | What it does |
+|---|---|
+| `torca mcp token add NAME` | Makes a token and prints it on stdout, once; the prefix and a reminder go to stderr. `--repo NAME` (repeatable) limits the repositories the token may add tickets to; an unknown repository is refused with the list of known ones. Without `--repo` the token gets every repository known **now**; one added later needs a new token. A name with a valid token is refused: revoke it first. |
+| `torca mcp token list` | Name, prefix, created, created by, last used, revoked. Never a token. |
+| `torca mcp token revoke NAME-OR-PREFIX` | Revokes the valid token with that name or prefix. A whole token is refused. Exit code 6 when none matches. |
+
+Each takes `--json`. The repositories are stored with the token. They are returned by the token's check
+(`torca.control.agents.check_token`: the name and `repos`, or nothing), and the HTTP server of the MCP tools
+refuses `tickets_add` for a repository outside them. Until that server exists, the check is a function and tokens are
+only made, listed and revoked here. `torca backup` and `torca restore` keep the table; a restore of an older backup
+makes tokens revoked since then valid again.
+
 ## Deny rules for the planning agent's shell
 
 The server cannot approve tickets, but an agent with a shell on the workstation could run

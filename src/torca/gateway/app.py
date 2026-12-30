@@ -29,7 +29,14 @@ from torca.gateway import github_token, proxy, tokens
 from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
-__all__ = ["TOKEN_CACHE_S", "TokenCache", "bearer_token", "create_app", "store_verifier"]
+__all__ = [
+    "TOKEN_CACHE_S",
+    "TokenCache",
+    "bearer_token",
+    "create_app",
+    "store_agent_verifier",
+    "store_verifier",
+]
 
 TOKEN_CACHE_S = 10.0
 """A verified token is trusted this long without asking the store again, so a revoked token
@@ -60,15 +67,26 @@ def store_verifier(store: Store) -> Callable[[str], str | None]:
     return verify
 
 
-class TokenCache:
+def store_agent_verifier(store: Store) -> Callable[[str], tokens.AgentIdentity | None]:
+    """:func:`torca.gateway.tokens.verify_agent` against ``store``, for a :class:`TokenCache`."""
+
+    def verify(token: str) -> tokens.AgentIdentity | None:
+        return tokens.verify_agent(store, token)
+
+    return verify
+
+
+class TokenCache[T]:
     """Verified tokens, kept for at most ``ttl`` seconds; refused tokens are not kept.
+
+    A host token maps to its host name, an agent token to its identity.
 
     Entries are keyed by a SHA-256 of the token, so the cache holds no token.
     """
 
     def __init__(
         self,
-        verify: Callable[[str], str | None],
+        verify: Callable[[str], T | None],
         *,
         ttl: float = TOKEN_CACHE_S,
         clock: Callable[[], float] = time.monotonic,
@@ -76,10 +94,10 @@ class TokenCache:
         self._verify = verify
         self._ttl = ttl
         self._clock = clock
-        self._entries: dict[bytes, tuple[str, float]] = {}
+        self._entries: dict[bytes, tuple[T, float]] = {}
 
-    async def host(self, token: str) -> str | None:
-        """The host of ``token``, or None if the token is unknown, wrong or revoked."""
+    async def host(self, token: str) -> T | None:
+        """What ``token`` verifies to (its host), or None if it is unknown, wrong or revoked."""
         key = hashlib.sha256(token.encode("utf-8")).digest()
         now = self._clock()
         hit = self._entries.get(key)
