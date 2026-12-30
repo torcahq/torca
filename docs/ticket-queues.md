@@ -241,8 +241,6 @@ watch all use it:
   same `touches` on different bases of a repository run together; on the same base they do not.
 - **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does
   not switch on the queue rule.
-- A project that publishes to [torca repos](repos.md) keeps its own `base_branch` only: a ticket or queue base that
-  differs from it is refused when the job is made, with a text that says so.
 
 The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per project, so it
 is made only when the failing base is the project's own. Tickets that fail verify on another base are handled as any

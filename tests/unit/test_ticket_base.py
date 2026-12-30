@@ -15,7 +15,7 @@ import pytest
 import torca.store as store_module
 from torca import queue_store
 from torca.bases import check_base, resolve_base
-from torca.config.resolve import ResolveError, resolve_job
+from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.control import tickets as control
@@ -143,19 +143,6 @@ def test_a_fresh_start_takes_the_base_again(env: Env) -> None:
     assert env.base(ref) == "release/2"
     env.tracker.requeue(ref, reset=True)
     assert env.base(ref) == "release/3"
-
-
-def test_a_base_other_than_the_projects_is_refused_for_torca_repos(tmp_path: Path) -> None:
-    config = TorcaConfig.model_validate(
-        {
-            "bridge": {"installation": INST},
-            "publishers": {"store": {"type": "repos"}},
-            "projects": {"api": {"repo": "https://example.org/acme/api.git", "publisher": "store"}},
-        }
-    )
-    env = Env(tmp_path, config)
-    with pytest.raises(ResolveError, match="release/2"):
-        env.base(env.add(base="release/2"))
 
 
 # --------------------------------------------------------------------------------- the input

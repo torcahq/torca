@@ -14,7 +14,7 @@ REPO = "https://github.com/example-org/app.git"
 def make(project: dict[str, Any], **top: Any) -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
-            "publishers": {"github": {"type": "github"}, "store": {"type": "repos"}},
+            "publishers": {"github": {"type": "github"}, "store": {"type": "github"}},
             "projects": {"app": {"repo": REPO, "publisher": "store", **project}},
             **top,
         }

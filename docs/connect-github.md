@@ -4,7 +4,7 @@
 secret file and adds the connection to `torca.toml`. Run it on the Bridge.
 
 With `--app` it creates a GitHub App instead, whose tokens renew themselves: see [github-app.md](github-app.md). That is
-the recommended way for a Bridge that promotes from torca repos, and for workers that should hold no GitHub token at
+the recommended way for a Bridge that merges with the [merge gate](gate.md), and for workers that should hold no GitHub token at
 all: with the app as a project's own publisher, the Bridge lends each job a one-hour token
 ([how](github-app.md#workers-without-a-github-token)).
 
@@ -93,13 +93,11 @@ permission and you accept the risk above.
 
 ## Next steps
 
-For a project that uses torca repos and promote, set these in its `[projects.<name>]` table. They need a torca
-version with repos and promote; a version without them rejects `promote_via` as an unknown key.
+For the [merge gate](gate.md) or the batch train, name the publisher they merge with in the project's
+`[projects.<name>]` table:
 
 ```toml
 promote_via = "gh"
-publisher = "<repos publisher>"
 ```
 
-Workers on repos projects need no token, and neither do workers of a project whose own publisher is a GitHub App
-publisher ([github-app.md](github-app.md#workers-without-a-github-token)).
+Workers need no token if the project's own publisher is a GitHub App publisher ([github-app.md](github-app.md#workers-without-a-github-token)).

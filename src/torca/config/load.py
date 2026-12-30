@@ -18,6 +18,9 @@ _log = logging.getLogger(__name__)
 REMOVED_MERGER_MESSAGE = "no longer part of torca (it moved to torca-merger), ignored"
 """What a file is told about a setting of the merger, which left torca (``docs/merger.md``)."""
 
+REMOVED_REPOS_MESSAGE = "no longer part of torca, ignored (docs/removed-repos.md)"
+"""What a file is told about ``[repos]`` and ``promote``, which left torca with torca repos."""
+
 _warned: set[tuple[str, str]] = set()
 """``(file, key)`` pairs this process has logged, so a long-lived process logs each once. Only
 the log is deduplicated; nothing else reads it."""
@@ -150,8 +153,13 @@ def _drop_removed(
     data: dict[str, Any], source: Path, origins: dict[str, Path]
 ) -> list[tuple[str, str, str]]:
     """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
-    each: ``[merger]`` and ``[projects.<name>.merger]``."""
+    each: ``[merger]``, ``[projects.<name>.merger]``, and for torca repos ``[repos]`` (also in
+    ``host.toml``) and ``promote`` of a project. A publisher with ``type = "repos"`` is not
+    dropped: its job could not run, so the schema refuses it."""
     found: list[tuple[str, str, str]] = []
+    if "repos" in data:
+        del data["repos"]
+        found.append((str(source), "repos", REMOVED_REPOS_MESSAGE))
     if "merger" in data:
         del data["merger"]
         found.append((str(source), "merger", REMOVED_MERGER_MESSAGE))
@@ -162,14 +170,27 @@ def _drop_removed(
                 del table["merger"]
                 file = origins.get(name, source)
                 found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
+            if isinstance(table, dict) and "promote" in table:
+                del table["promote"]
+                file = origins.get(name, source)
+                found.append((str(file), f"projects.{name}.promote", REMOVED_REPOS_MESSAGE))
     return found
 
 
-def removed_settings(path: str | os.PathLike[str] | None = None) -> list[tuple[str, str, str]]:
+def removed_settings(
+    path: str | os.PathLike[str] | None = None, *, host: bool = False
+) -> list[tuple[str, str, str]]:
     """``(file, key, message)`` for each setting in the files that belongs to a removed part.
-    A file that cannot be read gives none: the loader reports that."""
+    ``host`` reads ``host.toml`` instead. A file that cannot be read gives none: the loader
+    reports that."""
     try:
-        data, source, origins = _load_data(path)
+        if host:
+            named = path or os.environ.get(HOST_CONFIG_VAR)
+            source = Path(named).expanduser() if named else config_dir() / "host.toml"
+            data = _read_toml(source) if named or source.exists() else {}
+            origins: dict[str, Path] = {}
+        else:
+            data, source, origins = _load_data(path)
     except ConfigError:
         return []
     return _drop_removed(data, source, origins)
@@ -203,6 +224,10 @@ def load_host_config(path: str | os.PathLike[str] | None = None) -> HostConfig:
     named = path or os.environ.get(HOST_CONFIG_VAR)
     source = Path(named).expanduser() if named else config_dir() / "host.toml"
     data = _read_toml(source) if named or source.exists() else {}
+    for file, key, message in _drop_removed(data, source, {}):
+        if (file, key) not in _warned:
+            _warned.add((file, key))
+            _log.warning("%s: [%s] is %s", file, key, message)
     return _validate(HostConfig, data, source)
 
 

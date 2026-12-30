@@ -1,8 +1,8 @@
 """The ``gitlab`` publisher: merge requests, pipeline status and merge on GitLab (SPEC §12.2).
 
-GitLab is a promote target only (a project's ``promote_via``): the Bridge pushes the result branch
-from torca repos and opens the merge request. Workers hold no forge token, so :meth:`publish`
-always refuses. ``token`` and ``read_token`` are secret references, resolved at the moment of use.
+GitLab is a forge the Bridge works through (a project's ``promote_via``): it reads merge request
+and pipeline state and merges. It does not publish from a worker, so :meth:`publish` always
+refuses. ``token`` and ``read_token`` are secret references, resolved at the moment of use.
 
 Credential failures (HTTP 401/403) raise :class:`~torca.plugins.PublisherAuthError` whose message
 starts with :data:`torca.policy.PUBLISHER_AUTH_DETAIL`. No connection, 5xx and 429 raise
@@ -216,8 +216,8 @@ class GitlabPublisher:
     # ------------------------------------------------------------------------------------ publish
 
     def publish(self, req: PublishRequest) -> PublishResult:
-        """Always refused: GitLab is only a promote target."""
-        raise PublisherError("gitlab is a promote target; use a repos publisher")
+        """Always refused: GitLab is only a forge the Bridge works through (``promote_via``)."""
+        raise PublisherError("gitlab does not publish from a worker; use a github publisher")
 
     def open_pull_request(self, req: PublishRequest) -> str:
         """Find the open merge request of ``req.branch`` or open it; return its URL. No push."""

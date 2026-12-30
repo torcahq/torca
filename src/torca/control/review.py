@@ -140,7 +140,7 @@ def _open(config_path: str | None) -> _Context:
         installation = config.bridge.installation or paths.installation_id(
             paths.data_dir(config.bridge.data_dir)
         )
-    root = paths.repos_dir(config.bridge.data_dir, config.repos.path)
+    root = paths.repos_dir(config.bridge.data_dir, None)
     return _Context(
         config,
         store,

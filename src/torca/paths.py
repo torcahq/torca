@@ -47,7 +47,7 @@ def data_dir(configured: str | None = None) -> Path:
 
 
 def repos_dir(data_dir_override: str | None, configured: str | None) -> Path:
-    """The torca repos folder: ``configured`` (``[repos].path``), else ``<data dir>/repos``.
+    """The torca repos folder: ``configured`` (no setting names it now), else ``<data dir>/repos``.
 
     ``data_dir_override`` is ``[bridge].data_dir`` (see :func:`data_dir`). Always absolute.
     """

@@ -51,7 +51,7 @@ from torca.control import (
 )
 from torca.control.up import WATCHKEEPER_LOCK, lock_held
 from torca.host import capabilities, service
-from torca.host.checks import HostCheck, accepting, code_store, forge_tokens, host_checks
+from torca.host.checks import HostCheck, accepting, forge_tokens, host_checks
 from torca.host.watchkeeper import DRAIN_FILE, clear_auth_flag, read_jobs
 from torca.plugins import CheckResult, RunnerProbe
 from torca.plugins import load as load_plugin
@@ -371,8 +371,6 @@ def _checks(
         probe={n: probe_of(n, c) for n, c in runners.items()},
         state_dir=state_dir,
     )
-    # Not in host_checks(): the Watchkeeper's guard loop must not open SSH on every pass.
-    results.append(code_store(host))
     return results
 
 

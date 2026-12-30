@@ -15,7 +15,6 @@ from prefect import flow
 from torca import paths, prefect_io
 from torca.codestore import CodeStore
 from torca.config.load import load_config
-from torca.control.promote import promote_target
 from torca.core.reconcile import ReconcileDeps, reconcile_pass
 from torca.store import Store
 from torca.trackers.tickets import TicketsTracker, tracker_name
@@ -25,7 +24,7 @@ __all__ = ["bridge_deps", "reconcile"]
 
 def bridge_deps() -> ReconcileDeps:
     """The Bridge's real services: ``torca.toml``, ``torca.db``, torca tickets, Prefect, torca
-    repos and the promote targets of ``torca promote``."""
+    repos."""
     config = load_config()
     store = Store.in_data_dir(config.bridge.data_dir)
     bridge = config.bridge
@@ -35,10 +34,7 @@ def bridge_deps() -> ReconcileDeps:
         tracker=TicketsTracker(tracker_name(config), store=store, torca_config=config),
         store=store,
         prefect=prefect_io,
-        promote_target=lambda project: promote_target(config, project),
-        code_store=CodeStore(
-            paths.repos_dir(bridge.data_dir, config.repos.path), installation=installation
-        ),
+        code_store=CodeStore(paths.repos_dir(bridge.data_dir, None), installation=installation),
     )
 
 

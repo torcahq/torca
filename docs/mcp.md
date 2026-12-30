@@ -3,7 +3,7 @@
 `torca mcp` is an MCP (Model Context Protocol) server on stdin and stdout. A planning agent (Claude Code
 on your workstation, for example) uses it to learn how tickets are written for your installation, check a story
 file and add its tickets. The tickets are always added **held**: a person approves them with
-`torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause, promote or configure
+`torca ticket approve --batch B`. The server cannot start, approve, cancel, requeue, pause or configure
 anything.
 
 It runs on the Bridge, where the tickets are. The planning agent reaches it over SSH.
