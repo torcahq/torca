@@ -152,7 +152,7 @@ def test_origin_of_the_checkout(home: Path, tmp_path: Path) -> None:
     folder.mkdir()
     out = run_in(folder, "ticket", "add", "x")
     assert out.exit_code != 0
-    assert "--repo" in out.output
+    assert "no repository given" in out.output  # one colour: `--repo` is split by codes in CI
     subprocess.run(["git", "init", "-q", str(folder)], check=True)
     subprocess.run(
         ["git", "-C", str(folder), "remote", "add", "origin",
