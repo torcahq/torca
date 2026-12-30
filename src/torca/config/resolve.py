@@ -174,11 +174,11 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     ``local_path`` and ``http_path`` of the job spec stay optional and are not filled any more
     (they were the torca repos entry; workers of the previous version still read them)."""
     slug = _repo_slug(item.repo or proj.repo)
-    try:  # the remote is asked only when neither the ticket nor the profile names the base
-        project = proj.base_branch or ("" if item.base else project_base(proj))
+    try:  # a ticket that names its base needs no other
+        fallback = "" if item.base else project_base(project, proj)
     except BaseUnknown as error:
         raise ResolveError(str(error)) from None
-    base = item_base(item, project)
+    base = item_base(item, fallback)
     return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
 
 

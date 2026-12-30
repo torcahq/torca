@@ -265,6 +265,7 @@ xfail_strict = true
 markers = [
     "integration: needs a real local Prefect server",
     "chaos: integration tests with fault injection",
+    "unknown_base: a repository without base_branch keeps an unknown default branch",
     "live: talks to real external services (opt-in)",
     "quarantine: intermittently failing test, excluded from the required CI check",
 ]

@@ -70,7 +70,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import pass_time, paths, plugins
-from torca.bases import project_base
+from torca.bases import shown_base
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -849,7 +849,7 @@ class _Pass:
                     continue
                 name = proj.promote_via
                 publisher = self._publisher(name)
-                repo = RepoRef(url=proj.repo, base_branch=project_base(proj))
+                repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
             else:
                 name = proj.publisher
                 publisher = self._publisher(name)
@@ -954,7 +954,7 @@ class _Pass:
                     failed.add(project)
                     self._skip(f"merged results of {project}", CodeStoreError(refreshed.reason))
                 continue
-            base = project_base(proj)
+            base = shown_base(proj)
             try:
                 merged = code_store.is_merged(project, str(head), base)
             except CodeStoreError as exc:

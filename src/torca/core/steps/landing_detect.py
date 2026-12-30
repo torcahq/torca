@@ -41,7 +41,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from torca.bases import project_base
+from torca.bases import shown_base
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.contracts.jobspec import RepoRef
@@ -229,7 +229,7 @@ class _Detect:
             try:
                 self.projects[key] = self._project(name, repo)
             except (CodeStoreError, PublisherError) as exc:
-                other = repo.base_branch != project_base(self.deps.config.projects[name])
+                other = repo.base_branch != shown_base(self.deps.config.projects[name])
                 which = f"{repo.base_branch}: " if other else ""
                 self.failed.append(f"base of {name}: {which}{redact(str(exc))}")
                 self.broken.add(key)
@@ -251,8 +251,8 @@ class _Detect:
             refreshed = self.refresher.refresh(name)
             if not refreshed.ok:
                 raise CodeStoreError(refreshed.reason)
-            head = refreshed.commit or code_store.commit(name, project_base(proj))
-            return _Project(base=project_base(proj), head=head, store=code_store, repo=repo)
+            head = refreshed.commit or code_store.commit(name, shown_base(proj))
+            return _Project(base=shown_base(proj), head=head, store=code_store, repo=repo)
         publisher = self._publisher(proj.publisher)
         if not isinstance(publisher, MergeChecker):
             return None  # this publisher cannot tell: skipped
@@ -274,7 +274,7 @@ class _Detect:
     def repo(self, item: WorkItem, project: str) -> RepoRef | None:
         proj = self.deps.config.projects[project]
         if self._is_repos(proj.publisher):
-            return RepoRef(url=proj.repo, base_branch=project_base(proj))
+            return RepoRef(url=proj.repo, base_branch=shown_base(proj))
         try:  # the repository exactly as the job saw it
             return resolve_job(
                 item, project, self.deps.config, item.runs, self.deps.installation_id()
@@ -451,8 +451,8 @@ class _Detect:
         head = store.commit(project, branch)
         if head is None:
             return None
-        repo = RepoRef(url=proj.repo, base_branch=project_base(proj))
-        return publisher.landed_commit(repo, head, project_base(proj))
+        repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
+        return publisher.landed_commit(repo, head, shown_base(proj))
 
     def _record_landed(
         self,
@@ -528,7 +528,7 @@ class _Detect:
         """Best effort: a pull request that cannot be closed does not keep the ticket open."""
         proj = self.deps.config.projects[project]
         if self._is_repos(proj.publisher):
-            name, repo = proj.promote_via, RepoRef(url=proj.repo, base_branch=project_base(proj))
+            name, repo = proj.promote_via, RepoRef(url=proj.repo, base_branch=shown_base(proj))
         else:
             name, repo = proj.publisher, None
         if name is None:
@@ -538,7 +538,7 @@ class _Detect:
             return
         try:
             if repo is None:
-                repo = RepoRef(url=proj.repo, base_branch=project_base(proj))
+                repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
             publisher.close_landed(repo, pr_url, ref)
         except PublisherError as exc:
             _log.warning("landing: ticket %s: cannot close %s: %s", tid, pr_url, redact(str(exc)))
@@ -622,7 +622,7 @@ class _Detect:
         """The forge that has the project's pull requests, if it can tell a merge."""
         proj = self.deps.config.projects[project]
         if self._is_repos(proj.publisher):
-            name, repo = proj.promote_via, RepoRef(url=proj.repo, base_branch=project_base(proj))
+            name, repo = proj.promote_via, RepoRef(url=proj.repo, base_branch=shown_base(proj))
         else:
             name = proj.publisher
         if name is None or repo is None:
@@ -666,7 +666,7 @@ class _Detect:
         base = (
             repo.base_branch
             if repo is not None and not self._is_repos(self.deps.config.projects[project].publisher)
-            else project_base(self.deps.config.projects[project])
+            else shown_base(self.deps.config.projects[project])
         )
         tid_int = _ticket_id(item)
         for pull in pulls:
@@ -842,7 +842,7 @@ class _Detect:
         if name is None or self.pulls is None or not self.pulls.reads_snapshots(name):
             return False, None
         if repo is None or self._is_repos(proj.publisher):
-            repo = RepoRef(url=proj.repo, base_branch=project_base(proj))
+            repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
         return True, self.pulls.snapshot(name, repo)
 
     def _recheck(self, tid: str, prev: int) -> None:
@@ -858,7 +858,7 @@ class _Detect:
             return
         url = event.data.get("repo")
         proj = self.deps.config.projects[project]
-        repo = RepoRef(url=str(url), base_branch=project_base(proj)) if url else None
+        repo = RepoRef(url=str(url), base_branch=shown_base(proj)) if url else None
         has, snapshot = self._watch(project, repo)
         if not has:
             self._settle(tid, int(event.data.get("run", -1)), {"skipped": "nothing to watch"}, prev)

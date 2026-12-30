@@ -175,7 +175,7 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
 | `runner` | string | from `[defaults]` | a `[runners.<name>]` |
 | `route` | string | from `[defaults]` | a `[routes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
-| `base_branch` | string | the repository's default branch | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
+| `base_branch` | string | the repository's default branch, read once by the Bridge | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
 | `branch_slug` | string | `{title}` | the readable part of the result branch; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `publisher` | string | **required** | a `[publishers.<name>]` |

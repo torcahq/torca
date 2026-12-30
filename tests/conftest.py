@@ -45,10 +45,13 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _remote_default_branch_is_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test asks a real remote for its default branch; a repository without a ``base_branch``
-    has ``main`` unless the test patches the same function."""
-    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "main")
+def _the_default_branch_is_main(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository without a ``base_branch`` has ``main``, as if the access check had read it.
+    A test of the unknown case has the mark ``unknown_base``."""
+    if request.node.get_closest_marker("unknown_base") is None:
+        monkeypatch.setattr("torca.bases._UNREAD", "main")
 
 
 @pytest.fixture(autouse=True)

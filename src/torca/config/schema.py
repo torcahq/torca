@@ -109,6 +109,16 @@ def _relative_dest(value: str) -> str:
     return value
 
 
+def _branch_pattern(value: str) -> str:
+    """A branch name or glob. A mistake here would protect nothing, so it is refused."""
+    name = value.removeprefix("refs/heads/")
+    if not name or name.startswith("refs/") or any(c.isspace() for c in name):
+        raise ValueError("expected a branch name or a glob, such as stage or release/*")
+    if name.count("[") != name.count("]"):
+        raise ValueError("expected a glob with every '[' closed")
+    return name
+
+
 def _installation(value: str) -> str:
     if not INSTALLATION_ID_PATTERN.fullmatch(value):
         raise ValueError("expected 1 to 32 letters, digits, '_' or '-'")
@@ -132,6 +142,7 @@ RepoUrl = Annotated[str, AfterValidator(_repo_url)]
 PositiveInt = Annotated[int, Field(gt=0)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1)]
+BranchPattern = Annotated[str, AfterValidator(_branch_pattern)]
 
 
 def _title_template(value: str) -> str:
@@ -208,7 +219,7 @@ class DefaultsConfig(_Table):
     git: GitConfig = Field(default_factory=GitConfig)
     #: Branches a job never pushes to, besides the ticket's base and the remote's default branch;
     #: names and globs (``release/*``).
-    protected_branches: list[Name] = []
+    protected_branches: list[BranchPattern] = []
 
 
 class VerifyConfig(_Table):
@@ -313,7 +324,7 @@ class ProjectConfig(_Table):
     base_branch: Name | None = None
     #: Branches a job never pushes to, besides the ticket's base and the remote's default
     #: branch; names and globs. Added to those of ``[defaults]``.
-    protected_branches: list[Name] = []
+    protected_branches: list[BranchPattern] = []
     branch_prefix: Name = "torca"
     #: The readable part of the result branch, ``<prefix>/<id>-<slug>/r<run>``, before it is cut.
     branch_slug: TitleTemplate = "{title}"

@@ -46,7 +46,7 @@ from typing import Any, Protocol
 
 from torca import faults, machine_store, paths, queue_store, repo_store
 from torca import queues as rules
-from torca.bases import shown_base, ticket_base
+from torca.bases import UNKNOWN_BASE, shown_base, ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -181,8 +181,8 @@ class IntakeDeps:
     installation: str | None = None
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
     refresh: Callable[[str], RefreshResult] | None = None
-    """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted
-   ; None when no project uses a ``repos`` publisher."""
+    """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted;
+    None when no project uses a ``repos`` publisher."""
     notifiers: Mapping[str, Notifier] | None = None
     """Replaces the channels built from ``[notify]`` for the ``budget_reached`` notice (tests)."""
 
@@ -412,6 +412,7 @@ def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
                     None if queue is None else queue.base,
                     shown_base(proj),
                 ).name
+                base = None if base == UNKNOWN_BASE else base
             items.append(
                 InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths, base=base)
             )
@@ -1010,8 +1011,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         _log.warning("tracker %s unavailable, intake pass skipped: %s", deps.tracker.name, exc)
         return Plan()
 
-    if not dry_run and isinstance(deps.tracker, TicketsTracker):
-        # Repositories a ticket registered: reach them with the publisher once.
+    if not dry_run:
+        # Repositories a ticket registered or without a base branch: ask the publisher once.
         items = repo_access.check_ready(cfg, deps.store, deps.tracker, items, _publisher_of)
         with deps.store.read() as db:
             repo_store.apply(cfg, db)  # the default branch read just now

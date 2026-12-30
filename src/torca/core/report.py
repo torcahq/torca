@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
-from torca.bases import item_base, shown_base
+from torca.bases import known_base, shown_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
@@ -540,7 +540,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,
-        base=item_base(item, shown_base(cfg.projects[plan.project])).name
+        base=item.base or known_base(cfg.projects[plan.project])
         if plan.project in cfg.projects
         else None,
         project_base=shown_base(cfg.projects[plan.project])

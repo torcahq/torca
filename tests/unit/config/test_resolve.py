@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from torca.config.resolve import (
     DEFAULT_TEMPLATE,
@@ -360,15 +361,9 @@ def test_runner_options_carry_repo_settings_and_permission_mode():
 # ------------------------------------------------------------------------- neutral defaults
 
 
-def test_a_repository_with_default_branch_trunk_needs_no_setting(monkeypatch):
-    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "trunk")
-    result = spec(project="web")
-    assert result.repo.base_branch == "trunk"
-
-
-def test_an_unreadable_default_branch_is_a_refusal_not_main(monkeypatch):
-    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: None)
-    with pytest.raises(ResolveError, match="set base_branch"):
+@pytest.mark.unknown_base
+def test_an_unknown_default_branch_is_a_refusal_not_main():
+    with pytest.raises(ResolveError, match="torca repo set web --base"):
         spec(project="web")
     # A ticket that names its base does not need the remote's answer.
     assert spec(make_item(base="release/2"), project="web").repo.base_branch == "release/2"
@@ -385,3 +380,9 @@ def test_no_pull_request_label_and_the_protected_branches_travel_in_the_spec():
     result = spec(project="web", cfg=cfg)
     assert result.publish.protected_branches == ["stage", "release/*"]
     assert result.publish.pr_labels == ["bot"]
+
+
+@pytest.mark.parametrize("name", ["release/[0-9", "refs/tags/v1", "a b", "refs/heads/"])
+def test_a_protected_branch_that_would_protect_nothing_is_refused(name):
+    with pytest.raises(ValidationError):
+        make_cfg(defaults={"protected_branches": [name]})

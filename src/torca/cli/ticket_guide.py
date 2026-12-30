@@ -5,7 +5,7 @@ from typing import Any
 import typer
 import yaml
 
-from torca.bases import shown_base
+from torca.bases import known_base
 from torca.cli.common import emit_json, options
 from torca.cli.ticket import JsonFlag, app
 from torca.config.load import load_config
@@ -17,7 +17,7 @@ from torca.storyfile import SCHEMA_NAME, TITLE_MAX_CHARS, StoryFile, StoryTicket
 
 class ProjectGuide(ViewModel):
     repo: str
-    base_branch: str
+    base_branch: str | None
 
 
 class GuideView(ViewModel):
@@ -62,7 +62,7 @@ def guide(config: TorcaConfig) -> GuideView:
         title_max_chars=TITLE_MAX_CHARS,
         max_body_bytes=config.intake.max_body_bytes,
         projects={
-            name: ProjectGuide(repo=project.repo, base_branch=shown_base(project))
+            name: ProjectGuide(repo=project.repo, base_branch=known_base(project))
             for name, project in sorted(config.projects.items())
         },
         example=_example(config),
@@ -113,7 +113,8 @@ def _text(view: GuideView) -> str:
         else "Projects: none configured (a ticket may name any repository address).",
     ]
     for name, project in view.projects.items():
-        lines.append(f"  {name}: {project.repo} (base branch {project.base_branch})")
+        base = project.base_branch or "its default branch"
+        lines.append(f"  {name}: {project.repo} (base branch {base})")
     example = yaml.dump(view.example, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True)
     return "\n".join([*lines, "", "Example:", *_indented(example)])
 

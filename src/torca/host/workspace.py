@@ -1074,7 +1074,7 @@ class Workspace:
         spec = self.spec.publish if self.spec is not None else None
         if spec is None or spec.protected_branches is None:
             return sorted(LEGACY_PROTECTED_BRANCHES)
-        return list(spec.protected_branches)
+        return [_branch_name(p) for p in spec.protected_branches]
 
     def check_push_ref(
         self, ref: str, *, branch_prefix: str, push_to: str | None, base_branch: str

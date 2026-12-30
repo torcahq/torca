@@ -22,10 +22,12 @@ if TYPE_CHECKING:
     from torca.store import Ticket
 
 __all__ = [
+    "UNKNOWN_BASE",
     "Base",
     "BaseUnknown",
     "check_base",
     "item_base",
+    "known_base",
     "project_base",
     "resolve_base",
     "shown_base",
@@ -68,6 +70,8 @@ class Base:
 
     def describe(self) -> str:
         """``release/2 (queue ml)`` for people."""
+        if self.name == UNKNOWN_BASE:
+            return "the repository's default branch (not read yet)"
         where = (
             self.source.replace(":", " ", 1) if self.source.startswith("queue:") else self.source
         )
@@ -119,36 +123,37 @@ def item_base(item: WorkItem, project_base: str) -> Base:
     return Base(project_base, FROM_PROJECT)
 
 
-#: What a base shows as before the repository's default branch is known.
+#: The base while the repository's default branch is not known. It is what git and the forges call
+#: the default branch, so a call that is given it asks for the right branch or fails by itself.
 UNKNOWN_BASE = "HEAD"
+
+#: What :func:`known_base` says of a base that was never read. Only the tests give it a name.
+_UNREAD: str | None = None
 
 
 class BaseUnknown(ValueError):
-    """A repository without a ``base_branch`` whose remote does not say its default branch."""
+    """A repository without a ``base_branch`` whose default branch the Bridge has not read."""
+
+
+def known_base(project: ProjectConfig) -> str | None:
+    """The project's base as the Bridge knows it: its ``base_branch``, which the store fills with
+    the default branch the access check read (:mod:`torca.core.repo_access`). Never asks the
+    network, so every pass, view and web record may call it as often as it likes."""
+    return project.base_branch or _UNREAD
 
 
 def shown_base(project: ProjectConfig) -> str:
-    """The project's base for display and bookkeeping: :func:`project_base`, or
-    :data:`UNKNOWN_BASE` when the default branch cannot be read. A repository the store has
-    checked already has its default branch in the profile, so this asks the network only for
-    one that was never checked."""
-    try:
-        return project_base(project)
-    except BaseUnknown:
-        return UNKNOWN_BASE
+    """:func:`known_base`, or :data:`UNKNOWN_BASE`. Never raises: one repository whose default
+    branch cannot be read must not stop the work of the others."""
+    return known_base(project) or UNKNOWN_BASE
 
 
-def project_base(project: ProjectConfig) -> str:
-    """The project's base where a branch name is needed: its ``base_branch`` (the store has
-    filled it with the repository's default branch when it was checked), else the default branch
-    the remote reports now. Raises :class:`BaseUnknown` when that cannot be read."""
-    if project.base_branch:
-        return project.base_branch
-    from torca.core.repo_access import remote_default_branch
-
-    found = remote_default_branch(project.repo)
-    if not found:
+def project_base(name: str, project: ProjectConfig) -> str:
+    """:func:`known_base` where a job needs a real branch name; raises :class:`BaseUnknown`."""
+    base = known_base(project)
+    if base is None:
         raise BaseUnknown(
-            f"the default branch of {project.repo} cannot be read; set base_branch for it"
+            f"the default branch of {project.repo} is not known yet: the Bridge reads it in its "
+            f"next pass. If this stays, set it: torca repo set {name} --base <branch>"
         )
-    return found
+    return base

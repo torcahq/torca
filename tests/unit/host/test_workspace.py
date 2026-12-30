@@ -940,7 +940,7 @@ def test_the_remote_default_branch_is_never_pushed_to(tmp_path: Path, new_ws, re
 def test_a_name_and_a_glob_of_protected_branches_are_refused(new_ws, remote, git: Git):
     git(remote["seed"], "branch", "release/2")
     git(remote["seed"], "push", "-q", remote["url"], "release/2")
-    publish = _publish(protected_branches=["stage", "release/*"])
+    publish = _publish(protected_branches=["refs/heads/stage", "release/*"])
     _clone_refusing(new_ws, remote, git, "stage", publish=publish)
     _clone_refusing(new_ws, remote, git, "release/2", publish=publish)
 

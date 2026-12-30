@@ -34,7 +34,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import JsonValue
 
-from torca.bases import project_base
+from torca.bases import shown_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import ProjectConfig
 from torca.contracts.cause import CONFLICT_PREFIX, Cause, cause_of
@@ -419,7 +419,7 @@ class _Act:
         if not isinstance(publisher, SupersedeCloser):
             return None
         if is_repos:
-            return publisher, RepoRef(url=proj.repo, base_branch=project_base(proj))
+            return publisher, RepoRef(url=proj.repo, base_branch=shown_base(proj))
         project = project_for(item, self.deps.config)
         if project is None:
             return None

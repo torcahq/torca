@@ -272,7 +272,7 @@ watch all use it:
    [story file](writing-tickets.md)), else
 2. the base of the ticket's queue (`torca queue add|set <q> --base B`; `--base none` clears it; the `queue` object of
    a hand-over takes `base` when it makes the queue), else
-3. the project's `base_branch`, else the repository's default branch as the remote reports it.
+3. the project's `base_branch`, else the repository's default branch, which the Bridge reads once before the first ticket runs.
 
 `torca ticket show` says where the value came from, for example `release/2 (queue rel)`, `milestone/7 (ticket)` or
 `main (project)`.
