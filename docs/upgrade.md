@@ -71,7 +71,7 @@ The merger moved to the repository `torca-merger` ([merger.md](merger.md)). What
 - `torca merger ...` commands, the `torca_merger_*` metrics, the `merger:` rows of `torca doctor`, the merger lines
   of `torca status` and the web records `merge_lane`, `merge_entry`, `merge_run` and `merge_cause` are gone from
   torca; the Bridge no longer sends the records. The published web contract keeps them as optional.
-- The `merge` runner (`type = "merge"`) stays: the batch train of the merge gate and the rebuild after a conflict
+- The `merge` runner (`type = "merge"`) stays: the rebuild after a conflict
   start jobs with it. Work queues named `<route>@merge` that an older merger made are not removed: delete
   them by hand only after every worker runs this version.
 

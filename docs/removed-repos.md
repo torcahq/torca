@@ -3,7 +3,7 @@
 torca repos (a code store on the Bridge), `torca promote` (publishing its branches to a forge) and the gateway's
 git route (`/git/<project>.git`) were built for workers that hold no forge token. They are no longer part of
 torca. The supported set-up is a worker that pushes its result branch to the forge itself and opens the pull
-request; the Bridge reads the pull request and, with the merge gate, merges it.
+request; the Bridge reads the pull request and, closes the ticket when it is merged.
 
 ## What to do
 
@@ -27,8 +27,7 @@ request; the Bridge reads the pull request and, with the merge gate, merges it.
   `torca repos` bundles of an existing code store (also from the folder an old `[repos] path` named). Old `item.promoted` and `repos.prune` events stay in the
   store and in the web contract as optional record kinds and event names; the Bridge no longer sends new ones.
 
-- `gate.mode = "batch"`. The batch train runs only for a project with a torca repos entry, so it lands nothing
-  for a new project. The setting still loads, with a warning; use `serial`.
+- The merge gate and the batch train are gone too ([removed-gate.md](removed-gate.md)).
 
 ## Moving a project that used torca repos
 

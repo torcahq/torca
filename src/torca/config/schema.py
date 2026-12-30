@@ -247,34 +247,6 @@ class CleanupConfig(_Table):
     keep_failed_h: NonNegativeInt = 48
 
 
-class GateConfig(_Table):
-    """``[gate]``: how the merge gate waits for CI and merges (``docs/gate.md``)."""
-
-    #: How long a pull request's checks may stay pending before its ticket is blocked.
-    ci_timeout_s: PositiveDuration = 3600
-    method: Literal["merge", "squash", "rebase"] = "squash"
-    #: Checks whose failure blocks; unset means every check the forge reports.
-    required_checks: list[Name] | None = None
-
-
-class ProjectGateConfig(_Table):
-    """``[projects.<p>.gate]``: turns the gate on for one project; the other keys override
-    ``[gate]``."""
-
-    enabled: bool = False
-    ci_timeout_s: PositiveDuration | None = None
-    method: Literal["merge", "squash", "rebase"] | None = None
-    required_checks: list[Name] | None = None
-    #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
-    #: batch train (``docs/gate.md``). ``batch`` needs a torca repos entry of the project, which
-    #: nothing creates now: it loads, with a warning, and lands nothing.
-    mode: Literal["serial", "batch"] = "serial"
-    #: At most this many results in one batch candidate.
-    max_batch: PositiveInt = 12
-    #: The commands the batch train runs on a candidate; unset: the project's verify commands.
-    test: list[Name] | None = None
-
-
 class LandingConfig(_Table):
     """``[projects.<p>.landing]``: how results of the project's repository land (docs/landing.md).
 
@@ -358,10 +330,9 @@ class ProjectConfig(_Table):
     git: GitConfig = Field(default_factory=GitConfig)
     budget_usd: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     budget: ProjectBudgetConfig = Field(default_factory=ProjectBudgetConfig)
-    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher the merge gate and the
-    #: batch train work through (no longer for torca repos, which is gone).
+    #: The ``type = "github"``, ``"gitea"`` or ``"gitlab"`` publisher the Bridge reads pull
+    #: requests through (the landing watch).
     promote_via: Name | None = None
-    gate: ProjectGateConfig = Field(default_factory=ProjectGateConfig)
     landing: LandingConfig = Field(default_factory=LandingConfig)
     #: Fair share (SPEC §6.2, §8.4): the project's share of the pool, relative to the others.
     weight: PositiveInt = 1
@@ -779,7 +750,6 @@ class TorcaConfig(_Table):
     intake: IntakeConfig = Field(default_factory=IntakeConfig)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
-    gate: GateConfig = Field(default_factory=GateConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
@@ -849,9 +819,6 @@ class TorcaConfig(_Table):
             elif target.type not in ("github", "gitea", "gitlab"):
                 message = f'publisher "{via}" must have type = "github", "gitea" or "gitlab"'
                 problems.append(("promote_via", message))
-        if project.gate.enabled and via is None:
-            # The gate merges on the forge with the token of the promote_via publisher.
-            problems.append(("gate", "the merge gate needs promote_via"))
         return problems
 
 

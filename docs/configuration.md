@@ -48,7 +48,7 @@ See [config-migrate.md](config-migrate.md).
 | `reconcile` | table | empty | repair passes |
 | `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `budget` | table | empty | caps of all projects together |
-| `gate` | table | empty | the merge gate |
+| `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
 | `gateway` | table | empty | the gateway |
 | `tickets` | table | empty | story files |
 | `events` | table | empty | forwarding of lifecycle events |
@@ -135,8 +135,8 @@ See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
 | `budget` | table | empty | this project's caps per day and month |
 | `promote` | `manual` or `on_pass` | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
-| `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the merge gate and the batch train work through |
-| `gate` | table | empty | the merge gate for this project |
+| `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the Bridge reads pull requests through (the landing watch) |
+| `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
 | `landing` | table | empty | how results land |
 | `weight` | integer | `1` | **not used any more** (a warning of `torca config validate`): the project's queue has the share; see [Fair share](#fair-share) |
 | `max_running` | integer | unset (no cap) | **not used any more** (a warning of `torca config validate`): the project's queue has the limit |
@@ -195,20 +195,6 @@ See [budgets.md](budgets.md).
 | `day` | table | none | caps per day, `{ max_jobs = …, max_usd = … }` |
 | `month` | table | none | caps per month |
 
-### torca.toml: `[projects.<name>.gate]`
-
-See [gate.md](gate.md). The merge gate needs `promote_via`.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `enabled` | boolean | `false` | merge this project's pull requests through the merge gate |
-| `ci_timeout_s` | duration | from `[gate]` | how long to wait for pending checks |
-| `method` | `merge`, `squash` or `rebase` | from `[gate]` | how the gate merges |
-| `required_checks` | list of strings | from `[gate]` | checks whose failure blocks |
-| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) |
-| `max_batch` | integer | `12` | at most this many results in one batch candidate |
-| `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
-
 ### torca.toml: `[projects.<name>.landing]`
 
 See [landing.md](landing.md).
@@ -258,7 +244,7 @@ See [forges.md](forges.md), [forge-gitea.md](../plugins/torca-forge-gitea/docs/f
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `type` | string | **required** | `github` (the worker opens the pull request), `gitea` or `gitlab` (for `promote_via` only: they merge for the gate and cannot publish from a worker). `repos` is removed and refused ([removed-repos.md](removed-repos.md)) |
+| `type` | string | **required** | `github` (the worker opens the pull request), `gitea` or `gitlab` (for `promote_via` only: the Bridge reads pull requests through them; they cannot publish from a worker). `repos` is removed and refused ([removed-repos.md](removed-repos.md)) |
 | `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. |
 | `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. |
 | `api_url` | string | the public server | API address of your own server; used by the Bridge, not yet by workers |
@@ -367,15 +353,12 @@ See [budgets.md](budgets.md).
 | `max_jobs` | integer | none (no cap) | most jobs in the window |
 | `max_usd` | number | none (no cap) | most cost in the window |
 
-### torca.toml: `[gate]`
+### torca.toml: `[gate]` and `[projects.<name>.gate]` (removed)
 
-See [gate.md](gate.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `ci_timeout_s` | duration | `1h` | how long the merge gate waits for pending checks before it blocks the ticket |
-| `method` | `merge`, `squash` or `rebase` | `squash` | how the gate merges |
-| `required_checks` | list of strings | unset (every check) | names of the checks whose failure blocks |
+The merge gate, the batch train and `torca review` are no longer part of torca ([removed-gate.md](removed-gate.md)).
+A file that still has `[gate]` or a project's `gate` table loads: `torca config validate` exits 0 and names each such
+table as a warning, and torca logs the same warning at start-up. The settings are ignored. Take them out when every
+Bridge and worker runs this version.
 
 ### torca.toml: `[merger]` and `[projects.<name>.merger]` (removed)
 
@@ -650,7 +633,7 @@ All keys are in `[runners.<name>.options]`. See [runners-shell.md](../plugins/to
 
 ### Runner `merge`
 
-torca sets these on the jobs it makes for [landing](landing.md) and the [batch train](gate.md#batch-train); you normally set none.
+torca sets these on the jobs it makes for [landing](landing.md); you normally set none.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -713,8 +696,8 @@ A project publishes its results through its `publisher`, of `type = "github"`: t
 pushes the result branch to GitHub and opens the pull request. The worker needs a GitHub token in `host.toml`
 `[secrets]`, unless the publisher has `auth = "app"`: then the Bridge lends each job its token through the gateway and
 the worker needs only its host token ([how](github-app.md#workers-without-a-github-token)). `promote_via` names the
-forge publisher the [merge gate](gate.md) and the batch train merge through. torca repos, `promote` and the `repos`
-publisher are removed ([removed-repos.md](removed-repos.md)).
+forge publisher the landing watch reads pull requests through. The merge gate, torca repos, `promote` and the `repos`
+publisher are removed ([removed-gate.md](removed-gate.md), [removed-repos.md](removed-repos.md)).
 
 ```toml
 [publishers.github]
