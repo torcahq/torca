@@ -1693,7 +1693,10 @@ class Store:
                 "SELECT 1 FROM agent_tokens WHERE name = ? AND revoked_at IS NULL", (name,)
             ).fetchone()
             if taken is not None:
-                raise StoreError(f'an agent token named "{name}" is still valid')
+                raise StoreError(
+                    f'an agent token named "{name}" is still valid; revoke it first with '
+                    f"`torca mcp token revoke {name}`, or choose another name"
+                )
             cursor = db.execute(
                 "INSERT INTO agent_tokens (name, prefix, hash, repos_json, created_at, created_by)"
                 " VALUES (?, ?, ?, ?, ?, ?)",

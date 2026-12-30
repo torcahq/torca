@@ -143,6 +143,8 @@ def test_a_name_in_use_is_refused_and_a_bad_name_too() -> None:
     again = run("add", "planner")
     assert again.exit_code == 1
     assert "still valid" in again.stderr
+    assert "torca mcp token revoke planner" in again.stderr
+    assert "choose another name" in again.stderr
     bad = run("add", "bad name!")
     assert bad.exit_code == 1
     assert "not a valid token name" in bad.stderr
