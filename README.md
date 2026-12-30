@@ -49,7 +49,7 @@ kind.
 ## Quickstart
 
 - [One machine](docs/operations.md#one-command-start): `torca up` starts everything locally.
-- [A team](docs/quickstart-team.md): several hosts, two projects, two agents, pull requests with a merge gate and
+- [A team](docs/quickstart-team.md): several hosts, two projects, two agents, pull requests and
   budgets. The configuration is in [`examples/team`](examples/team).
 
 ## Agents and forges
@@ -67,8 +67,8 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 | Forge | Publisher `type` | Notes |
 |---|---|---|
 | [GitHub](docs/connect-github.md) | `github` | pull requests from a worker |
-| [GitLab](docs/forge-gitlab.md) | `gitlab` | merge-gate forge only (merge requests) |
-| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | merge-gate forge only |
+| [GitLab](docs/forge-gitlab.md) | `gitlab` | read-only forge for `promote_via` (merge requests) |
+| [Gitea and Forgejo](docs/forge-gitea.md) | `gitea` | read-only forge for `promote_via` |
 
 ## Documentation
 
@@ -76,6 +76,7 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 - [Configuration](docs/configuration.md): every key
 - [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
 - [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
+- [The merge gate, the batch train and `torca review`: where they went](docs/removed-gate.md)
 - [Release checklist](docs/release-checklist.md)
 
 ## How it works
@@ -90,8 +91,7 @@ Runners other than Claude are packages: `pip install torca-runner-codex` (or `-g
 - **Quota is a pause, not a failure.** When a usage limit is hit, torca stops handing out work and resumes after the
   reset. Quota never marks a ticket as failed.
 - **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
-  and ends as a pull request. torca never merges or pushes to your base branch unless you turn on the
-  [merge gate](docs/gate.md).
+  and ends as a pull request. torca never merges or pushes to your base branch ([where the merge gate went](docs/removed-gate.md)).
 - **No stored AI credentials.** Each machine uses the Claude login already on it. The agent's environment holds no
   forge or tracker tokens, but with no sandbox it can read files of the user it runs as
   ([security limits](docs/operations.md#security-limits)).

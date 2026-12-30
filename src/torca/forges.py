@@ -1,6 +1,6 @@
 """The ``Forge`` protocol: pull requests, CI checks and merges on a code forge (SPEC §12.2).
 
-Promote (and later the merge gate) talks to a forge only through this protocol, so GitHub, GitLab
+The landing watch talks to a forge only through this protocol, so GitHub, GitLab
 and Gitea are interchangeable. A forge is a publisher that can also:
 
 - give the token git pushes with (:meth:`Forge.git_auth`);

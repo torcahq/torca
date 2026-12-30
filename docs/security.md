@@ -176,7 +176,7 @@ wrote.
 
 ## The forge token on the Bridge
 
-The Bridge's token pushes result branches and opens pull requests; the [merge gate](gate.md) merges with it. Give
+The Bridge's token pushes result branches and opens pull requests; a person or the forge merges. Give
 it only the repositories it needs, no admin rights, and no right to change CI workflows.
 
 | Forge | Use | Scopes |
@@ -185,12 +185,12 @@ it only the repositories it needs, no admin rights, and no right to change CI wo
 | GitHub App, lent to a worker | one job's repository for one hour | Contents and Pull requests: write (project repository); Contents: read (context repositories) |
 | GitHub fine-grained token | `token` of the `promote_via` publisher | Contents and Pull requests: read and write ([connect](connect-github.md)) |
 | GitHub `read_token` | reading pull requests, fetching the base | Contents and Pull requests: read |
-| GitHub, merge gate | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
+| GitHub, landing watch | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
 | GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](github-issues.md)) |
 | GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](forge-gitlab.md#token)) |
 | Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](forge-gitea.md)) |
 
-- The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the merge gate's check
+- The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the check
   reading with `auth = "app"`.
 - Never give a worker's token the Workflows permission, and leave `workflow_push` off
   ([why](connect-github.md#workflow-files)).
@@ -227,6 +227,5 @@ agent. torca cannot tell them apart from your own; the limits above are what con
   ([MCP](mcp.md#untrusted-text)). A planning agent with a shell could still approve them: apply the
   [deny rules](mcp.md#deny-rules-for-the-planning-agents-shell).
 - **Results.** The agent's summary, flags and commits are untrusted too. The summary goes into the pull request
-  body, so it is as public as the repository. Review the diff before it is merged; with the merge gate in serial
-  mode, a pull request with green checks is merged without an approval from torca's side, so require
-  reviews or keep the gate off where a person must look.
+  body, so it is as public as the repository. Review the diff before it is merged; torca never merges, so
+  a person or the forge's own rules (required reviews) decide.

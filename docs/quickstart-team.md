@@ -1,8 +1,8 @@
 # Quickstart for a team
 
 One Bridge, several worker hosts (Linux, WSL2, macOS) and two projects. Claude does the tickets and Codex takes over
-when Claude cannot. Workers push their results to GitHub and open the pull requests, and the merge gate merges the
-pull requests of `example-org/app` when CI is green.
+when Claude cannot. Workers push their results to GitHub and open the pull requests, and you (or the forge's auto-merge)
+merge them.
 
 The files used here are in [`examples/team`](../examples/team):
 
@@ -25,9 +25,7 @@ your workers reach the Bridge at. Both repositories need a `make test` target (o
   websockets. torca does not ship one.
 - A **GitHub token** for the Bridge with *Contents* and *Pull requests* read and write on both repositories
   ([Connect GitHub](connect-github.md)); each worker pushes and opens pull requests with a token of its own (step 2),
-  or borrows one from the Bridge with a [GitHub App](github-app.md#workers-without-a-github-token). The merge gate also reads check runs and commit statuses
-  ([required checks](forges.md#required-checks)).
-- **CI on `example-org/app`.** The gate waits for checks, and blocks the ticket after an hour without any.
+  or borrows one from the Bridge with a [GitHub App](github-app.md#workers-without-a-github-token)..
 - Read the [security limits](operations.md#security-limits): the agent runs without a sandbox.
 
 ## 1. Set up the Bridge
@@ -107,11 +105,10 @@ accepting.
 | `weight = 2` and `weight = 1` | `app` gets about two jobs for each job of `site` when both have work ([fair share](configuration.md#fair-share)) |
 | `[tiers.standard]` `chain` | Claude first; Codex when Claude is paused, busy or has no free machine ([tier chains](tiers.md)) |
 | `publisher = "gh"` | the worker pushes its result branch to GitHub and opens the pull request ([connect GitHub](connect-github.md)) |
-| `promote_via = "gh"` | the forge the merge gate works through |
-| `gate` of project `app` | the Bridge merges those pull requests one at a time, when CI is green ([merge gate](gate.md)) |
+| `promote_via = "gh"` | the forge the Bridge reads pull requests through ([landing](landing.md)) |
 | `[budget]` | at most 40 jobs and 20 US dollars a day; then intake pauses until midnight UTC ([budgets](budgets.md)) |
 
-`site` has no gate: its workers open the pull requests too, and you merge them yourself.
+Workers open the pull requests; you merge them ([where the merge gate went](removed-gate.md)).
 
 ## 4. Add the first tickets
 
@@ -133,7 +130,7 @@ torca status --budgets
 torca ticket show 1
 ```
 
-The first ticket runs, its pull request opens on `example-org/app`, and the gate merges it once CI is green. The
+The first ticket runs, its pull request opens on `example-org/app`, and you merge it. The
 tickets that depend on it (`after`) start when it is `done`.
 
 ## 5. Let a planning agent write tickets

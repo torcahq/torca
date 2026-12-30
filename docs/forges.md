@@ -1,7 +1,7 @@
 # Forges
 
-A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The merge gate and the batch train
-talk to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
+A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The landing watch
+talks to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
 can be named in a project's `promote_via`.
 
 ## The protocol
@@ -27,7 +27,7 @@ pr_url)` (`MergedPull` or None: the base branch and the merge commit of a merged
 them works as before. The guarded merge, retarget and branch-delete methods of the old merger are gone with it
 ([merger.md](merger.md)).
 
-The merge gate builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
+The Bridge builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.
 
 ## GitHub
@@ -62,7 +62,7 @@ Reading checks needs a token that may read check runs and commit statuses. The G
 refuse `check_status` (`PublisherAuthError`).
 
 Nothing in torca calls `check_status` yet, and the publisher that torca builds from the config does not receive
-`required_checks`: it uses the default until the merge gate passes it on.
+`required_checks`: it uses the default.
 
 ### Merge
 

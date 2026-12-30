@@ -174,7 +174,7 @@ so the Bridge cannot place a run itself:
 
 - Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
   the first run from intake, the next run of a ticket (retry, next tier step) and the run the
-  reconciler submits for a claim without a run. Runs submitted without a ticket queue (a batch train's
+  reconciler submits for a claim without a run. Runs submitted without a ticket queue (old batch train
   jobs) are never marked.
 - The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they
   change and again at every intake pass, as it publishes the pauses. Workers read it at every poll that

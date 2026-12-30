@@ -21,7 +21,6 @@
   "tests/integration/test_eviction.py": 0.0,
   "tests/integration/test_examples_team.py": 63.3,
   "tests/integration/test_fair_share.py": 3.8,
-  "tests/integration/test_gate.py": 0.2,
   "tests/integration/test_gateway_prefect.py": 8.6,
   "tests/integration/test_github_lease.py": 20.0,
   "tests/integration/test_harness.py": 44.5,

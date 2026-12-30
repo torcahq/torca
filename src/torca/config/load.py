@@ -18,11 +18,9 @@ _log = logging.getLogger(__name__)
 REMOVED_MERGER_MESSAGE = "no longer part of torca (it moved to torca-merger), ignored"
 """What a file is told about a setting of the merger, which left torca (``docs/merger.md``)."""
 
-BATCH_WITHOUT_STORE_MESSAGE = (
-    "kept but useless: the batch train needs the removed torca repos store and lands nothing; "
-    'use mode = "serial" (docs/removed-repos.md)'
-)
-"""What a project with ``gate.mode = "batch"`` is told: it still loads."""
+REMOVED_GATE_MESSAGE = "no longer part of torca, ignored (docs/removed-gate.md)"
+"""What a file is told about ``[gate]`` and ``[projects.<p>.gate]``, which left torca with the
+merge gate (merging is not torca's job)."""
 
 REMOVED_REPOS_MESSAGE = "no longer part of torca, ignored (docs/removed-repos.md)"
 """What a file is told about ``[repos]`` and ``promote``, which left torca with torca repos."""
@@ -160,13 +158,17 @@ def _drop_removed(
 ) -> list[tuple[str, str, str]]:
     """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
     each: ``[merger]``, ``[projects.<name>.merger]``, and for torca repos ``[repos]`` (also in
-    ``host.toml``) and ``promote`` of a project. ``gate.mode = "batch"`` is reported but kept.
+    ``host.toml``) and ``promote`` of a project, and for the merge gate ``[gate]`` and
+    ``[projects.<name>.gate]``.
     A publisher with ``type = "repos"`` is not dropped: its job could not run, so the schema
     refuses it."""
     found: list[tuple[str, str, str]] = []
     if "repos" in data:
         del data["repos"]
         found.append((str(source), "repos", REMOVED_REPOS_MESSAGE))
+    if "gate" in data:
+        del data["gate"]
+        found.append((str(source), "gate", REMOVED_GATE_MESSAGE))
     if "merger" in data:
         del data["merger"]
         found.append((str(source), "merger", REMOVED_MERGER_MESSAGE))
@@ -177,10 +179,10 @@ def _drop_removed(
                 del table["merger"]
                 file = origins.get(name, source)
                 found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
-            gate = table.get("gate") if isinstance(table, dict) else None
-            if isinstance(gate, dict) and gate.get("mode") == "batch":
-                file = origins.get(name, source)  # kept: it still loads
-                found.append((str(file), f"projects.{name}.gate.mode", BATCH_WITHOUT_STORE_MESSAGE))
+            if isinstance(table, dict) and "gate" in table:
+                del table["gate"]
+                file = origins.get(name, source)
+                found.append((str(file), f"projects.{name}.gate", REMOVED_GATE_MESSAGE))
             if isinstance(table, dict) and "promote" in table:
                 del table["promote"]
                 file = origins.get(name, source)

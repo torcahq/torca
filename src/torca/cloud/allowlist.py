@@ -217,7 +217,9 @@ _JOB_FINISHED: Mapping[str, str] = {
     "summary_md": TICKETS,
 }
 _WATCH: Mapping[str, str] = {"subject": STATE, "since": STATE}
-# The merge gate and the landing steps: commit ids, counts, keys and ticket numbers are state;
+# The landing steps and the removed merge gate and batch train (old events stay readable;
+# none are written now, docs/removed-gate.md): commit ids, counts, keys and ticket numbers are
+# state;
 # branch names, links, file paths, check names and reasons are tickets. Test output (``detail``),
 # repository addresses and a rebuild's ``previous_attempt`` are never sent.
 _BATCH: Mapping[str, str] = {

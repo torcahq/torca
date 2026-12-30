@@ -1,8 +1,7 @@
 # Gitea and Forgejo
 
-The `gitea` publisher is a [forge](forges.md) for Gitea and Forgejo. It is a **merge-gate forge only**: it is named in
-a project's `promote_via`, and the Bridge reads and merges pull requests through it ([merge gate](gate.md), batch
-train). It cannot publish from a worker, so a project cannot use it as its own `publisher`. (torca repos, which used
+The `gitea` publisher is a [forge](forges.md) for Gitea and Forgejo. It is a **pull-request-reading forge only**: it is named in
+a project's `promote_via`, and the Bridge reads pull requests through it ([landing](landing.md)). It cannot publish from a worker, so a project cannot use it as its own `publisher`. (torca repos, which used
 to push for it, is gone: see [removed-repos.md](removed-repos.md).)
 
 ## Configuration
@@ -40,5 +39,5 @@ any user name; torca uses `x-access-token`.
 
 - `torca connect` and the pull request check of `torca doctor` know GitHub only; set the table up by hand.
 - Gitea Actions are seen only through the commit statuses they post.
-- torca is tested against an emulator of the API (`tests/support/gitea_api.py`). Check your server once: let the merge
-  gate merge a pull request and see that it lands.
+- torca is tested against an emulator of the API (`tests/support/gitea_api.py`). Check your server once: merge a pull request and see that
+  the ticket closes.
