@@ -45,7 +45,7 @@ def bridge_deps(config: TorcaConfig, store: Store) -> ReconcileDeps:
     bridge = config.bridge
     return ReconcileDeps(
         config=config,
-        tracker=TicketsTracker(tracker_name(config), store=store),
+        tracker=TicketsTracker(tracker_name(config), store=store, torca_config=config),
         store=store,
         prefect=prefect_io,
         code_store=CodeStore(

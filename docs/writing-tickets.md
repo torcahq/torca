@@ -91,6 +91,7 @@ tickets:
 | `touches` | files, folders or globs the ticket will change ([rules](landing.md)) |
 | `source` | where the ticket came from ([fields](#where-a-ticket-came-from)) |
 | `group`, `release` | the named sets the ticket belongs to ([use](#groups-and-releases)) |
+| `base` | the branch the job clones from and the pull request targets; else its queue's, else the project's `base_branch` ([rules](ticket-queues.md#the-base-branch)) |
 
 Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
 Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.
@@ -165,8 +166,9 @@ echo '{"title": "Add CSV export", "repo": "api", "external_ref": "x1", "queue": 
 torca ticket add "Add CSV export" --repo api --queue clarify
 ```
 
-- `name`, `priority` (`high`, `normal`, `low`), `weight` (1 or more) and `max_running` (a number, or `"none"`) follow
-  `torca queue add`. `ticket add --queue NAME` takes a name only.
+- `name`, `priority` (`high`, `normal`, `low`), `weight` (1 or more), `max_running` (a number, or `"none"`) and `base`
+  (a branch name: the [base branch](ticket-queues.md#the-base-branch) of the queue's tickets) follow `torca queue add`.
+  `ticket add --queue NAME` takes a name only.
 - When no live queue has the name (an old name within its 30 days counts as that queue), the queue is made with the
   given details, or with the defaults. It is made in the same transaction as the ticket: when the ticket, or any
   ticket of a story file, is refused, no queue is left. A deleted queue whose name is still reserved is not brought

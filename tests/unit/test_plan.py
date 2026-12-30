@@ -44,6 +44,7 @@ def cand(
     project: str = "web",
     touches: tuple[str, ...] = (),
     repo: str = "example-org/app",
+    base: str = "main",
 ) -> Candidate:
     spec = JobSpec.model_validate(
         {
@@ -55,7 +56,7 @@ def cand(
             "route": route,
             "repo": {
                 "url": "https://example.invalid/r.git",
-                "base_branch": "main",
+                "base_branch": base,
                 "slug": repo,
             },
             "branch": f"torca/{id_}",
@@ -463,6 +464,40 @@ def test_other_repo_never_overlaps() -> None:
         inflight=[running],
     )
     assert [c.item.ref.id for c in p.selected] == ["a", "b"]
+
+
+def test_same_touches_on_different_bases_run_together() -> None:
+    p = run(
+        [
+            cand("a", touches=("src/app/x.py",), base="main"),
+            cand("b", age_min=1, touches=("src/app/x.py",), base="release/2"),
+        ]
+    )
+    assert [c.item.ref.id for c in p.selected] == ["a", "b"]
+    assert p.waiting == {}
+
+
+def test_same_touches_on_the_same_base_do_not() -> None:
+    p = run(
+        [
+            cand("a", touches=("src/app/x.py",), base="release/2"),
+            cand("b", age_min=1, touches=("src/app/x.py",), base="release/2"),
+        ]
+    )
+    assert [c.item.ref.id for c in p.selected] == ["a"]
+
+
+def test_a_ticket_in_flight_holds_only_its_own_base() -> None:
+    running = InflightItem("7", "example-org/app", ("src/app/x.py",), base="release/2")
+    p = run(
+        [
+            cand("a", touches=("src/app/x.py",), base="main"),
+            cand("b", age_min=1, touches=("src/app/x.py",), base="release/2"),
+        ],
+        inflight=[running],
+    )
+    assert [c.item.ref.id for c in p.selected] == ["a"]
+    assert p.waiting[ItemRef(tracker="tickets", id="b")] == "overlaps ticket 7: src/app/x.py"
 
 
 def test_hold_disabled_by_config() -> None:

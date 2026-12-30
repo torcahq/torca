@@ -665,7 +665,10 @@ tickets of one project fail verify with the same failing command on the same bas
 Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
 The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
-an older worker without them they are read from the end of its verify log.
+an older worker without them they are read from the end of its verify log. The pause is one per project, so it is made
+only when the failing base is the project's own `base_branch`: tickets that fail verify on another
+[base](ticket-queues.md#the-base-branch) never pause the project. The note of the pause names the branch. Once made,
+the pause holds the whole project, tickets on other bases too.
 
 **A report that cannot replay its decision** (a `GAP: report … cannot replay the stored decision` flag on the
 ticket). The `job.finished` event of the run holds a value this version does not know (a newer Bridge wrote it) or is

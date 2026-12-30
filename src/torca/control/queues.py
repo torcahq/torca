@@ -87,6 +87,8 @@ class QueueView(ViewModel):
     deleted_at: datetime | None = None
     #: The machines the queue may use (``host:<name>``, ``label:<label>``); ``None`` is any.
     machines: list[str] | None = None
+    #: The base branch of its tickets that name none; ``None``: the project's decides.
+    base: str | None = None
 
 
 class QueueListView(ViewModel):
@@ -211,6 +213,7 @@ def _views(
             changed_by=q.changed_by,
             deleted_at=q.deleted_at,
             machines=None if q.machines is None else list(q.machines),
+            base=q.base,
         )
         for q in queues
     ]
@@ -278,6 +281,7 @@ def add_queue(
     projects: Sequence[str] = (),
     actor: str | None = None,
     machines: Sequence[str] | None = None,
+    base: str | None = None,
 ) -> QueueChangeView:
     """Make a queue, and store ``projects`` in it in the same transaction (all or nothing).
     ``machines`` binds it (refused while an old worker would not keep the binding)."""
@@ -299,6 +303,7 @@ def add_queue(
             projects=projects,
             config=config,
             machines=machines,
+            base=base,
         )
     if machines is not None:
         machines_control.publish(config, store)
@@ -315,6 +320,7 @@ def set_queue(
     max_running: int | queue_store.Keep | None = "keep",
     default: bool = False,
     machines: Sequence[str] | queue_store.Keep | None = "keep",
+    base: str | queue_store.Keep | None = "keep",
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
@@ -336,6 +342,7 @@ def set_queue(
             max_running=max_running,
             default=default,
             machines=machines,
+            base=base,
             actor=actor or _actor(),
             guard=guard,
         )

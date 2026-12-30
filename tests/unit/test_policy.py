@@ -11,6 +11,7 @@ from typing import Any, Literal
 import pytest
 
 from torca.config.schema import QuotaConfig, RetryConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
@@ -381,6 +382,20 @@ def _decide_row(name: str) -> Decision:
         on_no_changes=row.on_no_changes,
         declines=row.declines,
     )
+
+
+def test_a_missing_base_blocks_at_once_without_a_retry() -> None:
+    result = _result(O.TASK_FAILED, cause=Cause.BASE_MISSING, cause_paths=["release/9"])
+    decision = _decide(result, _item(attempts=0))
+    assert decision.target is S.BLOCKED
+    assert not decision.requeue
+    assert decision.comment_kind == "blocked"
+    # An older worker's text says the same.
+    legacy = _result(O.TASK_FAILED, detail="base_missing: base branch 'release/9' does not exist")
+    assert _decide(legacy, _item(attempts=0)).target is S.BLOCKED
+    # On another outcome it says nothing.
+    other = _decide(_result(O.INFRA_FAILURE, cause=Cause.BASE_MISSING))
+    assert other.target is not S.BLOCKED
 
 
 def test_only_task_outcomes_block() -> None:

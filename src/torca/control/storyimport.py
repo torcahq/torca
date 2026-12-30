@@ -229,6 +229,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 body=story.body,
                 labels=story.labels,
                 touches=story.touches,
+                base=story.base,
                 source=story.source,
                 group=story.group,
                 release=story.release,

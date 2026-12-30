@@ -313,9 +313,18 @@ def _overlap_reason(
     landing = inputs.landing.get(c.spec.project) or LandingConfig()
     if not touches or not landing.hold_on_overlap:
         return None
-    repo, own = _repo(c), c.item.ref.id
-    others = [(i.ticket_id, i.paths) for i in inputs.inflight if i.repo == repo]
-    others += [(s.item.ref.id, tuple(s.item.touches)) for s in selected if _repo(s) == repo]
+    repo, own, base = _repo(c), c.item.ref.id, c.spec.repo.base_branch
+    # Two tickets of one repository hold each other only on the same base branch.
+    others = [
+        (i.ticket_id, i.paths)
+        for i in inputs.inflight
+        if i.repo == repo and (i.base is None or i.base == base)
+    ]
+    others += [
+        (s.item.ref.id, tuple(s.item.touches))
+        for s in selected
+        if _repo(s) == repo and s.spec.repo.base_branch == base
+    ]
     for ticket_id, paths in others:
         if ticket_id == own:
             continue

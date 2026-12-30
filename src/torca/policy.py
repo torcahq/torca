@@ -159,6 +159,8 @@ def cause_speaks_for(cause: Cause, outcome: Outcome) -> bool:
             return outcome is Outcome.INFRA_FAILURE
         case Cause.PAUSED:
             return outcome is Outcome.DECLINED
+        case Cause.BASE_MISSING:
+            return outcome is Outcome.TASK_FAILED
         case _:
             assert_never(cause)
 
@@ -193,6 +195,11 @@ def is_host_lost(result: JobResult) -> bool:
 def is_workflow_push_refused(result: JobResult) -> bool:
     """True if the result changes CI workflow files the worker may not push."""
     return cause_for(result) is Cause.WORKFLOW_PUSH_REFUSED
+
+
+def is_base_missing(result: JobResult) -> bool:
+    """True if the job's base branch does not exist on the remote."""
+    return cause_for(result) is Cause.BASE_MISSING
 
 
 def is_paused(result: JobResult) -> bool:
@@ -368,7 +375,7 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
-            if cause is Cause.WORKFLOW_PUSH_REFUSED:
+            if cause in (Cause.WORKFLOW_PUSH_REFUSED, Cause.BASE_MISSING):
                 return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if cause is Cause.BUDGET_STOP else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:

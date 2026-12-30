@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from torca import queues as rules
+from torca.bases import check_base
 from torca.config.schema import TorcaConfig
 from torca.machines import check_selectors
 from torca.model import ItemState
@@ -101,6 +102,8 @@ class Queue:
     deleted_by: str | None = None
     machines: tuple[str, ...] | None = None
     """The selectors of the machines it may use; ``None`` is any machine (QUEUES-MACHINES)."""
+    base: str | None = None
+    """The base branch of its tickets that name none; ``None``: the project's (LEAN-TICKET-BASE)."""
 
     def settings(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -112,6 +115,8 @@ class Queue:
         }
         if self.machines is not None:
             out["machines"] = list(self.machines)
+        if self.base is not None:
+            out["base"] = self.base
         return out
 
 
@@ -166,6 +171,7 @@ def _queue(row: sqlite3.Row) -> Queue:
         deleted_at=_time(row["deleted_at"]),
         deleted_by=row["deleted_by"],
         machines=_machines(row),
+        base=row["base"] if "base" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row
     )
 
 
@@ -403,6 +409,57 @@ def queue_map(store: Store, config: TorcaConfig) -> QueueMap:
         return _queue_map(db, config)
 
 
+def queue_bases(
+    store: Store, tickets: Iterable[Ticket], config: TorcaConfig | None
+) -> dict[int, tuple[str, str]]:
+    """The queue name and base branch of each of ``tickets`` whose queue has a base.
+
+    With the configuration the queue is the one of :meth:`QueueMap.of`. Without it (a tracker
+    built without one) the queue a person moved the ticket to, else its project's stored queue,
+    else the default queue decides: the queue made from a route needs the configuration. A store
+    without queues yet gives nothing."""
+    wanted = list(tickets)
+    if not wanted:
+        return {}
+    with store.read() as db:
+        if config is not None:
+            try:
+                lookup = _queue_map(db, config)
+            except QueueNotFound:
+                return {}
+            queues, of = lookup.queues, lookup.of
+        else:
+            live = {
+                q.id: q
+                for q in map(_queue, db.execute("SELECT * FROM queues WHERE deleted_at IS NULL"))
+            }
+            default = next((q for q in live.values() if q.is_default), None)
+            if default is None or not any(q.base for q in live.values()):
+                return {}
+            moved = {
+                r["ticket_id"]: r["queue_id"] for r in db.execute("SELECT * FROM ticket_queues")
+            }
+            stored = {
+                r["project"]: r["queue_id"] for r in db.execute("SELECT * FROM project_queues")
+            }
+
+            def of(ticket: Ticket) -> Queue:
+                for found in (moved.get(ticket.id), stored.get(ticket.project)):
+                    if found in live:
+                        return live[found]
+                return default
+
+            queues = live
+    out: dict[int, tuple[str, str]] = {}
+    if not any(q.base for q in queues.values()):
+        return out
+    for ticket in wanted:
+        queue = of(ticket)
+        if queue.base:
+            out[ticket.id] = (queue.name, queue.base)
+    return out
+
+
 def queue_of_ticket(store: Store, ticket: Ticket, config: TorcaConfig) -> Queue:
     """The queue of one ticket: the queue a person moved it to, else its project's stored queue,
     else the queue made from its route, else the default queue."""
@@ -509,6 +566,13 @@ def _insert(
     )
 
 
+def _check_base(base: str) -> str:
+    try:
+        return check_base(base)
+    except ValueError as error:
+        raise rules.QueueRuleError(f"base: {error}") from None
+
+
 def _check_priority(priority: str) -> str:
     if priority not in rules.PRIORITIES:
         raise rules.QueueRuleError(
@@ -530,9 +594,11 @@ def add_queue(
     projects: Sequence[str] = (),
     config: TorcaConfig | None = None,
     machines: Sequence[str] | None = None,
+    base: str | None = None,
 ) -> Change:
     """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`).
-    ``machines`` ``None`` lets it use any machine.
+    ``machines`` ``None`` lets it use any machine. ``base`` is the base branch of its tickets that
+    name none.
 
     ``projects`` are stored in the new queue in the same transaction (an ``assign`` event): all of
     it is done, or nothing. The caller checks that they exist."""
@@ -540,6 +606,8 @@ def add_queue(
     _check_priority(priority)
     rules.check_weight(weight)
     rules.check_max_running(max_running)
+    if base is not None:
+        base = _check_base(base)
     if name is not None:
         rules.check_name(name, default=default)
     now = store.clock()
@@ -565,6 +633,8 @@ def add_queue(
                 "UPDATE queues SET machines = ? WHERE id = ?",
                 (json.dumps(list(check_selectors(machines))), queue_id),
             )
+        if base is not None:
+            db.execute("UPDATE queues SET base = ? WHERE id = ?", (base, queue_id))
         old: dict[str, Any] = {}
         if default:
             old["default_was"] = _make_default(db, queue_id, now, actor)
@@ -588,11 +658,13 @@ def set_queue(
     max_running: int | Keep | None = "keep",
     default: bool = False,
     machines: Sequence[str] | Keep | None = "keep",
+    base: str | Keep | None = "keep",
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
     """Change a queue's settings; ``default`` moves the default flag to it. ``machines``
     ``None`` lets the queue use any machine again, a list binds it (``"keep"``: unchanged).
+    ``base`` ``None`` clears the queue's base branch (``"keep"``: unchanged).
 
     ``detail`` holds ``old`` and ``new``: the settings that changed, before and after
     (``default_was`` is the queue that was the default before)."""
@@ -604,6 +676,8 @@ def set_queue(
         rules.check_max_running(max_running)
     if machines != "keep" and machines is not None:
         machines = list(check_selectors(machines))
+    if base != "keep" and base is not None:
+        base = _check_base(base)
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
@@ -618,8 +692,11 @@ def set_queue(
             wanted["max_running"] = max_running
         if machines != "keep":
             wanted["machines"] = machines
+        if base != "keep":
+            wanted["base"] = base
         have = queue.settings()
         have.setdefault("machines", None)
+        have.setdefault("base", None)
         new = {k: v for k, v in wanted.items() if have[k] != v}
         old = {k: have[k] for k in new}
         if default and not queue.is_default:
@@ -634,6 +711,8 @@ def set_queue(
         if "machines" in new:
             text = None if new["machines"] is None else json.dumps(new["machines"])
             db.execute("UPDATE queues SET machines = ? WHERE id = ?", (text, queue.id))
+        if "base" in new:
+            db.execute("UPDATE queues SET base = ? WHERE id = ?", (new["base"], queue.id))
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
         return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
@@ -906,6 +985,7 @@ def _ensure_in(
         pass
     else:
         settings = queue.settings()
+        settings.setdefault("base", None)
         kept = any(settings[key] != value for key, value in details.items())
         return HandOver(queue, False, kept)
     if (why := _cannot_make(db, spec.name, now)) is not None:
@@ -922,6 +1002,8 @@ def _ensure_in(
         now=now,
         actor=actor,
     )
+    if spec.base is not None:
+        db.execute("UPDATE queues SET base = ? WHERE id = ?", (spec.base, queue_id))
     queue = _get(db, queue_id)
     _event(db, queue_id, now, actor, "add", {}, queue.settings())
     return HandOver(queue, True)

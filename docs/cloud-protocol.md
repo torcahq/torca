@@ -486,6 +486,12 @@ The result has `host`, `labels`, `old` (for Undo: `host.labels` with `old`), `ch
 any), `machine_hosts` (the hosts with a fresh report that match now) and `machines_ok` (whether one of
 them takes work); the record `host` carries `labels`. All are new optional fields.
 
+`queue.add` and `queue.set` take `base`, the base branch of the queue's tickets that name none (a
+branch name; in `queue.set` the word `none` clears it, and `old` for Undo says `none` when there was
+none). The record `tqueue` carries `base` (`null`: the project's `base_branch` decides). The record
+`ticket` carries `base`, the branch its job uses: the ticket's own, else its queue's, else the
+project's. Both are `state` fields and new optional ones.
+
 ### `project.set`
 
 The same `[cloud] queue_actions` setting also turns on `project.set`, the same code as `torca project set`:

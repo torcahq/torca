@@ -542,6 +542,24 @@ def test_backup_and_restore_keep_queues(store: Store, tmp_path: Path) -> None:
     ]
 
 
+def test_backup_and_restore_keep_the_bases(store: Store, tmp_path: Path) -> None:
+    queue_store.add_queue(store, "rel", base="release/2", actor=ME)
+    ticket, _ = store.add_ticket(project="api", title="t", created_by=ME, base="milestone/7")
+    data = store.path.parent
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    folder, _ = backup.create_backup(data, config_dir, target=tmp_path / "backups")
+    queue_store.set_queue(store, "rel", base=None, actor=ME)
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET base = NULL")
+    restore_module.restore(restore_module.check(folder, data))
+    restored = Store(store.path, clock=store.clock)
+    assert queue_store.find_queue(restored, "rel")[0].base == "release/2"
+    kept = restored.get_ticket(ticket.id)
+    assert kept is not None
+    assert kept.base == "milestone/7"
+
+
 # --------------------------------------------------------------------------------- upgrade
 
 

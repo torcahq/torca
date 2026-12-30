@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from torca.bases import check_base
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
 from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
@@ -84,6 +85,11 @@ class StoryTicket(_Model):
     )
     release: ShortText | None = Field(
         default=None, description="The release the ticket belongs to."
+    )
+    base: Annotated[str, AfterValidator(check_base)] | None = Field(
+        default=None,
+        description="The branch the job clones from and its pull request targets; else the "
+        "queue's, else the project's base_branch.",
     )
     queue: QueueRef = Field(
         default=None,

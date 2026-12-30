@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from torca import queues as rules
+from torca.bases import check_base
 from torca.cli.common import CliOptions, emit_json, options
 from torca.control import queues as control
 from torca.machines import MachinesError, format_machines, parse_machines
@@ -41,6 +42,26 @@ MachinesOpt = Annotated[
         help="The machines it may use: any, or hosts and labels (a host matches by either).",
     ),
 ]
+BaseOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--base",
+        metavar="BRANCH|none",
+        help="The base branch of its tickets that name none; 'none' clears it.",
+    ),
+]
+
+
+def _base(value: str | None) -> str | None:
+    """``"keep"`` when not given, ``None`` for ``none``, else the branch."""
+    if value is None:
+        return "keep"
+    if value == "none":
+        return None
+    try:
+        return check_base(value)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="--base") from None
 
 
 def _machines(value: str | None) -> tuple[str, ...] | str | None:
@@ -175,6 +196,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("max running", _limit(q.max_running)),
         ("route", q.route or "-"),
         ("machines", _clean(format_machines(q.machines))),
+        ("base", _clean(q.base or "-")),
         ("projects", _clean(", ".join(q.projects)) or "-"),
         ("tickets", f"{q.running} running, {q.ready} ready, {q.held} held"),
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
@@ -203,11 +225,13 @@ def add_command(
     max_running: MaxRunningOpt = None,
     default: DefaultOpt = False,
     machines: MachinesOpt = None,
+    base: BaseOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
     limit = _max_running(max_running)
     bound = _machines(machines)
+    branch = _base(base)
     with _failures():
         view = control.add_queue(
             _config(chosen),
@@ -217,6 +241,7 @@ def add_command(
             max_running=None if limit == "keep" else limit,  # type: ignore[arg-type]
             default=default,
             machines=None if bound == "keep" else bound,
+            base=None if branch == "keep" else branch,
         )
     _report(chosen, json_output, view)
 
@@ -230,6 +255,7 @@ def set_command(
     max_running: MaxRunningOpt = None,
     default: DefaultOpt = False,
     machines: MachinesOpt = None,
+    base: BaseOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
@@ -239,9 +265,10 @@ def set_command(
         and max_running is None
         and not default
         and machines is None
+        and base is None
     ):
         raise typer.BadParameter(
-            "give --priority, --weight, --max-running, --default or --machines"
+            "give --priority, --weight, --max-running, --default, --machines or --base"
         )
     limit = _max_running(max_running)
     bound = _machines(machines)
@@ -254,6 +281,7 @@ def set_command(
             max_running=limit,  # type: ignore[arg-type]
             default=default,
             machines=bound,
+            base=_base(base),
         )
     _report(chosen, json_output, view)
 

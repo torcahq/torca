@@ -393,6 +393,13 @@ class WorkItem(BaseModel):
     state: ItemState = ItemState.READY
     start_ref: str | None = None
     push_to: str | None = None
+    #: The base branch the ticket or its queue names, or that it kept since it was first claimed;
+    #: ``None`` leaves it to the project (:func:`torca.bases.item_base`).
+    base: str | None = None
+    #: Where ``base`` came from: ``ticket`` or ``queue:<name>``.
+    base_source: str | None = None
+    #: ``base`` was resolved when the ticket was first claimed and stays.
+    base_kept: bool = False
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)

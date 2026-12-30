@@ -45,6 +45,7 @@ from torca.plugins import (
     TrackerUnavailable,
     WorkItem,
 )
+from torca.queue_store import queue_bases
 from torca.store import Store, StoreError, Ticket
 
 if TYPE_CHECKING:
@@ -185,8 +186,10 @@ class TicketsTracker:
         secrets: SecretResolver | None = None,
         *,
         store: Store | None = None,
+        torca_config: TorcaConfig | None = None,
     ) -> None:
         self.name = name
+        self.torca_config = torca_config
         if store is None:
             configured = (config or {}).get("data_dir")
             with _errors():
@@ -205,12 +208,12 @@ class TicketsTracker:
             ready = self.store.list_tickets(
                 [ItemState.READY], limit=limit, unblocked=True, per_project=True
             )
-            return [self._item(t) for t in ready]
+            return self._items(ready)
 
     def list_claimed(self) -> list[WorkItem]:
         """Claimed, running and in-review tickets; ``extra["claim_id"]`` is None once released."""
         with _errors():
-            return [self._item(t) for t in self.store.list_tickets(_CLAIMED)]
+            return self._items(self.store.list_tickets(_CLAIMED))
 
     def get(self, ref: ItemRef) -> WorkItem | None:
         """The ticket as a work item, or ``None``."""
@@ -219,7 +222,7 @@ class TicketsTracker:
             return None
         with _errors():
             ticket = self.store.get_ticket(ticket_id)
-        return None if ticket is None else self._item(ticket)
+        return None if ticket is None else self._items([ticket])[0]
 
     # ----------------------------------------------------------------------------------- claiming
 
@@ -241,9 +244,21 @@ class TicketsTracker:
                 return ClaimResult(ok=False, reason="claim id already used")
             # The compare-and-swap: of two claimers, only one finds the row unclaimed.
             won = db.execute(
-                "UPDATE tickets SET state = ?, claim_id = ?, runs = ?"
+                "UPDATE tickets SET state = ?, claim_id = ?, runs = ?,"
+                # The base it resolved to is kept from the first claim on (LEAN-TICKET-BASE).
+                " base_pin_from = CASE WHEN base_pin IS NULL THEN ? ELSE base_pin_from END,"
+                " base_pin = COALESCE(base_pin, ?)"
                 " WHERE id = ? AND state IN (?, ?) AND claim_id IS NULL AND runs < ?",
-                (ItemState.CLAIMED, claim_id, run, ticket_id, *_CLAIMABLE, run),
+                (
+                    ItemState.CLAIMED,
+                    claim_id,
+                    run,
+                    item.base_source if item.base else None,
+                    item.base or "",
+                    ticket_id,
+                    *_CLAIMABLE,
+                    run,
+                ),
             ).rowcount
             if not won:
                 if before.claim_id is not None:
@@ -413,7 +428,10 @@ class TicketsTracker:
                 self.store.move(db, ticket, ItemState.READY, body=note, clear_claim=True)
             if reset:
                 db.execute(
-                    "UPDATE tickets SET attempts = 0, infra_failures = 0 WHERE id = ?",
+                    # A fresh start also takes the base again from the ticket, its queue or the
+                    # project (LEAN-TICKET-BASE).
+                    "UPDATE tickets SET attempts = 0, infra_failures = 0,"
+                    " base_pin = NULL, base_pin_from = NULL WHERE id = ?",
                     (ticket.id,),
                 )
                 self.store.record(db, ticket.id, "reset", body=note)
@@ -457,8 +475,28 @@ class TicketsTracker:
             return None
         return once
 
-    def _item(self, t: Ticket) -> WorkItem:
+    def _items(self, tickets: list[Ticket]) -> list[WorkItem]:
+        """The work items of ``tickets``; the queues' base branches are read once."""
+        # A ticket that was claimed keeps what it resolved to (``base_pin``).
+        open_ones = [t for t in tickets if not t.base and t.base_pin is None]
+        queues = queue_bases(self.store, open_ones, self.torca_config)
+        return [self._item(t, queues.get(t.id)) for t in tickets]
+
+    def _item(self, t: Ticket, queue_base: tuple[str, str] | None = None) -> WorkItem:
         item = self._plain_item(t)
+        if t.base_pin is not None:  # ``""``: it resolved to its project's base
+            item = item.model_copy(
+                update={
+                    "base": t.base_pin or None,
+                    "base_source": (t.base_pin_from or "ticket") if t.base_pin else None,
+                    "base_kept": True,
+                }
+            )
+        elif t.base:
+            item = item.model_copy(update={"base": t.base, "base_source": "ticket"})
+        elif queue_base is not None:
+            name, base = queue_base
+            item = item.model_copy(update={"base": base, "base_source": f"queue:{name}"})
         once = self._next_run(t)
         if once is None:
             return item

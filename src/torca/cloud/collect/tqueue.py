@@ -84,6 +84,7 @@ def tqueue_data(
         deleted_at=view.deleted_at,
         old_names=old_names or {},
         machines=view.machines,
+        base=view.base,
         machine_hosts=machine_hosts or [],
         machines_ok=machines_ok,
     )

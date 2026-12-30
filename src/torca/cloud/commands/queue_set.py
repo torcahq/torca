@@ -22,11 +22,19 @@ def _machines(args: SetQueueArgs) -> list[str] | str | None:
     return None if args.machines == "any" else list(args.machines or ())
 
 
+def _base(args: SetQueueArgs) -> str | None:
+    if "base" not in args.model_fields_set:
+        return "keep"
+    return None if args.base == "none" else args.base
+
+
 def _settings(found: object) -> dict[str, object]:
     """``old`` or ``new`` of the change as ``queue.set`` takes it: any machine is ``"any"``."""
     settings: dict[str, object] = dict(found) if isinstance(found, dict) else {}
     if "machines" in settings and settings["machines"] is None:
         settings["machines"] = "any"
+    if "base" in settings and settings["base"] is None:
+        settings["base"] = "none"
     return settings
 
 
@@ -46,6 +54,7 @@ class SetQueue(RequestHandler[SetQueueArgs]):
                 max_running="keep" if args.keeps_max_running else args.max_running,
                 default=bool(args.default),
                 machines=_machines(args),
+                base=_base(args),
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
             )
