@@ -1,7 +1,9 @@
 # Forges
 
-A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. Promote (see [promote.md](promote.md))
-talks to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
+(The GitLab and Gitea forges are packages you install: see [forge-plugins.md](forge-plugins.md).)
+
+A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The merge gate and the batch train
+talk to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
 can be named in a project's `promote_via`.
 
 ## The protocol
@@ -27,7 +29,7 @@ pr_url)` (`MergedPull` or None: the base branch and the merge commit of a merged
 them works as before. The guarded merge, retarget and branch-delete methods of the old merger are gone with it
 ([merger.md](merger.md)).
 
-`torca promote` builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
+The merge gate builds the forge from the plug-in table with the `type` of the `promote_via` publisher, and refuses a
 publisher that is not a forge.
 
 ## GitHub

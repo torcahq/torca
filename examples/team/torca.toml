@@ -10,7 +10,7 @@ enabled = true
 listen  = "127.0.0.1:4220"                 # plain HTTP; put TLS in front of it
 
 [defaults]
-tier = "standard"
+model = "sonnet"
 
 # The agents. Each worker also needs these [runners] tables in its own torca.toml.
 [runners.claude]
@@ -19,29 +19,15 @@ type = "claude_agent"
 [runners.codex]
 type = "codex_cli"
 
-# A two-step chain: Claude takes a ticket, and Codex takes it when Claude is paused, busy or
-# has no free machine.
-[tiers.standard]
-describe = "Everyday changes"
-chain = [
-  { runner = "claude", model = "sonnet" },
-  { runner = "codex", model = "gpt-5" },
-]
-
-# torca repos: workers push results to the Bridge and hold no GitHub token.
-[publishers.store]
-type = "repos"
-
-# Used by the Bridge only, to push branches, open pull requests and merge them.
+# Workers push their branches and open pull requests; the Bridge reads pull requests and merges.
 [publishers.gh]
 type  = "github"
 token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca connect github`
 
 [projects.app]
 repo        = "https://github.com/example-org/app.git"
-publisher   = "store"
-promote     = "on_pass"                    # a result that passes verify becomes a pull request
-promote_via = "gh"
+publisher   = "gh"
+promote_via = "gh"                         # the forge the merge gate works through
 
 [projects.app.verify]
 commands = ["make test"]
@@ -51,8 +37,7 @@ enabled = true                             # merge pull requests one at a time, 
 
 [projects.site]
 repo        = "https://github.com/example-org/site.git"
-publisher   = "store"
-promote_via = "gh"                         # promote by hand: torca promote <ticket>
+publisher   = "gh"
 
 [projects.site.verify]
 commands = ["make test"]

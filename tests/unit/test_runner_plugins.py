@@ -108,10 +108,12 @@ class TestTinyRunnerConformance(RunnerConformance):
 def test_a_builtin_name_cannot_be_taken_by_a_package() -> None:
     with pytest.raises(plugins.DuplicatePluginError, match="two runner plug-ins named 'fake'"):
         plugins._merge(
-            "runner", plugins._merge_entry_points({}, {"fake": "pkg.Other"}), {"fake": "a.B"}
+            "runner",
+            plugins._merge_entry_points("runner", {}, {"fake": "pkg.Other"}),
+            {"fake": "a.B"},
         )
     with pytest.raises(plugins.DuplicatePluginError, match="two runner plug-ins named 'x'"):
-        plugins._merge_entry_points({"x": "a.B"}, {"x": "c.D"})
+        plugins._merge_entry_points("runner", {"x": "a.B"}, {"x": "c.D"})
 
 
 def test_an_entry_point_without_a_class_is_refused(

@@ -2,8 +2,7 @@
 
 With a GitHub App the Bridge talks to GitHub without any personal token: no token per machine, nothing that expires
 and has to be renewed by hand. The Bridge holds the app's private key and asks GitHub for a short-lived token each
-time it needs one. Workers need nothing: on torca repos projects only the Bridge talks to GitHub (see
-[promote.md](promote.md)), and on projects that publish to GitHub directly the Bridge lends each job its tokens
+time it needs one. Workers need nothing: on projects that publish to GitHub the Bridge lends each job its tokens
 ([workers without a GitHub token](#workers-without-a-github-token)).
 
 ## Set-up in 3 steps
@@ -35,7 +34,7 @@ time it needs one. Workers need nothing: on torca repos projects only the Bridge
 
    [projects.web]
    repo = "https://github.com/example-org/web.git"
-   publisher = "store"   # a "repos" publisher
+   publisher = "gh"
    promote_via = "gh"
    ```
 
@@ -69,7 +68,7 @@ The app is private and asks for exactly these repository permissions, no more:
 |---|---|---|
 | Contents | read and write | push the result branches |
 | Pull requests | read and write | open pull requests and read their state |
-| Issues | read and write | the [GitHub Issues feeder](github-issues.md): read, label, comment and close issues |
+| Issues | read and write | the [GitHub Issues feeder](../plugins/torca-tracker-github-issues/docs/github-issues.md): read, label, comment and close issues |
 | Metadata | read | required by GitHub for every app |
 
 There is **no Workflows permission**: a GitHub App without it cannot push changes to `.github/workflows/`, so an

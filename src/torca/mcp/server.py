@@ -192,7 +192,7 @@ def plan_prompt(plan: str) -> str:
     return (
         "Turn the plan below into torca tickets.\n\n"
         "1. Call torca_guide (or read torca://guide) to learn the story file format, the "
-        "required sections, the projects, tiers and sizes of this installation.\n"
+        "required sections and the projects of this installation.\n"
         "2. Write one torca.tickets/1 story file: one ticket per small, independent change, "
         "each body with every required section, `after` for tickets that need another first.\n"
         "3. Call tickets_validate with the file and fix every error it reports.\n"

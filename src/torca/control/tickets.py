@@ -62,7 +62,7 @@ class TicketError(Exception):
 
 
 class UnknownChoice(TicketError):
-    """A tier or size the configuration does not have (exit 2)."""
+    """A value or setting torca does not take (exit 2)."""
 
 
 class Stale(TicketError):
@@ -125,6 +125,8 @@ class LineInput(BaseModel):
     model: Filled | None = None
     timeout_s: Annotated[int, Field(gt=0)] | None = None
     max_turns: Annotated[int, Field(gt=0)] | None = None
+    #: Tiers and sizes left torca (LEAN-TIERS-OUT); a ticket that names one is refused, with a
+    #: message that names ``model``. The fields stay so that the refusal is that message.
     tier: Filled | None = None
     size: Filled | None = None
     labels: list[Filled] | None = None
@@ -238,7 +240,7 @@ class TicketView(ViewModel):
     title: str
     project: str
     priority: int
-    #: The ticket's own tier and size, not what it resolves to.
+    #: The tier and size of a ticket made before they left torca; ignored (``ticket show`` says so).
     tier: str | None
     size: str | None
     runs: int
@@ -438,10 +440,14 @@ def _creator() -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
-def _check_choice(kind: str, name: str | None, known: Collection[str]) -> None:
-    if name is not None and name not in known:
-        valid = ", ".join(sorted(known)) or f"none ([{kind}s] is empty)"
-        raise UnknownChoice(f'unknown {kind} "{name}"; valid {kind}s: {valid}')
+def _refuse_removed(ticket: LineInput) -> None:
+    """A new ticket cannot name a tier or a size: they left torca (LEAN-TIERS-OUT)."""
+    named = [name for name in ("tier", "size") if getattr(ticket, name, None) is not None]
+    if named:
+        raise UnknownChoice(
+            f"{' and '.join(named)} {'is' if len(named) == 1 else 'are'} no longer part of torca: "
+            "name the `model` of the ticket instead (or leave it out for the project's model)"
+        )
 
 
 def _add(
@@ -457,8 +463,7 @@ def _add(
     route = ticket.route if isinstance(ticket, NewTicket) else None
     if route is not None and route not in ctx.config.routes:
         raise NotFound(f'no route "{route}" in the configuration')
-    _check_choice("tier", ticket.tier, ctx.config.tiers)
-    _check_choice("size", ticket.size, ctx.config.sizes)
+    _refuse_removed(ticket)
     # An explicit priority stands as before; a ticket without one follows the tracker, also when
     # the tracker's first word comes later.
     if ticket.priority is not None:
@@ -546,8 +551,6 @@ def _insert_ticket(
             timeout_s=ticket.timeout_s,
             max_turns=ticket.max_turns,
             route=route,
-            tier=ticket.tier,
-            size=ticket.size,
         ),
     )
 

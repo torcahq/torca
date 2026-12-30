@@ -66,7 +66,10 @@ def validate(config_path: StrPath | None, host_config_path: StrPath | None) -> V
             )
     warnings.extend(
         Failure(file=file, key=redact(key), message=message)
-        for file, key, message in removed_settings(config_path)
+        for file, key, message in [
+            *removed_settings(config_path),
+            *removed_settings(host_config_path, host=True),
+        ]
     )
     return ValidationView(ok=not failures, failures=failures, warnings=warnings)
 

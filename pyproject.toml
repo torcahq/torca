@@ -41,6 +41,10 @@ dev = [
     "torca-runner-codex",
     "torca-runner-gemini",
     "torca-runner-shell",
+    # The forge and tracker plug-ins of `plugins/`: their tests, and the core tests that need one.
+    "torca-forge-gitea",
+    "torca-forge-gitlab",
+    "torca-tracker-github-issues",
     # A local SMTP server for the tests of the `smtp` notifier.
     "aiosmtpd>=1.4",
     "hypothesis>=6",
@@ -76,6 +80,9 @@ members = ["plugins/*"]
 torca-runner-codex = { workspace = true }
 torca-runner-gemini = { workspace = true }
 torca-runner-shell = { workspace = true }
+torca-forge-gitea = { workspace = true }
+torca-forge-gitlab = { workspace = true }
+torca-tracker-github-issues = { workspace = true }
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
@@ -114,13 +121,14 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "PT", "RUF", "ANN", "TID251
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ANN", "TID251"]
 "plugins/*/tests/**" = ["S101", "ANN", "TID251"]
+"plugins/*/src/*/testing.py" = ["S101", "ANN", "TID251"]
 # Throwaway Prefect experiments, not shipped.
 "spike/**" = ["S", "ANN"]
 
 [tool.mypy]
 python_version = "3.12"
 files = ["src", "tests", "plugins"]
-mypy_path = "src:plugins/torca-runner-codex/src:plugins/torca-runner-gemini/src:plugins/torca-runner-shell/src"
+mypy_path = "src:plugins/torca-runner-codex/src:plugins/torca-runner-gemini/src:plugins/torca-runner-shell/src:plugins/torca-forge-gitea/src:plugins/torca-forge-gitlab/src:plugins/torca-tracker-github-issues/src"
 explicit_package_bases = true
 strict = true
 plugins = ["pydantic.mypy"]
@@ -131,13 +139,13 @@ disallow_any_decorated = true
 
 # The shipped test helpers are strict, except for the `Any` rules above.
 [[tool.mypy.overrides]]
-module = ["torca.testing.*"]
+module = ["torca.testing.*", "torca_forge_gitea.testing", "torca_forge_gitlab.testing"]
 disallow_any_explicit = false
 disallow_any_decorated = false
 
 # Tests are type-checked, but not strictly.
 [[tool.mypy.overrides]]
-module = ["tests.*", "test_codex_cli", "test_codex_conformance", "test_codex_evidence", "test_gemini_cli", "test_gemini_conformance", "test_gemini_evidence", "test_shell", "test_classify", "test_shell_conformance"]
+module = ["tests.*", "test_codex_cli", "test_codex_conformance", "test_codex_evidence", "test_gemini_cli", "test_gemini_conformance", "test_gemini_evidence", "test_shell", "test_classify", "test_shell_conformance", "test_gitea", "test_gitea_errors", "test_gitea_forge", "test_gitlab", "test_gitlab_errors", "test_gitlab_forge", "test_github_api", "test_github_trusted", "test_github_feeder", "test_github_sync", "test_forge_tracker_plugins", "test_tracker_config", "test_github_app_auth", "test_flow_outage", "test_bridge_flow"]
 check_untyped_defs = true
 disallow_any_explicit = false
 disallow_any_decorated = false
@@ -198,7 +206,6 @@ module = [
     "torca.core.steps.landing_act",
     "torca.core.train",
     "torca.doctor",
-    "torca.flows.github_issues",
     "torca.flows.job",
     "torca.flows.reconcile",
     "torca.flows.report",
@@ -219,8 +226,6 @@ module = [
     "torca.prefect_io",
     "torca.prefect_server",
     "torca.promote",
-    "torca.publishers.gitea",
-    "torca.publishers.gitlab",
     "torca.queue_store",
     "torca.redact",
     "torca.runners.claude_agent.child",
@@ -234,8 +239,10 @@ module = [
     "torca_runner_codex.*",
     "torca_runner_gemini.*",
     "torca_runner_shell.*",
+    "torca_forge_gitea.*",
+    "torca_forge_gitlab.*",
+    "torca_tracker_github_issues.*",
     "torca.storyfile",
-    "torca.trackers.github_api",
     "torca.trackers.tickets",
 ]
 disallow_any_explicit = false

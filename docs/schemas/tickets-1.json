@@ -72,6 +72,20 @@
           "description": "The repository of a configured project, as owner/name or URL.",
           "title": "Repo"
         },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model of the job; else the project's, else [defaults]'s.",
+          "title": "Model"
+        },
         "tier": {
           "anyOf": [
             {
@@ -83,7 +97,7 @@
             }
           ],
           "default": null,
-          "description": "How hard the ticket is.",
+          "description": "No longer part of torca: a ticket that names it is refused.",
           "title": "Tier"
         },
         "size": {
@@ -97,7 +111,7 @@
             }
           ],
           "default": null,
-          "description": "How big the ticket is.",
+          "description": "No longer part of torca: a ticket that names it is refused.",
           "title": "Size"
         },
         "after": {

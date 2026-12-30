@@ -60,8 +60,9 @@ Do these once, before the first tag that should be published:
       upload; it does not reserve the name until then.
 - [ ] On PyPI, add a trusted publisher: owner `torcahq`, repository `torca`, workflow `release.yml`, environment
       `pypi`.
-- [ ] Do the same for the runner packages `torca-runner-codex`, `torca-runner-gemini` and `torca-runner-shell`: each is a
-      PyPI project with its own pending publisher. The `publish` job uploads all four and fails if one has no publisher.
+- [ ] Do the same for the runner packages `torca-runner-codex`, `torca-runner-gemini` and `torca-runner-shell`, the forge
+      packages `torca-forge-gitea` and `torca-forge-gitlab`, and `torca-tracker-github-issues`: each is a PyPI project
+      with its own pending publisher. The `publish` job uploads all seven and fails if one has no publisher.
 - [ ] On TestPyPI (a separate account and project), add the same with environment `testpypi`.
 - [ ] In **Settings → Environments**, create `pypi` and `testpypi`. Protect `pypi` with required reviewers, and limit
       both to tags matching `v*` (**Deployment branches and tags**).
@@ -109,8 +110,8 @@ integration and chaos run covers both Prefect versions: the `floor` and `latest`
 | 3–7 | _not mapped to a test in this repository_ | _to fill from PLAN (g)_ | _to fill_ | _to fill_ |
 | 8 | Jobs under the bwrap sandbox | [`test_sandbox.py`](../tests/integration/test_sandbox.py) | _to fill_ | not run on `main` yet |
 | 9 | Eviction under disk pressure | [`test_eviction.py`](../tests/integration/test_eviction.py) | _to fill_ | not run on `main` yet |
-| 10 | End to end: torca repos, promote, squash merge, `done` (SPEC acceptance 10) | [`test_repos_promote_e2e.py`](../tests/integration/test_repos_promote_e2e.py) | _not in this ticket's CI list_ | _to fill from PLAN (g)_ |
-| 11 | A remote host joins through the gateway and runs a `repos` job over HTTPS | [`test_gateway_acceptance.py`](../tests/integration/test_gateway_acceptance.py) | _to fill_ | not run on `main` yet |
+| 10 | _removed with torca repos and promote ([removed-repos.md](removed-repos.md))_ | | | |
+| 11 | _removed with the gateway's git route ([removed-repos.md](removed-repos.md))_ | | | |
 
 The numbers are those the test docstrings give (`M2 acceptance N`). Chaos C11 calls its check "acceptance item 8"
 ([`test_c11_secret_leak.py`](../tests/chaos/test_c11_secret_leak.py)), which may be a different list. Check the

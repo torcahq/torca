@@ -216,25 +216,5 @@ it out of the shell history and the process list. `join` then:
 
 - runs the usual host checks and the `gateway` check above; the token is never printed.
 
-### torca repos over HTTPS
-
-On a worker with `[bridge] token`, a project that publishes to torca repos clones and pushes
-`<gateway>/git/<project>.git` ([git over the gateway](gateway-git.md)) instead of the `ssh://` or
-`file://` URL: the JobSpec carries the entry's path on the gateway as `repo.http_path`, and the
-gateway is `[bridge] api_url` without its `/api`. The token goes to git as
-`http.<gateway>/.extraHeader = Authorization: Bearer …` through the `GIT_CONFIG_COUNT`,
-`GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0` variables of git's own processes: it is never on a
-command line, in the clone's `.git/config` or in the agent's or verify commands' environment, and
-git sends it only to URLs under the gateway (a context repo on another host gets no header). No
-SSH key is needed. These variables need git 2.31 or newer; an older git ignores them and the
-gateway refuses the clone with `401`.
-
-A worker without a token, or a JobSpec without `repo.http_path` (from an older Bridge), keeps the
-SSH and `file://` rules of [torca repos](repos-ssh.md); a worker on the Bridge machine still uses
-the entry on disk when it finds it.
-
-`allowed_repos` is checked against the URL the worker actually uses, so on such a host it lists
-the gateway's URL, for example `https://bridge.example.org/git/app.git`.
-
 After `torca hosts token revoke`, the next poll of the worker (within the gateway's 10 second
-cache) is refused with `401`; clones and pushes are refused the same way.
+cache) is refused with `401`.

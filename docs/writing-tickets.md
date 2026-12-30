@@ -6,7 +6,7 @@ have read it.
 
 ## Ask a planning agent
 
-The guide is made from your configuration: the required sections, tiers, sizes and projects. Run it where your
+The guide is made from your configuration: the required sections and projects. Run it where your
 `torca.toml` is:
 
 ```sh
@@ -17,7 +17,7 @@ torca ticket guide --json
 Then ask the agent to read it first, for example:
 
 > Run `torca ticket guide` and read all of it. Then plan the work below as small tickets and write them to
-> `stories.yaml` in the format it describes. Use only the tiers, sizes and projects it lists, give every ticket each
+> `stories.yaml` in the format it describes. Use only the projects it lists, give every ticket each
 > required section, and use `after` where a ticket needs another one first.
 
 If the agent cannot run commands on that machine, paste the guide's output into the request.
@@ -84,7 +84,6 @@ tickets:
 | `title` | **required**: one line of at most 256 characters |
 | `body` | **required**: markdown with a `## <name>` heading per required section, at most `[intake] max_body_bytes` |
 | `project` or `repo` | **required**, one of the two: a configured project, or its repository |
-| `tier`, `size` | a configured tier and size |
 | `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |
@@ -122,7 +121,7 @@ torca ticket list --source example-tracker --source-type task
 
 In a story file and in a line of `torca ticket add --json -`, `source` is an object with these keys; quote values that
 look like numbers (`rev: "7"`). `external_ref` alone decides whether a ticket exists already: two tickets may have the
-same source. Imported [GitHub issues](github-issues.md) have their source filled in.
+same source. Imported [GitHub issues](../plugins/torca-tracker-github-issues/docs/github-issues.md) have their source filled in.
 
 ## Groups and releases
 

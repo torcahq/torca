@@ -46,13 +46,11 @@ See [config-migrate.md](config-migrate.md).
 | `retry` | table | empty | retries of failed runs |
 | `intake` | table | empty | the dispatcher |
 | `reconcile` | table | empty | repair passes |
-| `repos` | table | empty | torca repos |
+| `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | empty | the merge gate |
 | `gateway` | table | empty | the gateway |
-| `tiers` | tables | none | how hard a ticket is |
-| `sizes` | tables | none | how big a ticket is |
-| `tickets` | table | empty | story files and ticket kinds |
+| `tickets` | table | empty | story files |
 | `events` | table | empty | forwarding of lifecycle events |
 | `cloud` | table | none | the connection to torca Cloud; without it nothing connects |
 
@@ -81,17 +79,16 @@ See [up.md](up.md).
 
 ### torca.toml: `[defaults]`
 
-See [Tiers and sizes](#tiers-and-sizes).
+See [Which model a ticket takes](#which-model-a-ticket-takes).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `model` | string | `sonnet` | model, unless the project or ticket says otherwise |
 | `timeout_s` | duration | `2h` | time limit of a job |
 | `max_turns` | integer | `200` | turn limit of the agent |
+| `budget_usd` | number | none | cost limit per job, as the SDK estimates it, for a ticket and project that set none |
 | `runner` | string | `claude` | a `[runners.<name>]` |
 | `route` | string | `default` | a `[routes.<name>]` |
-| `tier` | string | none | a `[tiers.<name>]` |
-| `size` | string | none | a `[sizes.<name>]` |
 | `git` | table | empty | commit identity of all projects |
 
 ### torca.toml: `[defaults.git]`, `[projects.<name>.git]`
@@ -106,7 +103,7 @@ See [Commit identity](#commit-identity). A key a project leaves unset comes from
 
 ### torca.toml: `[projects.<name>]`
 
-See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](promote.md). Projects may also live in `projects/*.toml`.
+See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may also live in `projects/*.toml`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -115,8 +112,6 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `max_turns` | integer | from `[defaults]` | turn limit |
 | `runner` | string | from `[defaults]` | a `[runners.<name>]` |
 | `route` | string | from `[defaults]` | a `[routes.<name>]` |
-| `tier` | string | from `[defaults]` | a `[tiers.<name>]` |
-| `size` | string | from `[defaults]` | a `[sizes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
 | `base_branch` | string | `main` | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
@@ -139,8 +134,8 @@ See [jobs.md](jobs.md), [connect-github.md](connect-github.md) and [promote.md](
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
 | `budget` | table | empty | this project's caps per day and month |
-| `promote` | `manual` or `on_pass` | `manual` | torca repos only: `on_pass` promotes a passing result; see [below](#torca-repos-and-promote) |
-| `promote_via` | string | none | torca repos only: the `github`, `gitea` or `gitlab` publisher that promotes; required with `on_pass` |
+| `promote` | `manual` or `on_pass` | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
+| `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the merge gate and the batch train work through |
 | `gate` | table | empty | the merge gate for this project |
 | `landing` | table | empty | how results land |
 | `weight` | integer | `1` | **not used any more** (a warning of `torca config validate`): the project's queue has the share; see [Fair share](#fair-share) |
@@ -210,7 +205,7 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 | `ci_timeout_s` | duration | from `[gate]` | how long to wait for pending checks |
 | `method` | `merge`, `squash` or `rebase` | from `[gate]` | how the gate merges |
 | `required_checks` | list of strings | from `[gate]` | checks whose failure blocks |
-| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) (torca repos projects) |
+| `mode` | `serial` or `batch` | `serial` | `serial` merges one at a time; `batch` lands approved results with the [batch train](gate.md#batch-train) |
 | `max_batch` | integer | `12` | at most this many results in one batch candidate |
 | `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
 
@@ -228,7 +223,7 @@ See [landing.md](landing.md).
 
 ### torca.toml: `[runners.<name>]`
 
-See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in keys](#plug-in-keys). `[runners.claude]` is built in.
+See [accounts.md](accounts.md) and the [runner plug-in keys](#plug-in-keys). `[runners.claude]` is built in.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -243,7 +238,7 @@ See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in key
 
 ### torca.toml: `[trackers.<name>]`
 
-See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` takes keys besides `type`.
+See [github-issues.md](../plugins/torca-tracker-github-issues/docs/github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` (the package `torca-tracker-github-issues`, see [forge-plugins.md](forge-plugins.md)) takes keys besides `type`. Without the package, a `github_issues` tracker is a config error that names it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -259,13 +254,13 @@ See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](gi
 
 ### torca.toml: `[publishers.<name>]`
 
-See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md), [repos.md](repos.md) and the [publisher plug-in keys](#plug-in-keys).
+See [forges.md](forges.md), [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md), [forge-gitlab.md](../plugins/torca-forge-gitlab/docs/forge-gitlab.md) (the packages `torca-forge-gitea` and `torca-forge-gitlab`, see [forge-plugins.md](forge-plugins.md)) and the [publisher plug-in keys](#plug-in-keys).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `type` | string | **required** | `github` (the worker opens the pull request), `repos` (the worker pushes to the Bridge's torca repos), `gitea` or `gitlab` (for `promote_via`) |
-| `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. Not for `repos` |
-| `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. Not for `repos` |
+| `type` | string | **required** | `github` (the worker opens the pull request), `gitea` or `gitlab` (for `promote_via` only: they merge for the gate and cannot publish from a worker). `repos` is removed and refused ([removed-repos.md](removed-repos.md)) |
+| `token` | secret ref | `""` | the Bridge's fallback for `read_token`; workers use `host.toml` `[secrets]`. |
+| `read_token` | secret ref | `""` | used on the Bridge to read pull-request state. |
 | `api_url` | string | the public server | API address of your own server; used by the Bridge, not yet by workers |
 | `auth` | `token` or `app` | `token` | `app`: the Bridge mints [GitHub App](github-app.md) tokens; no `token` or `read_token`. As `promote_via`, or as a project's own `publisher`: then workers hold no token and the Bridge lends each job one through the gateway ([how](github-app.md#workers-without-a-github-token)) |
 | `app_id` | integer | none | with `auth = "app"`, the GitHub App's id |
@@ -352,16 +347,6 @@ See [outages.md](outages.md) and [hosts.md](hosts.md).
 A queue a hand-over made closes at a reconcile pass when its work is done; there is nothing to set
 ([ticket-queues.md](ticket-queues.md#closing-a-queue)).
 
-### torca.toml: `[repos]`
-
-See [repos.md](repos.md) and [repos-ssh.md](repos-ssh.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `ssh_host` | string | none | how workers reach the Bridge over SSH, `host` or `user@host`; unset means only a worker on the Bridge machine can use torca repos |
-| `path` | string | `<data_dir>/repos` | folder of the torca repos entries, one `<project>.git` each |
-| `keep_days` | integer | `30` | days after a `done` or `cancelled` ticket's last change before its result branches are pruned; `0` never prunes |
-
 ### torca.toml: `[budget]`
 
 See [budgets.md](budgets.md). A reached cap pauses `all` until the window ends.
@@ -408,64 +393,14 @@ See [gateway.md](gateway.md).
 | `listen` | string | `127.0.0.1:4220` | `HOST:PORT` the gateway listens on, plain HTTP ([more](gateway.md#proxy)) |
 | `prefect_url` | string | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 
-### torca.toml: `[tiers.<name>]`
-
-See [Tiers and sizes](#tiers-and-sizes) and [tiers.md](tiers.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `describe` | string | **required** | what belongs in this tier |
-| `chain` | list of tables | **required** | 1 to 5 steps, each runner at most once |
-| `allow_downgrade` | boolean | `false` | after this tier's steps, the steps of the tiers below follow |
-| `retry_on_next` | boolean | `false` | after a counted failure the next run starts at the next step; see [tiers.md](tiers.md) |
-
-### torca.toml: `[tiers.<name>.chain]`
-
-The steps in `chain`. See [tiers.md](tiers.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `runner` | string | **required** | a `[runners.<name>]` |
-| `model` | string | **required** | model of the step |
-| `budget_factor` | number | `1.0` | the step's budget is the size's `budget_usd` times this |
-
-### torca.toml: `[sizes.<name>]`
-
-See [Tiers and sizes](#tiers-and-sizes). At least one key is set.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `timeout_s` | duration | none | time limit of a job |
-| `max_turns` | integer | none | turn limit |
-| `budget_usd` | number | none | cost limit per job |
-
 ### torca.toml: `[tickets]`
 
-See [writing-tickets.md](writing-tickets.md) and [kinds.md](kinds.md).
+See [writing-tickets.md](writing-tickets.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
-| `kinds` | tables | none | `[tickets.kinds]`, one entry per `kind:<name>` label |
-| `label_prefix` | table | empty | how the labels torca reads begin |
-
-### torca.toml: `[tickets.kinds]`
-
-Each entry is `<name> = { tier, describe }`. See [kinds.md](kinds.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `tier` | string | **required** | default tier of a ticket with this kind; a `[tiers.<name>]` |
-| `describe` | string | `""` | shown by `torca ticket guide` |
-
-### torca.toml: `[tickets.label_prefix]`
-
-See [kinds.md](kinds.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `kind` | string | `kind:` | how a kind label begins |
 
 ### torca.toml: `[cloud]`
 
@@ -523,7 +458,7 @@ See [hosts.md](hosts.md) and [worker-service.md](worker-service.md).
 | `pass_env` | list of strings | `[]` | names of environment variables jobs may see |
 | `guards` | table | empty | when this host declines work |
 | `secrets` | table | `{}` | tokens of this host |
-| `repos` | table | empty | SSH access to torca repos |
+| `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `janitor` | table | empty | cleanup of finished job folders |
 | `sandbox` | table | empty | sandboxing of jobs |
 
@@ -559,15 +494,6 @@ See [hosts.md](hosts.md) and [platforms/wsl2.md](platforms/wsl2.md).
 
 Free names, each a secret ref, default none. The publisher token is the entry named like the publisher, else `github_token`. See [operations.md](operations.md#tokens). Not used for a project whose publisher has `auth = "app"`: its jobs borrow their tokens from the Bridge with `[bridge] token`.
 
-### host.toml: `[repos]`
-
-See [repos-ssh.md](repos-ssh.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `ssh_key` | string | none | private key file this worker uses for the Bridge's torca repos |
-| `ssh_command` | string | none | a full ssh command for that, as in `GIT_SSH_COMMAND` |
-
 ### host.toml: `[janitor]`
 
 See [janitor.md](janitor.md).
@@ -597,7 +523,7 @@ See [sandbox.md](sandbox.md). The limits apply to the `systemd` modes only.
 
 A channel or publisher takes these keys in its own table. A runner reads the keys of
 `[runners.<name>]` listed here; keys marked `options.` go in `[runners.<name>.options]`. The types `stdout`
-(channel), `gitlab` and `repos` (publishers) add no keys.
+(channel) and `gitlab` (publisher) add no keys.
 
 ### Channel `command`
 
@@ -664,7 +590,7 @@ See [forges.md](forges.md#required-checks).
 
 ### Publisher `gitea`
 
-See [forge-gitea.md](forge-gitea.md).
+See [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -732,43 +658,30 @@ torca sets these on the jobs it makes for [landing](landing.md) and the [batch t
 | `keep_both` | list of strings | `[]` | `options.`: globs of files whose additive conflicts keep both sides |
 | `empty_commit` | boolean | `false` | `options.`: make an empty commit when the merge changed nothing |
 
-## Tiers and sizes
+## Which model a ticket takes
 
-A tier says how hard a ticket is and picks the runner and model. A size says how big it is and sets limits. So a
-ticket can say `high` and `L` instead of naming a model and limits. Both tables are optional; without them nothing
-changes.
+A ticket names its model, or takes the model of its project, or of `[defaults]`. There are three layers, from lowest
+to highest precedence: `[defaults]`, the project, the ticket. A key a layer leaves out comes from the layer below.
+A ticket can say `model`, `timeout_s`, `max_turns`, `budget_usd`, `runner` and `route`; a project the same; `[defaults]`
+the same. `budget_usd` is passed only if the chosen runner enforces budgets (`enforce_budget`).
 
 ```toml
-[tiers.standard]
-describe = "Everyday changes"
-chain = [{ runner = "claude", model = "sonnet" }]
-
-[tiers.high]
-describe = "Protocols, security, concurrency, git plumbing"
-chain = [{ runner = "claude", model = "opus" }]
-
-[sizes.M]
-timeout_s = 5400
-max_turns = 200
-budget_usd = 6
-
 [defaults]
-tier = "standard"   # optional
-size = "M"          # optional
+model = "sonnet"
+
+[projects.api]
+model = "opus"   # every ticket of api, unless the ticket names another
 ```
 
-A ticket may name a `tier` and a `size` too. There are three layers, from lowest to highest precedence: `[defaults]`,
-the project, the ticket. In a project or a ticket, its own keys (`model`, `runner`, `timeout_s`, `max_turns`,
-`budget_usd`) beat the `tier` and `size` it names. In `[defaults]` it is the other way round: its `tier` and `size`
-beat its keys, which always have values.
+`torca ticket show <id>` ends with a "Resolved" block (`resolved` with `--json`): runner, model and limits, each with
+the layer that set it (`ticket`, `project` or `defaults`).
 
-So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket's tier beats the project's `model`. A size changes only the limits it names; the
-others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
-chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
-
-Set them with `torca ticket add --tier high --size M`, or `"tier"` and `"size"` in a `--json -` line; a name the
-configuration does not have is refused. `torca ticket show <id>` ends with a "Resolved" block (`resolved` with
-`--json`): tier, size, runner, model and limits, each with the layer that set it, such as `ticket` or `project.size`.
+**Tiers, sizes and kinds are gone.** `[tiers]`, `[sizes]`, `[tickets.kinds]`, `[tickets.label_prefix]`, and `tier` and
+`size` of `[defaults]` and of a project are no longer part of torca. A file that still has them loads: `torca config
+validate` and the start of a Bridge or worker give a warning for each ("no longer part of torca, ignored"), and the
+setting does nothing. Remove them when every Bridge and worker runs this version. A new ticket that names a `tier` or
+`size` is refused; name a `model` instead. A ticket already in the store keeps its `tier` or `size`; the value is
+ignored and `torca ticket show` says so. See [tiers-and-sizes.md](tiers-and-sizes.md).
 
 ## Story tickets
 
@@ -794,47 +707,23 @@ writes it (see [cloud.md](cloud.md)).
 | `[cloud]` | `ticket_actions` | run `ticket.approve`, `ticket.hold`, `ticket.set_priority` and `ticket.move` requests from the service (needs `tickets` in `accept`); lets web accounts start work on the workers; default `false` |
 | `[cloud]` | `queue_actions` | run the `queue.*` requests from the service (needs `tickets` in `accept`); lets web accounts change ticket queues; only administrators should, which the service must check; default `false` |
 
-## torca repos and promote
+## How a project publishes
 
-A project publishes its results in one of two ways, chosen by the `type` of its `publisher`:
-
-- `type = "github"` (the Release 1 path): the worker clones the project's `repo`, pushes the result branch to GitHub and
-  opens the pull request. The worker needs a GitHub token in `host.toml` `[secrets]`, unless the publisher has
-  `auth = "app"`: then the Bridge lends each job its token through the gateway and the worker needs only its host
-  token ([how](github-app.md#workers-without-a-github-token)).
-- `type = "repos"` (torca repos): the worker clones from and pushes to the project's entry on the Bridge,
-  `<[repos] path>/<project>.git`. The Bridge then promotes the result to GitHub with the publisher named in
-  `promote_via`: by hand (`promote = "manual"`), or as soon as the job passes (`promote = "on_pass"`). **A worker needs no
-  GitHub token for a `repos` project**, and a `repos` publisher takes no `token` or `read_token`.
-
-The worker's clone URL comes from the Bridge: `ssh://<ssh_host><entry path>` when `[repos] ssh_host` is set, else
-`file://<entry path>`, which only a worker on the Bridge machine can open. Tickets still name the project's GitHub
-repository (`repo`), so nothing changes for whoever files them.
-
-`torca config validate` refuses: `promote_via` that is not a `github`, `gitea` or `gitlab` publisher; `promote = "on_pass"` or
-`promote_via` on a project whose publisher is not `type = "repos"`; and `promote = "on_pass"` without `promote_via`.
+A project publishes its results through its `publisher`, of `type = "github"`: the worker clones the project's `repo`,
+pushes the result branch to GitHub and opens the pull request. The worker needs a GitHub token in `host.toml`
+`[secrets]`, unless the publisher has `auth = "app"`: then the Bridge lends each job its token through the gateway and
+the worker needs only its host token ([how](github-app.md#workers-without-a-github-token)). `promote_via` names the
+forge publisher the [merge gate](gate.md) and the batch train merge through. torca repos, `promote` and the `repos`
+publisher are removed ([removed-repos.md](removed-repos.md)).
 
 ```toml
 [publishers.github]
 type = "github"
 token = "env:GITHUB_TOKEN"
 
-[publishers.repos]
-type = "repos"
-
-[repos]
-ssh_host = "bridge.example.org"
-
-# The Release 1 path: the worker opens the pull request.
 [projects.api]
 repo = "https://github.com/example-org/api.git"
 publisher = "github"
-
-# torca repos: the worker pushes to the Bridge, which promotes passing results.
-[projects.web]
-repo = "https://github.com/example-org/web.git"
-publisher = "repos"
-promote = "on_pass"
 promote_via = "github"
 ```
 
