@@ -405,7 +405,15 @@ def test_registry_discovers_modules(plugin_root: Path) -> None:
     # The shipped collectors are one per state kind (R3-ONE-COLLECT); one topic source answers
     # ``log:<run key>`` (R3-LOGS); one request handler per request of the contract.
     assert set(registry.collectors()) == {
-        "budget", "host", "pause", "plan", "project", "quota", "run", "ticket", "ticket_text",
+        "budget",
+        "host",
+        "pause",
+        "plan",
+        "project",
+        "quota",
+        "run",
+        "ticket",
+        "ticket_text",
         "tqueue",
     }  # fmt: skip  (the merger's four kinds stay in the contract, with no collector)
     assert set(registry.handlers()) == set(all_requests()) == {
