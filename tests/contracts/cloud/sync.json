@@ -10,7 +10,7 @@
     {
       "kind": "host",
       "key": "worker-1",
-      "rev": "fc250317e4dcf18bd79f7810409ea3d4987408c9245e03c1f9de9a175301474d",
+      "rev": "a755b24f4da469f47ae9c0e048b2b11ddf52c702c2433dca2edd497f1e5cce67",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "host": "worker-1",
@@ -67,7 +67,10 @@
           "from_file": [
             "limit"
           ]
-        }
+        },
+        "labels": [
+          "gpu"
+        ]
       }
     },
     {
@@ -88,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "f7315726a9c3ce24c0a3fe5650e2c6fb8ab098c57097bbff20f77383255f26fe",
+      "rev": "8f95babd03d22a4045042bac4c4c74ac0c377c8b5b7128091c1226b1d24b5d55",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -111,7 +114,15 @@
         "deleted_at": null,
         "old_names": {
           "brisk-otter": "2027-01-15T09:58:00Z"
-        }
+        },
+        "machines": [
+          "host:worker-1",
+          "label:gpu"
+        ],
+        "machine_hosts": [
+          "worker-1"
+        ],
+        "machines_ok": true
       }
     },
     {

@@ -16,6 +16,20 @@ from torca.contracts.cloud.requests.queues import SetQueueArgs
 from torca.control import queues as control
 
 
+def _machines(args: SetQueueArgs) -> list[str] | str | None:
+    if "machines" not in args.model_fields_set:
+        return "keep"
+    return None if args.machines == "any" else list(args.machines or ())
+
+
+def _settings(found: object) -> dict[str, object]:
+    """``old`` or ``new`` of the change as ``queue.set`` takes it: any machine is ``"any"``."""
+    settings: dict[str, object] = dict(found) if isinstance(found, dict) else {}
+    if "machines" in settings and settings["machines"] is None:
+        settings["machines"] = "any"
+    return settings
+
+
 class SetQueue(RequestHandler[SetQueueArgs]):
     NAME = SetQueueArgs.NAME
     SCOPE = SetQueueArgs.SCOPE
@@ -31,9 +45,14 @@ class SetQueue(RequestHandler[SetQueueArgs]):
                 weight=args.weight,
                 max_running="keep" if args.keeps_max_running else args.max_running,
                 default=bool(args.default),
+                machines=_machines(args),
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
             )
         record(ctx, "cloud.queue_set", view.queue.id, view.changed)
         # Undo: ``queue.set`` with ``old`` (and ``default`` true on ``default_was``).
-        return view_result(view, old=view.detail.get("old", {}), new=view.detail.get("new", {}))
+        return view_result(
+            view,
+            old=_settings(view.detail.get("old")),
+            new=_settings(view.detail.get("new")),
+        )

@@ -59,7 +59,8 @@ class Policy(CloudModel):
         default=False,
         description="The Bridge runs the `queue.*` requests (`queue.add`, `queue.set`, "
         "`queue.rename`, `queue.delete`, `queue.restore`, `queue.assign`, `queue.pause`, "
-        "`queue.resume`) and `project.set`. Only administrators may change queues and projects: "
+        "`queue.resume`), `project.set` and `host.labels`. Only administrators may change queues, "
+        "projects and labels: "
         "the service checks the member's role before it signs.",
     )
     requests: list[str] = Field(
