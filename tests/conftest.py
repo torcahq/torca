@@ -100,3 +100,15 @@ def _github_limits_forgotten() -> Iterator[None]:
     github_snapshot.clear_shared()
     yield
     github_snapshot.clear_shared()
+
+
+@pytest.fixture(autouse=True)
+def _no_pause_read_in_unit_tests(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of a story file reads the Bridge's pauses; a unit test has no Bridge to wait for.
+    A test that needs pauses gives its own reader to ``waits.check``."""
+    if "unit" in request.node.path.parts:
+        from torca.control import waits
+
+        monkeypatch.setattr(waits, "read_pauses", lambda plan: [])
