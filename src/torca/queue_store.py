@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -21,12 +21,14 @@ from torca import queues as rules
 from torca.config.schema import TorcaConfig
 from torca.machines import check_selectors
 from torca.model import ItemState
+from torca.queue_spec import QueueSpec
 from torca.store import Store, Ticket
 
 __all__ = [
     "CONFIG_ACTOR",
     "MOVABLE_STATES",
     "Change",
+    "HandOver",
     "Queue",
     "QueueConflict",
     "QueueEvent",
@@ -39,6 +41,7 @@ __all__ = [
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
+    "hand_over_in",
     "list_queues",
     "project_queue_in",
     "queue_events",
@@ -46,6 +49,7 @@ __all__ = [
     "queue_map",
     "queue_of_ticket",
     "queue_shares_in_effect",
+    "queue_spec_problem",
     "rename_queue",
     "restore_queue",
     "set_queue",
@@ -854,6 +858,88 @@ def _assign_in(
         return Change(queue, False, alias)
     _event(db, queue.id, now, actor, "assign", old, new)
     return Change(queue, True, alias, detail=detail)
+
+
+@dataclass(frozen=True, slots=True)
+class HandOver:
+    """The queue a new ticket named. ``created``: it was made for this ticket (or earlier in the
+    same call); ``settings_kept``: details were given for a queue that already existed and differ
+    from its own, and were not applied."""
+
+    queue: Queue
+    created: bool
+    settings_kept: bool = False
+
+
+def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -> str | None:
+    """Why a hand-over naming ``spec`` would be refused (a name held by a deleted queue, or an old
+    name of one), or ``None``. Writes nothing; an existing live queue is no problem."""
+    try:
+        _find(db, spec.name, now)
+    except QueueNotFound:
+        return _holder(db, spec.name, now)
+    return None
+
+
+def _ensure_in(
+    db: sqlite3.Connection,
+    spec: QueueSpec,
+    now: datetime,
+    actor: str,
+    rng: random.Random | None,
+) -> HandOver:
+    """The live queue ``spec`` names (its name or an old name within 30 days), made with the given
+    details when there is none. An existing queue is never changed."""
+    details = spec.details()
+    try:
+        queue, _ = _find(db, spec.name, now)
+    except QueueNotFound:
+        pass
+    else:
+        settings = queue.settings()
+        kept = any(settings[key] != value for key, value in details.items())
+        return HandOver(queue, False, kept)
+    if (why := _holder(db, spec.name, now)) is not None:
+        raise QueueConflict(why)
+    queue_id = _new_id(db, rng or random.SystemRandom())
+    _insert(
+        db,
+        queue_id=queue_id,
+        name=spec.name,
+        priority=spec.priority or "normal",
+        weight=spec.weight or 1,
+        max_running=None if spec.max_running in (None, "none") else int(spec.max_running),
+        route=None,
+        now=now,
+        actor=actor,
+    )
+    queue = _get(db, queue_id)
+    _event(db, queue_id, now, actor, "add", {}, queue.settings())
+    return HandOver(queue, True)
+
+
+def hand_over_in(
+    db: sqlite3.Connection,
+    ticket_id: int,
+    spec: QueueSpec,
+    *,
+    now: datetime,
+    actor: str,
+    config: TorcaConfig | None = None,
+    rng: random.Random | None = None,
+    made: Collection[str] = (),
+) -> HandOver:
+    """Put a new ticket in the queue ``spec`` names, inside the caller's transaction: the queue is
+    made first when it is missing, then the ticket is assigned as ``torca queue assign <q>
+    --ticket <id>`` does (:func:`_assign_in`). Nothing is left when the caller's transaction is
+    rolled back, so a refused ticket leaves no queue.
+
+    ``made`` holds the ids of the queues made earlier in the same call: they stay ``created``."""
+    result = _ensure_in(db, spec, now, actor, rng)
+    if result.queue.id in made:
+        result = HandOver(result.queue, True, result.settings_kept)
+    _assign_in(db, result.queue, None, (), (ticket_id,), now, actor, config)
+    return result
 
 
 def assign_project_in(
