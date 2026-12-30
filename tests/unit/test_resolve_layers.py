@@ -178,7 +178,9 @@ def test_config_validate_warns_about_removed_settings(tmp_path: Path) -> None:
 
     path = tmp_path / "torca.toml"
     path.write_text('[tiers.high]\ndescribe = "Hard"\nchain = []\n[sizes.M]\nmax_turns = 5\n')
-    view = control.validate(path, tmp_path / "absent-host.toml")
+    host = tmp_path / "host.toml"
+    host.write_text("")
+    view = control.validate(path, host)
     assert view.ok
     assert [w.key for w in view.warnings] == ["tiers", "sizes"]
     assert {w.message for w in view.warnings} == {"no longer part of torca, ignored"}
