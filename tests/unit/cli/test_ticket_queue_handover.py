@@ -76,7 +76,6 @@ def test_handover_makes_one_queue_for_three_tickets(store: Store) -> None:
     queue = queue_store.find_queue(store, "clarify")[0]
     assert (queue.priority, queue.weight, queue.max_running) == ("high", 2, 4)
     assert [queue_of(store, i) for i in (1, 2, 3)] == ["clarify"] * 3
-    assert queue_store.queue_shares_in_effect(store)  # made by a person
     events = queue_store.queue_events(store, queue.id)
     assert [e.what for e in events] == ["add", "assign"] + ["assign"] * 2
 
@@ -121,7 +120,6 @@ def test_without_queue_the_result_is_as_before(store: Store) -> None:
     assert json.loads(result.stdout) == {"id": 1, "created": True, "tracker_changed": False}
     _, out = hand(item(2))
     assert out == [{"line": 1, "id": 2, "created": True}]
-    assert not queue_store.queue_shares_in_effect(store)
 
 
 def test_refused_ticket_leaves_no_queue(store: Store) -> None:

@@ -1,5 +1,7 @@
 # Forges
 
+(The GitLab and Gitea forges are packages you install: see [forge-plugins.md](forge-plugins.md).)
+
 A **forge** is where pull requests live: GitHub today, GitLab and Gitea later. The landing watch
 talks to the forge only through the `Forge` protocol in `torca.forges`, so any publisher plug-in that implements it
 can be named in a project's `promote_via`.

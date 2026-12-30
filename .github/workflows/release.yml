@@ -97,7 +97,7 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PWD/dist:/dist:ro" --volume "$PWD/wheelhouse:/wheelhouse" \
             "python:${PYTHON_VERSION}-bookworm" \
-            sh -c 'python -m pip wheel --wheel-dir /wheelhouse "/dist/$1[claude]" /dist/torca_runner_*.whl' sh "$wheel"
+            sh -c 'python -m pip wheel --wheel-dir /wheelhouse "/dist/$1[claude]" /dist/torca_runner_*.whl /dist/torca_forge_*.whl /dist/torca_tracker_*.whl' sh "$wheel"
           tarball="torca-${version}-wheelhouse-linux-$(uname -m)-py${PYTHON_VERSION}.tar.gz"
           tar -czf "$tarball" -C wheelhouse .
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"

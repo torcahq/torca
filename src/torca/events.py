@@ -177,6 +177,8 @@ class JobSubmitted(EventPayload):
     scheduled_at: str | None = None
     route: str | None = None
     runner: str | None = None
+    #: ``tier``, ``tier_step`` and ``failed_step`` are no longer written (LEAN-TIERS-OUT); rows
+    #: of older runs still carry them.
     tier: str | None = None
     tier_step: StrictInt | None = None
     failed_step: StrictInt | None = None

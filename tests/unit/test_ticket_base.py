@@ -201,10 +201,13 @@ def test_a_queue_base_is_one_event_and_the_same_value_writes_nothing(env: Env) -
         queue_store.set_queue(env.store, "ml", base="-bad", actor=ME)
 
 
-def test_a_base_alone_does_not_switch_on_the_queue_rule(env: Env) -> None:
+def test_a_base_change_is_one_queue_event_each(env: Env) -> None:
     queue_store.set_queue(env.store, "default", base="release/2", actor=ME)
     queue_store.set_queue(env.store, "default", base="release/3", actor=ME)
-    assert not queue_store.queue_shares_in_effect(env.store)
+    queue_store.set_queue(env.store, "default", base="release/3", actor=ME)  # same: nothing
+    default = queue_store.find_queue(env.store, "default")[0]
+    sets = [e for e in queue_store.queue_events(env.store, default.id) if e.what == "set"]
+    assert len(sets) == 2
 
 
 # ------------------------------------------------------------------------------------ the store

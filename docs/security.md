@@ -186,9 +186,9 @@ it only the repositories it needs, no admin rights, and no right to change CI wo
 | GitHub fine-grained token | `token` of the `promote_via` publisher | Contents and Pull requests: read and write ([connect](connect-github.md)) |
 | GitHub `read_token` | reading pull requests, fetching the base | Contents and Pull requests: read |
 | GitHub, landing watch | reading CI results | also read access to check runs and commit statuses ([required checks](forges.md#required-checks)) |
-| GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](github-issues.md)) |
-| GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](forge-gitlab.md#token)) |
-| Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](forge-gitea.md)) |
+| GitHub issues feeder | import and mirror issues | Issues: read and write; enough access to read collaborator permissions ([feeder](../plugins/torca-tracker-github-issues/docs/github-issues.md)) |
+| GitLab | `token` | a project access token with `api`, role Developer (Maintainer if only Maintainers may merge); `read_token`: `read_api` ([GitLab](../plugins/torca-forge-gitlab/docs/forge-gitlab.md#token)) |
+| Gitea, Forgejo | `token` | `read:user`, `write:repository`, `write:issue`, on a user with write and no admin rights ([Gitea](../plugins/torca-forge-gitea/docs/forge-gitea.md)) |
 
 - The GitHub App asks for no *Checks* or *Commit statuses* access, so GitHub may refuse the check
   reading with `auth = "app"`.
@@ -220,7 +220,7 @@ agent. torca cannot tell them apart from your own; the limits above are what con
 
 - **GitHub issues feeder.** A label alone runs nothing: the person who applied the ready label must have write
   access or be in `allowed_actors`, and an issue edited afterwards is not imported
-  ([who may trigger work](github-issues.md#who-may-trigger-work)). Read the whole issue before you label it.
+  ([who may trigger work](../plugins/torca-tracker-github-issues/docs/github-issues.md#who-may-trigger-work)). Read the whole issue before you label it.
 - **Other feeders and scripts.** Add their tickets with `--held` (or `"held": true`) and read them before
   `torca ticket approve` ([held tickets](operations.md#held-tickets)).
 - **MCP.** `torca mcp` only adds held tickets and quotes ticket text as untrusted data

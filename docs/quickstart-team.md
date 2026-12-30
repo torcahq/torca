@@ -102,8 +102,8 @@ accepting.
 
 | In `torca.toml` | Effect |
 |---|---|
-| `weight = 2` and `weight = 1` | `app` gets about two jobs for each job of `site` when both have work ([fair share](configuration.md#fair-share)) |
-| `[tiers.standard]` `chain` | Claude first; Codex when Claude is paused, busy or has no free machine ([tier chains](tiers.md)) |
+| `torca queue set app --weight 2` | the queue of `app` gets about two jobs for each job of the queue of `site` when both have work ([fair share](configuration.md#fair-share)) |
+| `[defaults]` `model` | every ticket takes this model, unless its project or the ticket names another ([models](configuration.md#which-model-a-ticket-takes)) |
 | `publisher = "gh"` | the worker pushes its result branch to GitHub and opens the pull request ([connect GitHub](connect-github.md)) |
 | `promote_via = "gh"` | the forge the Bridge reads pull requests through ([landing](landing.md)) |
 | `[budget]` | at most 40 jobs and 20 US dollars a day; then intake pauses until midnight UTC ([budgets](budgets.md)) |

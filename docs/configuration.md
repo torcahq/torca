@@ -50,9 +50,7 @@ See [config-migrate.md](config-migrate.md).
 | `budget` | table | empty | caps of all projects together |
 | `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
 | `gateway` | table | empty | the gateway |
-| `tiers` | tables | none | how hard a ticket is |
-| `sizes` | tables | none | how big a ticket is |
-| `tickets` | table | empty | story files and ticket kinds |
+| `tickets` | table | empty | story files |
 | `events` | table | empty | forwarding of lifecycle events |
 | `cloud` | table | none | the connection to torca Cloud; without it nothing connects |
 
@@ -81,17 +79,16 @@ See [up.md](up.md).
 
 ### torca.toml: `[defaults]`
 
-See [Tiers and sizes](#tiers-and-sizes).
+See [Which model a ticket takes](#which-model-a-ticket-takes).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `model` | string | `sonnet` | model, unless the project or ticket says otherwise |
 | `timeout_s` | duration | `2h` | time limit of a job |
 | `max_turns` | integer | `200` | turn limit of the agent |
+| `budget_usd` | number | none | cost limit per job, as the SDK estimates it, for a ticket and project that set none |
 | `runner` | string | `claude` | a `[runners.<name>]` |
 | `route` | string | `default` | a `[routes.<name>]` |
-| `tier` | string | none | a `[tiers.<name>]` |
-| `size` | string | none | a `[sizes.<name>]` |
 | `git` | table | empty | commit identity of all projects |
 
 ### torca.toml: `[defaults.git]`, `[projects.<name>.git]`
@@ -115,8 +112,6 @@ See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may
 | `max_turns` | integer | from `[defaults]` | turn limit |
 | `runner` | string | from `[defaults]` | a `[runners.<name>]` |
 | `route` | string | from `[defaults]` | a `[routes.<name>]` |
-| `tier` | string | from `[defaults]` | a `[tiers.<name>]` |
-| `size` | string | from `[defaults]` | a `[sizes.<name>]` |
 | `repo` | string | **required** | repository URL, without a user name or token |
 | `base_branch` | string | `main` | where work starts and pull requests go, unless a ticket or its queue names a `base` ([rules](ticket-queues.md#the-base-branch)) |
 | `branch_prefix` | string | `torca` | result branches are pushed below this prefix |
@@ -143,8 +138,8 @@ See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may
 | `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the Bridge reads pull requests through (the landing watch) |
 | `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
 | `landing` | table | empty | how results land |
-| `weight` | integer | `1` | share of the workers against other projects; see [Fair share](#fair-share); the default: `torca project set` wins |
-| `max_running` | integer | unset (no cap) | most jobs of the project queued or running at once; the default: `torca project set` wins |
+| `weight` | integer | `1` | **not used any more** (a warning of `torca config validate`): the project's queue has the share; see [Fair share](#fair-share) |
+| `max_running` | integer | unset (no cap) | **not used any more** (a warning of `torca config validate`): the project's queue has the limit |
 
 #### The tracker key in titles and branches
 
@@ -214,7 +209,7 @@ See [landing.md](landing.md).
 
 ### torca.toml: `[runners.<name>]`
 
-See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in keys](#plug-in-keys). `[runners.claude]` is built in.
+See [accounts.md](accounts.md) and the [runner plug-in keys](#plug-in-keys). `[runners.claude]` is built in.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -229,7 +224,7 @@ See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in key
 
 ### torca.toml: `[trackers.<name>]`
 
-See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` takes keys besides `type`.
+See [github-issues.md](../plugins/torca-tracker-github-issues/docs/github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` (the package `torca-tracker-github-issues`, see [forge-plugins.md](forge-plugins.md)) takes keys besides `type`. Without the package, a `github_issues` tracker is a config error that names it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -245,7 +240,7 @@ See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](gi
 
 ### torca.toml: `[publishers.<name>]`
 
-See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md) and the [publisher plug-in keys](#plug-in-keys).
+See [forges.md](forges.md), [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md), [forge-gitlab.md](../plugins/torca-forge-gitlab/docs/forge-gitlab.md) (the packages `torca-forge-gitea` and `torca-forge-gitlab`, see [forge-plugins.md](forge-plugins.md)) and the [publisher plug-in keys](#plug-in-keys).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -316,7 +311,7 @@ See [queues.md](queues.md) and [Fair share](#fair-share).
 | `max_claims_per_pass` | integer | `10` | most tickets claimed in one pass |
 | `max_body_bytes` | integer | `49152` | longer ticket texts are cut |
 | `max_running_total` | integer | unset (no cap) | most jobs queued or running at once over all projects |
-| `urgent_priority` | integer 0..100 | `100` | tickets with this `priority` or higher go before the fair share |
+| `urgent_priority` | integer 0..100 | `100` | tickets with this `priority` or higher go before the queues' shares |
 
 ### torca.toml: `[reconcile]`
 
@@ -381,64 +376,14 @@ See [gateway.md](gateway.md).
 | `listen` | string | `127.0.0.1:4220` | `HOST:PORT` the gateway listens on, plain HTTP ([more](gateway.md#proxy)) |
 | `prefect_url` | string | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
 
-### torca.toml: `[tiers.<name>]`
-
-See [Tiers and sizes](#tiers-and-sizes) and [tiers.md](tiers.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `describe` | string | **required** | what belongs in this tier |
-| `chain` | list of tables | **required** | 1 to 5 steps, each runner at most once |
-| `allow_downgrade` | boolean | `false` | after this tier's steps, the steps of the tiers below follow |
-| `retry_on_next` | boolean | `false` | after a counted failure the next run starts at the next step; see [tiers.md](tiers.md) |
-
-### torca.toml: `[tiers.<name>.chain]`
-
-The steps in `chain`. See [tiers.md](tiers.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `runner` | string | **required** | a `[runners.<name>]` |
-| `model` | string | **required** | model of the step |
-| `budget_factor` | number | `1.0` | the step's budget is the size's `budget_usd` times this |
-
-### torca.toml: `[sizes.<name>]`
-
-See [Tiers and sizes](#tiers-and-sizes). At least one key is set.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `timeout_s` | duration | none | time limit of a job |
-| `max_turns` | integer | none | turn limit |
-| `budget_usd` | number | none | cost limit per job |
-
 ### torca.toml: `[tickets]`
 
-See [writing-tickets.md](writing-tickets.md) and [kinds.md](kinds.md).
+See [writing-tickets.md](writing-tickets.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
-| `kinds` | tables | none | `[tickets.kinds]`, one entry per `kind:<name>` label |
-| `label_prefix` | table | empty | how the labels torca reads begin |
-
-### torca.toml: `[tickets.kinds]`
-
-Each entry is `<name> = { tier, describe }`. See [kinds.md](kinds.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `tier` | string | **required** | default tier of a ticket with this kind; a `[tiers.<name>]` |
-| `describe` | string | `""` | shown by `torca ticket guide` |
-
-### torca.toml: `[tickets.label_prefix]`
-
-See [kinds.md](kinds.md).
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `kind` | string | `kind:` | how a kind label begins |
 
 ### torca.toml: `[cloud]`
 
@@ -628,7 +573,7 @@ See [forges.md](forges.md#required-checks).
 
 ### Publisher `gitea`
 
-See [forge-gitea.md](forge-gitea.md).
+See [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -696,43 +641,30 @@ torca sets these on the jobs it makes for [landing](landing.md); you normally se
 | `keep_both` | list of strings | `[]` | `options.`: globs of files whose additive conflicts keep both sides |
 | `empty_commit` | boolean | `false` | `options.`: make an empty commit when the merge changed nothing |
 
-## Tiers and sizes
+## Which model a ticket takes
 
-A tier says how hard a ticket is and picks the runner and model. A size says how big it is and sets limits. So a
-ticket can say `high` and `L` instead of naming a model and limits. Both tables are optional; without them nothing
-changes.
+A ticket names its model, or takes the model of its project, or of `[defaults]`. There are three layers, from lowest
+to highest precedence: `[defaults]`, the project, the ticket. A key a layer leaves out comes from the layer below.
+A ticket can say `model`, `timeout_s`, `max_turns`, `budget_usd`, `runner` and `route`; a project the same; `[defaults]`
+the same. `budget_usd` is passed only if the chosen runner enforces budgets (`enforce_budget`).
 
 ```toml
-[tiers.standard]
-describe = "Everyday changes"
-chain = [{ runner = "claude", model = "sonnet" }]
-
-[tiers.high]
-describe = "Protocols, security, concurrency, git plumbing"
-chain = [{ runner = "claude", model = "opus" }]
-
-[sizes.M]
-timeout_s = 5400
-max_turns = 200
-budget_usd = 6
-
 [defaults]
-tier = "standard"   # optional
-size = "M"          # optional
+model = "sonnet"
+
+[projects.api]
+model = "opus"   # every ticket of api, unless the ticket names another
 ```
 
-A ticket may name a `tier` and a `size` too. There are three layers, from lowest to highest precedence: `[defaults]`,
-the project, the ticket. In a project or a ticket, its own keys (`model`, `runner`, `timeout_s`, `max_turns`,
-`budget_usd`) beat the `tier` and `size` it names. In `[defaults]` it is the other way round: its `tier` and `size`
-beat its keys, which always have values.
+`torca ticket show <id>` ends with a "Resolved" block (`resolved` with `--json`): runner, model and limits, each with
+the layer that set it (`ticket`, `project` or `defaults`).
 
-So a project that pins `model` keeps it under a `[defaults]` tier, and a ticket's tier beats the project's `model`. A size changes only the limits it names; the
-others stay as the layers below set them, including those of a lower layer's size. `budget_usd` is passed only if the
-chosen runner enforces budgets (`enforce_budget`). A ticket that names an unknown tier or size waits, with that reason.
-
-Set them with `torca ticket add --tier high --size M`, or `"tier"` and `"size"` in a `--json -` line; a name the
-configuration does not have is refused. `torca ticket show <id>` ends with a "Resolved" block (`resolved` with
-`--json`): tier, size, runner, model and limits, each with the layer that set it, such as `ticket` or `project.size`.
+**Tiers, sizes and kinds are gone.** `[tiers]`, `[sizes]`, `[tickets.kinds]`, `[tickets.label_prefix]`, and `tier` and
+`size` of `[defaults]` and of a project are no longer part of torca. A file that still has them loads: `torca config
+validate` and the start of a Bridge or worker give a warning for each ("no longer part of torca, ignored"), and the
+setting does nothing. Remove them when every Bridge and worker runs this version. A new ticket that names a `tier` or
+`size` is refused; name a `model` instead. A ticket already in the store keeps its `tier` or `size`; the value is
+ignored and `torca ticket show` says so. See [tiers-and-sizes.md](tiers-and-sizes.md).
 
 ## Story tickets
 
@@ -821,37 +753,34 @@ these numbers ([accounts.md](accounts.md)).
 
 ## Fair share
 
-When several projects have ready tickets, the Bridge shares the workers between them by `weight` instead of
-taking the tickets strictly by priority and age:
+Ticket queues share the workers; a project has no weight or limit of its own ([ticket queues](ticket-queues.md)):
+
+```bash
+torca queue set web --weight 2
+torca queue set api --max-running 3
+```
 
 ```toml
-[projects.web]
-weight = 2
-
-[projects.api]
-weight = 1
-max_running = 3
-
 [intake]
 max_running_total = 8
 urgent_priority = 90
 ```
 
-Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by priority and
-age. Then it repeatedly takes the next ticket of the project that is furthest behind its share: the one with the
-lowest number of unfinished jobs (queued or running) divided by its `weight`; a tie goes to the
-project with the larger `weight`, then by priority and age.
-Here `web` gets about two jobs for each job of `api`. Within one project, tickets still go by priority, then age.
+Each pass, the Bridge first takes the urgent tickets (`priority` at or above `urgent_priority`) by queue priority and
+then the line. Then, for queue priority `high`, `normal`, `low`, it repeatedly takes the head of the line of the queue
+that is furthest behind its share: the one with the lowest number of unfinished jobs (queued or running) divided by
+its `weight`; a tie goes to the queue with the larger `weight`, then by priority and age. Here `web` gets about two
+jobs for each job of `api`.
 
-Pauses, the quota reserve and the free slots of the route are checked first, as before. `max_running` caps the
-unfinished jobs of one project and `max_running_total` those of all projects together; urgent tickets respect both
-caps. `torca intake --dry-run` shows why a ticket waits, for example `fair share: project api at max_running 3`,
-`pool at max_running_total 8` or, for a ticket passed over because another project had fewer jobs,
-`fair share: project api is behind`.
+Pauses, the quota reserve and the free slots of the route are checked first, as before. A queue's `max running` caps
+its unfinished jobs and `max_running_total` those of all queues together; urgent tickets respect both caps.
+`torca intake --dry-run` shows why a ticket waits, for example `queue api is at its limit of 3`,
+`pool at max_running_total 8` or, for a ticket passed over because another queue was further behind its share,
+`behind queue web`.
 
-The `weight` and `max_running` of a project in this file are its defaults. A value set with `torca project set`
-(or from the web app) is kept in the Bridge's store and wins from the next intake pass, without a restart, until
-it is reset; see [ticket-queues.md](ticket-queues.md#a-projects-queue-share-and-limit).
+`weight` and `max_running` in `[projects.<p>]` are not used any more: `torca config validate` warns, and a value
+set with `torca project set` before is kept in the store and not used (see
+[the upgrade](ticket-queues.md#the-upgrade-to-one-rule)).
 
 ## Event sinks
 

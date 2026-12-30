@@ -2,8 +2,9 @@
 
 ``intake`` and ``reconcile`` run on an interval, ``report`` only when a job flow submits it. All
 three are served by one ``prefect.serve()`` call in this process, so the Bridge needs no work
-pool, queue or second worker of its own; only the ``job`` deployment lives on the pool. With a
-``github_issues`` tracker configured, ``github_issues`` is served too, on the intake interval.
+pool, queue or second worker of its own; only the ``job`` deployment lives on the pool. A tracker
+plug-in that has a flow (entry-point group ``torca.tracker_flows``, for example ``github_issues``)
+gets it served too when a tracker of its type is configured, on the intake interval.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
-from torca import paths, prefect_io
+from torca import paths, plugins, prefect_io
 from torca.config.schema import TorcaConfig
 
 if TYPE_CHECKING:
@@ -26,8 +27,9 @@ if TYPE_CHECKING:
 #: Folder (below the data folder) that holds the Prefect client settings of the Bridge.
 PREFECT_HOME_DIR = "prefect-client"
 
-#: The control flows, by the name their deployment has on the server.
-CONTROL_FLOWS = ("intake", "reconcile", "report", "github_issues")
+#: The control flows of the core, by the name their deployment has on the server. A tracker
+#: plug-in adds its own (:func:`tracker_flows`).
+CONTROL_FLOWS = ("intake", "reconcile", "report")
 
 #: File (in the data folder) that a running Bridge holds an exclusive ``flock`` on.
 LOCK_NAME = "bridge.lock"
@@ -88,7 +90,7 @@ def configure_prefect(cfg: TorcaConfig) -> None:
 
 
 def _default_flows() -> dict[str, Flow[..., Any]]:
-    from torca.flows.github_issues import github_issues
+
     from torca.flows.intake import intake
     from torca.flows.reconcile import reconcile
     from torca.flows.report import report
@@ -97,13 +99,17 @@ def _default_flows() -> dict[str, Flow[..., Any]]:
         "intake": intake,
         "reconcile": reconcile,
         "report": report,
-        "github_issues": github_issues,
     }
 
 
-def feeds_github_issues(cfg: TorcaConfig) -> bool:
-    """Whether a ``github_issues`` tracker is configured, so the feeder flow is served."""
-    return any(t.type == "github_issues" for t in cfg.trackers.values())
+def tracker_flows(cfg: TorcaConfig) -> dict[str, Flow[..., Any]]:
+    """The flow of each installed tracker plug-in that has one and is configured, by flow name."""
+    out: dict[str, Flow[..., Any]] = {}
+    for type_ in sorted({t.type for t in cfg.trackers.values()}):
+        flow = plugins.load_tracker_flow(type_)
+        if flow is not None:
+            out[flow.name] = flow
+    return out
 
 
 def control_deployments(
@@ -113,8 +119,9 @@ def control_deployments(
 
     ``intake`` and ``reconcile`` get an interval schedule and a deployment concurrency limit of 1
     that cancels a run that would overlap the running one; ``report`` has neither.
-    ``github_issues`` is there only when :func:`feeds_github_issues`, and scheduled as ``intake``.
-    ``flows`` replaces the flow functions (tests only), by name.
+    The flows of tracker plug-ins (:func:`tracker_flows`) are there only for a configured tracker
+    of their type, and scheduled as ``intake``. ``flows`` replaces the flow functions (tests
+    only), by name; a name that is not a core flow is a tracker flow.
     """
     # Imported here, not from prefect.client, which only torca.prefect_io may import.
     from prefect.deployments.runner import ConcurrencyLimitConfig  # type: ignore[attr-defined]
@@ -138,9 +145,10 @@ def control_deployments(
         ),
         chosen["report"].to_deployment(name, tags=["torca"]),
     ]
-    if feeds_github_issues(cfg):
+    wanted = tracker_flows(cfg)
+    for flow_name in sorted(wanted):
         deployments.append(
-            chosen["github_issues"].to_deployment(
+            chosen.get(flow_name, wanted[flow_name]).to_deployment(
                 name,
                 interval=timedelta(seconds=cfg.intake.poll_interval_s),
                 concurrency_limit=one_at_a_time,

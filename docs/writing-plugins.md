@@ -5,7 +5,7 @@ You can extend torca from your own repository and test against the suites torca 
 ## What a third party can plug in
 
 torca loads trackers, publishers and notifiers from its own built-in table ([plugin-config.md](plugin-config.md)), and
-**runners** also from installed packages (below). For the rest, from your own package you have two ways in:
+**runners, forges and trackers** also from installed packages (below). For the rest, from your own package you have two ways in:
 
 | You want | Write | Test it with |
 |---|---|---|
@@ -62,8 +62,35 @@ class TestCodexConformance(RunnerConformance):
         return CodexCliRunner(environ={"PATH": "/nonexistent"})
 ```
 
-From a checkout of this repository, `uv sync` installs the three packages (they are workspace members), and
+From a checkout of this repository, `uv sync` installs the packages of `plugins/` (they are workspace members), and
 `uv run pytest plugins` tests them.
+
+## Forge and tracker packages
+
+A **forge** is a publisher that also opens, checks and merges pull requests (`torca.forges.Forge`). It is registered
+like a runner, in the group `torca.publishers`; the name is the `type` of `[publishers.<name>]`.
+`plugins/torca-forge-gitlab` is the example:
+
+```toml
+[project.entry-points."torca.publishers"]
+gitlab = "torca_forge_gitlab.publisher:GitlabPublisher"
+```
+
+A **tracker** is registered in `torca.trackers`; the name is the `type` of `[trackers.<name>]`, and the keys of the table
+other than `type` go to the class's nested `Config` model ([plugin-config.md](plugin-config.md)). A tracker that needs
+a deployment of its own on the Bridge, as the GitHub Issues feeder does, names its Prefect flow in a second group. The
+Bridge serves it, on the intake interval with a concurrency limit of 1, when a tracker of that type is configured:
+
+```toml
+[project.entry-points."torca.trackers"]
+github_issues = "torca_tracker_github_issues.tracker:GithubIssuesTracker"
+
+[project.entry-points."torca.tracker_flows"]
+github_issues = "torca_tracker_github_issues.flow:github_issues"
+```
+
+A forge package passes `torca.testing.conformance.forge.ForgeConformance`. A `type` of a package of this repository
+that is not installed is a config error that names the package ([forge-plugins.md](forge-plugins.md)).
 
 ## The public test API
 
