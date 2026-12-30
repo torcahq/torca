@@ -1,6 +1,6 @@
 """The report pass: write one finished job back to its ticket, the store and the notices.
 
-SPEC §3.3 (report part), §3.5, §4.6 T4-T8, §9.1, §8.7, §8.4; R31. The thin Prefect flow is
+The thin Prefect flow is
 :func:`torca.flows.report.report`; everything it does is here, with its I/O passed in as
 :class:`ReportDeps`, so it runs the same against the real services and their doubles.
 
@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol, cast  # noqa: TID251 - existing cast;
 
 from pydantic import ValidationError
 
-from torca.bases import item_base
+from torca.bases import item_base, shown_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
@@ -450,7 +450,7 @@ REMOVED_TRACKERS = (REMOVED_MERGER_TRACKER, REMOVED_TRAIN_TRACKER)
 
 
 def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
-    """Carry out what follows ``result`` (SPEC §9.1) exactly once; safe to call again.
+    """Carry out what follows ``result`` exactly once; safe to call again.
 
     Raises :class:`~torca.plugins.TrackerUnavailable` (and Prefect's ``PrefectUnavailable``) so
     that the flow retries; nothing is half done in a way a retry cannot finish.
@@ -540,10 +540,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,
-        base=item_base(item, cfg.projects[plan.project].base_branch).name
+        base=item_base(item, shown_base(cfg.projects[plan.project])).name
         if plan.project in cfg.projects
         else None,
-        project_base=cfg.projects[plan.project].base_branch
+        project_base=shown_base(cfg.projects[plan.project])
         if plan.project in cfg.projects
         else None,
     )
@@ -669,7 +669,7 @@ def _apply_transition(plan: _Plan, result: JobResult, key: JobKey, deps: ReportD
         return
     counted: _CountedLit = _COUNTED_LIT[plan.counted]
     note = f"run r{key.run}: {plan.outcome.value}"
-    # T2 first when the outcome's edge does not start at `claimed` (reviewer note, SPEC §4.6).
+    # T2 first when the outcome's edge does not start at `claimed`.
     if item.state is ItemState.CLAIMED and not _edge_allowed(ItemState.CLAIMED, target):
         tracker.set_state(ref, ItemState.RUNNING, f"run r{key.run} accepted")
     ticket_id = _ticket_id(ref)

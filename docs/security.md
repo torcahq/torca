@@ -194,6 +194,7 @@ it only the repositories it needs, no admin rights, and no right to change CI wo
   reading with `auth = "app"`.
 - Never give a worker's token the Workflows permission, and leave `workflow_push` off
   ([why](connect-github.md#workflow-files)).
+- A job never pushes to the ticket's base branch, nor to the repository's default branch as the remote reports it. `protected_branches` (names and globs such as `release/*`, in a repository profile and in `[defaults]`) adds more. The worker checks this before it pushes, from the job spec. A job spec without the field (a Bridge older than this release) keeps `main`, `stage` and `dev`. If the remote's default branch cannot be read, a `push_to` of `main` or `master` is refused.
 - Protect base branches on the forge and require your checks there. Whoever holds a token that can merge is bound
   by that protection, not by torca.
 - The GitHub App's private key is a file in the Bridge's secrets folder, and therefore in every backup.

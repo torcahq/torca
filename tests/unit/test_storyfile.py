@@ -137,9 +137,21 @@ def test_tier_and_size_are_problems(tmp_path: Path) -> None:
     ]
 
 
+def test_free_text_without_headings_is_accepted(tmp_path: Path) -> None:
+    assert CONFIG.tickets.required_sections == []
+    assert check(tmp_path, ticket(body="Make the export faster; see the report page.")) == []
+
+
 def test_missing_section(tmp_path: Path) -> None:
     body = "## Why\n\n### What to build\n\n```\n## Tests\n```\n"
-    assert check(tmp_path, ticket(body=body)) == [
+    required = CONFIG.model_copy(
+        update={
+            "tickets": CONFIG.tickets.model_copy(
+                update={"required_sections": ["Why", "What to build", "Tests"]}
+            )
+        }
+    )
+    assert check(tmp_path, ticket(body=body), config=required) == [
         ("a", "body", 'missing section "## What to build"'),
         ("a", "body", 'missing section "## Tests"'),
     ]

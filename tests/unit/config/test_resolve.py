@@ -355,3 +355,33 @@ def test_runner_options_carry_repo_settings_and_permission_mode():
         "repo_settings": "instructions_only",
         "max_thinking": 1,
     }
+
+
+# ------------------------------------------------------------------------- neutral defaults
+
+
+def test_a_repository_with_default_branch_trunk_needs_no_setting(monkeypatch):
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "trunk")
+    result = spec(project="web")
+    assert result.repo.base_branch == "trunk"
+
+
+def test_an_unreadable_default_branch_is_a_refusal_not_main(monkeypatch):
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: None)
+    with pytest.raises(ResolveError, match="set base_branch"):
+        spec(project="web")
+    # A ticket that names its base does not need the remote's answer.
+    assert spec(make_item(base="release/2"), project="web").repo.base_branch == "release/2"
+
+
+def test_no_pull_request_label_and_the_protected_branches_travel_in_the_spec():
+    plain = spec(project="web")
+    assert plain.publish.pr_labels == []
+    assert plain.publish.protected_branches == []
+    cfg = make_cfg(
+        defaults={"protected_branches": ["stage"]},
+        projects__web={"protected_branches": ["release/*", "stage"], "pr_labels": ["bot"]},
+    )
+    result = spec(project="web", cfg=cfg)
+    assert result.publish.protected_branches == ["stage", "release/*"]
+    assert result.publish.pr_labels == ["bot"]

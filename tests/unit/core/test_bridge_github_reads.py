@@ -240,7 +240,7 @@ class Env:
         ticket, _ = self.store.add_ticket(project=project, title=f"t{number}", created_by="cli:t")
         tid = ticket.id
         branch = f"torca/{tid}-t/r1"
-        self.gh.add(slug, number, branch, base=self.config.projects[project].base_branch)
+        self.gh.add(slug, number, branch, base=self.config.projects[project].base_branch or "main")
         ref = ItemRef(tracker="tickets", id=str(tid))
         item = self.tracker.get(ref)
         assert item is not None

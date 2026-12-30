@@ -187,6 +187,7 @@ def test_a_pass_that_cannot_publish_the_bindings_holds_only_bound_queues(
     assert "could not be published" in why.text
 
     monkeypatch.undo()
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "main")
     again = intake_pass(env.deps())
     assert [c.item.ref.id for c in again.selected] == [str(web[0])]
     published = env.prefect.variables["torca_machines"]

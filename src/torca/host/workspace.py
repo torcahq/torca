@@ -1,8 +1,7 @@
 """A job's workspace on a host: layout, git, push rules, after-job hook, clean-up stage 1.
 
-SPEC §11.7 (layout and clean-up stage 1), §10.2 (credential-free workspace, deny-globs), §5.3 and
-R31 F19 (push rules), §8.7 (clone and push errors the job flow may retry), §9.2 (fencing), R31 F4
-(``start_ref``, ``push_to``), F8 (``after_job``) and the local mirror.
+Layout, the credential-free clone and deny-globs, the push rules, the clone and push errors the job
+flow may retry, fencing, ``start_ref`` and ``push_to``, ``after_job`` and the local mirror.
 
 Layout of one job directory::
 
@@ -76,8 +75,8 @@ __all__ = [
     "AFTER_JOB_TIMEOUT_S",
     "DEFAULT_DENY_GLOBS",
     "LEFTOVERS_MESSAGE",
+    "LEGACY_PROTECTED_BRANCHES",
     "MIRROR_FETCH_TIMEOUT_S",
-    "PROTECTED_BRANCHES",
     "CredentialLeak",
     "DeniedFile",
     "Fenced",
@@ -232,7 +231,7 @@ def read_job_meta(path: Path) -> JobMetaFile:
 
 
 AFTER_JOB_TIMEOUT_S = 60.0
-"""Timeout of each ``after_job`` command (R31 F8)."""
+"""Timeout of each ``after_job`` command."""
 
 MIRROR_FETCH_TIMEOUT_S = 60.0
 """Timeout of the best-effort fetch that refreshes the local mirror before a clone."""
@@ -242,12 +241,14 @@ PUSH_TIMEOUT_S = 300.0
 FETCH_TIMEOUT_S = 300.0
 LOCAL_GIT_TIMEOUT_S = 300.0
 
-PROTECTED_BRANCHES = frozenset({"main", "stage", "dev"})
-"""Branches a job never pushes to, whatever ``push_to`` says; the project's base branch is added per
-push (R31 F19)."""
+LEGACY_PROTECTED_BRANCHES = frozenset({"main", "stage", "dev"})
+"""The branches a job spec from an older Bridge (no ``protected_branches``) never pushes to."""
+
+UNREADABLE_DEFAULT_PROTECTED = frozenset({"main", "master"})
+"""Refused as ``push_to`` when the remote's default branch cannot be read."""
 
 DEFAULT_DENY_GLOBS = (".env*", "*.pem", "id_*", "*.key", "credentials*.json")
-"""Files a result may not add unless the project allows it (SPEC §10.2 ``secrets.deny_globs``)."""
+"""Files a result may not add unless the project allows it."""
 
 LEFTOVERS_MESSAGE = "torca: uncommitted agent changes"
 """Message of the commit that :meth:`Workspace.commit_leftovers` makes."""
@@ -385,7 +386,7 @@ class GitError(WorkspaceError):
 
 
 class BaseMissing(GitError):
-    """The base branch of the job does not exist on the remote (LEAN-TICKET-BASE); retrying will
+    """The base branch of the job does not exist on the remote; retrying will
     not make it appear. ``branch`` names it."""
 
     def __init__(self, branch: str) -> None:
@@ -399,16 +400,16 @@ class TransientGitError(GitError):
 
 
 class CredentialLeak(WorkspaceError):
-    """A credential was found in a ``.git/config`` of the workspace (SPEC §10.2); the job ends as
+    """A credential was found in a ``.git/config`` of the workspace; the job ends as
     ``infra_failure``."""
 
 
 class PushRefused(WorkspaceError):
-    """The push breaks a push rule (R31 F19, R16 context repos) or the remote rejected it."""
+    """The push breaks a push rule or the remote rejected it."""
 
 
 class DeniedFile(PushRefused):
-    """The result adds a file that matches a deny-glob (SPEC §10.2). ``paths`` lists them."""
+    """The result adds a file that matches a deny-glob. ``paths`` lists them."""
 
     def __init__(self, paths: Sequence[str]) -> None:
         self.paths = list(paths)
@@ -426,7 +427,7 @@ class IdentityRefused(PushRefused):
 
 
 class Fenced(WorkspaceError):
-    """The fencing check right before the push failed (SPEC §9.2); nothing was pushed."""
+    """The fencing check right before the push failed; nothing was pushed."""
 
 
 # ----------------------------------------------------------------------------------------- helpers
@@ -615,7 +616,7 @@ class Workspace:
         process_host: ProcessHost | None = None,
         base_env: Mapping[str, str] | None = None,
     ) -> Workspace:
-        """Create ``<scratch>/jobs/<job_key_slug>/`` with the layout of SPEC §11.7 and write
+        """Create ``<scratch>/jobs/<job_key_slug>/`` with the layout above and write
         ``meta.json`` (phase ``preparing``).
 
         Folders are created with mode 0700. An existing job directory is an error: every run gets a
@@ -794,7 +795,7 @@ class Workspace:
         is gone. Otherwise a plain clone.
 
         The working branch starts at ``start_ref`` when set (a branch of the remote, a tag or a
-        commit; R31 F4), else at the tip of ``base_branch``. Returns that start commit, which is
+        commit), else at the tip of ``base_branch``. Returns that start commit, which is
         also kept as :attr:`base_commit` and in ``meta.json``.
 
         Raises :class:`CredentialLeak` if a ``.git/config`` holds a credential afterwards,
@@ -876,7 +877,7 @@ class Workspace:
     def check_no_credentials(self, token: str | SecretValue | None = None) -> None:
         """Raise :class:`CredentialLeak` if any ``.git/config`` in ``repo/`` (the clone's and the
         context repositories') holds a credential: a URL with user information, an
-        ``http.extraheader``, a credential helper, or the token itself (SPEC §10.2)."""
+        ``http.extraheader``, a credential helper, or the token itself."""
         value = _secret(token)
         configs = [self.repo / ".git" / "config"]
         configs += [self.repo / dest / ".git" / "config" for dest in self._context_dests]
@@ -902,7 +903,7 @@ class Workspace:
         *,
         token_for: Callable[[str], str | SecretValue | None] | None = None,
     ) -> None:
-        """Clone each context repository (R16) by its git URL into ``repo/<dest>``, add ``/<dest>/``
+        """Clone each context repository by its git URL into ``repo/<dest>``, add ``/<dest>/``
         to ``.git/info/exclude``, and check it for credentials. A later :meth:`push` whose commit
         range touches ``dest`` is refused.
 
@@ -1051,24 +1052,57 @@ class Workspace:
 
     # --------------------------------------------------------------------------------------- push
 
+    def remote_default_branch(self) -> str | None:
+        """The branch the remote's ``HEAD`` pointed at when the clone was made (``origin/HEAD``),
+        or ``None`` when the clone does not know it."""
+        try:
+            done = self._git(
+                "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False
+            )
+        except GitError:
+            return None
+        if done.exit_code != 0:
+            return None
+        out = done.stdout_tail.strip().splitlines()
+        name = out[-1].strip() if out else ""
+        return name.removeprefix("origin/") or None
+
+    def protected_patterns(self) -> list[str]:
+        """The names and globs a job never pushes to besides the base and the remote's default
+        branch: the job spec's ``protected_branches``, or for a spec that has none (an older
+        Bridge) the former fixed names."""
+        spec = self.spec.publish if self.spec is not None else None
+        if spec is None or spec.protected_branches is None:
+            return sorted(LEGACY_PROTECTED_BRANCHES)
+        return list(spec.protected_branches)
+
     def check_push_ref(
         self, ref: str, *, branch_prefix: str, push_to: str | None, base_branch: str
     ) -> bool:
-        """Check ``ref`` against the push rules (R31 F19) and return True if it is ``push_to``
-        (which may only be fast-forwarded).
+        """Check ``ref`` against the push rules and return True if it is ``push_to`` (which may
+        only be fast-forwarded).
 
         Allowed: a branch under ``<branch_prefix>/``, or exactly ``push_to``. Always refused:
-        ``main``, ``stage``, ``dev`` and ``base_branch``, even when ``push_to`` names one. Raises
+        ``base_branch``, the remote's default branch, and the names and globs of the job's
+        ``protected_branches``, even when ``push_to`` names one. When the remote's default branch
+        cannot be read, ``push_to`` may not be ``main`` or ``master``. Raises
         :class:`PushRefused`.
         """
         name = _branch_name(ref)
         prefix = branch_prefix.strip("/")
         if not _valid_branch(name):
             raise PushRefused(f"{ref!r} is not a valid branch name")
-        protected = PROTECTED_BRANCHES | {_branch_name(base_branch)}
-        if name in protected:
+        default = self.remote_default_branch()
+        if name == _branch_name(base_branch) or name == default:
             raise PushRefused(f"pushing to {name!r} is never allowed")
-        if push_to is not None and name == _branch_name(push_to):
+        if any(fnmatch.fnmatchcase(name, p) for p in self.protected_patterns()):
+            raise PushRefused(f"pushing to {name!r} is never allowed (protected_branches)")
+        is_push_to = push_to is not None and name == _branch_name(push_to)
+        if is_push_to and default is None and name in UNREADABLE_DEFAULT_PROTECTED:
+            raise PushRefused(
+                f"pushing to {name!r} is not allowed: the repository's default branch is unknown"
+            )
+        if is_push_to:
             return True
         if prefix and name.startswith(prefix + "/"):
             return False
@@ -1145,7 +1179,7 @@ class Workspace:
         *,
         slot: int | None = None,
     ) -> list[ProcessResult | None]:
-        """Run the project's ``after_job`` commands (R31 F8), one after another, each with
+        """Run the project's ``after_job`` commands, one after another, each with
         ``/bin/sh -c`` through ProcessHost with a :data:`AFTER_JOB_TIMEOUT_S` timeout.
 
         Call it in the job flow's ``finally`` path: containers the agent started outlive its process
@@ -1200,7 +1234,7 @@ class Workspace:
         keep_home: bool = False,
         user_home: Path | None = None,
     ) -> None:
-        """Clean-up stage 1 (SPEC §11.7), for the job flow's ``finally`` path.
+        """Clean-up stage 1, for the job flow's ``finally`` path.
 
         Writes ``out/diff.patch`` if it is missing and a base commit is known; deletes every folder
         named in ``policy.rebuildable`` anywhere under ``repo/`` (symlinks are removed, never

@@ -1,4 +1,4 @@
-"""Resolve one ticket and the configuration into one ``JobSpec`` (SPEC §6.1, §4.2, §8.4 step 2).
+"""Resolve one ticket and the configuration into one ``JobSpec``.
 
 Settings come in three layers, each beating the one before: ``[defaults]``, the project, the
 ticket's overrides. A key a layer does not set falls to the layer below.
@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from torca import plugins
-from torca.bases import item_base
+from torca.bases import BaseUnknown, item_base, project_base
 from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
     CleanupPolicy,
@@ -140,7 +140,7 @@ def render_prompt(
 
 
 def effective_priority(item: WorkItem) -> int:
-    """The priority intake sorts by: the item's own, 0 to 100, higher first (SPEC §4.1)."""
+    """The priority intake sorts by: the item's own, 0 to 100, higher first."""
     return min(100, max(0, item.priority))
 
 
@@ -174,7 +174,11 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     ``local_path`` and ``http_path`` of the job spec stay optional and are not filled any more
     (they were the torca repos entry; workers of the previous version still read them)."""
     slug = _repo_slug(item.repo or proj.repo)
-    base = item_base(item, proj.base_branch)
+    try:  # the remote is asked only when neither the ticket nor the profile names the base
+        project = proj.base_branch or ("" if item.base else project_base(proj))
+    except BaseUnknown as error:
+        raise ResolveError(str(error)) from None
+    base = item_base(item, project)
     return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
 
 
@@ -324,10 +328,13 @@ def resolve_job(
         publish=PublishSpec(
             publisher=proj.publisher,
             type=publisher.type if (publisher := cfg.publishers.get(proj.publisher)) else None,
-            # A push onto an existing branch opens no new pull request (R31, F4).
+            # A push onto an existing branch opens no new pull request.
             open_pr=proj.open_pr and item.push_to is None,
             draft=proj.draft,
             pr_labels=list(proj.pr_labels),
+            protected_branches=list(
+                dict.fromkeys([*cfg.defaults.protected_branches, *proj.protected_branches])
+            ),
             title=(
                 None
                 if proj.pr_title == "{title}"

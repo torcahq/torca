@@ -45,6 +45,13 @@ def _never_the_real_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _remote_default_branch_is_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test asks a real remote for its default branch; a repository without a ``base_branch``
+    has ``main`` unless the test patches the same function."""
+    monkeypatch.setattr("torca.core.repo_access.remote_default_branch", lambda url: "main")
+
+
+@pytest.fixture(autouse=True)
 def _never_the_real_state_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:

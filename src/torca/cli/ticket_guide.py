@@ -1,10 +1,11 @@
-"""``torca ticket guide``: how to write a story file for this installation (SPEC §5.1b, R29)."""
+"""``torca ticket guide``: how to write a story file for this installation."""
 
 from typing import Any
 
 import typer
 import yaml
 
+from torca.bases import shown_base
 from torca.cli.common import emit_json, options
 from torca.cli.ticket import JsonFlag, app
 from torca.config.load import load_config
@@ -61,7 +62,7 @@ def guide(config: TorcaConfig) -> GuideView:
         title_max_chars=TITLE_MAX_CHARS,
         max_body_bytes=config.intake.max_body_bytes,
         projects={
-            name: ProjectGuide(repo=project.repo, base_branch=project.base_branch)
+            name: ProjectGuide(repo=project.repo, base_branch=shown_base(project))
             for name, project in sorted(config.projects.items())
         },
         example=_example(config),

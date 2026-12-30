@@ -1,4 +1,4 @@
-"""The base branch of a job (LEAN-TICKET-BASE, ``docs/ticket-queues.md``).
+"""The base branch of a job (``docs/ticket-queues.md``).
 
 A ticket's base is the branch its job clones from and its pull request targets. It is the ticket's
 own ``base``, else its queue's, else the project's ``base_branch``. :func:`resolve_base` is the one
@@ -17,10 +17,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from torca.config.schema import ProjectConfig
     from torca.model import WorkItem
     from torca.store import Ticket
 
-__all__ = ["Base", "check_base", "item_base", "resolve_base", "ticket_base"]
+__all__ = [
+    "Base",
+    "BaseUnknown",
+    "check_base",
+    "item_base",
+    "project_base",
+    "resolve_base",
+    "shown_base",
+    "ticket_base",
+]
 
 #: What ``git check-ref-format --branch`` refuses, as :mod:`torca.codestore` has it.
 _BAD = re.compile(r"(^[-/.+])|/\.|\.\.|//|@\{|^@$|[~^:?*\[\\]|(\.lock|/|\.)$")
@@ -107,3 +117,38 @@ def item_base(item: WorkItem, project_base: str) -> Base:
         source = item.base_source or FROM_TICKET
         return Base(item.base, source, kept=bool(item.base_kept))
     return Base(project_base, FROM_PROJECT)
+
+
+#: What a base shows as before the repository's default branch is known.
+UNKNOWN_BASE = "HEAD"
+
+
+class BaseUnknown(ValueError):
+    """A repository without a ``base_branch`` whose remote does not say its default branch."""
+
+
+def shown_base(project: ProjectConfig) -> str:
+    """The project's base for display and bookkeeping: :func:`project_base`, or
+    :data:`UNKNOWN_BASE` when the default branch cannot be read. A repository the store has
+    checked already has its default branch in the profile, so this asks the network only for
+    one that was never checked."""
+    try:
+        return project_base(project)
+    except BaseUnknown:
+        return UNKNOWN_BASE
+
+
+def project_base(project: ProjectConfig) -> str:
+    """The project's base where a branch name is needed: its ``base_branch`` (the store has
+    filled it with the repository's default branch when it was checked), else the default branch
+    the remote reports now. Raises :class:`BaseUnknown` when that cannot be read."""
+    if project.base_branch:
+        return project.base_branch
+    from torca.core.repo_access import remote_default_branch
+
+    found = remote_default_branch(project.repo)
+    if not found:
+        raise BaseUnknown(
+            f"the default branch of {project.repo} cannot be read; set base_branch for it"
+        )
+    return found

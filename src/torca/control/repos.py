@@ -1,4 +1,4 @@
-"""``torca repo``: the repository profiles, read-only, and ``repo fold`` (LEAN-REPOS-CONFIG).
+"""``torca repo``: the repository profiles, read-only, and ``repo fold``.
 
 A profile is a ``[repos.<name>]`` table of ``torca.toml`` (also ``[projects.<name>]``, the old
 name). The name stays the stored key of its tickets, tags and job keys; only what people read
@@ -18,7 +18,7 @@ from pydantic import JsonValue
 
 from torca import queue_store, repo_store
 from torca import queues as rules
-from torca.bases import check_base
+from torca.bases import check_base, shown_base
 from torca.config.resolve import _repo_slug
 from torca.config.schema import ProjectConfig, TorcaConfig
 from torca.control import NotFound, ViewModel
@@ -129,7 +129,7 @@ def _views(config: TorcaConfig, store: Store) -> list[RepoView]:
             name=name,
             address=config.projects[name].repo,
             publisher=config.projects[name].publisher,
-            base_branch=config.projects[name].base_branch,
+            base_branch=shown_base(config.projects[name]),
             route=config.projects[name].route,
             how=made[name].how if name in made else None,
             created_by=made[name].created_by if name in made else None,

@@ -6,7 +6,9 @@ have read it.
 
 ## Ask a planning agent
 
-The guide is made from your configuration: the required sections and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
+Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and `ticket add` and `ticket edit` then refuse a text without those `## ` headings.
+
+The guide is made from your configuration: the required sections (none unless `[tickets] required_sections` names some) and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
 `torca.toml` is:
 
 ```sh

@@ -1,4 +1,4 @@
-"""The reconcile pass: find what a crash left behind and repair it (SPEC §9, §3.4, §4.7, R31).
+"""The reconcile pass: find what a crash left behind and repair it.
 
 The thin Prefect flow is :func:`torca.flows.reconcile.reconcile`, served by ``torca bridge run``
 every ``[reconcile] interval_s`` with concurrency 1. Everything it does is here, with its I/O passed
@@ -70,6 +70,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast  # noqa: TID251 - existing cast; remove with the type it narrows
 
 from torca import pass_time, paths, plugins
+from torca.bases import project_base
 from torca.codestore import CodeStore, CodeStoreError
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
@@ -809,7 +810,7 @@ class _Pass:
         ended = kind if state.name == kind else f"{kind} ({state.name})"
         cause: Cause | None = None
         if state.type is StateType.CRASHED:
-            # A fenced run, or one whose process died: the host lost the job (M1-E7-S5).
+            # A fenced run, or one whose process died: the host lost the job.
             where = host or "its host"
             detail = f"{HOST_LOST_DETAIL} the run ended {ended} on {where} without a report"
             cause = Cause.HOST_LOST
@@ -848,7 +849,7 @@ class _Pass:
                     continue
                 name = proj.promote_via
                 publisher = self._publisher(name)
-                repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+                repo = RepoRef(url=proj.repo, base_branch=project_base(proj))
             else:
                 name = proj.publisher
                 publisher = self._publisher(name)
@@ -953,7 +954,7 @@ class _Pass:
                     failed.add(project)
                     self._skip(f"merged results of {project}", CodeStoreError(refreshed.reason))
                 continue
-            base = proj.base_branch
+            base = project_base(proj)
             try:
                 merged = code_store.is_merged(project, str(head), base)
             except CodeStoreError as exc:
@@ -995,7 +996,7 @@ class _Pass:
             self._routes(reports, watched, wanted)
 
     def _wanted_routes(self) -> set[str] | None:
-        """Routes a ready ticket waits for (SPEC §8.4 step 3); ``None`` if the tracker failed."""
+        """Routes a ready ticket waits for; ``None`` if the tracker failed."""
         try:
             items = self.deps.tracker.list_ready(READY_LIMIT)
         except (TrackerUnavailable, TrackerError) as exc:
