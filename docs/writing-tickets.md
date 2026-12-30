@@ -183,6 +183,13 @@ tickets:
 - `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). With `touches` the ticket would
   wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
 
+## Looking before you write
+
+Over MCP, `repos_list` gives each repository's base branch, queue and the defaults a ticket gets (model, timeout,
+turns, budget) and whether it is paused; `queues_list` gives each queue's priority, weight, limit and counts; and
+`plan_show` says what starts next and what is held back, with the reason (`code`, `text`, `ticket`, `path`) of each,
+and says so when the last pass is old. They read what `torca repo list`, `torca queue list` and `torca plan` read.
+
 ## What a ticket would wait for
 
 `torca ticket add --from FILE --dry-run` (text and `--json`), the MCP tool `tickets_validate` and the answer of

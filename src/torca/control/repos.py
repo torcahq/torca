@@ -12,6 +12,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue
@@ -19,11 +20,13 @@ from pydantic import JsonValue
 from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.bases import check_base, known_base
-from torca.config.resolve import _repo_slug
+from torca.config.resolve import ResolveError, _repo_slug, resolved_choice
 from torca.config.schema import ProjectConfig, TorcaConfig
+from torca.contracts.parts import ItemRef
 from torca.control import NotFound, ViewModel
 from torca.control.queues import QueueError, actor_here, open_queues
-from torca.model import ItemState
+from torca.model import ItemState, WorkItem
+from torca.redact import redact_model
 from torca.store import Store, StoreError
 
 __all__ = [
@@ -33,6 +36,8 @@ __all__ = [
     "RepoListView",
     "RepoSetView",
     "RepoShowView",
+    "RepoSummary",
+    "RepoSummaryView",
     "RepoView",
     "add_repo",
     "fold_repo",
@@ -41,6 +46,7 @@ __all__ = [
     "remove_repo",
     "set_repo",
     "show_repo",
+    "summarize_repos",
 ]
 
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
@@ -148,6 +154,113 @@ def list_repos(config_path: str | None = None) -> RepoListView:
     config, store = open_queues(config_path)
     with _errors():
         return RepoListView(repos=_views(config, store))
+
+
+class RepoSummary(ViewModel):
+    """What a planning agent needs of a repository before it writes a ticket for it. Every
+    field is always present; ``None`` is unknown or not set (never a guess). No token, secret
+    name or local path."""
+
+    name: str
+    #: The network address without a user name or token; ``None`` for a repository on the
+    #: Bridge's own disk (a path or ``file:``), which is not shown.
+    address: str | None
+    #: ``None``: the repository's default branch, which the Bridge has not read yet.
+    base_branch: str | None
+    #: The name of the queue its tickets that no person moved are in; ``None`` before the store
+    #: has queues.
+    queue: str | None
+    #: What a ticket of this repository runs with when it names nothing: the repository's own
+    #: value, else ``[defaults]``.
+    #: ``None`` for the four values when the repository cannot resolve (an unknown runner).
+    model: str | None
+    timeout_s: float | None
+    max_turns: int | None
+    #: ``None``: no cap, or the runner does not enforce budgets (the job runs without one).
+    budget_usd: float | None
+    #: A pause of the repository, or of everything, is in force; ``None``: the pauses could not
+    #: be read.
+    paused: bool | None
+    running: int
+    ready: int
+    held: int
+
+
+_NETWORK_SCHEMES = ("http", "https", "ssh", "git", "git+ssh", "ssh+git")
+_SCP_FORM = re.compile(r"(?:[^@/\s:]+@)?([^@/\s:.][^@/\s:]+):(?!//)(\S*)")
+
+
+def public_address(address: str) -> str | None:
+    """The address as an agent may see it: no user name or token, and ``None`` for a local
+    repository (an absolute or relative path, ``file:``), whose path is the Bridge's."""
+    if "://" in address:
+        parts = urlsplit(address)
+        if parts.scheme.lower() not in _NETWORK_SCHEMES or not parts.hostname:
+            return None
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        netloc = host if parts.port is None else f"{host}:{parts.port}"
+        return parts._replace(netloc=netloc).geturl()
+    if address.startswith(("/", ".", "~", "file:")):
+        return None
+    scp = _SCP_FORM.fullmatch(address)
+    if scp is None:
+        return None
+    return f"{scp.group(1)}:{scp.group(2)}"
+
+
+class RepoSummaryView(ViewModel):
+    repos: list[RepoSummary]
+    #: The sections every ticket body needs (one list for the installation).
+    required_sections: list[str]
+
+
+def summarize_repos(config_path: str | None = None) -> RepoSummaryView:
+    """:func:`list_repos` with the defaults a ticket gets, its queue and whether it is paused."""
+    from torca.control import pauses
+
+    config, store = open_queues(config_path)
+    with _errors():
+        views = _views(config, store)
+        try:
+            lookup: queue_store.QueueMap | None = queue_store.queue_map(store, config)
+        except queue_store.QueueNotFound:
+            lookup = None
+    scopes = pauses.active_scopes(config)
+    now = datetime.now(UTC)
+    out = []
+    for view in views:
+        # The resolver is the one source of what a ticket that names nothing runs with.
+        blank = WorkItem(
+            ref=ItemRef(tracker="lookup", id="-"),
+            project=view.name,
+            title="-",
+            created_at=now,
+            updated_at=now,
+        )
+        try:
+            chosen = resolved_choice(blank, view.name, config)
+        except ResolveError:
+            chosen = {"model": None, "limits": {}}
+        limits = chosen["limits"]
+        out.append(
+            RepoSummary(
+                name=view.name,
+                address=public_address(view.address),
+                base_branch=view.base_branch,
+                queue=None if lookup is None else lookup.project_queue(view.name).name,
+                model=chosen["model"],
+                timeout_s=limits.get("timeout_s"),
+                max_turns=limits.get("max_turns"),
+                budget_usd=limits.get("budget_usd"),
+                paused=None if scopes is None else bool({"all", f"repo:{view.name}"} & scopes),
+                running=view.running,
+                ready=view.ready,
+                held=view.held,
+            )
+        )
+    return redact_model(
+        RepoSummaryView(repos=out, required_sections=list(config.tickets.required_sections))
+    )
 
 
 def read_repos(config: TorcaConfig, store: Store) -> list[RepoView]:

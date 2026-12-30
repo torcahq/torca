@@ -35,6 +35,7 @@ __all__ = [
     "PauseView",
     "PausesPort",
     "ResumeResult",
+    "active_scopes",
     "connect",
     "pause",
     "pause_view",
@@ -142,6 +143,19 @@ def pause_view(pause: Pause, now: datetime, names: Mapping[str, str] | None = No
         active=pause.active_at(now),
         changed_at=pause.mark,
     )
+
+
+def active_scopes(config: TorcaConfig, *, now: datetime | None = None) -> set[str] | None:
+    """The scopes of the pauses in force now (``all``, ``repo:<name>``, ``queue:<id>``, ...), read
+    only; ``None`` when the Bridge's pauses cannot be read (then nobody can say what is paused)."""
+    from torca.prefect_io import PrefectError
+
+    try:
+        held = connect(config, 3.0).read_pauses().pauses
+    except (PrefectError, ControlError, OSError):
+        return None
+    moment = now or _utc_now()
+    return {str(p.scope) for p in held if p.active_at(moment)}
 
 
 def _set_by() -> str:
