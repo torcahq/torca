@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from torca import machine_store, paths, project_store, queue_store
+from torca import machine_store, paths, queue_store
 from torca.bases import ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
@@ -268,8 +268,8 @@ class _Queues:
 
     queues: dict[str, PlanQueue]
     running: dict[str, int]
-    running_in_queue: dict[tuple[str, str], int]
-    shares: bool
+    run_queue: dict[str, str]
+    """The queue id each unfinished run counts for, by run id (see :func:`_with_queues`)."""
 
 
 def _queue_of(
@@ -285,13 +285,14 @@ def _queue_of(
 def _with_queues(
     deps: IntakeDeps, candidates: list[Candidate], runs: Sequence[RunInfo]
 ) -> tuple[list[Candidate], _Queues | None]:
-    """Give each candidate its queue and count the unfinished runs per queue: by the run's
-    ``torca-queue:<id>`` tag, else (a run submitted before queues, or by the reconciler) by its
-    ticket's present queue. ``None`` when the store has no queues yet. A store that cannot be read
-    ends the pass: planning without the queues would start tickets of a paused or full one."""
+    """Give each candidate its queue and count the unfinished runs per queue: by the present queue
+    of the run's ticket, else (a run without a ticket tag) by its ``torca-queue:<id>`` tag. The tag
+    is the queue the run was made in; a project that was moved to another queue since (the upgrade
+    to one rule) counts for its present one. ``None`` when the store has no queues yet. A store
+    that cannot be read ends the pass: planning without the queues would start tickets of a paused
+    or full one."""
     try:
         lookup = queue_store.queue_map(deps.store, deps.config)
-        shares = queue_store.queue_shares_in_effect(deps.store)
     except queue_store.QueueNotFound as error:
         _log.debug("no ticket queues, planning without them: %s", error)
         return candidates, None
@@ -313,27 +314,26 @@ def _with_queues(
         for c in candidates
     ]
     running: dict[str, int] = {}
-    running_in_queue: dict[tuple[str, str], int] = {}
+    run_queue: dict[str, str] = {}
     for run in runs:
         project = next(
             (t.removeprefix(_PROJECT_TAG) for t in run.tags if t.startswith(_PROJECT_TAG)), ""
         )
         queue = next((t.removeprefix(_QUEUE_TAG) for t in run.tags if t.startswith(_QUEUE_TAG)), "")
-        if queue not in lookup.queues:  # no tag, or a queue deleted since
-            ticket = next(
-                (t.removeprefix(_TICKET_TAG) for t in run.tags if t.startswith(_TICKET_TAG)), ""
-            )
-            tracker, _, ident = ticket.partition("/")
-            if not ident:
-                continue
+        ticket = next(
+            (t.removeprefix(_TICKET_TAG) for t in run.tags if t.startswith(_TICKET_TAG)), ""
+        )
+        tracker, _, ident = ticket.partition("/")
+        if ident:
             route = next(
                 (t.removeprefix(_ROUTE_TAG) for t in run.tags if t.startswith(_ROUTE_TAG)), ""
             )
             queue = _queue_of(deps, lookup, project, ItemRef(tracker=tracker, id=ident), route)
+        elif queue not in lookup.queues:  # no tag, or a queue deleted since
+            continue
         running[queue] = running.get(queue, 0) + 1
-        if project:
-            running_in_queue[queue, project] = running_in_queue.get((queue, project), 0) + 1
-    return with_queue, _Queues(queues, running, running_in_queue, shares)
+        run_queue[run.id] = queue
+    return with_queue, _Queues(queues, running, run_queue)
 
 
 def _candidates(
@@ -761,12 +761,12 @@ def _unpublished_reason(queue: PlanQueue) -> Reason:
     )
 
 
-def _job(run: RunInfo, *, started: bool) -> Job:
+def _job(run: RunInfo, *, started: bool, queue: str | None = None) -> Job:
     return Job(
         project=_tag(run, _PROJECT_TAG),
         route=_tag(run, _ROUTE_TAG),
         runner=_tag(run, _RUNNER_TAG) or None,
-        queue=_tag(run, _QUEUE_TAG),
+        queue=_tag(run, _QUEUE_TAG) if queue is None else queue,
         host=(_tag(run, HOST_TAG_PREFIX) or None) if started else None,
         started_at=run.start_time if started else None,
     )
@@ -778,22 +778,18 @@ def _after_pass(inputs: PlanInputs, submitted: Sequence[Candidate]) -> PlanInput
     by_project = dict(inputs.running_by_project)
     by_runner = dict(inputs.running_by_runner)
     by_queue = dict(inputs.running_by_queue)
-    by_queue_project = dict(inputs.running_by_queue_project)
     for c in submitted:
         project, runner = c.spec.project, c.spec.runner.name
         by_project[project] = by_project.get(project, 0) + 1
         by_runner[runner] = by_runner.get(runner, 0) + 1
         if c.queue:
             by_queue[c.queue] = by_queue.get(c.queue, 0) + 1
-            key = (c.queue, project)
-            by_queue_project[key] = by_queue_project.get(key, 0) + 1
     return dataclasses.replace(
         inputs,
         candidates=[c for c in inputs.candidates if c.item.ref not in gone],
         running_by_project=by_project,
         running_by_runner=by_runner,
         running_by_queue=by_queue,
-        running_by_queue_project=by_queue_project,
     )
 
 
@@ -803,6 +799,7 @@ def _forecast(
     submitted: Sequence[Candidate],
     unstarted_runs: Sequence[RunInfo],
     started_runs: Sequence[RunInfo],
+    run_queue: Mapping[str, str],
 ) -> Forecast | None:
     """What starts next and where (``docs/queues.md``), worked out after the pass's submits.
     ``None`` when it fails: the error is logged and the stored forecast is marked old."""
@@ -819,8 +816,11 @@ def _forecast(
         return forecast(
             ForecastInputs(
                 plan=_after_pass(inputs, submitted),
-                running=[_job(r, started=True) for r in started_runs],
-                unstarted=[*(_job(r, started=False) for r in unstarted), *own],
+                running=[_job(r, started=True, queue=run_queue.get(r.id)) for r in started_runs],
+                unstarted=[
+                    *(_job(r, started=False, queue=run_queue.get(r.id)) for r in unstarted),
+                    *own,
+                ],
                 durations=durations,
                 pool_durations=pool,
             )
@@ -895,6 +895,31 @@ def _follow_trackers(deps: IntakeDeps) -> None:
         _log.warning("tracker priorities not applied this pass: %s", exc)
 
 
+def _fold_projects(deps: IntakeDeps, pauses: Sequence[Pause]) -> Sequence[Pause] | None:
+    """The one-time step of the upgrade to one rule (``queue_store.fold_projects``), run here
+    because the pauses are read here: the pauses of a queue go to the queues made out of it before
+    any ticket is planned. Returns the pauses to plan with (read again after a fold); ``None``,
+    with an error logged, when it raised: this pass starts nothing and the next one tries again."""
+
+    def copy(new: list[Pause]) -> None:
+        def add(env: PausesEnvelope) -> PausesEnvelope:
+            held = list(env.pauses)
+            for pause in new:
+                held = add_pause(held, pause)
+            return env.model_copy(update={"pauses": held})
+
+        deps.prefect.update_pauses(add)
+
+    try:
+        if not queue_store.fold_pending(deps.store):
+            return pauses
+        queue_store.fold_projects(deps.store, deps.config, pauses=pauses, copy_pauses=copy)
+        return list(deps.prefect.read_pauses().pauses)
+    except Exception as exc:
+        _log.error("the upgrade to one rule failed, no ticket is started in this pass: %s", exc)
+        return None
+
+
 def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     """Run one intake pass and return what it did (or, with ``dry_run``, would do).
 
@@ -915,15 +940,19 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps)
     now = deps.clock()
     would_pause = _enforce_budgets(deps, now, dry_run)
-    pauses = [*deps.prefect.read_pauses().pauses, *would_pause]
+    read = list(deps.prefect.read_pauses().pauses)
+    pauses = [*read, *would_pause]
+    if not dry_run:
+        folded = _fold_projects(deps, read)
+        if folded is None:
+            return Plan()
+        pauses = [*folded, *would_pause]
     reports = list(deps.prefect.read_host_reports().values())
     unstarted_runs = deps.prefect.find_runs(["torca"], _UNSTARTED)
     unstarted = _unstarted_by_route(unstarted_runs)
     started_runs = deps.prefect.find_runs(["torca"], _STARTED)
     running = _running_by_project([*unstarted_runs, *started_runs])
     candidates, queues = _with_queues(deps, candidates, [*unstarted_runs, *started_runs])
-    # A value set with `torca project set` wins over the file; read again at every pass.
-    values = project_store.projects_in_effect(deps.store, cfg)
     accounts = {name: account_key(cfg, name) for name in cfg.runners}
     caps: dict[str, int] = {}
     for name, runner_cfg in cfg.runners.items():
@@ -946,8 +975,6 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
         landing={name: proj.landing for name, proj in cfg.projects.items()},
         running_by_project=running,
-        weights={name: v.weight for name, v in values.items()},
-        max_running={name: v.max_running for name, v in values.items()},
         max_running_total=cfg.intake.max_running_total,
         urgent_priority=cfg.intake.urgent_priority,
         accounts=accounts,
@@ -955,8 +982,6 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         max_concurrent=caps,
         queues=queues.queues if queues else {},
         running_by_queue=queues.running if queues else {},
-        running_by_queue_project=queues.running_in_queue if queues else {},
-        queue_shares=queues.shares if queues else False,
         **_machine_inputs(deps, queues, unstarted_runs),
     )
     published = dry_run or _publish_machines(deps)
@@ -987,7 +1012,9 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         reasons[c.item.ref] = _other(reason or "not started")
         if stop:
             stop_reason = reason
-    ahead = _forecast(deps, inputs, submitted, unstarted_runs, started_runs)
+    ahead = _forecast(
+        deps, inputs, submitted, unstarted_runs, started_runs, queues.run_queue if queues else {}
+    )
     _store_reasons(deps, reasons, submitted, now, ahead)
     return _plan(submitted, reasons, decided.queue_of)
 

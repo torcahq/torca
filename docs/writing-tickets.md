@@ -178,8 +178,7 @@ torca ticket add "Add CSV export" --repo api --queue clarify
   that already exists (same `external_ref`) is left where it is and makes no queue. Adding a story file again adds its
   tickets again, but its queue is the same one.
 - Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
-- A queue made this way switches on the queue rule
-  ([ticket queues](ticket-queues.md#when-the-queue-rule-starts)). It is marked as made by a hand-over, so it
+- A queue made this way is marked as made by a hand-over, so it
   [closes by itself](ticket-queues.md#closing-a-queue) when none of its tickets is held, ready, claimed, running or in
   review. A later ticket that names a closed queue opens it again, keeps its settings and says `created: false`.
 - `--dry-run` reports a bad name or detail, or a name a deleted queue still holds, like any other problem and makes

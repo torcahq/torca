@@ -182,8 +182,6 @@ def list_command(
         for q in view.queues
     ]
     _table(rows)
-    if not chosen.quiet:
-        typer.echo(f"rule: {view.rule}. {view.note}")
 
 
 @app.command("show", help="Show one queue, its old names and its history.")
@@ -224,7 +222,6 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
             f"  {e.ts.isoformat(timespec='seconds')} {e.what} by {_clean(e.actor)}: "
             f"{_clean(str(e.old))} -> {_clean(str(e.new))}"
         )
-    typer.echo(view.note)
 
 
 @app.command("add", help="Make a queue; without a name one is made up.")

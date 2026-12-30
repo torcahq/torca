@@ -28,7 +28,6 @@ token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca co
 repo        = "https://github.com/example-org/app.git"
 publisher   = "gh"
 promote_via = "gh"                         # the forge the merge gate works through
-weight      = 2                            # two jobs for every job of "site"
 
 [projects.app.verify]
 commands = ["make test"]
@@ -39,7 +38,6 @@ enabled = true                             # merge pull requests one at a time, 
 [projects.site]
 repo        = "https://github.com/example-org/site.git"
 publisher   = "gh"
-weight      = 1
 
 [projects.site.verify]
 commands = ["make test"]

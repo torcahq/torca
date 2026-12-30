@@ -24,6 +24,7 @@ from torca.model import ItemState
 from torca.store import Store, StoreError
 
 __all__ = [
+    "WEIGHT_REFUSED",
     "ProjectChangeView",
     "ProjectEventView",
     "ProjectListView",
@@ -38,8 +39,13 @@ __all__ = [
 
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 _NOTE = (
-    "torca.toml holds the default; a value set with `torca project set` wins until "
-    "`--reset` takes it away."
+    "A project's queue decides its share and limit: see `torca queue set`. A weight or max "
+    "running stored for the project is kept, and not used."
+)
+WEIGHT_REFUSED = (
+    "a project has no weight or max running of its own any more: its queue decides its share "
+    "and limit. Use `torca queue set <queue> --weight N --max-running N|none` (and `torca "
+    "project set <project> --queue <queue>` to choose the queue)"
 )
 
 
@@ -243,8 +249,10 @@ def set_project(
     """Store or reset a project's values and queue in one transaction (:func:`set_project` of
     :mod:`torca.project_store`). ``--queue`` is ``torca queue assign <q> --project <p>``."""
     keeps = weight == project_store.KEEP and max_running == project_store.KEEP
-    if queue is None and keeps and not reset:
-        raise QueueError("give --queue, --weight, --max-running or --reset")
+    if not keeps or any(r in ("weight", "max_running") for r in reset):
+        raise QueueError(WEIGHT_REFUSED)
+    if queue is None and not reset:
+        raise QueueError("give --queue or --reset queue")
     config, store = open_queues(config_path)
     with _errors():
         change = project_store.set_project(
