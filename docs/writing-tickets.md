@@ -42,6 +42,17 @@ tickets again.
 file from stdin with `--from -`. For JSON output, put the option before the command: `torca --json ticket add --from
 stories.yaml` prints `{"batch": …, "tickets": {ref: id}}`.
 
+## Ask what became of a ticket
+
+```sh
+torca ticket show 12 --short            # or --short --json
+```
+
+`--short` prints only what a caller asks: why the ticket waits, its run, what was pushed, what failed and what can be
+done now. The planning agent gets the same answer from `ticket_show` ([docs/mcp.md](mcp.md#ticket_show)). What was
+pushed comes from the run's own report (the commit, branch and pull request torca recorded), never from the agent's
+text. `torca ticket show 12` without `--short` is unchanged.
+
 ## The format
 
 ```yaml
