@@ -293,3 +293,12 @@ def test_a_branch_name_git_accepts_is_a_base(name: str) -> None:
 def test_a_name_git_reads_otherwise_is_refused(name: str) -> None:
     with pytest.raises(ValueError, match="expected a branch name"):
         check_base(name)
+
+
+@pytest.mark.parametrize("ref", ["refs/tags/v1", "refs/heads/feat", "main~1", "release/2"])
+def test_a_start_ref_may_still_be_a_tag_or_a_revision(ref: str) -> None:
+    line = {"title": "t", "repo": "api"}
+    assert control.LineInput.model_validate({**line, "start_ref": ref}).start_ref == ref
+    if ref != "release/2":
+        with pytest.raises(ValueError, match="branch name"):
+            control.LineInput.model_validate({**line, "base": ref})

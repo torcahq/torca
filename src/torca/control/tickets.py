@@ -97,11 +97,16 @@ def _filled(value: str) -> str:
 
 def _git_ref(value: str) -> str:
     # The value reaches git on a worker: never something that reads as an option.
-    return check_base(value)
+    if not value or value.startswith("-") or any(c.isspace() or not c.isprintable() for c in value):
+        raise ValueError("expected a branch name without spaces that does not start with '-'")
+    return value
 
 
 Filled = Annotated[str, AfterValidator(_filled)]
+#: A place to start from or push to: a branch, and for ``start_ref`` also a tag or any revision.
 GitRef = Annotated[str, AfterValidator(_git_ref)]
+#: A base is a branch name only (:func:`torca.bases.check_base`).
+BaseRef = Annotated[str, AfterValidator(check_base)]
 _TRACKER_WORD: TypeAdapter[str] = TypeAdapter(TrackerPriority)
 
 
@@ -131,7 +136,7 @@ class LineInput(BaseModel):
     push_to: GitRef | None = None
     #: The branch the job clones from and its pull request targets; else the queue's, else the
     #: project's ``base_branch`` (LEAN-TICKET-BASE).
-    base: GitRef | None = None
+    base: BaseRef | None = None
     #: Create the ticket ``held``: it does not run until it is approved.
     held: bool | None = None
     #: Where the ticket came from; ``external_ref`` alone keeps it unique.
