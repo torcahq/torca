@@ -176,6 +176,12 @@ def test_pull_request_by_url_or_number() -> None:
     assert find(pr=1, repo="api")["total"] == 0
     assert find(pr=112, repo="api")["total"] == 0
 
+    async def check(client: Client) -> None:
+        message = await refused(client, "tickets_find", {"pr": 12})
+        assert "repo" in message
+
+    session(check)
+
 
 def test_pull_request_gitea_and_trailing_slash() -> None:
     store = Store.in_data_dir()
@@ -191,12 +197,6 @@ def test_pull_request_gitea_and_trailing_slash() -> None:
     assert find(pr=2, repo="web")["total"] == 0
     assert ids(find(pr="https://example.org/example-org/web/pulls/12/")) == [b]
     assert ids(find(pr="https://example.org/example-org/web/pulls/12")) == [b]
-
-    async def check(client: Client) -> None:
-        message = await refused(client, "tickets_find", {"pr": 12})
-        assert "repo" in message
-
-    session(check)
 
 
 def test_queue_filter_follows_the_queue_a_ticket_is_in() -> None:
