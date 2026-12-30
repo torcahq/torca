@@ -316,6 +316,19 @@ def test_newest_run_wins_and_an_old_event_gives_null(store: Store) -> None:
     assert runs[1]["result"]["head_sha"] == "old0000"
 
 
+def test_run_cost_is_the_runs_own_not_the_ticket_total(store: Store) -> None:
+    ticket_id = make(store, ItemState.BLOCKED, runs=2, attempts=2)
+    finish(store, ticket_id, 1, outcome="task_failed", cost_usd=1.0)
+    finish(store, ticket_id, 2, outcome="task_failed", cost_usd=2.5)
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET cost_usd = 3.5 WHERE id = ?", (ticket_id,))
+    assert shown(ticket_id)["run"]["cost_usd"] == 2.5
+    # A run still going has no cost of its own yet: null, not the ticket total.
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = ?, runs = 3 WHERE id = ?", ("running", ticket_id))
+    assert shown(ticket_id)["run"]["cost_usd"] is None
+
+
 @pytest.mark.parametrize(
     ("data", "kind"),
     [

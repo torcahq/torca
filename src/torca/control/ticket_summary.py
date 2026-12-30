@@ -360,7 +360,7 @@ def _run(
         if current
         else None,
         last_seen_at=_last_seen(ctx, key, host) if live else None,
-        cost_usd=ticket.cost_usd,
+        cost_usd=_number(data.get("cost_usd")) if current else None,
         budget_usd=_number(budget),
     )
 
