@@ -138,8 +138,6 @@ REPORT_MISSING_DETAIL = "report missing:"
 PENDING_DETAIL = "declined:"
 """Detail prefix of the result synthesised for a run that stayed Pending too often (J3)."""
 
-"""At most this many on_pass promotions are tried in one pass; the rest wait for the next."""
-
 SLOW_PASS_S = 20.0
 """A pass that takes longer than this logs a warning naming its slowest steps."""
 

@@ -314,7 +314,8 @@ class ProjectGateConfig(_Table):
     method: Literal["merge", "squash", "rebase"] | None = None
     required_checks: list[Name] | None = None
     #: ``serial`` merges pull requests one at a time; ``batch`` lands approved results with the
-    #: batch train (``docs/gate.md``).
+    #: batch train (``docs/gate.md``). ``batch`` needs a torca repos entry of the project, which
+    #: nothing creates now: it loads, with a warning, and lands nothing.
     mode: Literal["serial", "batch"] = "serial"
     #: At most this many results in one batch candidate.
     max_batch: PositiveInt = 12
@@ -870,6 +871,19 @@ class TorcaConfig(_Table):
     tickets: TicketsConfig = Field(default_factory=TicketsConfig)
     events: EventsConfig = Field(default_factory=EventsConfig)
     cloud: CloudConfig | None = None
+
+    #: The ``path`` of a dropped ``[repos]`` table, kept for ``torca backup`` only (set by
+    #: :func:`torca.config.load.load_config`; no setting names it).
+    _legacy_repos_path: str | None = PrivateAttr(default=None)
+
+    @property
+    def legacy_repos_path(self) -> str | None:
+        """Where an old ``[repos]`` table put the code store, or None (``<data dir>/repos``)."""
+        return self._legacy_repos_path
+
+    def keep_legacy_repos_path(self, path: str) -> None:
+        """Remember the ``path`` of a dropped ``[repos]`` table (the loader calls this)."""
+        self._legacy_repos_path = path
 
     @model_validator(mode="before")
     @classmethod

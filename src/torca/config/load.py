@@ -18,6 +18,12 @@ _log = logging.getLogger(__name__)
 REMOVED_MERGER_MESSAGE = "no longer part of torca (it moved to torca-merger), ignored"
 """What a file is told about a setting of the merger, which left torca (``docs/merger.md``)."""
 
+BATCH_WITHOUT_STORE_MESSAGE = (
+    "kept but useless: the batch train needs the removed torca repos store and lands nothing; "
+    'use mode = "serial" (docs/removed-repos.md)'
+)
+"""What a project with ``gate.mode = "batch"`` is told: it still loads."""
+
 REMOVED_REPOS_MESSAGE = "no longer part of torca, ignored (docs/removed-repos.md)"
 """What a file is told about ``[repos]`` and ``promote``, which left torca with torca repos."""
 
@@ -154,8 +160,9 @@ def _drop_removed(
 ) -> list[tuple[str, str, str]]:
     """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
     each: ``[merger]``, ``[projects.<name>.merger]``, and for torca repos ``[repos]`` (also in
-    ``host.toml``) and ``promote`` of a project. A publisher with ``type = "repos"`` is not
-    dropped: its job could not run, so the schema refuses it."""
+    ``host.toml``) and ``promote`` of a project. ``gate.mode = "batch"`` is reported but kept.
+    A publisher with ``type = "repos"`` is not dropped: its job could not run, so the schema
+    refuses it."""
     found: list[tuple[str, str, str]] = []
     if "repos" in data:
         del data["repos"]
@@ -170,6 +177,10 @@ def _drop_removed(
                 del table["merger"]
                 file = origins.get(name, source)
                 found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
+            gate = table.get("gate") if isinstance(table, dict) else None
+            if isinstance(gate, dict) and gate.get("mode") == "batch":
+                file = origins.get(name, source)  # kept: it still loads
+                found.append((str(file), f"projects.{name}.gate.mode", BATCH_WITHOUT_STORE_MESSAGE))
             if isinstance(table, dict) and "promote" in table:
                 del table["promote"]
                 file = origins.get(name, source)
@@ -205,6 +216,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     with a warning in the log (:func:`removed_settings`). Raises :class:`ConfigError`.
     """
     data, source, origins = _load_data(path)
+    old_repos = data.get("repos")
+    legacy_path = old_repos.get("path") if isinstance(old_repos, dict) else None
     for file, key, message in _drop_removed(data, source, origins):
         if (file, key) not in _warned:
             _warned.add((file, key))
@@ -215,6 +228,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
             raise ConfigError(source, problems)
     except ConfigError as error:
         raise ConfigError(source, _name_files(error.problems, origins)) from None
+    if isinstance(legacy_path, str) and legacy_path:
+        config.keep_legacy_repos_path(legacy_path)  # for `torca backup`, which keeps the bundles
     return config
 
 

@@ -88,6 +88,11 @@ Merging results one at a time makes every other open result out of date: CI runs
 is spent on runs that are thrown away. With `mode = "batch"` the gate lands **every approved result with one test run
 per batch** instead. It needs `promote_via`.
 
+> **torca repos projects only.** The batch train only runs for a project that has a torca repos entry, and torca
+> repos is removed ([where it went](removed-repos.md)): nothing can create an entry now. `mode = "batch"` still
+> loads, with a warning from `torca config validate` and in the log, but a new batch project lands nothing. Use
+> `mode = "serial"`.
+
 ```toml
 [runners.merge]
 type = "merge"            # the test job's runner: no agent

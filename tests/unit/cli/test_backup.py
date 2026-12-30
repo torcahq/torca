@@ -263,3 +263,17 @@ def test_failed_bundle_fails_the_backup(data: Path, store: Store) -> None:
     assert "backup failed" in result.stderr
     assert list((data / "backups").iterdir()) == []
     assert last_backup_at(data) is None
+
+
+def test_backup_bundles_the_entries_of_an_old_repos_path(
+    data: Path, store: Store, config_folder: Path, tmp_path: Path
+) -> None:
+    custom = tmp_path / "elsewhere" / "code"
+    make_entry(data, "app", root=custom)
+    (config_folder / "torca.toml").write_text(
+        f"[repos]\npath = '{custom}'\nkeep_days = 7\n", encoding="utf-8"
+    )
+
+    folder = backup()
+
+    assert [p.name for p in (folder / "repos").iterdir()] == ["app.bundle"]

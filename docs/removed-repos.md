@@ -24,12 +24,15 @@ request; the Bridge reads the pull request and, with the merge gate, merges it.
   works only through the gateway, so `torca gateway run` and `[gateway]` stay for it
   ([gateway](gateway.md)); its git route is gone.
 - Old rows. No store migration drops a table; `torca backup` keeps what the store has, including the
-  `torca repos` bundles of an existing code store. Old `item.promoted` and `repos.prune` events stay in the
+  `torca repos` bundles of an existing code store (also from the folder an old `[repos] path` named). Old `item.promoted` and `repos.prune` events stay in the
   store and in the web contract as optional record kinds and event names; the Bridge no longer sends new ones.
+
+- `gate.mode = "batch"`. The batch train runs only for a project with a torca repos entry, so it lands nothing
+  for a new project. The setting still loads, with a warning; use `serial`.
 
 ## Moving a project that used torca repos
 
 1. Connect a `github` publisher and set it as the project's `publisher`.
 2. Push any result branch still waiting in the store to the forge by hand, from the Bridge's data folder
-   (`<data dir>/repos/<project>.git`), and open its pull request.
+   (`<data dir>/repos/<project>.git`, or `<path>/<project>.git` if `[repos]` had a `path`), and open its pull request.
 3. Remove `[repos]`, `promote` and the `repos` publisher from the files, then run `torca config validate`.
