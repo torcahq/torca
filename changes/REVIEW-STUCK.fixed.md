@@ -1,1 +1,0 @@
-A ticket that stayed `in_review` after its pull request was closed, because a rebuild had replaced that pull request, now goes to `blocked` on the next reconcile pass, also when the pull request was already settled; no manual step is needed. `torca ticket cancel` now also cancels an `in_review` ticket; the pull request and its branch stay as they are.
