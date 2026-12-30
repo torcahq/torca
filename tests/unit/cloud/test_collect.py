@@ -398,6 +398,12 @@ def test_unknown_event_is_reduced() -> None:
     }  # fmt: skip
 
 
+def test_a_finished_run_says_its_cause_but_not_the_paths() -> None:
+    data = {"outcome": "failed", "cause": "merge_conflict", "cause_paths": ["src/private.py"]}
+    row = event_row(_event("job.finished", **data), {"state", "tickets"})
+    assert row.data == {"outcome": "failed", "cause": "merge_conflict"}
+
+
 def test_known_event_keeps_only_allowed_fields() -> None:
     event = _event(
         FINISHED_EVENT, outcome="success", branch="torca/1", summary_md="done", claim_id="c-9",
