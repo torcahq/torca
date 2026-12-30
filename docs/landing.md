@@ -106,7 +106,9 @@ from it:
   as before (`done`, or `blocked` with a comment);
 - a closed pull request that a rebuild superseded is remembered (event `pr.settled`) and costs no
   call until the ticket gets another pull request or the pull request is open again; it is read
-  once more after a day, in case it was reopened and merged between two passes;
+  once more after a day, in case it was reopened and merged between two passes. This holds only
+  for a ticket that a rebuild or merge run of its own may still replace (see below). A settled
+  pull request never hides a ticket without one: that ticket is read once and moves as above;
 - a read that failed or is incomplete changes no ticket; the next pass reads again.
 
 The read is one GraphQL query per 100 open pull requests. It costs 1 point a page of the GraphQL
@@ -294,7 +296,18 @@ settings are not changed, and the run after it uses them again.
 The old pull request is superseded, not abandoned: once the rebuild's pull request is linked to
 the ticket, the `github` publisher closes the old one with the comment "Superseded by <new pull
 request>." (write token); the old branch is kept. A superseded pull request that is closed does
-not block the ticket.
+not block a ticket while a replacement can still come for *that* ticket: a rebuild or merge run of
+the ticket that is queued and not claimed yet, or a rebuild that just ended and whose landed check
+(`landing.landed_checked`) has not run. A ticket that is `in_review`, still points at the closed
+pull request and has none of these goes to `blocked`, as for a pull request that was not
+superseded, with a note that the pull request was closed after a rebuild replaced it and the next
+steps (`torca ticket requeue <id>`, `torca ticket cancel <id>`). This also catches a fix ticket
+whose `push_to` is the branch of another ticket's pull request, which that other ticket replaced.
+A merged superseded pull request still makes the ticket `done`.
+
+`torca ticket cancel` also cancels an `in_review` ticket (T13). It changes the ticket only: the
+pull request and its branch stay as they are, and the command says so. A later merge or close of
+that pull request leaves the cancelled ticket as it is.
 
 ```toml
 [runners.merge]

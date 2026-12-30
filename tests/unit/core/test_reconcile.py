@@ -21,6 +21,7 @@ from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import RepoRef
 from torca.contracts.pauses import PausesEnvelope
+from torca.core import pull_snapshots
 from torca.core.reconcile import (
     REPORT_MISSING_DETAIL,
     ReconcileDeps,
@@ -30,11 +31,13 @@ from torca.core.reconcile import (
 )
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
 from torca.core.steps import landing_act
+from torca.core.steps.landing_detect import LANDED_CHECKED
 from torca.machines import MACHINES_VARIABLE, MachinesEnvelope
 from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, WorkItem, job_key
 from torca.plugins import (
     ItemRef,
     Notification,
+    OpenPulls,
     Publisher,
     PublisherError,
     PullRequestState,
@@ -1023,18 +1026,169 @@ def test_route_of_a_stale_or_unhealthy_host_is_starved(env: Env, accepting: bool
 # ------------------------------------------------------------------------- forge outages
 
 
-def test_superseded_pr_close_not_blocked(env: Env) -> None:
-    env.add()
-    env.in_review(1, "torca/1-fix-login/r1")
+BRANCH = "torca/1-fix-login/r1"
+
+
+def _superseded(env: Env, ticket_id: int = 1, pr_url: str = PR) -> None:
+    """A rebuild of ticket ``ticket_id`` replaced the pull request ``pr_url``."""
     env.store.append_event(
         landing_act.SUPERSEDED,
-        dedup_key=f"{landing_act.SUPERSEDED}:1:torca/1-fix-login/r1",
-        ticket_id=1,
-        data={"branch": "torca/1-fix-login/r1", "pr_url": PR},
+        dedup_key=f"{landing_act.SUPERSEDED}:{ticket_id}:{BRANCH}",
+        ticket_id=ticket_id,
+        data={"branch": BRANCH, "pr_url": pr_url},
     )
-    env.publisher.states["torca/1-fix-login/r1"] = "closed"
+
+
+def _rebuild(env: Env, run: int, ticket_id: int = 1) -> None:
+    env.store.append_event(
+        landing_act.REBUILD,
+        dedup_key=f"{landing_act.REBUILD}:{ticket_id}:{run}",
+        ticket_id=ticket_id,
+        data={"run": run},
+    )
+
+
+def _landed_checked(env: Env, run: int, ticket_id: int = 1) -> None:
+    env.store.append_event(
+        LANDED_CHECKED,
+        dedup_key=f"{LANDED_CHECKED}:{ticket_id}:{run}",
+        ticket_id=ticket_id,
+        data={"run": run},
+    )
+
+
+def _blocked_by_closed_superseded(env: Env, ticket_id: int = 1) -> None:
+    out = env.reconcile()
+    assert RepairKind.PR_CLOSED in out.kinds()
+    assert env.item(ticket_id).state is ItemState.BLOCKED
+    note = " ".join(e.body or "" for e in env.store.ticket_events(ticket_id))
+    assert "closed after a rebuild replaced it" in note
+    assert f"torca ticket requeue {ticket_id}" in note
+    assert f"torca ticket cancel {ticket_id}" in note
+
+
+def test_superseded_pr_close_blocks_a_ticket_with_nothing_pending(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    env.publisher.states[BRANCH] = "closed"
+
+    _blocked_by_closed_superseded(env)
+
+
+@pytest.mark.parametrize("pending", ["queued", "ended-unchecked"])
+def test_superseded_pr_close_with_own_rebuild_pending_not_blocked(env: Env, pending: str) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    _rebuild(env, 2 if pending == "queued" else 1)  # run 2 is not claimed yet; run 1 just ended
+    env.publisher.states[BRANCH] = "closed"
 
     out = env.reconcile()
 
     assert RepairKind.PR_CLOSED not in out.kinds()
     assert env.item().state is ItemState.IN_REVIEW
+
+
+def test_superseded_pr_close_with_merge_run_queued_not_blocked(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    env.store.append_event(
+        landing_act.MERGE_QUEUED,
+        dedup_key=f"{landing_act.MERGE_QUEUED}:1:2",
+        ticket_id=1,
+        data={"run": 2},
+    )
+    env.publisher.states[BRANCH] = "closed"
+
+    env.reconcile()
+
+    assert env.item().state is ItemState.IN_REVIEW
+
+
+def test_fix_ticket_on_a_superseded_pr_is_blocked_when_it_closes(env: Env) -> None:
+    """Ticket 1 opened the pull request and was rebuilt; fix ticket 2 pushes to it."""
+    env.add()
+    env.add("Fix the fix")
+    env.in_review(2, BRANCH)
+    _superseded(env, ticket_id=1)
+    _rebuild(env, 2, ticket_id=1)  # the rebuild belongs to ticket 1, not to ticket 2
+    env.publisher.states[BRANCH] = "closed"
+
+    _blocked_by_closed_superseded(env, ticket_id=2)
+
+
+def test_own_earlier_rebuild_that_superseded_the_pr_does_not_keep_the_ticket(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    _rebuild(env, 1)
+    _landed_checked(env, 1)
+    env.publisher.states[BRANCH] = "closed"
+
+    _blocked_by_closed_superseded(env)
+
+
+@dataclass
+class SnapshotPublisher(ScriptedPublisher):
+    """A publisher that reads the open pull requests at once (none are open)."""
+
+    def open_pulls(self, repo: RepoRef) -> OpenPulls:
+        return OpenPulls()
+
+
+def test_settled_pr_does_not_hide_a_stuck_ticket(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    env.store.append_event(
+        pull_snapshots.SETTLED,
+        dedup_key=f"{pull_snapshots.SETTLED}:{PR}:0",
+        ticket_id=1,
+        data={"pr_url": PR, "why": "closed and superseded"},
+    )
+    env.publisher = SnapshotPublisher(states={BRANCH: "closed"})
+
+    _blocked_by_closed_superseded(env)
+
+
+def test_settled_pr_with_a_pending_rebuild_costs_no_call(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    _rebuild(env, 2)
+    env.publisher = SnapshotPublisher(states={BRANCH: "closed"})
+
+    env.reconcile()  # asks once and settles
+    first = len(env.publisher.calls)
+    env.reconcile()
+    env.reconcile()
+
+    assert env.item().state is ItemState.IN_REVIEW
+    assert len(env.publisher.calls) == first
+
+
+def test_superseded_pr_that_was_merged_is_done(env: Env) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    _superseded(env)
+    env.publisher.states[BRANCH] = "merged"
+
+    env.reconcile()
+
+    assert env.item().state is ItemState.DONE
+
+
+@pytest.mark.parametrize("state", ["merged", "closed"])
+def test_cancelled_in_review_ticket_stays_cancelled(env: Env, state: PullRequestState) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    env.tracker.cancel(env.item().ref, "cancelled by torca ticket cancel")
+    env.publisher.states[BRANCH] = state
+
+    out = env.reconcile()
+
+    assert env.item().state is ItemState.CANCELLED
+    assert out.kinds() == []
+    assert env.item().extra.get("pr_url") == PR

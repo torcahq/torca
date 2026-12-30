@@ -341,6 +341,8 @@ class CancelView(ViewModel):
     id: int
     state: ItemState
     cancelled_runs: list[str]
+    pr_url: str | None = None
+    """The ticket's pull request, which ``cancel`` leaves open with its branch."""
 
 
 class RequeueView(ViewModel):
@@ -1263,7 +1265,9 @@ def cancel(config_path: str | None, ticket_id: int) -> CancelView:
         ticket = _require(ctx, ticket_id)
         ctx.tracker.cancel(_ref(ctx, ticket.id), "cancelled by torca ticket cancel")
         cancelled = _cancel_runs(ctx, ticket.id) if ticket.runs else []
-    return CancelView(id=ticket.id, state=ItemState.CANCELLED, cancelled_runs=cancelled)
+    return CancelView(
+        id=ticket.id, state=ItemState.CANCELLED, cancelled_runs=cancelled, pr_url=ticket.pr_url
+    )
 
 
 def requeue(config_path: str | None, ticket_id: int, *, reset: bool) -> RequeueView:

@@ -887,7 +887,11 @@ def move_command(
 
 @app.command()
 def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
-    """Cancel a ticket and stop its running job."""
+    """Cancel a ticket and stop its running job.
+
+    A ticket in review can be cancelled too: only the ticket changes, its pull request and branch
+    stay as they are.
+    """
     chosen = options(ctx)
     with _failures():
         view = control.cancel(_config(chosen), ticket_id)
@@ -896,6 +900,8 @@ def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = Fals
     else:
         stopped = f"; cancelled {len(view.cancelled_runs)} run(s)" if view.cancelled_runs else ""
         typer.echo(f"ticket {view.id} is cancelled{stopped}")
+        if view.pr_url:
+            typer.echo(f"its pull request {view.pr_url} and its branch are left as they are")
 
 
 @app.command()
