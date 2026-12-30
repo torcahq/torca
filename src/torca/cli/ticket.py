@@ -200,7 +200,10 @@ def add(
         typer.Option("-F", "--body-file", metavar="FILE", help="Read the text from FILE or -."),
     ] = None,
     repo: Annotated[
-        str | None, typer.Option(metavar="PROJECT", help="A project of torca.toml.")
+        str | None,
+        typer.Option(
+            "--repo", "--project", metavar="REPO", help="A repository profile of torca.toml."
+        ),
     ] = None,
     label: Annotated[list[str] | None, typer.Option(metavar="L", help="Repeatable.")] = None,
     touches: Annotated[

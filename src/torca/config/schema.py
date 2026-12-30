@@ -322,7 +322,8 @@ class BudgetConfig(ProjectBudgetConfig):
 
 
 class ProjectConfig(_Table):
-    """``[projects.<p>]``. Unset job keys are inherited from ``[defaults]``."""
+    """``[repos.<name>]`` (also ``[projects.<name>]``): a repository profile. Unset job keys are
+    inherited from ``[defaults]``."""
 
     model: Name | None = None
     timeout_s: PositiveDuration | None = None
@@ -788,6 +789,17 @@ class TorcaConfig(_Table):
     #: The ``path`` of a dropped ``[repos]`` table, kept for ``torca backup`` only (set by
     #: :func:`torca.config.load.load_config`; no setting names it).
     _legacy_repos_path: str | None = PrivateAttr(default=None)
+
+    #: ``"repos"`` or ``"projects"`` for each profile: the table it was written in (messages).
+    _profile_sections: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    def keep_profile_sections(self, sections: dict[str, str]) -> None:
+        """Remember in which table each profile was written (the loader calls this)."""
+        self._profile_sections = dict(sections)
+
+    def profile_section(self, name: str) -> str:
+        """``repos`` or ``projects``: the table the profile ``name`` was written in."""
+        return self._profile_sections.get(name, "repos")
 
     @property
     def legacy_repos_path(self) -> str | None:

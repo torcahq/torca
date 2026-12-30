@@ -32,7 +32,7 @@ time it needs one. Workers need nothing: on projects that publish to GitHub the 
    app_id = 123456
    private_key = "file:/home/<user>/.config/torca/secrets/github-app-gh.pem"
 
-   [projects.web]
+   [repos.web]
    repo = "https://github.com/example-org/web.git"
    publisher = "gh"
    promote_via = "gh"
@@ -119,7 +119,7 @@ auth = "app"
 app_id = 123456
 private_key = "file:/home/<user>/.config/torca/secrets/github-app-gh.pem"
 
-[projects.web]
+[repos.web]
 repo = "https://github.com/example-org/web.git"
 publisher = "gh"
 context_repos = [{ url = "https://github.com/example-org/docs", dest = "ctx/docs" }]

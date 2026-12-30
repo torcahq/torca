@@ -9,7 +9,7 @@ GitHub with the token of the project's `promote_via` publisher. It runs on the B
 is already serial; no extra Prefect deployment is needed.
 
 The gate is the reconcile step `gate` (`torca.core.steps.gate`): every reconcile pass runs it once, after the built-in
-checks. Projects without `[projects.<p>.gate] enabled = true` are not touched.
+checks. Projects without `[repos.<p>.gate] enabled = true` are not touched.
 
 ## Configuration
 
@@ -19,17 +19,17 @@ ci_timeout_s = "1h"       # how long checks may stay pending (default 3600)
 method = "squash"         # merge, squash or rebase (default squash)
 # required_checks = ["unit", "lint"]  # unset: any failed check blocks
 
-[projects.web]
+[repos.web]
 repo = "https://github.com/example-org/web.git"
 publisher = "github"
 promote_via = "github"
 
-[projects.web.gate]
+[repos.web.gate]
 enabled = true            # default false
 method = "rebase"         # optional: overrides [gate] for this project
 ```
 
-`[projects.<p>.gate]` takes the same keys as `[gate]`, as overrides. `enabled = true` without `promote_via` is refused by
+`[repos.<p>.gate]` takes the same keys as `[gate]`, as overrides. `enabled = true` without `promote_via` is refused by
 `torca config validate`.
 
 ## What one pass does
@@ -97,11 +97,11 @@ per batch** instead. It needs `promote_via`.
 [runners.merge]
 type = "merge"            # the test job's runner: no agent
 
-[projects.web.gate]
+[repos.web.gate]
 enabled = true
 mode = "batch"            # default "serial"
 max_batch = 12            # default 12
-test = ["make test"]      # default: [projects.web.verify] commands
+test = ["make test"]      # default: [repos.web.verify] commands
 ```
 
 Each reconcile pass, for each batch project (`torca.core.train`, `torca.core.train_jobs`):
@@ -111,7 +111,7 @@ Each reconcile pass, for each batch project (`torca.core.train`, `torca.core.tra
    may offer the optional method `review_approved(repo, head)`). A result whose head already failed is skipped; a new
    push gives a new head, which is tried again. The order is priority (highest first), then age; at most `max_batch`.
 2. **The identity guard** leaves out a result with a commit whose author or committer e-mail is not allowed by the
-   project's `allowed_emails` (`[projects.<p>.git]`); it counts as failed at that head.
+   project's `allowed_emails` (`[repos.<p>.git]`); it counts as failed at that head.
 3. **The candidate** is the base plus every result as a `--no-ff` merge commit, in that order, built in the entry as
    `<prefix>/batch/train-<key>`. A result that conflicts is left out; the rest go on. If it also conflicts when built
    alone on the base, it is handed to the [landing actions](landing.md#acting-on-a-conflict) as a `landing.conflict`;

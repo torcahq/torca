@@ -556,9 +556,9 @@ def test_config_validate_warns_about_weight_and_max_running(tmp_path: Path) -> N
     config_file.write_text(
         "[bridge]\ninstallation = 'inst01'\n"
         "[publishers.github]\ntype = 'github'\n"
-        "[projects.api]\nrepo = 'https://example.org/acme/api.git'\npublisher = 'github'\n"
+        "[repos.api]\nrepo = 'https://example.org/acme/api.git'\npublisher = 'github'\n"
         "weight = 2\nmax_running = 3\n"
-        "[projects.web]\nrepo = 'https://example.org/acme/web.git'\npublisher = 'github'\n"
+        "[repos.web]\nrepo = 'https://example.org/acme/web.git'\npublisher = 'github'\n"
     )
     host_file = tmp_path / "host.toml"
     host_file.write_text("")
@@ -580,6 +580,6 @@ def test_config_validate_warns_about_weight_and_max_running(tmp_path: Path) -> N
     view = json.loads(result.stdout)
     assert view["ok"] is True
     assert sorted(w["key"] for w in view["warnings"]) == [
-        "projects.api.max_running",
-        "projects.api.weight",
+        "repos.api.max_running",
+        "repos.api.weight",
     ]

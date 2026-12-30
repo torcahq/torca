@@ -64,7 +64,7 @@ and the Bridge of the change, and then a new ticket. It runs in the CI job `load
 The merger moved to the repository `torca-merger` ([merger.md](merger.md)). What this means for an upgrade:
 
 - Upgrade the Bridge and the workers one after the other as usual. A file with `[merger]` or
-  `[projects.<name>.merger]` still loads on both: each table is a warning ("no longer part of torca, ignored") from
+  `[repos.<name>.merger]` still loads on both: each table is a warning ("no longer part of torca, ignored") from
   `torca config validate` and at start-up, never an error. Take them out when you like.
 - The tables of the merger (`merger_*`) stay in `torca.db` and in `torca backup`; no migration drops a table.
   `merger.*` events already in the store stay readable in `torca events`.

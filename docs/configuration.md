@@ -2,8 +2,9 @@
 
 torca reads two TOML files, both from `~/.config/torca/` (or `TORCA_CONFIG_DIR`):
 
-- `torca.toml`, mainly on the Bridge. `--config PATH` or `TORCA_CONFIG` names another file. Projects may also live in
-  `projects/*.toml` next to it, as `[projects.<name>]` tables.
+- `torca.toml`, mainly on the Bridge. `--config PATH` or `TORCA_CONFIG` names another file. A repository profile (how to build one
+  repository) is a `[repos.<name>]` table; profiles may also live in `projects/*.toml` next to it. The old name
+  `[projects.<name>]` is still read for this release, see [repository profiles](#torcatoml-reposname).
 - `host.toml`, on each worker, written by `torca worker join`. `--host-config PATH` names another file.
 
 Every key has a default unless marked **required**, and unknown keys are errors. Check the files with
@@ -35,8 +36,8 @@ See [config-migrate.md](config-migrate.md).
 | `version` | integer | `1` | format of the file |
 | `bridge` | table | empty | the Bridge's identity and folders |
 | `prefect` | table | empty | the Prefect server |
-| `defaults` | table | empty | what a job gets when its project and ticket say nothing |
-| `projects` | tables | none | one per project, `[projects.<name>]` |
+| `defaults` | table | empty | what a job gets when its repository profile and ticket say nothing |
+| `repos` | tables | none | one per repository profile, `[repos.<name>]` (also read as `[projects.<name>]`) |
 | `runners` | tables | `claude` | one per agent setup |
 | `trackers` | tables | `tickets` | where work comes from |
 | `publishers` | tables | none | how results are published |
@@ -91,7 +92,7 @@ See [Which model a ticket takes](#which-model-a-ticket-takes).
 | `route` | string | `default` | a `[routes.<name>]` |
 | `git` | table | empty | commit identity of all projects |
 
-### torca.toml: `[defaults.git]`, `[projects.<name>.git]`
+### torca.toml: `[defaults.git]`, `[repos.<name>.git]`
 
 See [Commit identity](#commit-identity). A key a project leaves unset comes from `[defaults.git]`.
 
@@ -101,9 +102,36 @@ See [Commit identity](#commit-identity). A key a project leaves unset comes from
 | `email` | string | `torca@localhost` | author and committer e-mail; always allowed |
 | `allowed_emails` | list of strings | exactly `email` | globs of the e-mails a published commit may carry, e.g. `"*@example.org"` |
 
-### torca.toml: `[projects.<name>]`
+### torca.toml: `[repos.<name>]`
 
-See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may also live in `projects/*.toml`.
+See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Profiles may also live in `projects/*.toml`.
+
+A repository profile holds how to build one repository: `repo`, `publisher`, `route`, `base_branch`, `verify`,
+`prompt`, `context_repos`, `after_job`, `mirror_path`, `cleanup`, `repo_settings`, `git`, `model`, `runner`,
+`timeout_s`, `max_turns`, `budget_usd`, `branch_prefix`, `branch_slug`, `pr_title`, `pr_labels`, `draft`, `open_pr`,
+`on_no_changes`, `workflow_push` and `landing`. How its work is scheduled and grouped belongs to
+[queues](ticket-queues.md). The name of a profile is the key tickets, tags and job keys store; it does not change
+when the words people read do.
+
+**Repository profiles, the old name and fold**
+
+- `[projects.<name>]` is the old name of `[repos.<name>]` and is still read as the same thing for this release.
+  `torca config validate` and the start of the Bridge and of a worker warn once per file that uses it. `torca config
+  migrate --write` renames the tables in `torca.toml` and in `projects/*.toml`, keeps the comments, and copies each
+  file to `<file>.bak-<n>` first (without `--write` it only shows the change).
+- The same name in `[repos]` and in `[projects]` (in any of the files) is an error.
+- `weight`, `max_running` and the `budget` windows of a profile no longer mean anything in a profile: they are a
+  warning of `torca config validate`, not an error. `weight` and `max_running` are ignored; the windows of
+  `[repos.<name>.budget]` are still counted for this release (see [budgets.md](budgets.md)).
+- `torca repo list` and `torca repo show <name>` print the profiles read-only, with the tickets running, ready and
+  held (`--json` too). `torca project list` and `torca project show` stay as aliases and print one line saying so.
+  `torca ticket add --repo <name>` is the documented option; `--project` is an alias.
+- `torca repo fold <old> --into <repo> --queue <q> [--base <branch>] [--dry-run]` joins two profiles of one
+  repository: every held or ready ticket of `<old>` gets the stored key `<repo>`, goes to queue `<q>` (it must exist)
+  and, with `--base`, names that base. Both profiles must have the same repository address, or it is refused. The
+  line keeps its order. Tickets that are claimed, running, in review, blocked or waiting for a retry are left alone
+  and listed; run it again when they have ended. Each ticket gets one event (who, when, old and new project, queue
+  and base); with `--dry-run` nothing is written, and a run with nothing left to move writes nothing.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -148,7 +176,7 @@ Trackers often find a pull request by the item's key in its title or branch. For
 `APP-12: Add CSV export`, and `branch_slug = "{source_key} {title}"` gives `torca/42-app-12-add-csv-export/r1` (lower
 case, cut at 40 characters). A ticket without a source key keeps its plain title in both.
 
-### torca.toml: `[projects.<name>.verify]`
+### torca.toml: `[repos.<name>.verify]`
 
 See [jobs.md](jobs.md).
 
@@ -158,7 +186,7 @@ See [jobs.md](jobs.md).
 | `timeout_s` | duration | `30m` | time for all commands together |
 | `on_fail` | `draft_pr`, `fail` or `ignore` | `draft_pr` | what a failing command does to the result |
 
-### torca.toml: `[projects.<name>.prompt]`
+### torca.toml: `[repos.<name>.prompt]`
 
 See [jobs.md](jobs.md).
 
@@ -167,7 +195,7 @@ See [jobs.md](jobs.md).
 | `template` | string | built in | your own prompt template |
 | `append` | string | `""` | text added to the prompt |
 
-### torca.toml: `[projects.<name>.context_repos]`
+### torca.toml: `[repos.<name>.context_repos]`
 
 Entries of `context_repos`, `{ url, dest }`; they are never pushed. See [jobs.md](jobs.md).
 
@@ -176,7 +204,7 @@ Entries of `context_repos`, `{ url, dest }`; they are never pushed. See [jobs.md
 | `url` | string | **required** | repository URL, without a user name or token |
 | `dest` | string | **required** | relative folder inside the workspace |
 
-### torca.toml: `[projects.<name>.cleanup]`
+### torca.toml: `[repos.<name>.cleanup]`
 
 See [janitor.md](janitor.md).
 
@@ -186,7 +214,7 @@ See [janitor.md](janitor.md).
 | `delete_repo_on` | list of outcomes | `["success", "no_changes"]` | outcomes after which the clone is deleted at once |
 | `keep_failed_h` | integer | `48` | hours to keep the clone of other jobs |
 
-### torca.toml: `[projects.<name>.budget]`
+### torca.toml: `[repos.<name>.budget]`
 
 See [budgets.md](budgets.md).
 
@@ -195,7 +223,7 @@ See [budgets.md](budgets.md).
 | `day` | table | none | caps per day, `{ max_jobs = …, max_usd = … }` |
 | `month` | table | none | caps per month |
 
-### torca.toml: `[projects.<name>.gate]`
+### torca.toml: `[repos.<name>.gate]`
 
 See [gate.md](gate.md). The merge gate needs `promote_via`.
 
@@ -209,7 +237,7 @@ See [gate.md](gate.md). The merge gate needs `promote_via`.
 | `max_batch` | integer | `12` | at most this many results in one batch candidate |
 | `test` | list of strings | the `verify` commands | the commands the batch train runs on a candidate |
 
-### torca.toml: `[projects.<name>.landing]`
+### torca.toml: `[repos.<name>.landing]`
 
 See [landing.md](landing.md).
 
@@ -358,7 +386,7 @@ See [budgets.md](budgets.md). A reached cap pauses `all` until the window ends.
 | `window_tz` | string | `UTC` | time zone whose midnight starts a budget day or month |
 | `assumed_cost_usd` | number | `0.0` | what a run that reported no cost (a subscription login) counts toward `max_usd` |
 
-### torca.toml: `[budget.day]`, `[budget.month]`, `[projects.<name>.budget.day]`, `[projects.<name>.budget.month]`
+### torca.toml: `[budget.day]`, `[budget.month]`, `[repos.<name>.budget.day]`, `[repos.<name>.budget.month]`
 
 See [budgets.md](budgets.md).
 
@@ -377,7 +405,7 @@ See [gate.md](gate.md).
 | `method` | `merge`, `squash` or `rebase` | `squash` | how the gate merges |
 | `required_checks` | list of strings | unset (every check) | names of the checks whose failure blocks |
 
-### torca.toml: `[merger]` and `[projects.<name>.merger]` (removed)
+### torca.toml: `[merger]` and `[repos.<name>.merger]` (removed)
 
 The merger moved to `torca-merger` ([merger.md](merger.md)). A file that still has `[merger]` or a project's
 `merger` table loads: `torca config validate` exits 0 and names each such table as a warning, and torca logs the
@@ -669,7 +697,7 @@ the same. `budget_usd` is passed only if the chosen runner enforces budgets (`en
 [defaults]
 model = "sonnet"
 
-[projects.api]
+[repos.api]
 model = "opus"   # every ticket of api, unless the ticket names another
 ```
 
@@ -721,7 +749,7 @@ publisher are removed ([removed-repos.md](removed-repos.md)).
 type = "github"
 token = "env:GITHUB_TOKEN"
 
-[projects.api]
+[repos.api]
 repo = "https://github.com/example-org/api.git"
 publisher = "github"
 promote_via = "github"
@@ -745,7 +773,7 @@ whose project sets no identity.
 name = "example-bot"
 email = "<an address you are happy to publish>"
 
-[projects.web.git]
+[repos.web.git]
 allowed_emails = ["*@example.org"]
 ```
 
@@ -795,7 +823,7 @@ its unfinished jobs and `max_running_total` those of all queues together; urgent
 `pool at max_running_total 8` or, for a ticket passed over because another queue was further behind its share,
 `behind queue web`.
 
-`weight` and `max_running` in `[projects.<p>]` are not used any more: `torca config validate` warns, and a value
+`weight` and `max_running` in `[repos.<name>]` are not used any more: `torca config validate` warns, and a value
 set with `torca project set` before is kept in the store and not used (see
 [the upgrade](ticket-queues.md#the-upgrade-to-one-rule)).
 

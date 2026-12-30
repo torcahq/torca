@@ -14,7 +14,7 @@ model = "opus"
 type = "github"
 token = "env:TORCA_FAKE_TOKEN"
 
-[projects.api]
+[repos.api]
 repo = "https://example.org/example-org/api.git"
 publisher = "github"
 max_turns = 5
@@ -52,7 +52,7 @@ def test_config_validate_ok_and_broken_exit_4(good: Path, tmp_path: Path) -> Non
     # Both files are reported in one table.
     header, *rows = result.stdout.splitlines()
     assert header.split() == ["FILE", "KEY", "PROBLEM"]
-    assert any("projects.api.colour" in row and "unknown key" in row for row in rows)
+    assert any("repos.api.colour" in row and "unknown key" in row for row in rows)
     assert any(str(host) in row and "limit" in row for row in rows)
 
 
@@ -93,7 +93,7 @@ def test_show_resolved_fills_inherited_values(good: Path) -> None:
 
 OLD_SETTINGS = (
     "[merger]\nbatch_size = 3\n"
-    "[projects.api.merger]\nmethod = 'squash'\npublisher = 'github'\n"
+    "[repos.api.merger]\nmethod = 'squash'\npublisher = 'github'\n"
     '[runners.merge]\ntype = "merge"\n'
 )
 
@@ -105,10 +105,10 @@ def test_a_file_with_the_old_merger_settings_is_valid_with_a_warning_for_each(go
     assert "configuration is valid" in result.stdout
     assert "no longer part of torca" in result.stdout
     assert "merger" in result.stdout
-    assert "projects.api.merger" in result.stdout
+    assert "repos.api.merger" in result.stdout
     view = json.loads(run("--json", "config", "validate").stdout)
     assert view["ok"] is True
-    assert sorted(w["key"] for w in view["warnings"]) == ["merger", "projects.api.merger"]
+    assert sorted(w["key"] for w in view["warnings"]) == ["merger", "repos.api.merger"]
     assert all("ignored" in w["message"] for w in view["warnings"])
 
 
@@ -126,7 +126,7 @@ def test_the_old_merger_settings_are_ignored_and_logged(
     config = load_config(good)
     assert "merger" not in config.model_dump()
     assert "merge" in config.runners  # the runner of the batch train and the rebuild stays
-    assert "[projects.api.merger] is no longer part of torca" in caplog.text
+    assert "[repos.api.merger] is no longer part of torca" in caplog.text
 
 
 def test_show_has_no_merger(good: Path) -> None:

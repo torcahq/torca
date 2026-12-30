@@ -10,7 +10,7 @@ assumed_cost_usd = 0.50       # what a run that reported no cost counts as; defa
 day = { max_jobs = 40 }       # all projects together
 month = { max_usd = 300 }
 
-[projects.web.budget]
+[repos.web.budget]
 day = { max_jobs = 3, max_usd = 10 }
 ```
 
@@ -31,7 +31,7 @@ read from `[budget]` only.
 
 Before it plans, each intake pass counts every cap. A cap is reached when the usage is at or above it. Then intake:
 
-1. adds a pause of the scope — `project:<p>` for `[projects.<p>.budget]`, `all` for `[budget]` — with reason
+1. adds a pause of the scope — `project:<p>` for `[repos.<p>.budget]`, `all` for `[budget]` — with reason
    `budget`, `set_by = "budget"`, and `until` the end of the window. The note says why, for example
    `budget: project web 3/3 jobs today; set at 3 jobs, 1.50 usd`;
 2. stores a `budget.paused` event with the usage it paused at;

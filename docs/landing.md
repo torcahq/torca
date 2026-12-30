@@ -51,7 +51,7 @@ before its first wildcard: `src/**` overlaps `src/app/*.py`, but `src/*.py` does
 `src/*.md`. `*` and `?` stay within one folder; `**` crosses folders.
 
 ```toml
-[projects.web.landing]
+[repos.web.landing]
 hold_on_overlap = true                        # false: never hold (the old behaviour)
 shared = ["CHANGELOG.md", "changes/*.md"]     # files many tickets append to; never a reason to hold
 max_rebuilds = 2                              # see "Acting on a conflict" below
@@ -235,7 +235,7 @@ The job's `runner.options`:
 | Option | Means |
 |---|---|
 | `base` | the branch to merge in; default the job's `repo.base_branch` |
-| `keep_both` | the project's `[projects.<p>.landing] keep_both` globs |
+| `keep_both` | the project's `[repos.<p>.landing] keep_both` globs |
 
 The runner fetches the base branch from the clone's `origin` and runs
 `git merge --no-edit origin/<base>` with diff3 conflict markers. Then:
@@ -256,7 +256,7 @@ failure, and with `on_fail = "fail"` nothing is pushed. The result is a merge co
 parent is the old head of the result branch, so the push is a fast-forward and never forced.
 
 ```toml
-[projects.web.landing]
+[repos.web.landing]
 keep_both = ["CHANGELOG.md", "docs/*.md", "src/app/registry.py"]
 ```
 
@@ -300,7 +300,7 @@ not block the ticket.
 [runners.merge]
 type = "merge"
 
-[projects.web.landing]
+[repos.web.landing]
 auto_resolve = true    # false: only detect and report conflicts
 max_rebuilds = 2
 ```
