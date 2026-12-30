@@ -13,7 +13,7 @@ import typer
 
 from torca.cli.common import CliOptions, emit_json, options
 from torca.cli.origin import NO_ORIGIN, origin_address
-from torca.control import PartialSuccess, storyimport
+from torca.control import PartialSuccess, storyimport, ticket_summary
 from torca.control import tickets as control
 from torca.model import ItemState, TicketSource
 from torca.redact import redact
@@ -174,8 +174,13 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
             for name, key in _RESOLVED_ROWS:
                 value = values[key]
                 lines.append(f"  {name}: {'-' if value is None else _clean(str(value))}")
+        if not t.created:
+            lines.append(f"  exists: ticket {t.id} ({t.state.value if t.state else '-'}); kept")
         waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
         lines.append(f"  waits on: {', '.join(waits) or '-'}")
+        lines += [f"  would wait: {_clean(w.text)}" for w in t.would_wait_for]
+        lines += [f"  note: {_clean(n)}" for n in t.wait_notes]
+    lines += [f"warning: ticket {_clean(w.ref)}: {_clean(w.message)}" for w in view.warnings]
     return lines
 
 
@@ -199,20 +204,27 @@ def _add_file(
             for line in _preview_lines(preview):
                 typer.echo(redact(line))
         return
-    if approve and not yes:
-        for t in plan.tickets:
+    if approve and not yes and plan.new:
+        for t in plan.new:
             typer.echo(redact(f"{_clean(t.ref)}  {_clean(t.project)}  {_clean(t.title)}"), err=True)
-        typer.confirm(f"Add {len(plan.tickets)} ticket(s) and approve them?", abort=True, err=True)
+        typer.confirm(f"Add {len(plan.new)} ticket(s) and approve them?", abort=True, err=True)
     view = storyimport.create(plan, approve=approve)
     if chosen.json_output:
         emit_json(view)
         return
     state = "ready" if approve else "held"
-    typer.echo(f"added {len(view.tickets)} ticket(s) as {state} in batch {view.batch}")
-    for ref, ticket_id in view.tickets.items():
-        typer.echo(redact(f"  {_clean(ref)}: ticket {ticket_id}"))
+    made = sum(1 for r in view.refs.values() if r.created)
+    if view.batch is None:
+        typer.echo("nothing added: every ticket exists already (its external_ref is in use)")
+    else:
+        typer.echo(f"added {made} ticket(s) as {state} in batch {view.batch}")
+    for ref, result in view.refs.items():
+        how = "added" if result.created else f"exists, {result.state.value}, not changed"
+        typer.echo(redact(f"  {_clean(ref)}: ticket {result.id} ({how})"))
+    for note in view.warnings:
+        typer.echo(redact(f"warning: ticket {_clean(note.ref)}: {_clean(note.message)}"), err=True)
     _queue_lines(view.queues)
-    if not approve:
+    if not approve and view.batch is not None:
         typer.echo(f"approve them with: torca ticket approve --batch {view.batch}")
 
 
@@ -624,10 +636,70 @@ def _tracker_text(view: control.TicketDetailView) -> str | None:
     return f"{view.tracker_priority!r} ({how}{differs})"
 
 
+def _short_lines(view: ticket_summary.TicketSummary) -> list[str]:
+    """The text of ``show --short``: only what is known; text written by others is cleaned."""
+    run, result = view.run, view.result
+    rows: list[tuple[str, object]] = [
+        ("state", view.state),
+        ("repo", view.repo),
+        ("queue", view.queue),
+        ("group", view.group),
+        ("external ref", view.external_ref),
+        ("priority", view.priority),
+        ("updated", view.updated_at.isoformat()),
+        ("waits", None if view.reason is None else f"{view.reason.code}: {view.reason.text}"),
+        ("run", run.number),
+        ("host", run.host),
+        ("runner", run.runner),
+        ("model", run.model),
+        ("attempt", run.attempt),
+        ("tries left", run.tries_left),
+        ("started", run.started_at and run.started_at.isoformat()),
+        ("ended", run.ended_at and run.ended_at.isoformat()),
+        ("last seen", run.last_seen_at and run.last_seen_at.isoformat()),
+        ("cost", None if run.cost_usd is None else f"{run.cost_usd:.2f} USD"),
+        ("budget", None if run.budget_usd is None else f"{run.budget_usd:.2f} USD"),
+        ("pull request", result.pr_url),
+        ("branch", result.branch),
+        ("head", result.head_sha),
+        ("pushed", result.pushed),
+        ("checks run", result.checks_run),
+        ("checks passed", result.checks_passed),
+        ("base commit", result.base_commit),
+        (
+            "failed",
+            None if view.failure is None else f"{view.failure.kind}: {view.failure.text or '-'}",
+        ),
+    ]
+    lines = [f"#{view.id}  {_clean(view.title)}"]
+    lines += [f"{name}: {_clean(str(value))}" for name, value in rows if value is not None]
+    lines += [f"next: {_clean(sentence)}" for sentence in view.next]
+    return [redact(line) for line in lines]
+
+
 @app.command()
-def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
+def show(
+    ctx: typer.Context,
+    ticket_id: TicketId,
+    json_output: JsonFlag = False,
+    short: Annotated[
+        bool,
+        typer.Option(
+            "--short", help="Only why it waits, its run, what was pushed and what failed."
+        ),
+    ] = False,
+) -> None:
     """Show one ticket: state, runs, result, flags and the run's URL."""
     chosen = options(ctx)
+    if short:
+        with _failures():
+            brief = ticket_summary.summary(_config(chosen), ticket_id)
+        if json_output or chosen.json_output:
+            emit_json(brief)
+        else:
+            for line in _short_lines(brief):
+                typer.echo(line)
+        return
     with _failures():
         view = control.show(_config(chosen), ticket_id)
     if json_output or chosen.json_output:
@@ -887,7 +959,11 @@ def move_command(
 
 @app.command()
 def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
-    """Cancel a ticket and stop its running job."""
+    """Cancel a ticket and stop its running job.
+
+    A ticket in review can be cancelled too: only the ticket changes, its pull request and branch
+    stay as they are.
+    """
     chosen = options(ctx)
     with _failures():
         view = control.cancel(_config(chosen), ticket_id)
@@ -896,6 +972,8 @@ def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = Fals
     else:
         stopped = f"; cancelled {len(view.cancelled_runs)} run(s)" if view.cancelled_runs else ""
         typer.echo(f"ticket {view.id} is cancelled{stopped}")
+        if view.pr_url:
+            typer.echo(f"its pull request {view.pr_url} and its branch are left as they are")
 
 
 @app.command()

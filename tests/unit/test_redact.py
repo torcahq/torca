@@ -27,6 +27,8 @@ TOKENS = {
     "sk-ant": "sk-ant-" + "api03-" + "FAKE" + "x" * 40,
     "sk": "sk-" + "proj-" + "FAKE" + "y" * 30,
     "akia": "AKIA" + "FAKE" + "ABCDEFGHIJKL",
+    "torca_a": "torca_a_" + "FAKE" + "z" * 39,
+    "torca_h": "torca_h_" + "FAKE" + "w" * 39,
     "jwt": "eyJ" + "FAKEhbGciOiJIUzI1" + ".eyJzdWIFAKE" + ".sigFAKE",
 }
 

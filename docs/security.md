@@ -88,6 +88,43 @@ Keep the sandbox and the user boundary of [the sections below](#sandbox-modes) i
 longer trust. Lends are limited to 60 a minute per host and logged on the Bridge with job, host, repository and
 access level.
 
+### Agent tokens
+
+An agent token (`torca_a_` and 43 characters, [MCP](mcp.md#agent-tokens)) is for an agent on another machine that
+reaches the Bridge's MCP server without an SSH login. It is made, hashed, shown once, cached and revoked like a host
+token, in its own table (`agent_tokens`), and a person makes, lists and revokes it with `torca mcp token`.
+
+What it can do:
+
+- be used for MCP and nothing else: read the guide, check a story file, look at tickets, repositories, queues, the
+  plan and the changes, and add tickets **held** to the repositories named when it was made (`--repo`, else every
+  repository known then);
+- nothing more: a person approves what it added.
+
+What it cannot do:
+
+- open the gateway or Prefect: the `/api/...` routes and `/metrics` refuse it with `401`, as they refuse any
+  token that is not a host token; a host token is refused where an agent token is asked for, so a job on a worker
+  cannot use its host token to add work;
+- approve, cancel, requeue, hold, pause, edit or configure anything;
+- add a ticket to a repository outside its list, or to one made after the token (make a new token for that);
+- make, list or revoke tokens: no MCP tool does that.
+
+Over HTTP (`[gateway] mcp = true`, [MCP over HTTP](mcp.md#over-http)) every request is checked on its own: the
+`Authorization: Bearer` header is needed each time, and no session, header or earlier request replaces it. A
+missing, wrong, revoked or host token gets `401` without a body. A request with an `Origin` header of another
+origin is refused (`403`), so a web page in a browser cannot use a token it does not hold. The repository limit
+applies to **adding** (`tickets_validate` and `tickets_add` refuse a file that names another repository, whole
+file, nothing added). **Reading is not limited:** every token, whatever its repositories, can read all tickets,
+logs, plans, repositories and queues through the read tools. Give a token only to an agent that may read
+everything on the Bridge. Access log lines name the token's name, never the token, the arguments or ticket text.
+The gateway speaks plain HTTP: end TLS in front of it, or the token crosses the network in clear.
+
+The token is a secret that adds held tickets to your repositories, and the text of those tickets is read by
+people and agents: keep it as you keep a host token, revoke it when its agent is no longer yours, and read what
+it added before you approve it. A revoked token is refused within the cache time (10 seconds). Its text is redacted
+(`torca_a_…`) like other tokens. A restore of an older backup makes tokens revoked since then valid again.
+
 ## Secrets
 
 Configuration files hold references, never secrets:

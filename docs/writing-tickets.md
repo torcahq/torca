@@ -42,6 +42,17 @@ tickets again.
 file from stdin with `--from -`. For JSON output, put the option before the command: `torca --json ticket add --from
 stories.yaml` prints `{"batch": …, "tickets": {ref: id}}`.
 
+## Ask what became of a ticket
+
+```sh
+torca ticket show 12 --short            # or --short --json
+```
+
+`--short` prints only what a caller asks: why the ticket waits, its run, what was pushed, what failed and what can be
+done now. The planning agent gets the same answer from `ticket_show` ([docs/mcp.md](mcp.md#ticket_show)). What was
+pushed comes from the run's own report (the commit, branch and pull request torca recorded), never from the agent's
+text. `torca ticket show 12` without `--short` is unchanged.
+
 ## The format
 
 ```yaml
@@ -142,6 +153,69 @@ torca release show 2.0
 neither number and are shown apart; the cost includes them. In YAML, quote a release that looks like a number
 (`release: "2.0"`).
 
+## Adding a file again, and fix tickets
+
+A ticket of a story file may also give `external_ref`, `push_to`, `start_ref`, `timeout_s`, `max_turns` and
+`publisher`, with the meaning and checks they have in a line of `torca ticket add --json -`. (`budget_usd` is not
+one of them: a budget belongs to a queue, see [budgets](budgets.md).) `publisher` only counts for a repository
+the file names by its address and that is not known yet: it picks the publisher when more than one could serve
+the host, and tickets of one new repository must give the same one. For a known repository it is ignored.
+
+```yaml
+schema: torca.tickets/1
+tickets:
+  - ref: fix-header
+    title: Fix the CSV export header
+    project: api
+    external_ref: export-fix-1     # the same file added again makes no second ticket
+    push_to: add-csv-export        # the branch of the open pull request it fixes
+    body: ...
+```
+
+- **Adding again is safe.** A ticket whose `external_ref` is in the store is not added and not changed (its state,
+  text and queue stay); its id serves the `after` of the other tickets of the file. A file whose tickets all exist adds
+  nothing: no queue, no batch (`batch` is `null`).
+- The answer has, per ref, `id`, `created` (true or false) and `state`, in `refs` beside `tickets` (ref to id, as
+  before).
+- The same `external_ref` twice in one file is a problem of the file, and so is one that belongs to a ticket of another
+  repository (the problem names that ticket).
+- `after` also takes `ref:<external_ref>` for an existing ticket, as `torca ticket add --after ref:X` does.
+- `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). With `touches` the ticket would
+  wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
+
+## Looking before you write
+
+Over MCP, `repos_list` gives each repository's base branch, queue and the defaults a ticket gets (model, timeout,
+turns, budget) and whether it is paused; `queues_list` gives each queue's priority, weight, limit and counts; and
+`plan_show` says what starts next and what is held back, with the reason (`code`, `text`, `ticket`, `path`) of each,
+and says so when the last pass is old. They read what `torca repo list`, `torca queue list` and `torca plan` read.
+
+After adding, `changes_since` tells the agent when its tickets are approved, started, in review, done, blocked or
+requeued, and when they get a pull request, without asking for each ticket ([docs/mcp.md](mcp.md#changes-since-the-last-call)).
+
+## What a ticket would wait for
+
+`torca ticket add --from FILE --dry-run` (text and `--json`), the MCP tool `tickets_validate` and the answer of
+`tickets_add` say, per ticket, what it would wait for. Nothing is stored, no event is written and no forge is called;
+only the store and the Bridge's pauses are read. Each entry of `would_wait_for` has `kind`, `ticket` (a stored ticket's
+id, else `null`), `ref` (a ticket of the same file, else `null`), `path` and `text`:
+
+| `kind` | Meaning |
+|---|---|
+| `after` | a prerequisite that is not `done` yet: an id, `ref:<external_ref>`, or a `ref` of the file |
+| `overlap` | a ticket of the same repository and base branch that is in flight (`claimed`, `running`, `in_review`, `retry`), or an earlier ticket of the same file, whose paths overlap yours; `path` is your first entry that overlaps |
+| `ready_overlap` | a `held` or `ready` ticket with overlapping paths and the same or a higher priority: it may start first. A **hint**, its text starts with `hint:` |
+| `paused` | an active pause that covers the repository (`repo:`), the ticket's queue, or everything |
+
+The overlap is the rule of the intake pass ([landing](landing.md)): the same comparison of paths, the project's
+`hold_on_overlap` (off: no `overlap` and no `ready_overlap`) and `shared` paths, and the same base-branch rule (a ticket
+whose base is not known counts as the same). In a file, a ticket waits for the tickets before it with the same or a
+higher priority, not for those after it.
+
+`wait_notes` holds what the check cannot tell: a ticket without `touches` ("torca cannot tell what it overlaps"), and
+pauses that could not be read (the Bridge was not reachable within 3 seconds). A `touches` entry that names a whole top
+folder (`docs/`, `tests/**`) gives a warning: such a ticket waits for almost every other ticket of the repository.
+
 ## Handing tickets over with their queue
 
 A planner can name the [ticket queue](ticket-queues.md) of the tickets it writes, so that one command hands the work
@@ -177,8 +251,8 @@ torca ticket add "Add CSV export" --repo api --queue clarify
 - **An existing queue is never changed.** Details that differ from its own are not applied; the answer says
   `settings_kept`, and the text form says so too.
 - The ticket is put in the queue as `torca queue assign <q> --ticket <id>` does it (same table, same event). A ticket
-  that already exists (same `external_ref`) is left where it is and makes no queue. Adding a story file again adds its
-  tickets again, but its queue is the same one.
+  that already exists (same `external_ref`) is left where it is and makes no queue; see
+  [Adding a file again](#adding-a-file-again-and-fix-tickets).
 - Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
 - A queue made this way is marked as made by a hand-over, so it
   [closes by itself](ticket-queues.md#closing-a-queue) when none of its tickets is held, ready, claimed, running or in

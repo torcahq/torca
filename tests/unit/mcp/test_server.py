@@ -66,7 +66,22 @@ async def call(client: Client, name: str, arguments: dict[str, Any] | None = Non
 def test_tool_list_is_exact() -> None:
     async def check(client: Client) -> None:
         tools = (await client.list_tools()).tools
-        assert sorted(t.name for t in tools) == sorted(server.TOOLS)
+        assert sorted(t.name for t in tools) == sorted(
+            [
+                "capacity",
+                "changes_since",
+                "plan_show",
+                "queues_list",
+                "repos_list",
+                "ticket_show",
+                "tickets_add",
+                "tickets_find",
+                "tickets_list",
+                "tickets_validate",
+                "torca_guide",
+            ]
+        )
+        assert not [t.name for t in tools if "token" in t.name or "agent" in t.name]
         resources = (await client.list_resources()).resources
         assert [str(r.uri) for r in resources] == [server.GUIDE_URI]
         prompts = (await client.list_prompts()).prompts
@@ -105,9 +120,14 @@ def test_guide_tool_matches_cli_guide() -> None:
         result = await client.call_tool("torca_guide", {})
         assert not result.is_error
         [content] = result.content
-        assert content.text + "\n" == cli.stdout  # type: ignore[union-attr]
+        text = content.text  # type: ignore[union-attr]
+        # The CLI's guide, then one line that names the look-up tools.
+        body, _, last = text.rpartition("\n\n")
+        assert body + "\n" == cli.stdout
+        assert "\n" not in last
+        assert all(name in last for name in ("repos_list", "queues_list", "plan_show"))
         resource = await client.read_resource(server.GUIDE_URI)
-        assert resource.contents[0].text + "\n" == cli.stdout  # type: ignore[union-attr]
+        assert resource.contents[0].text == text  # type: ignore[union-attr]
 
     session(check)
 
@@ -120,7 +140,11 @@ def test_mcp_marks_untrusted_text() -> None:
     store.add_ticket_event(row.id, "comment", body=summary, dedup_key=f"comment:{row.id}:result:1")
 
     async def check(client: Client) -> None:
-        shown = await call(client, "ticket_show", {"ticket_id": row.id, "include_summary": True})
+        shown = await call(
+            client,
+            "ticket_show",
+            {"ticket_id": row.id, "include": ["body"], "include_summary": True},
+        )
         for key, original in (("body", hostile), ("summary", summary)):
             text = shown[key]
             notice, fence_line, *inner, closing = text.split("\n")
@@ -148,7 +172,9 @@ def test_show_omits_summary_by_default() -> None:
     async def check(client: Client) -> None:
         shown = await call(client, "ticket_show", {"ticket_id": row.id})
         assert "summary" not in shown
-        assert shown["body"].startswith(server.UNTRUSTED_NOTICE)
+        assert "body" not in shown  # the short answer; include: ["body"] adds it
+        with_body = await call(client, "ticket_show", {"ticket_id": row.id, "include": ["body"]})
+        assert with_body["body"].startswith(server.UNTRUSTED_NOTICE)
         full = await call(client, "ticket_show", {"ticket_id": row.id, "include_summary": True})
         assert "summary" in full
         missing = await client.call_tool("ticket_show", {"ticket_id": 999})
@@ -179,3 +205,27 @@ def test_validate_reports_errors() -> None:
 
     session(check)
     assert Store.in_data_dir().list_tickets() == []
+
+
+def test_tickets_add_twice_and_fix_ticket_warning() -> None:
+    async def check(client: Client) -> None:
+        story = document(ticket("one", external_ref="x-one"))
+        first = await call(client, "tickets_add", {"story_file": story})
+        again = await call(client, "tickets_add", {"story_file": story})
+        assert again["batch"] is None
+        assert again["approve_with"] is None
+        assert again["created"] == 0
+        assert again["tickets"] == first["tickets"]
+        assert again["refs"]["one"] == {
+            "id": first["tickets"]["one"],
+            "created": False,
+            "state": "held",
+        }
+        fix = document(ticket("fix", push_to="feature", touches=["src/"]))
+        checked = await call(client, "tickets_validate", {"story_file": fix})
+        assert checked["valid"] is True
+        assert [w["field"] for w in checked["warnings"]] == ["push_to"]
+        known = await call(client, "tickets_validate", {"story_file": story})
+        assert known["tickets"][0]["created"] is False
+
+    session(check)

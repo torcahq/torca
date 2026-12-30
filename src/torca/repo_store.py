@@ -363,7 +363,11 @@ def hosts_served(config: TorcaConfig, entries: Iterable[Entry] = ()) -> dict[str
 
 
 def _choose_publisher(
-    config: TorcaConfig, address: Address, entries: list[Entry], wanted: str | None
+    config: TorcaConfig,
+    address: Address,
+    entries: list[Entry],
+    wanted: str | None,
+    option: str = "--publisher <name>",
 ) -> tuple[str, str]:
     """``(publisher, host)`` for a new address, or :class:`RepoError` that names the option."""
     served = hosts_served(config, entries)
@@ -393,7 +397,7 @@ def _choose_publisher(
     if len(candidates) > 1:
         raise RepoError(
             f"more than one publisher can serve this repository ({', '.join(candidates)}): "
-            "give --publisher <name> (or set [defaults] publisher)"
+            f"give {option} (or set [defaults] publisher)"
         )
     publisher = candidates[0]
     host = address.host or next(iter(sorted(served[publisher])), "")
@@ -469,6 +473,7 @@ def _plan(
     text: str,
     publisher: str | None,
     planned: Collection[str] = (),
+    option: str = "--publisher <name>",
 ) -> tuple[str, Entry | None, Address, str]:
     """``(name, existing, address, publisher)`` for ``text``: the record it is, or the one it
     would be (not one of the ``planned`` names). Raises :class:`RepoError`."""
@@ -484,17 +489,24 @@ def _plan(
         )
     if found:
         return found[0].name, found[0], address, found[0].publisher
-    chosen, host = _choose_publisher(config, address, rows(db), publisher)
+    chosen, host = _choose_publisher(config, address, rows(db), publisher, option)
     full = _full(config, address, chosen, host)
     return _name_for(db, full, planned), None, full, chosen
 
 
 def planned(
-    db: sqlite3.Connection, config: TorcaConfig, text: str, *, taken: Collection[str] = ()
+    db: sqlite3.Connection,
+    config: TorcaConfig,
+    text: str,
+    *,
+    taken: Collection[str] = (),
+    publisher: str | None = None,
+    option: str = "--publisher <name>",
 ) -> tuple[str, str, ProjectConfig, bool]:
     """``(name, key, profile, known)`` of what ``text`` is, or would be with a name that is not
-    in ``taken``; writes nothing. ``key`` is the same for every spelling of one address."""
-    name, existing, address, chosen = _plan(db, config, text, None, taken)
+    in ``taken`` and the ``publisher`` (``option`` names it in an error); writes nothing.
+    ``key`` is the same for every spelling of one address."""
+    name, existing, address, chosen = _plan(db, config, text, publisher, taken, option)
     if existing is not None:
         return name, existing.address_key, profile_of(existing), True
     new = ProjectConfig.model_validate({"repo": address.url, "publisher": chosen})

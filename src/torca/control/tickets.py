@@ -32,6 +32,7 @@ from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
+from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import ControlError, NotFound, ViewModel
 from torca.core.report import changed_files
@@ -107,6 +108,8 @@ Filled = Annotated[str, AfterValidator(_filled)]
 GitRef = Annotated[str, AfterValidator(_git_ref)]
 #: A base is a branch name only (:func:`torca.bases.check_base`).
 BaseRef = Annotated[str, AfterValidator(check_base)]
+#: A limit of a job: a whole number above zero.
+Positive = Annotated[int, Field(gt=0)]
 _TRACKER_WORD: TypeAdapter[str] = TypeAdapter(TrackerPriority)
 
 
@@ -127,8 +130,8 @@ class LineInput(BaseModel):
     #: project's ``tracker_priorities``; with it, the given ``priority`` stands.
     tracker_priority: TrackerPriority | None = None
     model: Filled | None = None
-    timeout_s: Annotated[int, Field(gt=0)] | None = None
-    max_turns: Annotated[int, Field(gt=0)] | None = None
+    timeout_s: Positive | None = None
+    max_turns: Positive | None = None
     #: Tiers and sizes left torca; a ticket that names one is refused, with a
     #: message that names ``model``. The fields stay so that the refusal is that message.
     tier: Filled | None = None
@@ -341,6 +344,8 @@ class CancelView(ViewModel):
     id: int
     state: ItemState
     cancelled_runs: list[str]
+    pr_url: str | None = None
+    """The ticket's pull request, which ``cancel`` leaves open with its branch."""
 
 
 class RequeueView(ViewModel):
@@ -384,6 +389,8 @@ class JobRuns(Protocol):
     def cancel_run(self, run_id: str, message: str = ...) -> bool: ...
 
     def read_pauses(self) -> PausesEnvelope: ...
+
+    def read_host_reports(self) -> dict[str, HostReport]: ...
 
 
 def connect(config: TorcaConfig, timeout_s: float = prefect_io.DEFAULT_TIMEOUT_S) -> JobRuns:
@@ -1020,6 +1027,15 @@ def _paused(
     ctx: _Context, project: str, runner: str | None, queue: queue_store.Queue | None = None
 ) -> str | None:
     """What an active pause holds back of this ticket; ``None`` if nothing or unknown."""
+    found = _paused_scope(ctx, project, runner, queue)
+    return None if found is None else found[0]
+
+
+def _paused_scope(
+    ctx: _Context, project: str, runner: str | None, queue: queue_store.Queue | None = None
+) -> tuple[str, str] | None:
+    """The text of the pause that holds this ticket back and its scope as ``torca resume`` takes
+    it; ``None`` if nothing or unknown."""
     try:
         held = connect(ctx.config, _SHOW_TIMEOUT_S).read_pauses().pauses
     except (prefect_io.PrefectError, OSError, ValueError):
@@ -1027,13 +1043,13 @@ def _paused(
     now = datetime.now(UTC)
     scopes = {(p.scope.kind, p.scope.value) for p in held if p.active_at(now)}
     if ("repo", project) in scopes:
-        return "repo paused"
+        return "repo paused", f"repo:{project}"
     if any(kind == "all" for kind, _ in scopes):
-        return "all work paused"
+        return "all work paused", "all"
     if ("runner", runner) in scopes:
-        return "runner paused"
+        return "runner paused", f"runner:{runner}"
     if queue is not None and ("queue", queue.id) in scopes:
-        return f"paused: queue {queue.name}"
+        return f"paused: queue {queue.name}", f"queue:{queue.name}"
     return None
 
 
@@ -1263,7 +1279,9 @@ def cancel(config_path: str | None, ticket_id: int) -> CancelView:
         ticket = _require(ctx, ticket_id)
         ctx.tracker.cancel(_ref(ctx, ticket.id), "cancelled by torca ticket cancel")
         cancelled = _cancel_runs(ctx, ticket.id) if ticket.runs else []
-    return CancelView(id=ticket.id, state=ItemState.CANCELLED, cancelled_runs=cancelled)
+    return CancelView(
+        id=ticket.id, state=ItemState.CANCELLED, cancelled_runs=cancelled, pr_url=ticket.pr_url
+    )
 
 
 def requeue(config_path: str | None, ticket_id: int, *, reset: bool) -> RequeueView:

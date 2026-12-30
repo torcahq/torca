@@ -20,7 +20,7 @@ from torca.config.schema import LandingConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
-from torca.landing import InflightItem, paths_overlap
+from torca.landing import InflightItem, Rival, first_overlap
 from torca.machines import matches
 from torca.model import Pause, WorkItem, queue_key
 from torca.pauses import covers
@@ -271,28 +271,17 @@ def _overlap_reason(
     if not touches or not landing.hold_on_overlap:
         return None
     repo, own, base = _repo(c), c.item.ref.id, c.spec.repo.base_branch
-    # Two tickets of one repository hold each other only on the same base branch.
-    others = [
-        (i.ticket_id, i.paths)
-        for i in inputs.inflight
-        if i.repo == repo and (i.base is None or i.base == base)
-    ]
-    others += [
-        (s.item.ref.id, tuple(s.item.touches))
+    rivals = [Rival(i.ticket_id, i.repo, i.paths, i.base) for i in inputs.inflight]
+    rivals += [
+        Rival(s.item.ref.id, _repo(s), tuple(s.item.touches), s.spec.repo.base_branch)
         for s in selected
-        if _repo(s) == repo and s.spec.repo.base_branch == base
     ]
-    for ticket_id, paths in others:
-        if ticket_id == own:
-            continue
-        hit = paths_overlap(touches, paths, landing.shared)
-        if hit:
-            return Reason(
-                "overlap",
-                {"ticket": ticket_id, "path": hit[0]},
-                f"overlaps ticket {ticket_id}: {hit[0]}",
-            )
-    return None
+    found = first_overlap(touches, landing.shared, repo, base, rivals, own)
+    if found is None:
+        return None
+    ticket_id, path = found
+    text = f"overlaps ticket {ticket_id}: {path}"
+    return Reason("overlap", {"ticket": ticket_id, "path": path}, text)
 
 
 def _is_urgent(c: Candidate, inputs: PlanInputs) -> bool:

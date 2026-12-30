@@ -654,12 +654,18 @@ class GatewayConfig(_Table):
 
     ``listen`` is ``HOST:PORT`` (plain HTTP: TLS ends in front of it). ``prefect_url`` is the
     Prefect API the gateway forwards to, ending in ``/api``; unset means ``[prefect] api_url``.
-    With ``enabled``, ``torca up`` starts the gateway and keeps Prefect on loopback.
+    With ``enabled``, ``torca up`` starts the gateway and keeps Prefect on loopback. With ``mcp``,
+    the gateway also serves the MCP tools at ``/mcp`` (``docs/mcp.md``).
     """
 
     enabled: bool = False
     listen: Name = "127.0.0.1:4220"
     prefect_url: Name | None = None
+    #: Serve the MCP server at ``/mcp`` to agents with an agent token (needs the ``mcp`` extra).
+    mcp: bool = False
+    #: Origins a browser page may call ``/mcp`` from; none by default (a request without an
+    #: ``Origin`` header, or with the gateway's own, is not affected).
+    mcp_origins: list[Name] = []
 
 
 class TicketsConfig(_Table):

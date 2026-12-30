@@ -616,3 +616,22 @@ def test_show_names_the_ticket_that_holds_up_a_chain(store: Store) -> None:
     assert "waiting: waits for ticket 1 (since" in shown
     assert "held up by" not in shown
     assert json.loads(ok("show", "2", "--json"))["held_up_by"] == 1
+
+
+def test_cancel_in_review_leaves_the_pull_request(store: Store) -> None:
+    add()
+    tracker = TicketsTracker(store=store)
+    item = tracker.get(ref_of(1))
+    assert item is not None
+    assert tracker.claim(item, "c", 1).ok
+    tracker.set_state(ref_of(1), ItemState.RUNNING)
+    tracker.set_state(ref_of(1), ItemState.IN_REVIEW)
+    tracker.link_pr(ref_of(1), "https://example.com/example-org/api/pull/7")
+
+    out = ok("cancel", "1")
+
+    assert "ticket 1 is cancelled" in out
+    assert "https://example.com/example-org/api/pull/7 and its branch are left as they are" in out
+    ticket = store.get_ticket(1)
+    assert ticket is not None
+    assert ticket.state is ItemState.CANCELLED

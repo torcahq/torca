@@ -20,6 +20,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from torca.bases import check_base
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
+from torca.control.tickets import Filled, GitRef, Positive
 from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import QueueRef
@@ -71,7 +72,8 @@ class StoryTicket(_Model):
     )
     after: list[int | str] = Field(
         default=[],
-        description="Tickets to wait for: a ref in this file (text) or a ticket id (number).",
+        description="Tickets to wait for: a ref in this file (text), a ticket id (number) or "
+        "'ref:<external_ref>' of an existing ticket.",
     )
     priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
         default=None, description="Higher runs first."
@@ -103,6 +105,27 @@ class StoryTicket(_Model):
     queue: QueueRef = Field(
         default=None,
         description="The queue the ticket is put in; this wins over the file's queue.",
+    )
+    external_ref: Filled | None = Field(
+        default=None,
+        description="Your own id for the ticket, unique in the store. A ticket whose external_ref "
+        "exists is not added and not changed, so a file can be added again safely.",
+    )
+    push_to: GitRef | None = Field(
+        default=None,
+        description="An existing branch the job pushes onto (fast-forward only): a fix ticket "
+        "for an open pull request. Do not give touches with it.",
+    )
+    start_ref: GitRef | None = Field(
+        default=None, description="The branch, tag or revision the job starts from."
+    )
+    timeout_s: Positive | None = Field(default=None, description="The job's time limit in seconds.")
+    max_turns: Positive | None = Field(default=None, description="The job's limit of turns.")
+    publisher: Filled | None = Field(
+        default=None,
+        description="The publisher of a repository this ticket registers, when more than one "
+        "could serve it. Ignored when the repository is already known, as in `ticket add`; "
+        "tickets of one new repository must give the same one.",
     )
 
 
@@ -254,8 +277,16 @@ def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
     return project_for(item, config) is not None
 
 
+EXTERNAL = "ref:"
+"""The prefix of an ``after`` entry that names an existing ticket by its ``external_ref``."""
+
+
 def _ticket_problems(
-    ticket: StoryTicket, config: TorcaConfig, refs: Collection[str], ids: Collection[int]
+    ticket: StoryTicket,
+    config: TorcaConfig,
+    refs: Collection[str],
+    ids: Collection[int],
+    external: Collection[str],
 ) -> Iterable[tuple[str, str]]:
     """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
     if not ticket.ref.strip():
@@ -290,7 +321,17 @@ def _ticket_problems(
             yield name, "is no longer part of torca: name a `model` of the ticket or its project"
 
     for wanted in ticket.after:
-        if isinstance(wanted, str) and wanted not in refs:
+        if isinstance(wanted, str) and wanted.startswith(EXTERNAL):
+            if wanted.removeprefix(EXTERNAL) not in external:
+                yield (
+                    "after",
+                    (
+                        f'no ticket has the external_ref "{wanted.removeprefix(EXTERNAL)}": '
+                        "add that "
+                        "ticket first, or name a ref of this file"
+                    ),
+                )
+        elif isinstance(wanted, str) and wanted not in refs:
             yield "after", f'no ticket in this file has the ref "{wanted}"'
         elif isinstance(wanted, int) and wanted not in ids:
             yield "after", f"no ticket {wanted}"
@@ -323,22 +364,87 @@ def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     return cycles
 
 
-def validate(doc: StoryFile, config: TorcaConfig, existing_ids: Collection[int]) -> list[Problem]:
+def whole_folder(entry: str) -> bool:
+    """Whether a ``touches`` entry names a whole top folder (``docs/``, ``tests/**``) or the
+    whole repository (``**``): a ticket with it overlaps almost every other one."""
+    text = entry.removeprefix("./")
+    if text in ("", ".", "/", "*", "**", "**/*"):
+        return True
+    for tail in ("/**/*", "/**", "/*", "/"):
+        if text.endswith(tail):
+            text = text.removesuffix(tail)
+            break
+    else:
+        return False
+    return bool(text) and "/" not in text and not any(ch in text for ch in "*?[")
+
+
+def warnings(doc: StoryFile) -> list[Problem]:
+    """What is allowed but probably not meant; it does not stop the file from being added."""
+    found = [
+        Problem(
+            ticket.ref,
+            "push_to",
+            "has push_to and touches: the ticket waits for the open ticket whose pull request "
+            "it fixes; leave touches out unless it must wait",
+        )
+        for ticket in doc.tickets
+        if ticket.push_to is not None and ticket.touches
+    ]
+    for ticket in doc.tickets:
+        wide = [e for e in ticket.touches if whole_folder(e)]
+        # A ticket with push_to and touches has its warning already.
+        if wide and ticket.push_to is None:
+            found.append(
+                Problem(
+                    ticket.ref,
+                    "touches",
+                    f"{', '.join(wide)} names a whole top folder: this ticket waits for almost "
+                    "every other ticket of the repository; name the files or subfolders it changes",
+                )
+            )
+    return found
+
+
+def validate(
+    doc: StoryFile,
+    config: TorcaConfig,
+    existing_ids: Collection[int],
+    existing_refs: Collection[str] = (),
+) -> list[Problem]:
     """Every problem of ``doc`` with this configuration; an empty list means it can be added.
 
-    ``existing_ids`` are the ids of the tickets that ``after`` may name.
+    ``existing_ids`` are the ids of the tickets that ``after`` may name, ``existing_refs`` the
+    ``external_ref`` of the tickets that ``ref:<external_ref>`` may name.
     """
     refs = [ticket.ref for ticket in doc.tickets]
     known = set(refs)
     seen: set[str] = set()
+    external: set[str] = set()
     problems: list[Problem] = []
     for ticket in doc.tickets:
         if ticket.ref in seen:
             problems.append(Problem(ticket.ref, "ref", "used by more than one ticket"))
         seen.add(ticket.ref)
+        if ticket.ref.startswith(EXTERNAL):
+            problems.append(
+                Problem(
+                    ticket.ref,
+                    "ref",
+                    f'must not start with "{EXTERNAL}": that names an external_ref in after',
+                )
+            )
+        if ticket.external_ref is not None:
+            if ticket.external_ref in external:
+                problems.append(
+                    Problem(ticket.ref, "external_ref", "used by more than one ticket of this file")
+                )
+            external.add(ticket.external_ref)
         problems += [
             Problem(ticket.ref, field, message)
-            for field, message in _ticket_problems(ticket, config, known, existing_ids)
+            for field, message in _ticket_problems(
+                ticket, config, known, existing_ids, existing_refs
+            )
         ]
     problems += [
         Problem(cycle[0], "after", f"dependency cycle: {' after '.join(cycle)}")

@@ -8,11 +8,11 @@ repository root: a file (``src/app/x.py``), a folder (ends in ``/``) or a glob (
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-__all__ = ["InflightItem", "glob_matches", "paths_overlap"]
+__all__ = ["InflightItem", "Rival", "first_overlap", "glob_matches", "paths_overlap"]
 
 _WILDCARDS = "*?["
 
@@ -33,6 +33,7 @@ class InflightItem:
     base: str | None = None
 
 
+@lru_cache(maxsize=16384)
 def _is_glob(entry: str) -> bool:
     return any(ch in entry for ch in _WILDCARDS)
 
@@ -96,6 +97,8 @@ def _overlap(x: str, y: str) -> bool:
     if (x.endswith("/") and y.startswith(x)) or (y.endswith("/") and x.startswith(y)):
         return True
     gx, gy = _is_glob(x), _is_glob(y)
+    if not gx and not gy:
+        return False
     if gx and gy:
         return _matches(x, _literal_prefix(y)) or _matches(y, _literal_prefix(x))
     if gx:
@@ -126,11 +129,58 @@ def paths_overlap(a: Sequence[str], b: Sequence[str], shared: Sequence[str] = ()
       wildcard), so ``src/**`` overlaps ``src/app/*.py`` but ``src/*.py`` does not overlap
       ``src/*.md``.
     """
-    shared_n = [_norm(s) for s in shared]
+    shared_n = tuple(_norm(s) for s in shared)
+    return _hits(_kept(tuple(a), shared_n), _kept(tuple(b), shared_n))
 
-    def kept(entries: Sequence[str]) -> list[str]:
-        normed = (_norm(e) for e in entries)
-        return [e for e in normed if e and not any(_covered(e, s) for s in shared_n)]
 
-    others = kept(b)
-    return sorted({x for x in kept(a) if any(_overlap(x, y) for y in others)})
+@lru_cache(maxsize=16384)
+def _kept(entries: tuple[str, ...], shared: tuple[str, ...]) -> tuple[str, ...]:
+    """The normalised ``entries`` that lie in no ``shared`` entry (already normalised)."""
+    normed = (_norm(e) for e in entries)
+    return tuple(e for e in normed if e and not any(_covered(e, s) for s in shared))
+
+
+def _hits(mine: tuple[str, ...], others: tuple[str, ...]) -> list[str]:
+    return sorted({x for x in mine if any(_overlap(x, y) for y in others)})
+
+
+@dataclass(frozen=True, slots=True)
+class Rival:
+    """Another ticket that a new one may have to wait for: ``repo`` is the repository's
+    ``owner/name``, ``base`` its base branch (``None``: not known, counts as the same)."""
+
+    ticket_id: str
+    repo: str
+    paths: tuple[str, ...]
+    base: str | None = None
+
+
+def first_overlap(
+    touches: Sequence[str],
+    shared: Sequence[str],
+    repo: str,
+    base: str,
+    rivals: Iterable[Rival],
+    own: str | None = None,
+) -> tuple[str, str] | None:
+    """The first rival (ticket id, path) that a ticket with ``touches`` on ``repo`` and ``base``
+    overlaps, in the order of ``rivals``; ``None`` when there is none.
+
+    This is the one rule of the intake pass (``torca.plan``) and of the check before adding a
+    ticket. Two tickets hold each other only in the same repository and on the same base branch
+    (a rival whose base is not known counts as the same); a ticket without ``touches`` holds
+    nothing; ``own`` is skipped; ``shared`` entries never overlap (:func:`paths_overlap`).
+    """
+    shared_n = tuple(_norm(s) for s in shared)
+    mine = _kept(tuple(touches), shared_n)
+    if not mine:
+        return None
+    for rival in rivals:
+        if rival.ticket_id == own or rival.repo != repo:
+            continue
+        if rival.base is not None and rival.base != base:
+            continue
+        hit = _hits(mine, _kept(tuple(rival.paths), shared_n))
+        if hit:
+            return rival.ticket_id, hit[0]
+    return None

@@ -335,7 +335,8 @@ def test_merged_and_closed_act_as_before_and_then_cost_nothing(env: Env) -> None
     assert _pass_calls(env) == ["POST /graphql"]
 
 
-def _supersede(env: Env, tid: int, number: int) -> str:
+def _supersede(env: Env, tid: int, number: int, *, rebuild: bool = True) -> str:
+    """A rebuild replaced pull request ``number``; with ``rebuild`` it is queued, not claimed."""
     pr_url = f"https://github.com/{OWNER}/a/pull/{number}"
     env.store.append_event(
         landing_act.SUPERSEDED,
@@ -343,6 +344,13 @@ def _supersede(env: Env, tid: int, number: int) -> str:
         ticket_id=tid,
         data={"branch": f"torca/{tid}-t/r1", "pr_url": pr_url},
     )
+    if rebuild:
+        env.store.append_event(
+            landing_act.REBUILD,
+            dedup_key=f"{landing_act.REBUILD}:{tid}:2",
+            ticket_id=tid,
+            data={"run": 2},
+        )
     return pr_url
 
 
@@ -366,6 +374,19 @@ def test_superseded_and_closed_is_settled_until_reopened(env: Env) -> None:
     assert _pass_calls(env) == ["POST /graphql", f"GET /repos/{OWNER}/a/pulls"]
     assert _pass_calls(env) == ["POST /graphql"]
     assert env.state(tid) is ItemState.IN_REVIEW
+
+
+def test_a_settled_pull_request_does_not_hide_a_ticket_without_a_rebuild(env: Env) -> None:
+    """Tickets stuck before the upgrade: settled, nothing pending. One read moves them."""
+    env.in_review("a", 9)
+    tid = env.in_review("a", 1)
+    pr_url = _supersede(env, tid, 1, rebuild=False)
+    pull_snapshots.settle(env.store, pr_url, tid, "closed and superseded")
+    env.gh.pull(f"{OWNER}/a", 1).state = "closed"
+
+    assert _pass_calls(env) == ["POST /graphql", f"GET /repos/{OWNER}/a/pulls"]
+    assert env.state(tid) is ItemState.BLOCKED
+    assert _pass_calls(env) == ["POST /graphql"]
 
 
 def test_a_settled_pull_request_is_asked_about_once_a_day(env: Env) -> None:
