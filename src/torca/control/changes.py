@@ -64,9 +64,13 @@ CHANGE_TABLE: tuple[tuple[str, str, str], ...] = (
     ("ticket_events", "state/release event → done", "done"),
     ("ticket_events", "state/release event → blocked", "blocked"),
     ("ticket_events", "state/release event → cancelled", "cancelled"),
-    ("ticket_events", "state/release event → ready from any state but held", "requeued"),
+    (
+        "ticket_events",
+        "state/release event → ready from a state but held (not a claim handed back)",
+        "requeued",
+    ),
     ("ticket_events", "state/release event → retry", "retry"),
-    ("ticket_events", "`link` event: a pull request was linked", "pull_request"),
+    ("ticket_events", "`link` event with an address: a pull request was linked", "pull_request"),
 )
 
 _TO_KIND = {
@@ -235,6 +239,8 @@ def _kind_of_state(data: dict[str, object]) -> str | None:
     to, before = data.get("to"), data.get("from")
     if not isinstance(to, str):
         return None
+    if to == "ready" and before == "claimed" and data.get("counted") == "none":
+        return None  # intake handed a deferred claim back: the caller never saw a start
     if before is None:
         return "added"
     if to == "ready":
@@ -258,7 +264,8 @@ def _rows(
     sql_tickets = (
         f"{flt.prefix}SELECT e.id, e.ts, e.kind, e.ticket_id, e.body, e.data_json, t.external_ref"  # noqa: S608
         " FROM ticket_events e LEFT JOIN tickets t ON t.id = e.ticket_id"
-        " WHERE e.id > ? AND e.id <= ? AND (e.kind = 'link' OR (e.kind IN ('state', 'release')"
+        " WHERE e.id > ? AND e.id <= ? AND ((e.kind = 'link' AND e.body <> '')"
+        " OR (e.kind IN ('state', 'release')"
         f" AND json_extract(e.data_json, '$.to') IN ({marks})))"
         f" AND {flt.clause('e.ticket_id')} ORDER BY e.id LIMIT ?"
     )

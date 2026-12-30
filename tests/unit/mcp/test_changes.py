@@ -339,3 +339,37 @@ def test_migration_gives_a_new_ready_ticket_an_added_row_and_keeps_old_rows(
     (event,) = new.list_events(fresh.id)
     assert (event.type, event.data, event.ts) == ("ticket.added", {"to": "ready"}, fresh.created_at)
     assert new.ticket_events(fresh.id) == []  # the ticket's own history is as it was
+
+
+def test_run_result_row_is_not_a_pull_request() -> None:
+    s = store()
+    t = add(s)
+    cursor = start()
+    assert s.set_result(t, dedup_key="job-1", branch="b", cost_usd=0.5)
+    view = pull(cursor)
+    assert view.changes == []
+
+
+def test_claim_handed_back_by_intake_is_not_requeued() -> None:
+    s = store()
+    t = add(s)
+    go(s, t, ItemState.READY)
+    cursor = start()
+    for _ in range(2):  # a deferred claim, handed back, on two passes
+        go(s, t, ItemState.CLAIMED)
+        with s.transaction() as db:
+            row = s.get_ticket(t)
+            assert row is not None
+            s.move(
+                db,
+                row,
+                ItemState.READY,
+                kind="release",
+                data={"claim_id": "c", "counted": "none"},
+                clear_claim=True,
+            )
+    assert pull(cursor).changes == []
+    # a requeue out of a visible state still shows
+    go(s, t, ItemState.CLAIMED, ItemState.RUNNING)
+    go(s, t, ItemState.READY, kind="release")
+    assert [c.kind for c in pull(cursor).changes] == ["requeued"]

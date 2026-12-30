@@ -126,9 +126,9 @@ Only what a caller acts on is a change; other events (comments, flags, claims, p
 | `done` | `ticket_events` state | → done |
 | `blocked` | `ticket_events` state | → blocked |
 | `cancelled` | `ticket_events` state | → cancelled |
-| `requeued` | `ticket_events` state | → ready from any state but held |
+| `requeued` | `ticket_events` state | → ready from any state but held and `claimed`; a claim intake hands back (`counted` none) is not a change |
 | `retry` | `ticket_events` state | → retry (a run failed and will run again) |
-| `pull_request` | `ticket_events` link | a pull request was linked (`text` is its address) |
+| `pull_request` | `ticket_events` link | a pull request was linked (`text` is its address); the result row of a run has no address and is not a change |
 
 The same table is `CHANGE_TABLE` in `torca/control/changes.py`. Tickets made before store migration 29 have no `added` change if they were ready.
 
