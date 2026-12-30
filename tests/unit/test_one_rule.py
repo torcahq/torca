@@ -22,7 +22,7 @@ from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import Pause, PauseReason, PauseScope, queue_key
 from torca.prefect_io import JOB_DEPLOYMENT
-from torca.store import DB_NAME, MIGRATIONS, Store
+from torca.store import DB_NAME, Store
 from torca.testing.fake_prefect_io import FakePrefectIO
 from torca.trackers.tickets import TicketsTracker
 
@@ -88,11 +88,12 @@ def _tickets() -> list[tuple[str, int, str, int]]:
 
 
 def _old_store(path: Path, *, queues_in_use: bool) -> tuple[Store, dict[str, str]]:
-    """A store of the previous version (schema 25), written in SQL: today's code does not read it.
-    Returns it and the queue id of each project's tickets, as the previous version had them."""
+    """A store of the previous version (before migration 26), written in SQL: today's code does
+    not read it. Returns it and the queue id of each project's tickets, as the version before had
+    them."""
     import sqlite3
 
-    previous = len(MIGRATIONS) - 1
+    previous = 25  # the schema before migration 26 (later migrations run on top of it)
     old = Store.__new__(Store)  # open it with the migrations of the version before only
     original = store_module.MIGRATIONS
     store_module.MIGRATIONS = original[:previous]
@@ -444,7 +445,7 @@ def test_the_active_pauses_of_a_queue_go_to_the_queues_made_out_of_it(tmp_path: 
 
     live = pause("queue:q_route1", None)
     over = pause("queue:q_route1", NOW - timedelta(minutes=1))
-    other = pause("project:p1", None)
+    other = pause("repo:p1", None)
     made, copied = _fold(store, config, [live, over, other])
     assert sorted(str(p.scope) for p in copied) == sorted(f"queue:{q.id}" for q in made)
     assert {(p.reason, p.set_by, p.until, p.note) for p in copied} == {

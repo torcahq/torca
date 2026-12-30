@@ -55,6 +55,7 @@ class SetQueue(RequestHandler[SetQueueArgs]):
                 default=bool(args.default),
                 machines=_machines(args),
                 base=_base(args),
+                budget=args.budget,
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
             )

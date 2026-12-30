@@ -47,7 +47,7 @@ See [config-migrate.md](config-migrate.md).
 | `intake` | table | empty | the dispatcher |
 | `reconcile` | table | empty | repair passes |
 | `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
-| `budget` | table | empty | caps of all projects together |
+| `budget` | table | empty | caps of all queues together; a queue's own windows are set with `torca queue set` |
 | `gate` | table | empty | the merge gate |
 | `gateway` | table | empty | the gateway |
 | `tickets` | table | empty | story files |
@@ -133,7 +133,7 @@ See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Projects may
 | `tracker_priorities` | table of word = 0-100 | empty | torca's priority for each tracker priority word, such as `P1 = 80`, for tickets that follow their tracker; a word not in it gives 50, and no value reaches Urgent. See [ticket queues](ticket-queues.md#the-trackers-priority) |
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
-| `budget` | table | empty | this project's caps per day and month |
+| `budget` | table | empty | not used any more: set budget windows on the queue (`torca queue set --budget-day-usd …`); `torca config validate` warns |
 | `promote` | `manual` or `on_pass` | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the merge gate and the batch train work through |
 | `gate` | table | empty | the merge gate for this project |
@@ -188,7 +188,7 @@ See [janitor.md](janitor.md).
 
 ### torca.toml: `[projects.<name>.budget]`
 
-See [budgets.md](budgets.md).
+Ignored, with a warning of `torca config validate`: the budget windows belong to a queue ([budgets.md](budgets.md)).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -360,7 +360,7 @@ See [budgets.md](budgets.md). A reached cap pauses `all` until the window ends.
 
 ### torca.toml: `[budget.day]`, `[budget.month]`, `[projects.<name>.budget.day]`, `[projects.<name>.budget.month]`
 
-See [budgets.md](budgets.md).
+See [budgets.md](budgets.md). The tables of a project are ignored, with a warning of `torca config validate`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

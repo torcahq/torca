@@ -259,9 +259,9 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
 
 
 def publisher_auth_pause(spec: JobSpec, now: datetime) -> Pause:
-    """The ``project:<p>`` pause of a publisher 401/403: lifted by a person, never on its own."""
+    """The ``repo:<r>`` pause of a publisher 401/403: lifted by a person, never on its own."""
     return Pause(
-        scope=PauseScope("project", spec.project),
+        scope=PauseScope("repo", spec.project),
         reason=PauseReason.AUTH,
         since=now,
         until=None,

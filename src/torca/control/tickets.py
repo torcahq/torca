@@ -260,6 +260,10 @@ class TicketView(ViewModel):
     tracker_priority: str | None = None
     #: ``priority`` follows the project's ``tracker_priorities`` map; False once a person set it.
     follows_tracker: bool = False
+    #: The ticket's queue and, for a ``held`` or ``ready`` ticket, its place in that queue's line
+    #: from 1 (what ``ticket move`` changes); ``None`` for the others.
+    queue: str | None = None
+    queue_place: int | None = None
     #: ``priority`` is not what the map gives for ``tracker_priority``; ``None`` without one.
     tracker_differs: bool | None = None
     #: The base branch the ticket names itself; ``None`` leaves it to its queue and project.
@@ -933,8 +937,17 @@ def list_tickets(
             tickets = [t for t in tickets if t.release == release]
         # The flags of all listed tickets in one read, not one read per ticket.
         events = ctx.store.flag_events([t.id for t in tickets])
+        places = (
+            queue_store.line_places(ctx.store, ctx.config)
+            if any(t.state in _IN_LINE for t in tickets)
+            else {}
+        )
         views = [
-            TicketView(**_fields(t, _current_flags(t.state, events.get(t.id, ())), ctx.config))
+            TicketView(
+                **_fields(t, _current_flags(t.state, events.get(t.id, ())), ctx.config),
+                queue=places.get(t.id, (None, None))[0],
+                queue_place=places.get(t.id, (None, None))[1],
+            )
             for t in tickets
         ]
     return redact_model(TicketListView(tickets=views))
@@ -980,8 +993,8 @@ def _paused(
         return None
     now = datetime.now(UTC)
     scopes = {(p.scope.kind, p.scope.value) for p in held if p.active_at(now)}
-    if ("project", project) in scopes:
-        return "project paused"
+    if ("repo", project) in scopes:
+        return "repo paused"
     if any(kind == "all" for kind, _ in scopes):
         return "all work paused"
     if ("runner", runner) in scopes:
@@ -1039,6 +1052,12 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
         queue: queue_store.Queue | None = queue_store.queue_of_ticket(ctx.store, ticket, ctx.config)
     except queue_store.QueueNotFound:
         queue = None
+    queue_place = None
+    if ticket.state in _IN_LINE:
+        with _errors():
+            queue_place = queue_store.line_places(ctx.store, ctx.config).get(ticket.id, (0, None))[
+                1
+            ]
     project_cfg = ctx.config.projects.get(ticket.project)
     shown = (
         None
@@ -1090,6 +1109,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             waiting_checked_at=checked_at,
             held_up_by=held_up_by,
             queue=None if queue is None else queue.name,
+            queue_place=queue_place,
             resolved_base=None if shown is None else shown.name,
             base_source=None if shown is None else shown.source,
             base_kept=False if shown is None else shown.kept,
@@ -1303,7 +1323,7 @@ class LineChangeView(ViewModel):
     priority: int
     old_band: str
     band: str
-    #: The ticket's place in its project's line of held and ready tickets, from 1.
+    #: The ticket's place in its queue's line of held and ready tickets, from 1.
     old_position: int
     position: int
     #: The ticket it now goes right before (``move`` only).
@@ -1407,6 +1427,14 @@ def _line_ticket(
     if ticket.state not in _IN_LINE:
         raise _not_in_line(ticket)
     return ticket
+
+
+def _line(ctx: _Context, db: sqlite3.Connection, ticket: Ticket) -> list[Ticket]:
+    """The line of the ticket's queue; before the Bridge made the queues, of its project."""
+    try:
+        return queue_store.line_in(db, ctx.config, ticket)
+    except queue_store.QueueNotFound:
+        return ctx.store.line(db, ticket.project)
 
 
 def _position(line: Sequence[Ticket], ticket_id: int) -> int:
@@ -1543,7 +1571,7 @@ def set_priority(
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
         ticket = _line_ticket(ctx, db, ticket_id, guard)
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if number == ticket.priority:
@@ -1565,7 +1593,7 @@ def set_priority(
             old_position,
             changed=True,
             priority=number,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             old_before=old_before,
         )
         _record_change(ctx, db, view, "priority", who, request_id)
@@ -1596,7 +1624,7 @@ def follow_tracker(
             raise TicketError(
                 f"ticket {ticket.id} has no tracker priority, so there is nothing to follow"
             )
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if ticket.follows_tracker:
@@ -1612,7 +1640,7 @@ def follow_tracker(
             changed=True,
             priority=number,
             follows_tracker=True,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             old_before=old_before,
         )
         _record_change(ctx, db, view, "follow", who, request_id)
@@ -1711,11 +1739,12 @@ def _move_target(
         raise NotFound(f"no ticket {before}")
     if target.id == ticket.id:
         raise TicketError("a ticket cannot be moved before itself")
-    if target.project != ticket.project:
+    mine = queue_store.queue_name_of_in(db, ticket, ctx.config)
+    theirs = queue_store.queue_name_of_in(db, target, ctx.config)
+    if mine != theirs or (mine is None and target.project != ticket.project):
         raise TicketError(
-            f"ticket {target.id} is in project {target.project}, ticket {ticket.id} in "
-            f"{ticket.project}: a move only changes the order inside a project; between "
-            "projects the fair share decides"
+            f"ticket {target.id} is in queue {theirs or target.project}, ticket {ticket.id} in "
+            f"queue {mine or ticket.project}: a move only changes the order inside a queue"
         )
     if target.state not in _IN_LINE:
         raise TicketError(
@@ -1760,12 +1789,12 @@ def move(
     request_id: str | None = None,
     guard: Guard | None = None,
 ) -> LineChangeView:
-    """Move a ``held`` or ``ready`` ticket to the top of its project's line, right before
-    ``before`` (a held or ready ticket of the same project), or with ``bottom`` to the end.
+    """Move a ``held`` or ``ready`` ticket to the top of its queue's line, right before
+    ``before`` (a held or ready ticket of the same queue), or with ``bottom`` to the end.
 
     The ticket takes the priority of the one it goes before, so going above a higher band raises
     its band. A move never makes a ticket urgent: before an urgent ticket it goes to the top of
-    the tickets that are not. The order between projects stays the fair share's. A ticket that
+    the tickets that are not. The order between queues stays the planner's. A ticket that
     is in that place already changes and records nothing.
 
     ``bottom`` never changes the priority: the ticket goes after every other ticket of its
@@ -1779,7 +1808,7 @@ def move(
     urgent = _urgent_priority(ctx.config)
     with _errors(), ctx.store.transaction() as db:
         ticket = _line_ticket(ctx, db, ticket_id, guard)
-        line = ctx.store.line(db, ticket.project)
+        line = _line(ctx, db, ticket)
         old_position = _position(line, ticket.id)
         old_before = _next_same(line, ticket)
         if bottom:
@@ -1826,7 +1855,7 @@ def move(
             old_position,
             changed=True,
             priority=priority,
-            position=_position(ctx.store.line(db, ticket.project), ticket.id),
+            position=_position(_line(ctx, db, ticket), ticket.id),
             before=target.id,
             notes=notes,
             old_before=old_before,
@@ -1856,7 +1885,7 @@ def _to_bottom(
         urgent,
         old_position,
         changed=True,
-        position=_position(ctx.store.line(db, ticket.project), ticket.id),
+        position=_position(_line(ctx, db, ticket), ticket.id),
         old_before=old_before,
     )
     _record_change(ctx, db, view, "place", who, request_id)

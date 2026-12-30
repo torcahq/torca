@@ -123,7 +123,7 @@ def test_a_broken_other_base_does_not_pause_the_project(tmp_path: Path) -> None:
     for ticket in own:
         env.fail_verify(ticket, base="b" * 40)
     [pause] = env.pauses()
-    assert str(pause.scope) == "project:api"
+    assert str(pause.scope) == "repo:api"
     assert "main at " + "b" * 40 in (pause.note or "")
 
 
@@ -136,12 +136,12 @@ def test_three_same_failures_pause_once(tmp_path: Path) -> None:
 
     env.fail_verify(tickets[2])
     [pause] = env.pauses()
-    assert str(pause.scope) == "project:api"
+    assert str(pause.scope) == "repo:api"
     assert (pause.until, pause.auto_resume, pause.set_by) == (None, False, "verify_pause")
     [body] = env.notices()
     assert "uv run pytest" in body
     assert BASE in body
-    assert "torca resume project:api" in body
+    assert "torca resume repo:api" in body
     assert ", ".join(str(t) for t in tickets[:3]) in body
 
     # A fourth failure and a replay neither add a pause nor send another notice.
@@ -208,7 +208,7 @@ def test_different_command_not_counted(tmp_path: Path) -> None:
 def test_existing_pause_not_duplicated(tmp_path: Path) -> None:
     env = Env(tmp_path)
     manual = Pause(
-        scope=PauseScope("project", "api"),
+        scope=PauseScope("repo", "api"),
         reason=PauseReason.MANUAL,
         since=NOW - timedelta(hours=1),
         until=NOW + timedelta(hours=1),

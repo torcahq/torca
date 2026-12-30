@@ -786,13 +786,13 @@ def test_manual_pause_untouched(env: Env) -> None:
     _set_pauses(
         env,
         _pause("all", PauseReason.MANUAL, auto_resume=False, for_s=60),
-        _pause("project:api", PauseReason.AUTH, auto_resume=False, for_s=None),
+        _pause("repo:api", PauseReason.AUTH, auto_resume=False, for_s=None),
         _pause("runner:claude", PauseReason.QUOTA, auto_resume=True, for_s=7200),
     )
     env.advance(3600)
 
     assert env.reconcile().kinds() == []
-    assert _scopes(env) == ["all", "project:api", "runner:claude"]
+    assert _scopes(env) == ["all", "repo:api", "runner:claude"]
     assert env.notifier.sent() == []
 
 

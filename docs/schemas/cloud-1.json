@@ -262,10 +262,10 @@
       "type": "object"
     },
     "BudgetData": {
-      "description": "A budget. Key: ``<scope>/<period>``, e.g. ``project:web/day``.",
+      "description": "A budget. Key: ``<scope>/<period>``, e.g. ``global/day``. A queue's budget windows are in the\n``tqueue`` record; a project has none (LEAN-QUEUE-CONTROLS), so none is sent for a project.",
       "properties": {
         "scope": {
-          "description": "`global`, `project:<name>` …",
+          "description": "`global` …",
           "minLength": 1,
           "title": "Scope",
           "type": "string"
@@ -3890,7 +3890,7 @@
     },
     "SetQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running``, ``default``, ``machines`` and ``base`` (a branch, or ``none``). Left out keeps\na setting; ``max_running`` null is no limit; ``default`` may only be ``true`` (another queue\nis made the default to undo it); ``machines`` is ``any`` or a list of selectors.",
+      "description": "``queue.set``: the same as ``torca queue set``. One or more of ``priority``, ``weight``,\n``max_running``, ``default``, ``machines``, ``base`` (a branch, or ``none``) and the budget\nwindows ``budget_day_usd``, ``budget_day_jobs``, ``budget_month_usd`` and ``budget_month_jobs``\n(null: no cap). Left out keeps a setting; ``max_running`` null is no limit; ``default`` may only\nbe ``true`` (another queue\nis made the default to undo it); ``machines`` is ``any`` or a list of selectors.",
       "properties": {
         "queue": {
           "description": "A queue id (record `tqueue`).",
@@ -3999,6 +3999,62 @@
           ],
           "default": null,
           "title": "Base"
+        },
+        "budget_day_usd": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1000000000000.0,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Day Usd"
+        },
+        "budget_day_jobs": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Day Jobs"
+        },
+        "budget_month_usd": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1000000000000.0,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Month Usd"
+        },
+        "budget_month_jobs": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 2147483648,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Month Jobs"
         }
       },
       "required": [
@@ -4814,6 +4870,104 @@
           "default": null,
           "description": "Whether one of `machine_hosts` takes work now; `null` for any machine.",
           "title": "Machines Ok"
+        },
+        "budget_day_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The most dollars per day; `null`: no cap.",
+          "title": "Budget Day Usd"
+        },
+        "budget_day_jobs": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The most finished jobs per day; `null`: no cap.",
+          "title": "Budget Day Jobs"
+        },
+        "budget_month_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The most dollars per month; `null`: no cap.",
+          "title": "Budget Month Usd"
+        },
+        "budget_month_jobs": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The most finished jobs per month; `null`: no cap.",
+          "title": "Budget Month Jobs"
+        },
+        "used_day_usd": {
+          "default": 0,
+          "description": "Dollars used in today's window.",
+          "minimum": 0,
+          "title": "Used Day Usd",
+          "type": "number"
+        },
+        "used_day_jobs": {
+          "default": 0,
+          "description": "Finished jobs in today's window.",
+          "minimum": 0,
+          "title": "Used Day Jobs",
+          "type": "integer"
+        },
+        "used_month_usd": {
+          "default": 0,
+          "description": "Dollars used this month.",
+          "minimum": 0,
+          "title": "Used Month Usd",
+          "type": "number"
+        },
+        "used_month_jobs": {
+          "default": 0,
+          "description": "Finished jobs this month.",
+          "minimum": 0,
+          "title": "Used Month Jobs",
+          "type": "integer"
+        },
+        "budget_resumes_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "While the queue is over a budget window: when the window ends and it starts tickets again; `null` otherwise.",
+          "title": "Budget Resumes At"
         }
       },
       "required": [

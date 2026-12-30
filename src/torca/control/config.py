@@ -87,6 +87,15 @@ def _unused_project_keys(config: TorcaConfig, path: StrPath | None) -> list[Fail
         for name, project in config.projects.items()
         for key in ("weight", "max_running")
         if key in project.model_fields_set
+    ] + [
+        Failure(
+            file=str(path) if path is not None else "torca.toml",
+            key=f"projects.{name}.budget",
+            message="the budget of a project is not used any more: set budget windows on its "
+            "queue (torca queue set --budget-day-usd / --budget-day-jobs and the month ones)",
+        )
+        for name, project in config.projects.items()
+        if "budget" in project.model_fields_set
     ]
 
 

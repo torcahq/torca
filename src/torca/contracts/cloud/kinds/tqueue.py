@@ -69,6 +69,27 @@ class TicketQueueData(KindData):
         default=None,
         description="Whether one of `machine_hosts` takes work now; `null` for any machine.",
     )
+    budget_day_usd: float | None = Field(
+        default=None, gt=0, description="The most dollars per day; `null`: no cap."
+    )
+    budget_day_jobs: int | None = Field(
+        default=None, ge=1, description="The most finished jobs per day; `null`: no cap."
+    )
+    budget_month_usd: float | None = Field(
+        default=None, gt=0, description="The most dollars per month; `null`: no cap."
+    )
+    budget_month_jobs: int | None = Field(
+        default=None, ge=1, description="The most finished jobs per month; `null`: no cap."
+    )
+    used_day_usd: float = Field(default=0, ge=0, description="Dollars used in today's window.")
+    used_day_jobs: int = Field(default=0, ge=0, description="Finished jobs in today's window.")
+    used_month_usd: float = Field(default=0, ge=0, description="Dollars used this month.")
+    used_month_jobs: int = Field(default=0, ge=0, description="Finished jobs this month.")
+    budget_resumes_at: datetime | None = Field(
+        default=None,
+        description="While the queue is over a budget window: when the window ends and it starts "
+        "tickets again; `null` otherwise.",
+    )
 
     def record_key(self) -> str:
         return self.id

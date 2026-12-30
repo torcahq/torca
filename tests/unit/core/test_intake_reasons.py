@@ -140,12 +140,12 @@ def test_paused(env: Env) -> None:
     env.host()
     ref = env.add()
     until = NOW + timedelta(hours=1)
-    _set_pauses(env, _pause("project:api", until=until))
+    _set_pauses(env, _pause("repo:api", until=until))
     intake_pass(env.deps())
     row = _row(env, ref)
     assert row.code == "paused"
-    assert row.args == {"scope": "project", "value": "api", "until": until.isoformat()}
-    assert row.text == f"paused: project:api until {until.isoformat()}"
+    assert row.args == {"scope": "repo", "value": "api", "until": until.isoformat()}
+    assert row.text == f"paused: repo:api until {until.isoformat()}"
 
 
 def test_cap(env: Env) -> None:
@@ -167,20 +167,20 @@ def test_budget(env: Env) -> None:
     env.host()
     ref = env.add()
     until = NOW + timedelta(hours=12)
-    note = "budget: project api 3/3 jobs today; resumes tomorrow"
-    pause = _pause("project:api", PauseReason.BUDGET, until=until, note=note)
+    note = "queue api is over its day budget; resumes tomorrow"
+    pause = _pause("repo:api", PauseReason.BUDGET, until=until, note=note)
     _set_pauses(env, pause.model_copy(update={"set_by": "budget"}))
     intake_pass(env.deps())
     row = _row(env, ref)
     assert row.code == "budget"
     assert row.args == {
-        "scope": "project",
+        "scope": "repo",
         "value": "api",
         "until": until.isoformat(),
-        "budget": "budget: project api 3/3 jobs today",
+        "budget": "queue api is over its day budget",
     }
     assert row.text == (
-        f"budget: project api 3/3 jobs today; paused: project:api until {until.isoformat()}"
+        f"queue api is over its day budget; paused: repo:api until {until.isoformat()}"
     )
 
 
@@ -271,7 +271,7 @@ def test_since_stays_while_the_reason_stays_and_moves_when_it_changes(env: Env) 
     assert _row(env, ref).since == NOW
     assert env.store.wait_pass_at() == later
 
-    _set_pauses(env, _pause("project:api"))
+    _set_pauses(env, _pause("repo:api"))
     latest = NOW + timedelta(minutes=10)
     intake_pass(_at(env, latest))
     row = _row(env, ref)
