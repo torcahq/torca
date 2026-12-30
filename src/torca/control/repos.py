@@ -12,6 +12,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue
@@ -19,11 +20,12 @@ from pydantic import JsonValue
 from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.bases import check_base, known_base
-from torca.config.resolve import _repo_slug
+from torca.config.resolve import ResolveError, _repo_slug, resolved_choice
 from torca.config.schema import ProjectConfig, TorcaConfig
+from torca.contracts.parts import ItemRef
 from torca.control import NotFound, ViewModel
 from torca.control.queues import QueueError, actor_here, open_queues
-from torca.model import ItemState
+from torca.model import ItemState, WorkItem
 from torca.redact import redact_model
 from torca.store import Store, StoreError
 
@@ -168,10 +170,11 @@ class RepoSummary(ViewModel):
     queue: str | None
     #: What a ticket of this repository runs with when it names nothing: the repository's own
     #: value, else ``[defaults]``.
-    model: str
-    timeout_s: float
-    max_turns: int
-    #: ``None``: no cap.
+    #: ``None`` for the four values when the repository cannot resolve (an unknown runner).
+    model: str | None
+    timeout_s: float | None
+    max_turns: int | None
+    #: ``None``: no cap, or the runner does not enforce budgets (the job runs without one).
     budget_usd: float | None
     #: A pause of the repository, or of everything, is in force; ``None``: the pauses could not
     #: be read.
@@ -199,21 +202,32 @@ def summarize_repos(config_path: str | None = None) -> RepoSummaryView:
         except queue_store.QueueNotFound:
             lookup = None
     scopes = pauses.active_scopes(config)
-    defaults = config.defaults
+    now = datetime.now(UTC)
     out = []
     for view in views:
-        profile = config.projects[view.name]
-        budget = profile.budget_usd if profile.budget_usd is not None else defaults.budget_usd
+        # The resolver is the one source of what a ticket that names nothing runs with.
+        blank = WorkItem(
+            ref=ItemRef(tracker="lookup", id="-"),
+            project=view.name,
+            title="-",
+            created_at=now,
+            updated_at=now,
+        )
+        try:
+            chosen = resolved_choice(blank, view.name, config)
+        except ResolveError:
+            chosen = {"model": None, "limits": {}}
+        limits = chosen["limits"]
         out.append(
             RepoSummary(
                 name=view.name,
                 address=view.address,
                 base_branch=view.base_branch,
                 queue=None if lookup is None else lookup.project_queue(view.name).name,
-                model=profile.model or defaults.model,
-                timeout_s=profile.timeout_s or defaults.timeout_s,
-                max_turns=profile.max_turns or defaults.max_turns,
-                budget_usd=budget,
+                model=chosen["model"],
+                timeout_s=limits.get("timeout_s"),
+                max_turns=limits.get("max_turns"),
+                budget_usd=limits.get("budget_usd"),
                 paused=None if scopes is None else bool({"all", f"repo:{view.name}"} & scopes),
                 running=view.running,
                 ready=view.ready,

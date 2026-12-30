@@ -11,6 +11,7 @@ from pydantic import Field
 
 from torca import paths
 from torca.config.load import load_config
+from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.model import ItemState
 from torca.redact import redact_model
@@ -171,6 +172,24 @@ class PlanView(ViewModel):
     held_back_total: int
 
 
+BRIDGE_PATH_PLACEHOLDER = "<bridge>"
+
+
+def _without_bridge_paths(text: str | None, cfg: TorcaConfig) -> str | None:
+    """``text`` with the Bridge's data, state and config folders replaced by a placeholder."""
+    if text is None:
+        return None
+    folders = {
+        str(paths.data_dir(cfg.bridge.data_dir)),
+        str(paths.state_dir(cfg.bridge.state_dir)),
+        str(paths.config_dir()),
+    }
+    for folder in sorted(folders, key=len, reverse=True):
+        if folder and folder != "/":
+            text = text.replace(folder, BRIDGE_PATH_PLACEHOLDER)
+    return text
+
+
 def plan(
     config_path: StrPath | None,
     *,
@@ -255,7 +274,9 @@ def plan(
             ticket_id=t.ticket_id,
             repo=t.project,
             queue=queue_of(t.ticket_id)[1],
-            reason=PlanReason(code=t.code, text=t.reason, ticket=t.ticket, path=t.path),
+            reason=PlanReason(
+                code=t.code, text=_without_bridge_paths(t.reason, cfg), ticket=t.ticket, path=t.path
+            ),
         )
         for t in view.waiting
         if wanted(t.project, t.ticket_id)

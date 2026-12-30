@@ -36,7 +36,7 @@ The configuration used is the Bridge's. Messages go to stderr; stdout carries on
 | `tickets_find` | Finds tickets, newest change first, as short rows. See [Finding tickets](#finding-tickets). |
 | `tickets_list` | The older name: the first tickets by priority as short rows, with `total`. Filters: `state` (a list), `project`, `batch`; `limit` (default 20, at most 100). Use `tickets_find` to page. |
 | `ticket_show` | One short answer on a ticket: why it waits, its run, what was pushed, what failed, what can be done now. See [ticket_show](#ticket_show). |
-| `repos_list` | The repositories: `name`, `address`, `base_branch`, `queue`, what a ticket runs with when it names nothing (`model`, `timeout_s`, `max_turns`, `budget_usd`), `paused`, and the `running`, `ready` and `held` counts; with `required_sections` for the installation. Never a token, a secret's name or a local path. |
+| `repos_list` | The repositories: `name`, `address`, `base_branch`, `queue`, what a ticket runs with when it names nothing (`model`, `timeout_s`, `max_turns`, `budget_usd`; the values the resolver gives, so `budget_usd` is `null` when there is no cap or the runner does not enforce budgets, and all four are `null` if the repository cannot resolve), `paused`, and the `running`, `ready` and `held` counts; with `required_sections` for the installation. Never a token, a secret's name or a local path. |
 | `queues_list` | The queues, closed ones too: `name`, `priority`, `weight`, `limit` (most running at once, `null` for none), `running`, `ready`, `held`, `paused`, `closed`. |
 | `plan_show` | What the last intake pass starts next and what it holds back. See [Looking before writing](#looking-before-writing). |
 | `capacity` | The routes and their waiting jobs, hosts with a fresh report and their free slots, the total of free slots, and the active pauses. |
@@ -90,7 +90,7 @@ is stale: then places and reasons are old too), `old` (the last pass could not w
 (`position`, `ticket_id`, `repo`, `queue`, `likely_host`, `eta_s`, `starts_at`) with `starts_next_total`, and
 `held_back` (`ticket_id`, `repo`, `queue` and `reason` with `code`, `text`, `ticket`, `path`) with
 `held_back_total`. Before the first pass the answer is empty with a `note`, not an error. A `path` comes from a
-ticket's `touches`, written by others: it, and the `text` that repeats it, are quoted as untrusted text.
+ticket's `touches`, written by others: it is quoted as untrusted text, and so is every reason `text` (it may repeat that path or hold failure text). The Bridge's own folders are replaced by `<bridge>` in a `text`.
 
 ### ticket_show
 

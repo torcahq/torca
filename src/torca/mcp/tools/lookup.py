@@ -50,8 +50,8 @@ def plan_show(
         reason = row["reason"]
         if reason["path"] is not None:  # the file comes from a ticket's text
             reason["path"] = quote_untrusted(reason["path"])
-            if reason["text"] is not None:
-                reason["text"] = quote_untrusted(reason["text"])
+        if reason["text"] is not None:  # overlap names a file; other codes hold failure text
+            reason["text"] = quote_untrusted(reason["text"])
     if view.at is None:
         out["note"] = (
             "the Bridge has not run an intake pass yet, so nothing is planned; "
