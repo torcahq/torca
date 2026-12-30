@@ -342,7 +342,9 @@ def test_move_inside_a_queue_that_holds_two_repositories(store: Store, config_fi
     assert view["changed"] is True
     assert view["position"] == 1
     assert view["before"] == api1
-    assert [t.id for t in queue_store.line_in_store(store, config, store.get_ticket(api1))] == [
+    first = store.get_ticket(api1)
+    assert first is not None
+    assert [t.id for t in queue_store.line_in_store(store, config, first)] == [
         web2,
         api1,
         web1,

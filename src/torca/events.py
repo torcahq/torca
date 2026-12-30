@@ -100,7 +100,8 @@ class EventKind(StrEnum):
     LANDING_BLOCKED = "landing.blocked"
     LANDING_SUPERSEDED = "landing.superseded"
     LANDING_SUPERSEDED_CLOSED = "landing.superseded_closed"
-    # gate and batch trains (docs/gate.md)
+    # the merge gate and the batch train, no longer produced; old events stay readable
+    # (docs/removed-gate.md)
     GATE_MERGED = "gate.merged"
     GATE_BLOCKED = "gate.blocked"
     GATE_DENIED = "gate.denied"

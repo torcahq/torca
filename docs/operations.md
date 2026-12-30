@@ -5,7 +5,7 @@ and how to run them. Every configuration key is listed in [configuration.md](con
 
 Read [security.md](security.md) before you add a worker.
 
-Day to day: [Runbook](#runbook), [Merge gate](#merge-gate-day-to-day), [Monitoring](#monitoring),
+Day to day: [Runbook](#runbook), [Monitoring](#monitoring),
 [Upgrade](#upgrade), [Backup](#backup) and [Restore](#restore).
 
 Placeholders used below:
@@ -604,8 +604,7 @@ worker service and undrain. Then revoke the old token by its prefix.
 
 4. **It is `blocked`.** Fix the cause, then `torca ticket requeue <id>` (add `--reset` to clear the failure
    counts).
-5. **It is `in_review`.** It waits for a person or the [merge gate](#merge-gate-day-to-day).
-   `torca review` lists what is waiting.
+5. **It is `in_review`.** It waits for its pull request to be merged ([landing](landing.md)); `torca ticket list --state in_review` lists them.
 
 **Nothing starts at all.** Check `torca status` (pauses; is a host accepting; is its report fresh), then
 `torca intake --dry-run` and `torca doctor`. On a worker, `torca worker check` shows which check fails.
@@ -681,29 +680,6 @@ For a lost disk or a damaged store:
    `torca hosts token list` and revoke them again. Tokens added after it are gone: add new ones. Tickets added later
    are missing, and finished ones may show as unfinished.
 4. Check with `torca doctor` and `torca status` before you lift any pause.
-
-## Merge gate day to day
-
-The [merge gate](gate.md) merges a gated project's pull requests one at a time, or as a
-[batch train](gate.md#batch-train), from the reconcile pass. It needs `promote_via`; the workers
-open the pull requests.
-
-```sh
-torca ticket list --attention       # blocked by the gate, among others
-torca ticket show 12                # the reason, the comment and the pull request
-torca ticket requeue 12             # after the cause is fixed
-torca review                        # what waits for review
-```
-
-- A `gate_failed` notice names a blocked or refused merge. Red or late checks block the ticket (`ci_timeout_s`); a
-  token that may not merge changes nothing and is tried again.
-- A conflict with the moved base is [acted on](landing.md#acting-on-a-conflict) by itself: a merge run, then a
-  rebuild, then `blocked`.
-- In batch mode only **approved** results land: the ticket has the label `approved` (`torca ticket add --label
-  approved`), or a forge plug-in reports approval; the built-in forges do not.
-- **`torca pause` does not stop the gate.** It stops new jobs; the gate keeps merging what already waits. To stop
-  merging, set `enabled = false` under `[projects.<name>.gate]`; the next reconcile pass reads it.
-- Merging a pull request by hand is fine: the ticket becomes `done` and the gate takes the next one.
 
 ## Monitoring
 

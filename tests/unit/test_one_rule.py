@@ -428,6 +428,43 @@ def test_the_new_queues_take_the_machines_and_base_of_the_queue_they_came_from(
     assert p1.id not in moved.values()
 
 
+@pytest.mark.parametrize("held_by", ["pause", "machines", "nothing"])
+def test_a_ticket_keeps_the_queue_of_its_own_route_when_that_one_holds_it(
+    tmp_path: Path, held_by: str
+) -> None:
+    config = TorcaConfig.model_validate(
+        {**_config().model_dump(exclude_unset=True), "routes": {"slow": {}}}
+    )
+    _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    queue_store.ensure_route_queues(store, config)
+    slow = next(q for q in queue_store.list_queues(store) if q.route == "slow")
+    with store.transaction() as db:
+        ids = [r[0] for r in db.execute("SELECT id FROM tickets WHERE project = 'p1' ORDER BY id")]
+        db.execute(
+            'UPDATE tickets SET overrides_json = \'{"route": "slow"}\' WHERE id = ?', (ids[0],)
+        )
+        if held_by == "machines":
+            db.execute("UPDATE queues SET machines = '[\"worker-1\"]' WHERE id = ?", (slow.id,))
+    pause = Pause(
+        scope=PauseScope("queue", slow.id),
+        reason=PauseReason.MANUAL,
+        since=NOW - timedelta(hours=1),
+        until=None,
+        set_by=ME,
+        note="hold",
+    )
+    made, _ = _fold(store, config, [pause] if held_by == "pause" else [])
+    p1 = next(q for q in made if q.name == "p1")
+    lookup = queue_store.queue_map(store, config)
+    first, second = (store.get_ticket(i) for i in ids[:2])
+    assert first is not None
+    assert second is not None
+    assert lookup.of(first).id == (p1.id if held_by == "nothing" else slow.id)
+    assert lookup.of(second).id == p1.id
+    assert (queue_store.find_queue(store, slow.id)[0].closed_at is None) == (held_by != "nothing")
+
+
 def test_the_active_pauses_of_a_queue_go_to_the_queues_made_out_of_it(tmp_path: Path) -> None:
     config = _config()
     _old_store(tmp_path / DB_NAME, queues_in_use=False)

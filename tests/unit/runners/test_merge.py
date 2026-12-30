@@ -267,8 +267,8 @@ def test_resolve_additive_dedup_keeps_blank_lines() -> None:
 
 
 def test_empty_commit_when_nothing_to_merge(tmp_path: Path) -> None:
-    """The batch train's test job: the candidate already holds the base, so the runner makes an
-    empty commit and the job still verifies and publishes."""
+    """An empty merge commit for a job that must verify: the candidate already holds the base, so
+    the runner makes an empty commit and the job still verifies and publishes."""
     r = Repo(tmp_path, {"a.txt": "a\n"})
     r.result({"a.txt": "a changed\n"})
     repo = r.job()
