@@ -36,17 +36,17 @@ REPO = RepoRef(url="https://github.com/example-org/app.git", base_branch="main")
 def _config(**gate: object) -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
-            "publishers": {"gh": {"type": "github"}, "repos": {"type": "repos"}},
+            "publishers": {"gh": {"type": "github"}},
             "projects": {
                 "app": {
                     "repo": REPO.url,
-                    "publisher": "repos",
+                    "publisher": "gh",
                     "promote_via": "gh",
                     "gate": {"enabled": True},
                 },
                 "web": {
                     "repo": "https://github.com/example-org/web.git",
-                    "publisher": "repos",
+                    "publisher": "gh",
                     "promote_via": "gh",
                 },
             },

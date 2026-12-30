@@ -14,6 +14,7 @@ import httpx
 import pytest
 import respx
 
+from tests.unit.support.legacy_repos import with_legacy_repos
 from torca.codestore import CodeStore
 from torca.config.schema import TorcaConfig
 from torca.contracts.jobspec import RepoRef
@@ -165,11 +166,14 @@ class Repos:
         self.code = CodeStore(tmp_path / "repos", installation="test")
         self.entry = self.code.ensure_entry("app", f"file://{self.origin}")
         self.code.refresh_base("app", "main")
-        self.config = TorcaConfig.model_validate(
-            {
-                "publishers": {"store": {"type": "repos"}},
-                "projects": {"app": {"repo": f"file://{self.origin}", "publisher": "store"}},
-            }
+        self.config = with_legacy_repos(
+            TorcaConfig.model_validate(
+                {
+                    "publishers": {"store": {"type": "github"}},
+                    "projects": {"app": {"repo": f"file://{self.origin}", "publisher": "store"}},
+                }
+            ),
+            "store",
         )
 
     def commit(self, files: dict[str, str]) -> None:
@@ -592,17 +596,20 @@ class MergedPulls:
 
 
 def _with_promote_via(repos: Repos) -> TorcaConfig:
-    return TorcaConfig.model_validate(
-        {
-            "publishers": {"store": {"type": "repos"}, "gh": {"type": "github"}},
-            "projects": {
-                "app": {
-                    "repo": f"file://{repos.origin}",
-                    "publisher": "store",
-                    "promote_via": "gh",
-                }
-            },
-        }
+    return with_legacy_repos(
+        TorcaConfig.model_validate(
+            {
+                "publishers": {"store": {"type": "github"}, "gh": {"type": "github"}},
+                "projects": {
+                    "app": {
+                        "repo": f"file://{repos.origin}",
+                        "publisher": "store",
+                        "promote_via": "gh",
+                    }
+                },
+            }
+        ),
+        "store",
     )
 
 
@@ -1452,14 +1459,17 @@ def test_repair_of_an_unreadable_project_does_not_hold_up_the_others(
     gone = f"file://{tmp_path / 'gone.git'}"
 
     def config(bad_repo: str) -> TorcaConfig:
-        return TorcaConfig.model_validate(
-            {
-                "publishers": {"store": {"type": "repos"}},
-                "projects": {
-                    "app": {"repo": f"file://{repos.origin}", "publisher": "store"},
-                    "bad": {"repo": bad_repo, "publisher": "store"},
-                },
-            }
+        return with_legacy_repos(
+            TorcaConfig.model_validate(
+                {
+                    "publishers": {"store": {"type": "github"}},
+                    "projects": {
+                        "app": {"repo": f"file://{repos.origin}", "publisher": "store"},
+                        "bad": {"repo": bad_repo, "publisher": "store"},
+                    },
+                }
+            ),
+            "store",
         )
 
     run = Pass(tmp_path, config(gone), [], code_store=repos.code)

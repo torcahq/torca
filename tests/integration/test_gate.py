@@ -47,15 +47,15 @@ class SharedForge(FakeForge):
 def _config() -> TorcaConfig:
     return TorcaConfig.model_validate(
         {
-            "publishers": {"repos": {"type": "repos"}, "gh": {"type": "github"}},
+            "publishers": {"gh": {"type": "github"}},
             "projects": {
                 "app": {
                     "repo": APP.url,
-                    "publisher": "repos",
+                    "publisher": "gh",
                     "promote_via": "gh",
                     "gate": {"enabled": True},
                 },
-                "web": {"repo": WEB.url, "publisher": "repos", "promote_via": "gh"},
+                "web": {"repo": WEB.url, "publisher": "gh", "promote_via": "gh"},
             },
             "reconcile": {"route_starved_after_s": 10**9},
         }
@@ -82,7 +82,7 @@ class Env:
         ticket, _ = self.store.add_ticket(project=project, title=f"Fix {n}", created_by="cli:t")
         with self.store.transaction() as db:
             db.execute(
-                "UPDATE tickets SET state = ?, branch = ?, pr_url = ? WHERE id = ?",
+                "UPDATE tickets SET state = ?, branch = ?, pr_url = ?, runs = 1 WHERE id = ?",
                 (ItemState.IN_REVIEW.value, branch, url, ticket.id),
             )
         saved = self.clock[0]

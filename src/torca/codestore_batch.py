@@ -1,4 +1,4 @@
-"""torca repos: build a batch integration branch in an entry (``docs/repos.md``).
+"""torca repos: build a batch integration branch in an entry (``docs/removed-repos.md``).
 
 A batch is several result branches merged, in a given order, on top of the base branch, so that they
 reach the forge as one pull request. :func:`build_batch` does the git part on the Bridge, in the

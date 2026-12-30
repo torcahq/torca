@@ -4,7 +4,7 @@ With many agents finishing work at once, merging their pull requests by hand, or
 red: each pull request passed CI on its own, but not on top of the others. The **merge gate** waits for CI and merges a
 project's pull requests **one at a time**, so the base branch stays green.
 
-The gate works on projects whose results are promoted from torca repos (see [promote.md](promote.md)): it merges on
+The gate works on projects whose pull requests a worker opens: it merges on
 GitHub with the token of the project's `promote_via` publisher. It runs on the Bridge, inside the reconcile pass, which
 is already serial; no extra Prefect deployment is needed.
 
@@ -21,7 +21,7 @@ method = "squash"         # merge, squash or rebase (default squash)
 
 [projects.web]
 repo = "https://github.com/example-org/web.git"
-publisher = "repos"
+publisher = "github"
 promote_via = "github"
 
 [projects.web.gate]
@@ -36,8 +36,7 @@ method = "rebase"         # optional: overrides [gate] for this project
 
 For each gated project:
 
-1. **The queue** is the project's `in_review` tickets with a pull request, oldest promotion first (the time of their
-   `item.promoted` event). A ticket the gate has already merged, or whose pull request is no longer open, is skipped:
+1. **The queue** is the project's `in_review` tickets with a pull request, oldest first. A ticket the gate has already merged, or whose pull request is no longer open, is skipped:
    the reconcile pass moves it to `done` or `blocked` from the pull request's state.
 2. Only **the head** of the queue is handled. The others wait for the next passes.
 3. The head's CI checks decide:
@@ -65,15 +64,15 @@ ticket (`torca ticket requeue <id>`).
 ## Idempotent
 
 Every action is recorded as an event (`gate.waiting`, `gate.merged`, `gate.blocked`, `gate.denied`) whose dedup key is
-`gate:<ticket>:<head sha>:<action>`; the head sha is the commit the promote pushed. A notice is only sent when its
+`gate:<ticket>:<head sha>:<action>`; the head sha is the commit the worker pushed. A notice is only sent when its
 event is new, so passes that find the same state do nothing new.
 
 ## In the reconcile pass
 
 Each pass, for each gated project, the step builds the forge from the project's `promote_via` publisher (its plug-in
-type and its `token`, as `torca promote` does) and handles the head of the queue. At most **one pull request per
+type and its `token`) and handles the head of the queue. At most **one pull request per
 project is merged in a pass**. A merged ticket stays `in_review` until the next pass, whose pull request check sees the
-pull request merged and marks the ticket `done`; the gate then moves on to the next ticket. So three promoted tickets
+pull request merged and marks the ticket `done`; the gate then moves on to the next ticket. So three tickets with a pull request
 whose checks come back green, red and green end with the first and third `done` and the second `blocked`, its comment
 naming the failing check, each handled in turn.
 
@@ -87,7 +86,12 @@ A forge, tracker or store call that fails skips that project for the pass; the p
 
 Merging results one at a time makes every other open result out of date: CI runs again for each, and most of its time
 is spent on runs that are thrown away. With `mode = "batch"` the gate lands **every approved result with one test run
-per batch** instead. It works on torca repos projects (`publisher` of type `repos`, with `promote_via`).
+per batch** instead. It needs `promote_via`.
+
+> **torca repos projects only.** The batch train only runs for a project that has a torca repos entry, and torca
+> repos is removed ([where it went](removed-repos.md)): nothing can create an entry now. `mode = "batch"` still
+> loads, with a warning from `torca config validate` and in the log, but a new batch project lands nothing. Use
+> `mode = "serial"`.
 
 ```toml
 [runners.merge]
@@ -102,7 +106,7 @@ test = ["make test"]      # default: [projects.web.verify] commands
 
 Each reconcile pass, for each batch project (`torca.core.train`, `torca.core.train_jobs`):
 
-1. **The queue** is the project's `in_review` results with a branch in the torca repos entry that are **approved**:
+1. **The queue** is the project's `in_review` results with a result branch that are **approved**:
    the ticket has the label `approved`, or the `promote_via` forge reports its pull request approved (a forge plug-in
    may offer the optional method `review_approved(repo, head)`). A result whose head already failed is skipped; a new
    push gives a new head, which is tried again. The order is priority (highest first), then age; at most `max_batch`.

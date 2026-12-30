@@ -8,6 +8,8 @@ from typer.testing import CliRunner, Result
 
 from torca.cli.main import app
 from torca.codestore import CodeStore
+from torca.config.schema import ProjectConfig, TorcaConfig
+from torca.control import review
 from torca.core.report import FINISHED_EVENT
 from torca.model import ItemState
 from torca.store import Store, Ticket
@@ -20,7 +22,7 @@ CONFIG = """
 installation = "inst"
 
 [publishers.store]
-type = "repos"
+type = "github"
 
 [publishers.github]
 type = "github"
@@ -82,8 +84,15 @@ class Repo:
         return self.git("rev-parse", "HEAD")
 
 
+def _legacy_repos_project(config: TorcaConfig, name: str) -> ProjectConfig | None:
+    """The project ``name`` if its publisher is ``store``: a config file cannot say ``repos``."""
+    project = config.projects.get(name)
+    return project if project is not None and project.publisher == "store" else None
+
+
 @pytest.fixture(autouse=True)
 def bridge(config_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(review, "_repos_project", _legacy_repos_project)
     (config_folder / "torca.toml").write_text(CONFIG)
     data = tmp_path / "data"
     monkeypatch.setenv("TORCA_DATA_DIR", str(data))

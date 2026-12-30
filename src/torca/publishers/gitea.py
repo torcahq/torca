@@ -1,9 +1,9 @@
 """The ``gitea`` publisher: a forge for Gitea and Forgejo, run on the Bridge only (SPEC §12.2).
 
-It is a promote target (a project's ``promote_via``): the Bridge pushes the result branch from
-torca repos and this class opens the pull request, reads its commit statuses and merges it through
-the REST API (``api_url``, for example ``http://127.0.0.1:3000/api/v1``). Workers hold no forge
-token, so :meth:`GiteaPublisher.publish` refuses.
+It is a forge the Bridge works through (a project's ``promote_via``): this class opens a pull
+request, reads its commit statuses and merges it through the REST API (``api_url``, for example
+``http://127.0.0.1:3000/api/v1``). It does not publish from a worker, so
+:meth:`GiteaPublisher.publish` refuses.
 
 The ``token`` and ``read_token`` secrets are only ever handed to git through an askpass helper and
 to the forge as an ``Authorization: token`` header. Gitea and Forgejo take the token as the git
@@ -273,10 +273,11 @@ class GiteaPublisher:
     # ------------------------------------------------------------------------------------ publish
 
     def publish(self, req: PublishRequest, **_: object) -> PublishResult:
-        """Refused: this publisher runs on the Bridge only, and workers hold no forge token."""
+        """Refused: this publisher runs on the Bridge only (torca repos, which pushed for it, was
+        removed)."""
         raise PublisherError(
-            'the "gitea" publisher does not publish from a worker: give the project a publisher '
-            'with type = "repos" and name this one in its promote_via'
+            'the "gitea" publisher does not publish from a worker: give the project a '
+            'publisher with type = "github" and name this one in its promote_via'
         )
 
     def open_pull_request(self, req: PublishRequest) -> str:
