@@ -60,6 +60,7 @@ machine. It is configured in `torca.toml`:
 [gateway]
 listen = "127.0.0.1:4220"                   # HOST:PORT, plain HTTP
 prefect_url = "http://127.0.0.1:4210/api"   # unset means [prefect] api_url
+mcp = false                                 # true: also serve the MCP tools at /mcp (docs/mcp.md#over-http)
 ```
 
 What it does:

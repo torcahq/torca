@@ -1,10 +1,12 @@
 """``torca mcp``: serve the planning agent's tools over stdio (see ``docs/mcp.md``)."""
 
+import re
 import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated
+from urllib.parse import urlsplit, urlunsplit
 
 import typer
 
@@ -54,14 +56,59 @@ def setup_line(host: str | None) -> str:
     return f"claude mcp add torca -- ssh -o BatchMode=yes {shlex.quote(checked)} torca mcp"
 
 
+def http_setup_line(url: str, token_env: str = "TORCA_MCP_TOKEN") -> str:  # noqa: S107
+    """The ``claude mcp add`` line for the gateway's ``/mcp`` at ``url``.
+
+    The token is not in the line: it names the environment variable, in single quotes so that the
+    shell leaves it for Claude Code to read when it connects. Raises ``ValueError`` (a message that
+    says what to give) for a URL or a variable name that cannot work.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            f"{url!r} is not an http(s) address; give the gateway's address, "
+            "for example https://bridge.example.org/mcp"
+        )
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError(
+            "the address must hold no user name, password, query or token; "
+            "the token is read from the environment variable"
+        )
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
+        raise ValueError(
+            f"{token_env!r} is not an environment variable name, for example TORCA_MCP_TOKEN"
+        )
+    full = urlunsplit(parts._replace(path=parts.path if parts.path not in ("", "/") else "/mcp"))
+    header = shlex.quote("Authorization: Bearer ${" + token_env + "}")
+    return f"claude mcp add --transport http torca {shlex.quote(full)} --header {header}"
+
+
 @app.command("setup-line")
 def setup_line_command(
     on: Annotated[
         str | None,
         typer.Option("--on", metavar="HOST", help="The Bridge, as the workstation reaches it."),
     ] = None,
+    url: Annotated[
+        str | None,
+        typer.Option("--url", metavar="URL", help="The gateway's /mcp address, for HTTP."),
+    ] = None,
+    token_env: Annotated[
+        str,
+        typer.Option("--token-env", metavar="NAME", help="The variable that holds the token."),
+    ] = "TORCA_MCP_TOKEN",  # noqa: S107 - the name of a variable
 ) -> None:
-    """Print the command that adds this server to Claude Code."""
+    """Print the command that adds this server to Claude Code, over SSH (--on) or HTTP (--url)."""
+    if url is not None:
+        if on is not None:
+            typer.echo("error: give --on (SSH) or --url (HTTP), not both", err=True)
+            raise typer.Exit(2)
+        try:
+            typer.echo(http_setup_line(url, token_env))
+        except ValueError as error:
+            typer.echo(f"error: {error}", err=True)
+            raise typer.Exit(2) from None
+        return
     typer.echo(setup_line(on))
 
 
