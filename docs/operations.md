@@ -559,7 +559,7 @@ day or month. To let more work through, raise the cap in `torca.toml`, then lift
 
 ```sh
 torca status --budgets
-torca resume project:app
+torca resume repo:app
 ```
 
 ### R3: Auth expired
@@ -575,8 +575,8 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
-**Worker's forge token** (`auth_expired` and a `project:<name>` pause that never lifts itself). Replace the token
-file on the worker, then `torca resume project:<name>` on the Bridge.
+**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). Replace the token
+file on the worker, then `torca resume repo:<name>` on the Bridge.
 
 **Bridge's forge token** (`gate_failed`, or `torca doctor` fails a `publisher:` check).
 Replace it with [`torca connect github --force`](connect-github.md) (the same `--name`), or edit the secret file.
@@ -648,9 +648,9 @@ declined as paused: it counts nowhere either, and the next run is submitted afte
 (default 90 s, ± 30 %), so it never loops fast and never becomes an `infra_failure`. Runs declined by a worker of an
 earlier version still count as ordinary declines.
 
-**Broken base branch** (`verify_pause` notice and a `project:<name>` pause that never lifts itself). When 3 different
+**Broken base branch** (`verify_pause` notice and a `repo:<name>` pause that never lifts itself). When 3 different
 tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
-Fix the base branch, `torca resume project:<name>`, then requeue the affected tickets. A verify step that timed out or
+Fix the base branch, `torca resume repo:<name>`, then requeue the affected tickets. A verify step that timed out or
 was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
 The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
 an older worker without them they are read from the end of its verify log. The pause is one per project, so it is made

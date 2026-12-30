@@ -358,7 +358,7 @@ def check(
     tickets = store.list_tickets()
     if any(t.state in _IN_FLIGHT for t in tickets):
         return None
-    paused = {p.scope.value for p in active if p.scope.kind == "project"}
+    paused = {p.scope.value for p in active if p.scope.kind == "repo"}
     among = {t.id for t in tickets if t.state is ItemState.READY and t.project not in paused}
     if not among or not free_hosts(reports, active, now) or _outage(store):
         return None

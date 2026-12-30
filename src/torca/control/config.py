@@ -91,8 +91,8 @@ def _unused_project_keys(config: TorcaConfig, path: StrPath | None) -> list[Fail
     advice = {
         "weight": "set it on its queue (torca queue set --weight)",
         "max_running": "set it on its queue (torca queue set --max-running)",
-        "budget": "a repository profile has no budget windows; use [budget] for the caps "
-        "(the windows set here are still counted for this release)",
+        "budget": "set budget windows on its queue (torca queue set --budget-day-usd / "
+        "--budget-day-jobs and the month ones)",
     }
     return [
         Failure(

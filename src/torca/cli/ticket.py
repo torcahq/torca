@@ -504,11 +504,15 @@ def list_command(
         for ticket in view.tickets:
             typer.echo(_attention_line(ticket))
     elif view.tickets:
-        typer.echo(f"{'ID':>5}  {'STATE':<9}  {'PRI':>3}  {'PROJECT':<12}  TITLE")
+        typer.echo(
+            f"{'ID':>5}  {'STATE':<9}  {'PRI':>3}  {'PROJECT':<12}  {'QUEUE':<12}  "
+            f"{'PLACE':>5}  TITLE"
+        )
         for t in view.tickets:
+            place = "-" if t.queue_place is None else str(t.queue_place)
             typer.echo(
                 f"{t.id:>5}  {t.state.value:<9}  {t.priority:>3}  {_clean(t.project):<12}  "
-                f"{_clean(t.title)}"
+                f"{_clean(t.queue or '-'):<12}  {place:>5}  {_clean(t.title)}"
             )
 
 
@@ -578,6 +582,7 @@ def show(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False)
         ("state", view.state.value),
         ("waiting", _waiting_text(view)),
         ("queue", view.queue),
+        ("place in its queue's line", view.queue_place),
         ("project", view.project),
         ("priority", f"{view.priority} ({view.band})"),
         ("priority set by", view.priority_set_by),
@@ -790,7 +795,7 @@ def set_command(
 def move_command(
     ctx: typer.Context,
     ticket_id: TicketId,
-    top: Annotated[bool, typer.Option("--top", help="To the top of its project's line.")] = False,
+    top: Annotated[bool, typer.Option("--top", help="To the top of its queue's line.")] = False,
     bottom: Annotated[
         bool,
         typer.Option(
@@ -800,13 +805,11 @@ def move_command(
     ] = False,
     before: Annotated[
         int | None,
-        typer.Option(
-            "--before", metavar="ID", help="Right before this ticket of the same project."
-        ),
+        typer.Option("--before", metavar="ID", help="Right before this ticket of the same queue."),
     ] = None,
     json_output: JsonFlag = False,
 ) -> None:
-    """Move a held or ready ticket inside its project's line."""
+    """Move a held or ready ticket inside its queue's line."""
     chosen = options(ctx)
     if top + bottom + (before is not None) != 1:
         raise typer.BadParameter("give one of --top, --bottom or --before ID")

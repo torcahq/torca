@@ -185,7 +185,7 @@ def _paused_reason(
     """The reason for the first active pause covering the item: ``all``, project, queue, runner,
     then account. Host pauses are left to the hosts. A queue pause holds the tickets of that
     queue (by id, so a renamed queue stays paused) and names the queue by its present name."""
-    rank = {"all": 0, "project": 1, "queue": 2, "runner": 3, "account": 4}
+    rank = {"all": 0, "repo": 1, "queue": 2, "runner": 3, "account": 4}
     covering = [
         p
         for p in pauses

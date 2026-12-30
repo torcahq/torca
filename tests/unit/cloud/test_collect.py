@@ -138,7 +138,7 @@ def test_every_record_validates_against_the_protocol(
     )
     store.upsert_quota_windows("claude", [("five_hour", 0.5, NOW + timedelta(hours=1))], NOW)
     prefect.publish_host_report(report())
-    pauses.pause("{}".format(home / "config" / "torca.toml"), _scope("project:api"))
+    pauses.pause("{}".format(home / "config" / "torca.toml"), _scope("repo:api"))
     ensure_route_queues(store, load_config(str(home / "config" / "torca.toml")))
 
     result = collect_all(ctx(home, "tickets", "config"))
@@ -680,11 +680,11 @@ def test_waiting_reason_is_sent_again_only_when_it_changes(
     assert second.to_record(NOW).rev == first.to_record(NOW).rev
 
     pause = Pause.model_validate(
-        {"scope": "project:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:x"}
+        {"scope": "repo:api", "reason": PauseReason.MANUAL, "since": NOW, "set_by": "cli:x"}
     )
     prefect.update_pauses(lambda e: e.model_copy(update={"pauses": [pause]}))
     third = a_pass(10)
-    assert third.model_dump()["waiting_reason"] == "paused: project:api until resumed"
+    assert third.model_dump()["waiting_reason"] == "paused: repo:api until resumed"
     assert third.to_record(NOW).rev != first.to_record(NOW).rev
 
 

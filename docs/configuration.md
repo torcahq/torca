@@ -48,7 +48,7 @@ See [config-migrate.md](config-migrate.md).
 | `intake` | table | empty | the dispatcher |
 | `reconcile` | table | empty | repair passes |
 | `repos` | table | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
-| `budget` | table | empty | caps of all projects together |
+| `budget` | table | empty | caps of all queues together; a queue's own windows are set with `torca queue set` |
 | `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
 | `gateway` | table | empty | the gateway |
 | `tickets` | table | empty | story files |
@@ -121,8 +121,8 @@ when the words people read do.
   file to `<file>.bak-<n>` first (without `--write` it only shows the change).
 - The same name in `[repos]` and in `[projects]` (in any of the files) is an error.
 - `weight`, `max_running` and the `budget` windows of a profile no longer mean anything in a profile: they are a
-  warning of `torca config validate`, not an error. `weight` and `max_running` are ignored; the windows of
-  `[repos.<name>.budget]` are still counted for this release (see [budgets.md](budgets.md)).
+  warning of `torca config validate`, not an error, and are ignored. All three belong to a queue (see
+  [budgets.md](budgets.md)).
 - `torca repo list` and `torca repo show <name>` print the profiles read-only, with the tickets running, ready and
   held (`--json` too). `torca project list` and `torca project show` stay as aliases and print one line saying so.
   `torca ticket add --repo <name>` is the documented option; `--project` is an alias.
@@ -161,7 +161,7 @@ when the words people read do.
 | `tracker_priorities` | table of word = 0-100 | empty | torca's priority for each tracker priority word, such as `P1 = 80`, for tickets that follow their tracker; a word not in it gives 50, and no value reaches Urgent. See [ticket queues](ticket-queues.md#the-trackers-priority) |
 | `git` | table | from `[defaults.git]` | commit identity |
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it |
-| `budget` | table | empty | this project's caps per day and month |
+| `budget` | table | empty | not used any more: set budget windows on the queue (`torca queue set --budget-day-usd …`); `torca config validate` warns |
 | `promote` | `manual` or `on_pass` | removed | no longer part of torca; ignored with a warning ([removed-repos.md](removed-repos.md)) |
 | `promote_via` | string | none | the `github`, `gitea` or `gitlab` publisher the Bridge reads pull requests through (the landing watch) |
 | `gate` | table | removed | no longer part of torca; ignored with a warning ([removed-gate.md](removed-gate.md)) |
@@ -216,7 +216,7 @@ See [janitor.md](janitor.md).
 
 ### torca.toml: `[repos.<name>.budget]`
 
-See [budgets.md](budgets.md).
+Ignored, with a warning of `torca config validate`: the budget windows belong to a queue ([budgets.md](budgets.md)).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -374,7 +374,7 @@ See [budgets.md](budgets.md). A reached cap pauses `all` until the window ends.
 
 ### torca.toml: `[budget.day]`, `[budget.month]`, `[repos.<name>.budget.day]`, `[repos.<name>.budget.month]`
 
-See [budgets.md](budgets.md).
+See [budgets.md](budgets.md). The tables of a project are ignored, with a warning of `torca config validate`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

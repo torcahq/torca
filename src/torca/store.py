@@ -998,6 +998,18 @@ class Store:
         return [_ticket(row) for row in rows]
 
     @staticmethod
+    def lines(db: sqlite3.Connection) -> list[Ticket]:
+        """The ``held`` and ``ready`` tickets of every project in line order (a queue's line is
+        the ones of its queue: :func:`torca.queue_store.line_in`)."""
+        query = (
+            "SELECT * FROM tickets t WHERE t.state IN (?, ?)"  # noqa: S608
+            f" ORDER BY {TICKET_ORDER}"
+        )
+        return [
+            _ticket(row) for row in db.execute(query, (ItemState.HELD.value, ItemState.READY.value))
+        ]
+
+    @staticmethod
     def line(db: sqlite3.Connection, project: str) -> list[Ticket]:
         """The ``held`` and ``ready`` tickets of ``project`` in line order."""
         # Only the module's constant goes into the text; values go through the parameters.

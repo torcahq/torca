@@ -15,6 +15,13 @@ from pydantic import (
 from torca.contracts.base import Contract
 from torca.model import Pause
 
+WIRE_REPO_KIND = "project"
+"""How a repository scope is written on the wire: the form every worker knows.
+``min_worker_version``
+(``torca.compat``) still lets workers of a version that reads only ``project:<name>`` serve, so the
+envelope is written in that form for as long as the minimum allows them, and read in both
+(:meth:`torca.model.PauseScope.parse`). Raise the minimum first, then write ``repo:`` here."""
+
 QUEUE_PAUSES_KEY = "queue_pauses"
 """Where the envelope keeps the pauses of ticket queues (``queue:<id>``) on the wire."""
 
@@ -49,10 +56,13 @@ class PausesEnvelope(Contract):
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
         out: dict[str, Any] = handler(self)
+        rows = out.get("pauses", [])
+        for pause, row in zip(self.pauses, rows, strict=True):
+            if pause.scope.kind == "repo":
+                row["scope"] = f"{WIRE_REPO_KIND}:{pause.scope.value}"
         kept = [p for p in self.pauses if p.scope.kind != "queue"]
         if len(kept) == len(self.pauses):
             return out
-        rows = out.get("pauses", [])
         out["pauses"] = [
             r for p, r in zip(self.pauses, rows, strict=True) if p.scope.kind != "queue"
         ]

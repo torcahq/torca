@@ -504,7 +504,7 @@ def test_old_row_with_tier_resolves_with_the_model_of_the_project(store: Store) 
 
 @pytest.mark.parametrize(
     ("scope", "waiting"),
-    [("project:api", "project paused"), ("all", "all work paused"), ("project:web", None)],
+    [("repo:api", "repo paused"), ("all", "all work paused"), ("repo:web", None)],
 )
 def test_show_says_that_a_pause_holds_the_ticket(
     scope: str, waiting: str | None, prefect: FakePrefectIO
