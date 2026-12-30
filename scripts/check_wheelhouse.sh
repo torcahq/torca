@@ -36,6 +36,7 @@ docker run --rm --network none \
     uv tool install --offline --find-links /wheelhouse --force "torca[claude]"
     torca --version
     uv tool install --offline --find-links /wheelhouse --force torca \
-      --with torca-runner-codex --with torca-runner-gemini --with torca-runner-shell
+      --with torca-runner-codex --with torca-runner-gemini --with torca-runner-shell \
+      --with torca-forge-gitea --with torca-forge-gitlab --with torca-tracker-github-issues
     torca --version
   '

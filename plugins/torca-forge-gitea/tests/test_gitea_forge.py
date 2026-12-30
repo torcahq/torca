@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import respx
+from torca_forge_gitea.publisher import GiteaPublisher
+from torca_forge_gitea.testing import GiteaEmulator
 
-from tests.support.gitea_api import GiteaEmulator
 from torca.contracts.jobspec import RepoRef
 from torca.forges import CheckState
 from torca.plugins import SecretResolver
-from torca.publishers.gitea import GiteaPublisher
 from torca.testing.conformance.forge import ForgeConformance
 
 TOKEN = "FAKE" + "0123456789abcdef0123456789abcdef"

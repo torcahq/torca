@@ -7,7 +7,8 @@ second import is impossible even if two passes raced).
 
 An issue is imported only if
 
-- the person who last applied the ready label is trusted (:mod:`torca.trackers.github_trusted`),
+- the person who last applied the ready label is trusted
+  (:mod:`~torca_tracker_github_issues.trusted`),
   and
 - nothing changed on the issue after that label event (``updated_at`` is not later): the trust
   is about who applied the label, so a title or body edited afterwards, by anyone, is not what
@@ -54,16 +55,17 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 from torca.config.resolve import _repo_slug
-from torca.config.schema import TorcaConfig, TrackerConfig
+from torca.config.schema import TorcaConfig
 from torca.config.secrets import SecretResolver
 from torca.control.tickets import LineInput, _add, _Context
 from torca.model import ItemState, TicketSource
 from torca.plugins import TrackerError, TrackerNotFound, TrackerUnavailable
 from torca.publishers.github_app import shared_app
 from torca.store import Store, Ticket
-from torca.trackers.github_api import DEFAULT_API_URL, GithubIssuesApi, Issue
-from torca.trackers.github_trusted import LabelEvent, TrustCheck, Verdict, explain
 from torca.trackers.tickets import TicketsTracker, tracker_name
+from torca_tracker_github_issues.api import DEFAULT_API_URL, GithubIssuesApi, Issue
+from torca_tracker_github_issues.tracker import GithubIssuesTracker
+from torca_tracker_github_issues.trusted import LabelEvent, TrustCheck, Verdict, explain
 
 __all__ = [
     "BLOCKED_LABEL",
@@ -116,6 +118,8 @@ _DEP_LINE = re.compile(
 )
 
 
+TrackerKeys = GithubIssuesTracker.Config
+
 _log = logging.getLogger(__name__)
 
 
@@ -130,7 +134,7 @@ def dedup_marker(key: str) -> str:
 
 
 class PassEvents:
-    """The :class:`~torca.trackers.github_trusted.TrustLookups` of a feed.
+    """The :class:`~torca_tracker_github_issues.trusted.TrustLookups` of a feed.
 
     Keeps each issue's label events for one pass, so the trust check and the edit check share
     one events request. :meth:`clear` at the start of a pass."""
@@ -191,9 +195,19 @@ def feeds_for(
             ),
             tracker.allowed_actors,
         )
-        for name, tracker in sorted(config.trackers.items())
-        if tracker.type == "github_issues"
+        for name, tracker in github_trackers(config).items()
     }
+
+
+def github_trackers(config: TorcaConfig) -> dict[str, TrackerKeys]:
+    """The validated keys of every ``github_issues`` tracker, by tracker name, in name order."""
+    out: dict[str, TrackerKeys] = {}
+    for name, tracker in sorted(config.trackers.items()):
+        if tracker.type == "github_issues":
+            keys = tracker.plugin_config
+            assert isinstance(keys, TrackerKeys)  # noqa: S101 - validated when the file loaded
+            out[name] = keys
+    return out
 
 
 @dataclass(frozen=True)
@@ -251,9 +265,7 @@ def import_pass(
     )
     # Every issue is listed before any is imported: a cycle can span repositories and trackers.
     found: list[_Issue] = []
-    for name, tracker in sorted(config.trackers.items()):
-        if tracker.type != "github_issues":
-            continue
+    for name, tracker in github_trackers(config).items():
         feed = feeds[name]
         feed.events.clear()
         feed.trust.new_pass()
@@ -284,7 +296,7 @@ def import_pass(
 @dataclass(frozen=True)
 class _Issue:
     ctx: _Context
-    tracker: TrackerConfig
+    tracker: TrackerKeys
     feed: TrackerFeed
     repo: str
     project: str
@@ -548,11 +560,10 @@ def sync_pass(
     at. A ticket GitHub refuses does not stop the others, but the cursor does not pass it.
     """
     clients: dict[str, GithubIssuesApi] = {}
-    for name, tracker in sorted(config.trackers.items()):
-        if tracker.type == "github_issues":
-            client = api if isinstance(api, GithubIssuesApi) else api[name]
-            for repo in tracker.repos:
-                clients.setdefault(repo.casefold(), client)
+    for name, tracker in github_trackers(config).items():
+        client = api if isinstance(api, GithubIssuesApi) else api[name]
+        for repo in tracker.repos:
+            clients.setdefault(repo.casefold(), client)
     result = SyncResult()
     cursor = _cursor(store)
     changed = store.list_tickets() if cursor is None else store.tickets_since(cursor[0])
