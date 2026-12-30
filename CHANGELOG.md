@@ -6,6 +6,21 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.8.0 (2026-12-30)
+
+## Added
+
+- `-h` is `--help` on `torca` and on every command and group.
+
+## Changed
+
+- **Change of behaviour:** `torca -v` now prints the version (as do `-V`, `--version` and the new `torca version`) and no longer means "log more". Use `--verbose`, twice for debugging output, in scripts and unit files that call `torca -v …` or `torca -vv …`: left as it is, such a line ends with an error (exit code 2) that names `--verbose`. Commands no longer print notices about old names and removed parts of the settings files; `torca config validate`, `torca config migrate` and `torca doctor` show them, and the Bridge, the web connector, a worker and the gateway log them once when they start.
+
+## Fixed
+
+- Help texts no longer lose their square brackets, such as `[projects.<name>]` in the help of `torca config migrate`.
+
+
 # torca 1.7.0 (2026-12-30)
 
 ## Before you upgrade

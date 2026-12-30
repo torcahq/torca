@@ -10,6 +10,8 @@ from pathlib import Path
 import typer
 from pydantic import BaseModel
 
+from torca import __version__
+
 
 @dataclass(frozen=True)
 class CliOptions:
@@ -25,6 +27,11 @@ class CliOptions:
 def options(ctx: typer.Context) -> CliOptions:
     """The global options of this invocation."""
     return ctx.ensure_object(CliOptions)
+
+
+def print_version() -> None:
+    """The line of ``--version`` and ``torca version``."""
+    typer.echo(f"torca {__version__}")
 
 
 def emit_json(view: BaseModel) -> None:

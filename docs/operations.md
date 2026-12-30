@@ -478,7 +478,8 @@ It reads Prefect and GitHub and changes nothing there. The checks, in this order
 
 | Check | Passes when | If not |
 |---|---|---|
-| `config` | `torca.toml` and `projects/*.toml` load and validate | fail; no other check runs |
+| `config` | `torca.toml` and `projects/*.toml` load and validate | fail; only `settings` is also listed |
+| `settings` | listed only when a file holds old names or removed settings ([notices](cli.md#notices-about-the-settings-files)) | warning |
 | `prefect` | `[prefect] api_url` answers its health endpoint | fail; `pool` and `hosts` are skipped |
 | `pool` | the work pool exists, with a queue for `default` and for each route a project uses | fail |
 | `publisher:<name>` | its `read_token` (else `token`) reads each of its projects' repositories and lists their pull requests | fail |

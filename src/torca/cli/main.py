@@ -3,6 +3,7 @@
 import importlib
 import logging
 import pkgutil
+import re
 import sys
 from enum import IntEnum
 from pathlib import Path
@@ -11,9 +12,8 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
-from torca import __version__
 from torca.cli import remote
-from torca.cli.common import CliOptions
+from torca.cli.common import CliOptions, print_version
 from torca.config.load import ConfigError
 from torca.control import (
     ChecksFailed,
@@ -52,6 +52,15 @@ _EXIT_CODES: dict[type[Exception], ExitCode] = {
 class _ExitCodeGroup(TyperGroup):
     """Turns the errors of any command below it into a message and an exit code."""
 
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:  # noqa: ANN401 - click context
+        """Refuse ``-v`` before a command: up to 1.7 it meant "log more", and printing the version
+        with exit code 0 would hide that an old script or unit file starts nothing any more."""
+        rest = self.make_parser(ctx).parse_args(list(args))[1]
+        given = args[: len(args) - len(rest)]
+        if rest and any(re.fullmatch(r"-[a-zA-Z]*v[a-zA-Z]*", arg) for arg in given):
+            ctx.fail(f"-v prints the version now. To log more: torca --verbose {rest[0]} ...")
+        return super().parse_args(ctx, args)
+
     def invoke(self, ctx: Any) -> Any:  # noqa: ANN401 - click context and command result
         try:
             return super().invoke(ctx)
@@ -80,14 +89,22 @@ def _configure_logging(verbose: int, quiet: bool) -> None:
 app = typer.Typer(
     cls=_ExitCodeGroup,
     no_args_is_help=True,
+    # Inherited by every command and group below.
+    context_settings={"help_option_names": ["-h", "--help"]},
     # Local variables in a traceback could hold secrets.
     pretty_exceptions_show_locals=False,
 )
 
 
+def _long_help(args: list[str]) -> list[str]:
+    """``-h`` as ``--help``: a Bridge up to 1.7 knows only the long form."""
+    end = args.index("--") if "--" in args else len(args)
+    return ["--help" if arg == "-h" else arg for arg in args[:end]] + args[end:]
+
+
 def _print_version(value: bool) -> None:
     if value:
-        typer.echo(f"torca {__version__}")
+        print_version()
         raise typer.Exit()
 
 
@@ -111,7 +128,9 @@ def main(
     ] = False,
     verbose: Annotated[
         int,
-        typer.Option("--verbose", "-v", count=True, help="Log more (-vv for debugging output)."),
+        typer.Option(
+            "--verbose", count=True, help="Log more (give it twice for debugging output)."
+        ),
     ] = 0,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Log errors only.")] = False,
     on: Annotated[
@@ -121,15 +140,22 @@ def main(
     version: Annotated[
         bool,
         typer.Option(
-            "--version", callback=_print_version, is_eager=True, help="Print the version and exit."
+            "--version",
+            "-v",
+            "-V",
+            callback=_print_version,
+            is_eager=True,
+            help="Print the version and exit.",
         ),
     ] = False,
 ) -> None:
     """Ticket orchestration for AI coding agents."""
     if verbose and quiet:
         raise typer.BadParameter("--verbose and --quiet cannot be used together")
-    if (host := remote.bridge_host(on)) is not None:
-        raise typer.Exit(remote.run(host, sys.argv[1:], sys.stdin))
+    # `torca version` is about this computer, like --version; only --on asks the Bridge.
+    local = on is None and ctx.invoked_subcommand == "version"
+    if not local and (host := remote.bridge_host(on)) is not None:
+        raise typer.Exit(remote.run(host, _long_help(sys.argv[1:]), sys.stdin))
     ctx.obj = CliOptions(config_path, host_config_path, json_output, min(verbose, 2), quiet)
     _configure_logging(min(verbose, 2), quiet)
 

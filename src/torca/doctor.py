@@ -18,7 +18,7 @@ import httpx
 
 from torca import paths, prefect_io, repo_store
 from torca.backup import last_backup_at
-from torca.config.load import ConfigError, load_config
+from torca.config.load import ConfigError, load_config, settings_notices
 from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.hostreport import HostReport
@@ -367,19 +367,25 @@ def _host_rows(
 def diagnose(
     config_path: str | os.PathLike[str] | None = None,
     *,
+    host_config_path: str | os.PathLike[str] | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> DoctorView:
     """Run every check in order.
 
-    Without a configuration that loads, only ``config`` is reported: the other checks have nothing
-    to work on. Without Prefect, the checks that need it are marked skipped.
+    ``settings`` is listed only when the files hold old names or removed parts. Without a
+    configuration that loads, only ``config`` and ``settings`` are reported: the other checks have
+    nothing to work on. Without Prefect, the checks that need it are marked skipped.
     """
+    notices = "; ".join(redact(n) for n in settings_notices(config_path, host_config_path))
+    settings = (
+        [_row("settings", CheckResult(ok=False, detail=notices), hard=False)] if notices else []
+    )
     try:
         config = load_config(config_path)
     except ConfigError as exc:
         row = _row("config", CheckResult(ok=False, detail=str(exc).replace("\n", "; ")))
-        return DoctorView(ready=False, prefect_reachable=None, checks=[row])
-    rows = [_row("config", CheckResult(ok=True, detail="loads and validates"))]
+        return DoctorView(ready=False, prefect_reachable=None, checks=[row, *settings])
+    rows = [_row("config", CheckResult(ok=True, detail="loads and validates")), *settings]
 
     health = check_prefect(config.prefect.api_url)
     rows.append(_row("prefect", health))

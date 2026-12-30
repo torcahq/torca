@@ -14,7 +14,12 @@ import typer
 
 from torca import paths, prefect_io
 from torca.cli.common import CliOptions, emit_json, options
-from torca.config.load import config_paths_for_children, load_config, load_host_config
+from torca.config.load import (
+    config_paths_for_children,
+    load_config,
+    load_host_config,
+    log_settings_notices,
+)
 from torca.config.schema import parse_duration
 from torca.control import ChecksFailed, ControlError, PolicyRefused, PrefectUnavailable
 from torca.control import worker as control
@@ -83,6 +88,7 @@ def _run(keeper: Watchkeeper, chosen: CliOptions, *, once: bool) -> None:
             typer.echo(f"host {report.host}: {state}; routes: {', '.join(report.routes) or '-'}")
         return
 
+    log_settings_notices(chosen.config, chosen.host_config)
     stop = threading.Event()
 
     def on_signal(signum: int, _frame: FrameType | None) -> None:

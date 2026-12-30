@@ -37,7 +37,7 @@ def up(
         str | None,
         typer.Option(
             metavar="HOST:PORT",
-            help="Where the Prefect server listens (default: from [prefect] api_url, "
+            help="Where the Prefect server listens (default: from \\[prefect] api_url, "
             "else 127.0.0.1:4210).",
         ),
     ] = None,

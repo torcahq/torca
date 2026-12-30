@@ -34,7 +34,7 @@ def _read_token(from_stdin: bool) -> str:
 @app.command()
 def github(
     ctx: typer.Context,
-    name: Annotated[str, typer.Option(help="Name of the [publishers.<name>] table.")] = "gh",
+    name: Annotated[str, typer.Option(help="Name of the \\[publishers.<name>] table.")] = "gh",
     token_stdin: Annotated[
         bool, typer.Option("--token-stdin", help="Read the token from standard input.")
     ] = False,

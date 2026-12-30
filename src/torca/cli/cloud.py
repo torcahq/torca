@@ -13,7 +13,7 @@ import typer
 from torca.cli.common import CliOptions, emit_json, options
 from torca.cloud import allowlist, loop
 from torca.cloud.client import CloudClient
-from torca.config.load import load_config
+from torca.config.load import load_config, log_settings_notices
 from torca.config.schema import CLOUD_SCOPES, CLOUD_SHARES
 from torca.config.secrets import SecretError
 from torca.control import cloud as control
@@ -297,6 +297,7 @@ def run(ctx: typer.Context) -> None:
     except SecretError as error:
         typer.echo(redact(f"error: cannot read the connection token: {error}"), err=True)
         raise typer.Exit(1) from None
+    log_settings_notices(chosen.config, chosen.host_config)
     # The connector only reads the Bridge's store: never create, migrate or write it from here.
     set_read_only()
     try:
