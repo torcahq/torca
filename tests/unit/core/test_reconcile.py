@@ -191,7 +191,12 @@ class Env:
         return None if run is None else JobResult.model_validate(run.parameters["result"])
 
     def events(self, prefix: str = "reconcile.") -> list[str]:
-        return [e.type for e in self.store.list_events() if e.type.startswith(prefix)]
+        """Event types under ``prefix``, without the ``queue_idle`` mark of a Bridge start."""
+        return [
+            e.type
+            for e in self.store.list_events()
+            if e.type.startswith(prefix) and e.data.get("why") != "bridge_start"
+        ]
 
 
 @pytest.fixture
