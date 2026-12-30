@@ -222,6 +222,7 @@ _JOB_FINISHED: Mapping[str, str] = {
     **dict.fromkeys(
         (
             "outcome",
+            "cause",  # one of torca.contracts.cause.Cause; its paths are not sent
             "decided",
             "target",
             "counted",
