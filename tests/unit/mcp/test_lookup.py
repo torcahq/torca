@@ -177,6 +177,31 @@ def test_repos_list_has_the_defaults_and_nothing_local() -> None:
     assert "publisher" not in text
 
 
+@pytest.mark.parametrize(
+    ("repo", "shown"),
+    [
+        ("/srv/git/api.git", None),
+        ("file:///srv/git/api.git", None),
+        ("../api.git", None),
+        ("ssh://user:tok@example.org/example-org/api.git", "ssh://example.org/example-org/api.git"),
+        ("ssh://git@example.org:2222/api.git", "ssh://example.org:2222/api.git"),
+        ("git@example.org:example-org/api.git", "example.org:example-org/api.git"),
+        ("https://example.org/example-org/api.git", "https://example.org/example-org/api.git"),
+    ],
+)
+def test_repos_list_hides_local_paths_and_userinfo(
+    tmp_path: Path, repo: str, shown: str | None
+) -> None:
+    config = CONFIG.replace("https://example.org/example-org/api.git", repo)
+    (tmp_path / "config" / "torca.toml").write_text(config)
+    out = call("repos_list")
+    assert out["repos"][0]["address"] == shown
+    text = json.dumps(out)
+    assert "/srv/git" not in text
+    assert "tok" not in text
+    assert "user" not in text
+
+
 def test_the_budget_shown_is_the_one_the_resolver_gives(tmp_path: Path) -> None:
     """A runner that does not enforce budgets drops the budget; a budget of 0 is no cap."""
     config = CONFIG.replace(
