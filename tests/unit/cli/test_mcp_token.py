@@ -174,3 +174,26 @@ def test_backup_and_restore_keep_the_table(tmp_path: Path, bridge: Path) -> None
     identity = tokens.verify_agent(copy, token)
     assert identity is not None
     assert identity.name == "planner"
+
+
+@pytest.mark.parametrize("command", [["add", "planner"], ["list"], ["revoke", "planner"]])
+def test_a_store_that_cannot_be_opened_is_an_error_line_not_a_traceback(command: list[str]) -> None:
+    ok("add", "other")
+    db = Store.in_data_dir().path
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE schema_version SET version = 999")
+    result = run(*command)
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: ")
+    assert "Upgrade torca" in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize("name", ["torca_h_" + "A" * 43, "torca_a_" + "A" * 43, "torca_x_secret"])
+def test_a_token_or_torca_secret_is_not_a_name(name: str) -> None:
+    for command in (["add", name], ["revoke", name]):
+        result = run(*command)
+        assert result.exit_code == 1
+        assert "not a valid token name" in result.stderr or "prefix" in result.stderr
+    assert "A" * 43 not in run("list", "--json").stdout
+    assert json.loads(run("list", "--json").stdout)["tokens"] == []

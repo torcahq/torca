@@ -187,7 +187,7 @@ torca mcp token revoke planner                      # a name, or a prefix such a
 
 | Command | What it does |
 |---|---|
-| `torca mcp token add NAME` | Makes a token and prints it on stdout, once; the prefix and a reminder go to stderr. `--repo NAME` (repeatable) limits the repositories the token may add tickets to; an unknown repository is refused with the list of known ones. Without `--repo` the token gets every repository known **now**; one added later needs a new token. A name with a valid token is refused: revoke it first. |
+| `torca mcp token add NAME` | Makes a token and prints it on stdout, once; the prefix and a reminder go to stderr. `--repo NAME` (repeatable) limits the repositories the token may add tickets to; an unknown repository is refused with the list of known ones. Without `--repo` the token gets every repository known **now**; one added later needs a new token. A name with a valid token is refused: revoke it first. A name is letters, digits, `.`, `_` and `-` (up to 63) and may not start with `torca_`, so a token never ends up as a name. A store that cannot be opened (for example one from a newer torca) is an `error:` line, exit code 1. |
 | `torca mcp token list` | Name, prefix, created, created by, last used, revoked. Never a token. |
 | `torca mcp token revoke NAME-OR-PREFIX` | Revokes the valid token with that name or prefix. A whole token is refused. Exit code 6 when none matches. |
 

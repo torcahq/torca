@@ -18,10 +18,12 @@ import sqlite3
 from collections.abc import Iterator, Sequence
 from datetime import datetime
 
+from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.control.hosts import HostsError, _created_by
-from torca.control.queues import open_queues
+from torca.control.queues import QueueError, open_queues
 from torca.gateway import tokens
+from torca.redact import redact
 from torca.store import AgentToken, Store, StoreError
 
 __all__ = [
@@ -93,9 +95,17 @@ def _errors() -> Iterator[None]:
         raise AgentsError(str(error)) from error
 
 
+def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
+    """``open_queues``, with a store that cannot be opened reported as an :class:`AgentsError`."""
+    try:
+        return open_queues(config_path)
+    except QueueError as error:
+        raise AgentsError(str(error)) from None
+
+
 def check_name(name: str) -> str:
     """``name`` if it is a valid token name; raises :class:`AgentsError` otherwise."""
-    if not _NAME.fullmatch(name) or name.startswith(tokens.AGENT_TOKEN_PREFIX):
+    if not _NAME.fullmatch(name) or name.startswith("torca_") or redact(name) != name:
         raise AgentsError(
             f'"{name}" is not a valid token name (letters, digits, ".", "_" and "-", up to 63); '
             "choose a short name for the agent, for example planner-1"
@@ -111,7 +121,7 @@ def add_token(config_path: str | None, name: str, repos: Sequence[str] = ()) -> 
     ones) or a name that has a valid token already (revoke it first).
     """
     check_name(name)
-    config, store = open_queues(config_path)
+    config, store = _open(config_path)
     known = sorted(config.projects)
     unknown = sorted({r for r in repos if r not in config.projects})
     if unknown:
@@ -134,7 +144,7 @@ def add_token(config_path: str | None, name: str, repos: Sequence[str] = ()) -> 
 
 def list_tokens(config_path: str | None) -> AgentTokenList:
     """Every agent token, revoked ones included."""
-    _, store = open_queues(config_path)
+    _, store = _open(config_path)
     with _errors():
         return AgentTokenList(tokens=[_view(r) for r in store.list_agent_tokens()])
 
@@ -157,7 +167,7 @@ def revoke_tokens(config_path: str | None, target: str) -> AgentTokenRevoked:
         prefix = target
     else:
         check_name(target)
-    _, store = open_queues(config_path)
+    _, store = _open(config_path)
     with _errors():
         rows = (
             store.revoke_agent_tokens(prefix=prefix)
