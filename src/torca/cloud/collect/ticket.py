@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 
-from torca.bases import FROM_TICKET, ticket_base
+from torca.bases import FROM_TICKET, UNKNOWN_BASE, shown_base, ticket_base
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import config_of, open_store, queue_lookup
 from torca.cloud.collect._tickets import digest, digest_key
@@ -41,8 +41,8 @@ def _base(ticket: Ticket, queues: QueueMap | None) -> tuple[str | None, str | No
     if project is None:
         return own
     queue = queues.of(ticket)
-    found = ticket_base(ticket, queue.name, queue.base, project.base_branch)
-    return found.name, found.source
+    found = ticket_base(ticket, queue.name, queue.base, shown_base(project))
+    return None if found.name == UNKNOWN_BASE else found.name, found.source
 
 
 def ticket_data(

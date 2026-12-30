@@ -36,10 +36,11 @@ priority = 10                               # lower numbers are polled first
 requires = ["os:linux", "large-ram"]
 priority = 5
 
+# protected_branches = ["release/*"]   # in [defaults] or a profile: more branches a job never pushes to
 # A project. It can also live in its own file, projects/api.toml, as [repos.api].
 [repos.api]
 repo        = "https://example.com/example-org/api.git"
-base_branch = "main"
+base_branch = "main"   # unset: the repository's default branch
 publisher   = "github"
 route       = "large"
 budget_usd  = 5.0

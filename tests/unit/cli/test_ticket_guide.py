@@ -14,6 +14,9 @@ CONFIG = """
 [publishers.github]
 type = "github"
 
+[tickets]
+required_sections = ["Why", "What to build", "Tests"]
+
 [projects.app]
 repo = "https://example.org/example-org/app.git"
 publisher = "github"

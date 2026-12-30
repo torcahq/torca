@@ -475,3 +475,17 @@ def test_workflow_change_is_pushed_with_the_right(tmp_path: Path, ws: Workspace)
     allowed = GithubPublisher(token=secret_file(tmp_path, "t", TOKEN), workflow_push=True)
     result = allowed.publish(request(open_pr=False), workspace=ws)
     assert git(tmp_path / "remote.git", "rev-parse", BRANCH, home=ws.home) == result.commit
+
+
+@respx.mock
+def test_a_pull_request_without_a_label_is_found_by_its_branch(pub: GithubPublisher, ws: Workspace):
+    listing = respx.get(PULLS).mock(
+        side_effect=[httpx.Response(200, json=[]), httpx.Response(200, json=[pr_json(8)])]
+    )
+    respx.post(PULLS).mock(return_value=httpx.Response(201, json=pr_json(8)))
+    labels = respx.post(f"{API}/repos/acme/web/issues/8/labels")
+    result = pub.publish(request(labels=[]), workspace=ws)
+    assert result.pr_url == "https://github.com/acme/web/pull/8"
+    assert not labels.called
+    assert pub.pr_state(REPO, BRANCH) == "open"
+    assert listing.calls[-1].request.url.params["head"] == f"acme:{BRANCH}"

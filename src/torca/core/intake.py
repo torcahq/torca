@@ -1,4 +1,4 @@
-"""One intake pass: claim ready tickets and submit their job runs (SPEC §3.3, §8.3, §8.4).
+"""One intake pass: claim ready tickets and submit their job runs.
 
 A pass reads the ready tickets, resolves each into a ``JobSpec`` (run number = the ticket's
 ``runs`` + 1), reads pauses, host reports, unstarted runs per route and unfinished runs per
@@ -9,7 +9,7 @@ branch, that project's tickets wait with the reason ``code store: …``; when th
 older base, a warning is logged and its jobs start from it. For every chosen ticket it then:
 
 1. claims it with a fresh claim id and reads the claim back (``confirm_claim``); a loser logs
-   ``lost claim`` and skips the ticket (SPEC §3.6);
+   ``lost claim`` and skips the ticket;
 2. calls the fault point ``intake.after_claim`` (chaos tests);
 3. submits the job run with the job key as idempotency key, so a repeated submit returns the
    existing run;
@@ -21,7 +21,7 @@ example a missing deployment) releases the ticket to ``ready`` without counting 
 Prefect cannot be reached the claim is kept and the pass stops: the reconciler or the next pass
 repairs it. :class:`~torca.plugins.TrackerUnavailable` from ``list_ready`` skips the whole pass.
 
-Budgets (SPEC §4.8, ``docs/budgets.md``): before planning, the ``[budget]`` caps and the budget
+Budgets: before planning, the ``[budget]`` caps and the budget
 windows of every queue are counted from the store's ``job.finished`` events. A reached cap
 becomes an ordinary pause of its scope (``all`` or ``queue:<id>``, reason ``budget``) that ends
 with the window, so :func:`plan` holds the tickets back and the pause expires by itself. Each
@@ -46,7 +46,7 @@ from typing import Any, Protocol
 
 from torca import faults, machine_store, paths, queue_store, repo_store
 from torca import queues as rules
-from torca.bases import ticket_base
+from torca.bases import UNKNOWN_BASE, shown_base, ticket_base
 from torca.budget import BudgetLimit, BudgetUsage, Window, reached, usage
 from torca.config.resolve import (
     _repo_slug,
@@ -110,7 +110,7 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 AFTER_CLAIM = "intake.after_claim"
-"""Fault point between a confirmed claim and the submit (SPEC §12.2 C1)."""
+"""Fault point between a confirmed claim and the submit."""
 
 EVENT_CLAIMED = "item.claimed"
 EVENT_SUBMITTED = "job.submitted"
@@ -122,7 +122,7 @@ BUDGET_SET_BY = "budget"
 """``Pause.set_by`` of the pauses a reached budget adds."""
 
 HOST_REPORT_INTERVAL_S = 30.0
-"""How often a Watchkeeper publishes its host report (SPEC §4.4); freshness is three of these."""
+"""How often a Watchkeeper publishes its host report; freshness is three of these."""
 
 READY_LIMIT = 500
 """Most ready tickets read per pass."""
@@ -181,8 +181,8 @@ class IntakeDeps:
     installation: str | None = None
     """The installation id in job keys; default ``[bridge].installation``, else the stored id."""
     refresh: Callable[[str], RefreshResult] | None = None
-    """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted
-    (SPEC R16, §8.2a); None when no project uses a ``repos`` publisher."""
+    """Refreshes a ``repos`` project's base branch in torca repos before its jobs are submitted;
+    None when no project uses a ``repos`` publisher."""
     notifiers: Mapping[str, Notifier] | None = None
     """Replaces the channels built from ``[notify]`` for the ``budget_reached`` notice (tests)."""
 
@@ -201,7 +201,7 @@ def _publisher_of(config: TorcaConfig, name: str) -> object:
 
 
 def _imported(store: Store, config: TorcaConfig) -> list[str]:
-    """Copy the profiles of the file to the store at the first Bridge start (LEAN-REPOS-DB). The
+    """Copy the profiles of the file to the store at the first Bridge start. The
     pass that copies them returns what to say about the entries left in the file; a later one
     says nothing (``torca doctor`` shows it at any time)."""
     try:
@@ -410,8 +410,9 @@ def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
                     t,
                     None if queue is None else queue.name,
                     None if queue is None else queue.base,
-                    proj.base_branch,
+                    shown_base(proj),
                 ).name
+                base = None if base == UNKNOWN_BASE else base
             items.append(
                 InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths, base=base)
             )
@@ -469,7 +470,7 @@ def _start(deps: IntakeDeps, c: Candidate) -> tuple[bool, str | None, bool]:
     faults.hit(AFTER_CLAIM)
 
     try:
-        # QUEUES-MACHINES: a worker that cannot read the bindings leaves a marked run alone.
+        # A worker that cannot read the bindings leaves a marked run alone.
         bound = machines_control.marker(deps.prefect, deps.store, c.queue)
         run = deps.prefect.submit_job(spec, queue=c.queue or None, machines=bound)
     except PrefectUnavailable as exc:
@@ -793,7 +794,7 @@ def _tag(run: RunInfo, prefix: str) -> str:
 def _machine_inputs(
     deps: IntakeDeps, queues: _Queues | None, unstarted_runs: Sequence[RunInfo]
 ) -> dict[str, Any]:
-    """The host labels and the unstarted runs of bound queues (QUEUES-MACHINES); nothing while
+    """The host labels and the unstarted runs of bound queues; nothing while
     no queue is bound, so the planner works exactly as before."""
     if queues is None or not any(q.machines is not None for q in queues.queues.values()):
         return {}
@@ -1010,8 +1011,8 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         _log.warning("tracker %s unavailable, intake pass skipped: %s", deps.tracker.name, exc)
         return Plan()
 
-    if not dry_run and isinstance(deps.tracker, TicketsTracker):
-        # Repositories a ticket registered: reach them with the publisher once (LEAN-REPOS-DB).
+    if not dry_run:
+        # Repositories a ticket registered or without a base branch: ask the publisher once.
         items = repo_access.check_ready(cfg, deps.store, deps.tracker, items, _publisher_of)
         with deps.store.read() as db:
             repo_store.apply(cfg, db)  # the default branch read just now

@@ -1,4 +1,4 @@
-"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets (SPEC §5.1a, R31).
+"""``torca ticket``: add, list, show, approve, cancel and requeue torca tickets.
 
 The tickets are in the Bridge store, so these functions run on the Bridge. Only ``show`` and
 ``cancel`` talk to Prefect, and only for a ticket that has had a run.
@@ -27,7 +27,7 @@ from pydantic import (
 )
 
 from torca import prefect_io, queue_store, repo_store
-from torca.bases import check_base, ticket_base
+from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
@@ -117,7 +117,7 @@ class LineInput(BaseModel):
 
     title: Filled
     #: The name of a known repository, or an address (https://host/owner/name, git@host:owner/name,
-    #: owner/name): an unknown address is registered with the ticket (LEAN-REPOS-DB).
+    #: owner/name): an unknown address is registered with the ticket.
     repo: Filled
     #: The publisher of a repository registered by this ticket, when more than one could serve it.
     publisher: Filled | None = None
@@ -129,7 +129,7 @@ class LineInput(BaseModel):
     model: Filled | None = None
     timeout_s: Annotated[int, Field(gt=0)] | None = None
     max_turns: Annotated[int, Field(gt=0)] | None = None
-    #: Tiers and sizes left torca (LEAN-TIERS-OUT); a ticket that names one is refused, with a
+    #: Tiers and sizes left torca; a ticket that names one is refused, with a
     #: message that names ``model``. The fields stay so that the refusal is that message.
     tier: Filled | None = None
     size: Filled | None = None
@@ -141,7 +141,7 @@ class LineInput(BaseModel):
     start_ref: GitRef | None = None
     push_to: GitRef | None = None
     #: The branch the job clones from and its pull request targets; else the queue's, else the
-    #: project's ``base_branch`` (LEAN-TICKET-BASE).
+    #: project's ``base_branch``.
     base: BaseRef | None = None
     #: Create the ticket ``held``: it does not run until it is approved.
     held: bool | None = None
@@ -455,7 +455,7 @@ def _creator() -> str:
 
 
 def _refuse_removed(ticket: LineInput) -> None:
-    """A new ticket cannot name a tier or a size: they left torca (LEAN-TIERS-OUT)."""
+    """A new ticket cannot name a tier or a size: they left torca."""
     named = [name for name in ("tier", "size") if getattr(ticket, name, None) is not None]
     if named:
         raise UnknownChoice(
@@ -497,7 +497,7 @@ def _add(
     with ctx.store.transaction() as db:
         if address is not None:
             # A ticket is enough: an unknown address is registered in this transaction, so the
-            # ticket and the repository are made together or not at all (LEAN-REPOS-DB).
+            # ticket and the repository are made together or not at all.
             name, _made = repo_store.register_in(
                 db,
                 ctx.config,
@@ -1099,7 +1099,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             ticket,
             None if queue is None else queue.name,
             None if queue is None else queue.base,
-            project_cfg.base_branch,
+            shown_base(project_cfg),
         )
     )
     waiting = None

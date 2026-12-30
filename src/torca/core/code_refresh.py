@@ -1,4 +1,4 @@
-"""Refresh a project's base branch in torca repos before intake submits its jobs (SPEC R16, §8.2a).
+"""Refresh a project's base branch in torca repos before intake submits its jobs.
 
 A job of a project whose publisher has ``type = "repos"`` clones from the project's torca repos
 entry, not from the forge. Right before intake submits such a job, :class:`BaseRefresher` makes
@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass
 
 from torca import paths
+from torca.bases import shown_base
 from torca.codestore import CodeStore
 from torca.config.schema import TorcaConfig
 from torca.config.secrets import SecretResolver, SecretValue
@@ -81,23 +82,23 @@ class BaseRefresher:
         try:
             token = self._token(project)
             self.store.ensure_entry(project, origin=proj.repo, branch_prefix=proj.branch_prefix)
-            commit = self.store.refresh_base(project, proj.base_branch, token)
+            commit = self.store.refresh_base(project, shown_base(proj), token)
         except Exception as exc:  # a failed refresh must not stop intake
-            reason = get_redactor().redact(f"refresh of {proj.base_branch} failed: {exc}")
+            reason = get_redactor().redact(f"refresh of {shown_base(proj)} failed: {exc}")
             return RefreshResult(
                 ok=False, commit=None, reason=reason, stale=self._has_base(project)
             )
-        _log.info("torca repos: %s/%s is at %s", project, proj.base_branch, commit)
+        _log.info("torca repos: %s/%s is at %s", project, shown_base(proj), commit)
         return RefreshResult(ok=True, commit=commit, reason="")
 
     def _token(self, project: str) -> SecretValue | None:
         proj = self.config.projects[project]
         publisher = self.config.publishers.get(proj.promote_via) if proj.promote_via else None
-        repo = RepoRef(url=proj.repo, base_branch=proj.base_branch)
+        repo = RepoRef(url=proj.repo, base_branch=shown_base(proj))
         return origin_auth(publisher, repo, self._resolver)
 
     def _has_base(self, project: str) -> bool:
-        base = self.config.projects[project].base_branch
+        base = shown_base(self.config.projects[project])
         try:
             return self.store.exists(project) and self.store.has_branch(project, base)
         except Exception:  # an unreadable entry counts as no base
