@@ -84,8 +84,8 @@ SUPERSEDED = EventKind.LANDING_SUPERSEDED
 SUPERSEDED_CLOSED = EventKind.LANDING_SUPERSEDED_CLOSED
 """The superseded pull request was closed."""
 REBUILD_WANTED = EventKind.LANDING_REBUILD_WANTED
-"""The merger asks for a rebuild of a draft pull request whose verify failed (``data``: ``branch``,
-``base``, ``pr_url``); handled like a conflict, without a ``merge`` run and whatever
+"""torca-merger may ask for a rebuild of a draft pull request whose verify failed (``data``:
+``branch``, ``base``, ``pr_url``); handled like a conflict, without a ``merge`` run and whatever
 ``auto_resolve`` says (the merger's ``on_draft`` decided it)."""
 MERGE_TRIES = 3
 """At most this many ``merge`` runs per result branch and base commit that did not get to merge."""

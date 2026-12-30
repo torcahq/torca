@@ -145,7 +145,6 @@ __all__ = [
     "RepairKind",
     "bridge_publisher",
     "reconcile_pass",
-    "run_steps",
 ]
 
 V11_CONFIRMED = True
@@ -366,21 +365,6 @@ class _AlwaysSend:
 def reconcile_pass(deps: ReconcileDeps) -> ReconcileOutcome:
     """Run every repair once (see the module docstring); safe to call again at any time."""
     return _Pass(deps).run()
-
-
-def run_steps(
-    deps: ReconcileDeps,
-    modules: Sequence[str],
-    *,
-    notice: Callable[[Notification], None] | None = None,
-) -> ReconcileOutcome:
-    """Run only the steps ``modules`` as a pass runs them (the pass's clock, pull request
-    snapshots, notices and repairs), none of the pass's own checks (``torca merger pass``).
-    ``notice``: where the steps' notices go instead of the notifiers."""
-    one = _Pass(deps)
-    one.steps(modules, notice)
-    one.pulls.log_calls()
-    return one.out
 
 
 class _Pass:
