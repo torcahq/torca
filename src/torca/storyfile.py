@@ -124,7 +124,8 @@ class StoryTicket(_Model):
     publisher: Filled | None = Field(
         default=None,
         description="The publisher of a repository this ticket registers, when more than one "
-        "could serve it.",
+        "could serve it. Ignored when the repository is already known, as in `ticket add`; "
+        "tickets of one new repository must give the same one.",
     )
 
 

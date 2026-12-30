@@ -196,6 +196,7 @@ def _stage_repos(
     takes ``default_repo`` (the ``origin`` of the caller's checkout). Writes nothing."""
     problems: list[storyfile.Problem] = []
     new: dict[str, str] = {}  # the key of an address of this file -> the name it gets
+    chosen: dict[str, tuple[str, str]] = {}  # that key -> (ref, publisher) of the first to give one
     with store.read() as db:
         for ticket in document.tickets:
             if ticket.project is None and ticket.repo is None and default_repo:
@@ -207,7 +208,12 @@ def _stage_repos(
                 continue
             try:
                 name, key, profile, known = repo_store.planned(
-                    db, config, ticket.repo, taken=new.values()
+                    db,
+                    config,
+                    ticket.repo,
+                    taken=new.values(),
+                    publisher=ticket.publisher,
+                    option="the ticket's `publisher`",
                 )
             except repo_store.RepoError as error:
                 problems.append(storyfile.Problem(ticket.ref, "repo", str(error)))
@@ -217,6 +223,14 @@ def _stage_repos(
                     message = "unknown repository; add it first with `torca repo add`"
                     problems.append(storyfile.Problem(ticket.ref, "repo", message))
                     continue
+                if ticket.publisher:
+                    first = chosen.setdefault(key, (ticket.ref, ticket.publisher))
+                    if first[1] != ticket.publisher:
+                        message = (
+                            f'ticket "{first[0]}" gives publisher "{first[1]}" for the same new '
+                            "repository: give one publisher for it"
+                        )
+                        problems.append(storyfile.Problem(ticket.ref, "publisher", message))
                 name = new.setdefault(key, name)
                 config.projects.setdefault(name, profile)
             ticket.project, ticket.repo = name, None

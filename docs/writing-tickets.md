@@ -146,7 +146,9 @@ neither number and are shown apart; the cost includes them. In YAML, quote a rel
 
 A ticket of a story file may also give `external_ref`, `push_to`, `start_ref`, `timeout_s`, `max_turns` and
 `publisher`, with the meaning and checks they have in a line of `torca ticket add --json -`. (`budget_usd` is not
-one of them: a budget belongs to a queue, see [budgets](budgets.md).)
+one of them: a budget belongs to a queue, see [budgets](budgets.md).) `publisher` only counts for a repository
+the file names by its address and that is not known yet: it picks the publisher when more than one could serve
+the host, and tickets of one new repository must give the same one. For a known repository it is ignored.
 
 ```yaml
 schema: torca.tickets/1

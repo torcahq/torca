@@ -192,3 +192,37 @@ def test_checks_of_the_new_fields() -> None:
     for keys in ({"push_to": "-x"}, {"timeout_s": 0}, {"external_ref": ""}, {"publisher": " "}):
         with pytest.raises(storyfile.StoryFileError):
             storyimport.read(None, "x", text=document(ticket("a", **keys)))
+
+
+TWO_PUBLISHERS = CONFIG.replace('[publishers.github]\ntype = "github"\n', "").replace(
+    'publisher = "github"', 'publisher = "one"'
+) + ('\n[publishers.one]\ntype = "github"\n\n[publishers.two]\ntype = "github"\n')
+NEW = "https://github.com/example-org/lib"
+
+
+def test_publisher_of_a_new_repository_is_used(config_folder: Path, store: Store) -> None:
+    (config_folder / "torca.toml").write_text(TWO_PUBLISHERS)
+    without = document(ticket("a", project=None, repo=NEW))
+    with pytest.raises(storyfile.StoryFileError) as refused:
+        storyimport.read(None, "x", text=without)
+    assert "publisher" in str(refused.value)
+    assert "--publisher" not in str(refused.value)
+    text = document(ticket("a", project=None, repo=NEW, publisher="two"))
+    plan = storyimport.read(None, "x", text=text)
+    assert plan.config.projects[plan.tickets[0].project].publisher == "two"
+    add(text)
+    with store.read() as db:
+        row = db.execute("SELECT publisher FROM repos WHERE address LIKE '%/lib%'").fetchone()
+    assert row["publisher"] == "two"
+
+
+def test_tickets_of_one_new_repository_must_agree_on_publisher(config_folder: Path) -> None:
+    (config_folder / "torca.toml").write_text(TWO_PUBLISHERS)
+    text = document(
+        ticket("a", project=None, repo=NEW, publisher="one"),
+        ticket("b", project=None, repo=NEW + ".git", publisher="two"),
+    )
+    with pytest.raises(storyfile.StoryFileError) as refused:
+        storyimport.read(None, "x", text=text)
+    problems = refused.value.problems
+    assert [(p.ref, p.field) for p in problems] == [("b", "publisher")]

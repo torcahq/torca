@@ -311,7 +311,7 @@ def test_a_story_file_tells_hosts_apart_and_says_why(home: Path, tmp_path: Path)
     home.write_text(BARE + '\n[publishers.second]\ntype = "github"\n')
     result = run("ticket", "add", "--from", str(_story(tmp_path, "https://github.com/acme/new")))
     assert result.exit_code != 0
-    assert "--publisher" in result.output
+    assert "`publisher`" in result.output
 
 
 def test_the_address_and_the_publisher_cannot_be_unset(home: Path) -> None:
