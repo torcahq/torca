@@ -14,8 +14,8 @@ _MARKED_DIRS = ("integration", "chaos")
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Mark tests by directory, so that an unmarked one never runs in a plain ``pytest``, and
     stretch each test's own time limit (``@pytest.mark.timeout``) by ``TORCA_TEST_TIME_SCALE``,
-    as its waits are (see :func:`torca.testing.prefect_harness.time_scale`)."""
-    from torca.testing.prefect_harness import time_scale
+    as its waits are (see :func:`torca_testing.prefect_harness.time_scale`)."""
+    from torca_testing.prefect_harness import time_scale
 
     scale = time_scale()
     for item in items:

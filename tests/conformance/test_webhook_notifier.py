@@ -7,9 +7,9 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from torca_testing.conformance.notifier import NotifierConformance
 
 from torca.notifiers.webhook import WebhookNotifier
-from torca.testing.conformance.notifier import NotifierConformance
 
 _URL = "http://127.0.0.1:4210/notify"
 

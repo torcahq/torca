@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_notifier import FakeNotifier
 from torca_tracker_github_issues import flow as flow_module
 from torca_tracker_github_issues.api import GithubIssuesApi
 from torca_tracker_github_issues.feeder import TrackerFeed
 
 from tests.support.github_api import GithubEmulator, github_api
 from torca.config.schema import TorcaConfig
-from torca.testing.fake_notifier import FakeNotifier
 
 __all__ = ["github_api"]  # keeps the imported fixture from looking unused
 

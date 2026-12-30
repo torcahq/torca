@@ -5,6 +5,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 from torca import prefect_io
@@ -12,7 +13,6 @@ from torca.cli import worker as cli
 from torca.cli.main import app
 from torca.control import worker as control
 from torca.host import capabilities, service
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 @pytest.fixture

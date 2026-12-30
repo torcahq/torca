@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 import torca
 from tests.unit.host.test_watchkeeper import (
@@ -24,7 +25,6 @@ from torca import paths, prefect_io
 from torca.contracts.base import CONTRACT_MAJOR
 from torca.host.watchkeeper import HOLD_SETTLE_S, INSTALL_CHECK_TTL_S, Watchkeeper
 from torca.prefect_io import StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 __all__ = ["checks", "clock", "fake", "killed", "spawner"]  # fixtures shared with test_watchkeeper
 

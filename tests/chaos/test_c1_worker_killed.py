@@ -21,6 +21,7 @@ import sys
 import time
 
 import pytest
+from torca_testing.prefect_harness import wait_until
 
 from tests.chaos.conftest import HEARTBEAT_S, LEASE_TIMEOUT_S, ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
@@ -28,7 +29,6 @@ from torca import prefect_io
 from torca.core.reconcile import RepairKind
 from torca.model import job_key
 from torca.prefect_io import StateType
-from torca.testing.prefect_harness import wait_until
 
 pytestmark = [
     pytest.mark.chaos,

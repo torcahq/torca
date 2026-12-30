@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.cloud import allowlist
 from torca.cloud.collect import _event_tail
@@ -28,7 +29,6 @@ from torca.model import ItemState, JobPhase
 from torca.prefect_io import JOB_DEPLOYMENT, StateType
 from torca.queue_store import ensure_route_queues
 from torca.store import Event, Store, TicketEvent
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 GITHUB_TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
@@ -147,6 +147,7 @@ def test_every_record_validates_against_the_protocol(
     assert kinds_of(result.records) == {
         "host",
         "project",
+        "repo",
         "tqueue",
         "ticket",
         "ticket_text",
@@ -254,11 +255,10 @@ def test_project_details_need_config(home: Path, prefect: FakePrefectIO) -> None
     (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "project"]
     assert bare.model_dump() == {
-        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": 1,
+        "name": "api", "repo": None, "publisher": None, "base_branch": None, "weight": None,
         "limits": None, "queue": None, "max_running": None, "running": 0, "ready": 0,
-        "held": 0, "set_by": None, "set_at": None, "digest": bare.model_dump()["digest"],
+        "held": 0, "set_by": None, "set_at": None, "digest": None,
     }  # fmt: skip
-    assert len(bare.model_dump()["digest"]) == 64
     assert full.model_dump()["repo"] == "https://example.org/acme/api.git"
 
 
@@ -272,23 +272,110 @@ def _stored_before(project: str, **values: Any) -> None:
     project_store.set_project(store, config, project, **values)
 
 
-def test_project_sends_the_values_in_effect(home: Path, prefect: FakePrefectIO) -> None:
-    _stored_before("api", weight=4, max_running=None, actor="cloud:mem_1")
+def test_project_keeps_its_fields_with_the_share_and_limit_not_set(
+    home: Path, prefect: FakePrefectIO
+) -> None:
+    """A weight or limit stored before this version stays in the store, and is not sent."""
+    _stored_before("api", weight=4, max_running=None, actor="cli:octo@workstation")
     Store.in_data_dir().add_ticket(project="api", title="t", created_by="cli:me")
     (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
     data = record.model_dump()
-    assert (data["weight"], data["max_running"], data["ready"]) == (4, None, 1)
-    assert data["set_by"] == "cloud:mem_1"
-    assert data["set_at"] is not None
+    assert (data["weight"], data["max_running"], data["ready"]) == (None, None, 1)
+    assert (data["set_by"], data["set_at"], data["digest"]) == (None, None, None)
     assert data["queue"] is not None
-
-
-def test_project_never_sends_the_local_user_or_host(home: Path, prefect: FakePrefectIO) -> None:
-    _stored_before("api", weight=4, actor="cli:octo@workstation")
-    (record,) = [r for r in collect_all(ctx(home)).records if r.KIND == "project"]
-    assert record.model_dump()["set_by"] == "cli"
     assert "octo" not in record.model_dump_json()
     assert "workstation" not in record.model_dump_json()
+
+
+def test_repo_record_needs_config_for_its_details(home: Path, prefect: FakePrefectIO) -> None:
+    Store.in_data_dir().add_ticket(project="api", title="t", created_by="cli:me")
+    (bare,) = [r for r in collect_all(ctx(home)).records if r.KIND == "repo"]
+    (full,) = [r for r in collect_all(ctx(home, "config")).records if r.KIND == "repo"]
+    assert bare.model_dump() == {
+        "name": "api", "address": None, "route": None, "base_branch": None, "publisher": None,
+        "publisher_type": None, "running": 0, "ready": 1, "held": 0,
+    }  # fmt: skip
+    assert full.model_dump()["address"] == "https://example.org/acme/api.git"
+    assert full.model_dump()["publisher_type"]
+    assert full.model_dump()["base_branch"] == "main"
+
+
+def test_repo_address_has_no_credentials() -> None:
+    from torca.cloud.collect.repo import public_address
+
+    assert public_address("https://user:tok3n@example.org/acme/api.git") == (
+        "https://example.org/acme/api.git"
+    )
+    assert public_address("https://example.org/acme/api.git") == "https://example.org/acme/api.git"
+    assert public_address("git@example.org:acme/api.git") == "git@example.org:acme/api.git"
+    assert public_address("ssh://git:tok3n@example.org:22/acme/api.git") == (
+        "ssh://example.org:22/acme/api.git"
+    )
+    assert public_address("octo@example.org:acme/api.git") == "example.org:acme/api.git"
+    assert public_address("https://example.org/a/b.git?token=tok3n#x") == (
+        "https://example.org/a/b.git"
+    )
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/srv/git/api.git", "./api.git", "../api", "~/api.git", "api", "C:/src/api", "C:\\src\\api",
+        "file:///home/me/api.git", "FILE:///home/me/api.git", "file://worker-1/share/api.git",
+    ],
+)  # fmt: skip
+def test_a_local_repository_path_is_not_sent(address: str) -> None:
+    from torca.cloud.collect.repo import public_address
+
+    assert public_address(address) is None
+
+
+def test_ticket_and_run_name_their_repo_and_where_the_base_came_from(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    ticket, _ = store.add_ticket(project="api", title="Do it", created_by="cli:x", body="Why")
+    store.append_event(
+        FINISHED_EVENT,
+        job_key="torca:inst01:tickets:1:r1",
+        ticket_id=ticket.id,
+        data={"outcome": "success", "project": "api", "verify_ran": False},
+    )
+    ensure_route_queues(store, load_config(str(home / "config" / "torca.toml")))
+    records = collect_all(ctx(home)).records
+    (t,) = [r.model_dump() for r in records if r.KIND == "ticket"]
+    assert (t["repo"], t["project"], t["base_source"]) == ("api", "api", "project")
+    runs = [r.model_dump() for r in records if r.KIND == "run"]
+    assert [r["repo"] for r in runs] == ["api"]
+
+
+def test_no_new_record_carries_a_credential_or_a_local_path(
+    home: Path, prefect: FakePrefectIO, store: Store
+) -> None:
+    store.add_ticket(project="api", title="t", created_by="cli:me")
+    config = home / "config" / "torca.toml"
+    publisher = load_config(str(config)).projects["api"].publisher
+    with config.open("a") as file:
+        for name, address in (
+            ("local", f"{home}/git/x.git"),
+            ("url", f"file://{home}/y.git"),
+        ):
+            table = "projects" if "[projects." in config.read_text() else "repos"
+            file.write(f'\n[{table}.{name}]\nrepo = "{address}"\npublisher = "{publisher}"\n')
+            file.flush()
+    ensure_route_queues(store, load_config(str(config)))
+    records = collect_all(ctx(home, "state", "config", "tickets")).records
+    assert {r.model_dump()["name"] for r in records if r.KIND == "repo"} == {
+        "api",
+        "local",
+        "url",
+    }
+    text = " ".join(
+        r.model_dump_json()
+        for r in records
+        if r.KIND in {"repo", "project", "ticket", "run", "tqueue"}
+    )
+    for forbidden in (str(home), "tok3n", "password", "@"):
+        assert forbidden not in text
 
 
 # ---------------------------------------------------------------------------------------- events
@@ -424,7 +511,7 @@ def test_prefect_down_still_sends_tickets(home: Path, prefect: FakePrefectIO, st
     assert {"ticket", "ticket_text", "project", "quota", "budget"} <= kinds_of(result.records) | {
         "budget"
     }
-    assert kinds_of(result.records) == {"ticket", "ticket_text", "project", "quota"}
+    assert kinds_of(result.records) == {"ticket", "ticket_text", "project", "repo", "quota"}
     assert set(result.unavailable) == {"host", "pause", "run"}
     assert all("prefect" in reason for reason in result.unavailable.values())
     quota = next(r for r in result.records if r.KIND == "quota")

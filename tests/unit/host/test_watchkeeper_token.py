@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import prefect_io
 from torca.config.load import ConfigError
@@ -18,7 +19,6 @@ from torca.host.process import scrub_env
 from torca.host.watchkeeper import BACKOFF_MAX_S, REFUSED_DETAIL, Watchkeeper, child_env
 from torca.plugins import CheckResult, RunnerProbe
 from torca.prefect_io import RouteInfo
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 TOKEN = "torca_h_" + "A" * 43  # a made-up token
 API_URL = "http://127.0.0.1:4220/api"

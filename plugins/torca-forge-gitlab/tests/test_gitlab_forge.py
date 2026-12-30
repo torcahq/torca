@@ -8,11 +8,11 @@ import pytest
 import respx
 from torca_forge_gitlab.publisher import GitlabPublisher
 from torca_forge_gitlab.testing import GitlabEmulator
+from torca_testing.conformance.forge import ForgeConformance
 
 from torca.config.secrets import SecretResolver
 from torca.contracts.jobspec import RepoRef
 from torca.forges import CheckState
-from torca.testing.conformance.forge import ForgeConformance
 
 TOKEN = "glpat-" + "FAKE" + "0123456789abcdef"
 _PIPELINE = {"pending": "running", "green": "success", "red": "failed"}

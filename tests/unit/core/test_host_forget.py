@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
+from torca_testing.fake_prefect_io import FakePrefectIO
+
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, SlotInfo
 from torca.core.reconcile_steps import StepContext
 from torca.core.steps import host_forget
 from torca.plugins import Notification
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 NOW = datetime(2026, 1, 20, tzinfo=UTC)
 LONG_AGO = NOW - timedelta(days=8)

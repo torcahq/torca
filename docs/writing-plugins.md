@@ -9,7 +9,7 @@ torca loads trackers, publishers and notifiers from its own built-in table ([plu
 
 | You want | Write | Test it with |
 |---|---|---|
-| tickets from another system (Linear, Jira, …) | a **feeder**: a program that calls `torca ticket add --json -` | `torca.testing.feeder` |
+| tickets from another system (Linear, Jira, …) | a **feeder**: a program that calls `torca ticket add --json -` | `torca_testing.feeder` |
 | notices in another place (a chat, a pager) | a **program** behind a `command` notification channel | `NotifierConformance` |
 
 A forge or a built-in notifier is a module inside torca, contributed by pull request, and passes `ForgeConformance` or
@@ -48,11 +48,14 @@ codex_cli = "torca_runner_codex.runner:CodexCliRunner"
 - Install the package next to torca, on the Bridge (for `torca config validate`) and on every worker that runs it.
   A `[runners.<name>]` whose `type` is a runner of this repository that is not installed is a config error that names
   the package (`torca-runner-codex`) and says how to install it.
+- Add the package `torca-testing` (import name `torca_testing`, `plugins/torca-testing/`) to your development
+  dependencies: the suites, fakes and `feeder` helpers live there, not in the torca wheel. `torca.testing` is a thin
+  module that stays for one release ([removed-testing.md](removed-testing.md)).
 - To test it, subclass `RunnerConformance` (`probe`, `credentials`, listing and loading; it needs no agent installed)
   and test `run` against a stub of the agent, as `tests/test_codex_cli.py` does.
 
 ```python
-from torca.testing.conformance import RunnerConformance
+from torca_testing.conformance import RunnerConformance
 
 
 class TestCodexConformance(RunnerConformance):
@@ -89,25 +92,25 @@ github_issues = "torca_tracker_github_issues.tracker:GithubIssuesTracker"
 github_issues = "torca_tracker_github_issues.flow:github_issues"
 ```
 
-A forge package passes `torca.testing.conformance.forge.ForgeConformance`. A `type` of a package of this repository
+A forge package passes `torca_testing.conformance.forge.ForgeConformance`. A `type` of a package of this repository
 that is not installed is a config error that names the package ([forge-plugins.md](forge-plugins.md)).
 
 ## The public test API
 
 ```python
-from torca.testing.conformance import (
+from torca_testing.conformance import (
     SUITE_VERSION,
     ForgeConformance,
     NotifierConformance,
     RunnerConformance,
 )
-from torca.testing.feeder import assert_idempotent_import, temp_bridge
+from torca_testing.feeder import assert_idempotent_import, temp_bridge
 ```
 
-The names in `__all__` of `torca.testing.conformance` and `torca.testing.feeder` are stable while `SUITE_VERSION` is
+The names in `__all__` of `torca_testing.conformance` and `torca_testing.feeder` are stable while `SUITE_VERSION` is
 `"1"`: none is removed or renamed, and no suite gains a required hook or changes the signature of one. A suite may gain
 tests that check what its Protocol already requires, so a torca upgrade can find a fault in your plug-in. Anything else
-changes `SUITE_VERSION`. Other names under `torca.testing` may change in any release.
+changes `SUITE_VERSION`. Other names under `torca_testing` may change in any release.
 
 The conformance suites need `pytest`, which torca does not install: add it to your development dependencies.
 
@@ -134,7 +137,7 @@ To test a feeder, `temp_bridge` sets up a throwaway Bridge (a config and an empt
 import subprocess
 import sys
 
-from torca.testing.feeder import assert_idempotent_import, temp_bridge
+from torca_testing.feeder import assert_idempotent_import, temp_bridge
 
 
 def test_feeder(tmp_path):

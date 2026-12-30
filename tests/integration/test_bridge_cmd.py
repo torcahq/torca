@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 import tomli_w
+from torca_testing.prefect_harness import ManagedProcess, PrefectServer, build_env, wait_until
 
 from torca import prefect_io
 from torca.prefect_io import ChangeAction, StateType
-from torca.testing.prefect_harness import ManagedProcess, PrefectServer, build_env, wait_until
 
 HERE = Path(__file__).resolve().parent
 POOL = "torca-bridge-cmd"

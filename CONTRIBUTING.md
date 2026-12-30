@@ -38,7 +38,7 @@ uv run pytest
 
 - A plain `pytest` runs the unit and conformance tests. Use `-m integration`, `-m chaos` or `-m live` for the others.
   Tests under `tests/integration/` and `tests/chaos/` are marked automatically.
-- `mypy` is strict on `src/` and relaxed on `tests/`. New code may not use explicit `Any` (`torca.testing` may), and
+- `mypy` is strict on `src/` and relaxed on `tests/`. New code may not use explicit `Any` (the package `torca-testing`, `plugins/torca-testing/`, may), and
   ruff bans `typing.cast`. The long module list in the `[[tool.mypy.overrides]]` blocks of `pyproject.toml` names the
   old modules that still fail; do not add to it.
 - Keep types tight: parse outside data (files, JSON, API answers) into a Pydantic model where it enters, and decide by
@@ -100,7 +100,7 @@ The integration and chaos tests wait for real processes, so their wait limits ar
 `TORCA_TEST_TIME_SCALE` stretches all of them at once: `wait_until`, the tests' own deadlines and each test's
 `@pytest.mark.timeout`. CI sets it to `2`. Set it on a slow or busy machine too
 (`TORCA_TEST_TIME_SCALE=2 uv run pytest -m integration`); a new wait in a test should use `wait_until` or
-`torca.testing.prefect_harness.scaled(seconds)` so that it follows the setting.
+`torca_testing.prefect_harness.scaled(seconds)` (from the package `torca-testing`, a development dependency of the core and of every plug-in) so that it follows the setting.
 
 ### CI shards
 

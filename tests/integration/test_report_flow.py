@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_notifier import FakeNotifier
+from torca_testing.prefect_harness import PrefectServer
 
 from torca import prefect_io
 from torca.config.resolve import resolve_job
@@ -20,8 +22,6 @@ from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps
 from torca.flows import report as report_module
 from torca.model import ItemState, Outcome, job_key
 from torca.store import DB_NAME, Store
-from torca.testing.fake_notifier import FakeNotifier
-from torca.testing.prefect_harness import PrefectServer
 from torca.trackers.tickets import TicketsTracker
 
 pytestmark = pytest.mark.integration

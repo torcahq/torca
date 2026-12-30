@@ -83,16 +83,16 @@ matches (`head_moved`).
 
 ## Testing a forge
 
-`torca.testing.fake_forge.FakeForge` is an in-memory forge for tests. Mark a branch as pushed with
+`torca_testing.fake_forge.FakeForge` is an in-memory forge for tests. Mark a branch as pushed with
 `seed_branch(repo, head)`, script the checks of a head with `script_checks(head, ["pending", "green"])` (one state per
 `check_status` call, the last one repeats), script merge results with `script_merge(pr_url, MergeResult(...))`, and
 close a pull request with `close(pr_url)`. Every protocol call is recorded in `calls`.
 
-`torca.testing.conformance.forge.ForgeConformance` is the suite every forge must pass. Subclass it in a class whose
+`torca_testing.conformance.forge.ForgeConformance` is the suite every forge must pass. Subclass it in a class whose
 name starts with `Test` and fill in the hooks; it needs nothing from torca's own `tests/`:
 
 ```python
-from torca.testing.conformance.forge import ForgeConformance
+from torca_testing.conformance.forge import ForgeConformance
 
 
 class TestMyForge(ForgeConformance):

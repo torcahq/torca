@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.cloud import loop
 from torca.cloud.client import CloudClient, _raw_requests
@@ -24,8 +26,6 @@ from torca.contracts.pauses import PausesEnvelope
 from torca.control import pauses as control
 from torca.model import Pause, PauseReason, PauseScope
 from torca.store import Store
-from torca.testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 TOKEN = "torca_c_" + "FAKE" * 10 + "act"  # fake, made for these tests only
 CONFIG = '[bridge]\ninstallation = "inst01"\n'

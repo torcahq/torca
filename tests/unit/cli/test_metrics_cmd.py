@@ -4,11 +4,11 @@ import os
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner
 
 from torca.cli.main import app
 from torca.control import pauses
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 
 @pytest.fixture(autouse=True)

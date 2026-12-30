@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_publisher import FakePublisher
 
 from torca.config.schema import HostConfig
 from torca.contracts.cause import Cause
@@ -41,7 +42,6 @@ from torca.plugins import (
     WorkflowPushRefused,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL
-from torca.testing.fake_publisher import FakePublisher
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell, flock and process groups"),

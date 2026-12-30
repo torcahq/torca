@@ -147,7 +147,9 @@ def test_up_and_down_refused(command: str, capsys: pytest.CaptureFixture[str]) -
 )
 def test_local_file_streamed(torca: Run, tmp_path: Path, given: list[str], sent: list[str]) -> None:
     (tmp_path / "story.md").write_text("a story\n")
-    seen = _seen(torca("--on", "host-a", "ticket", "add", "T", "--repo", "a", *given, stdin="typed"))
+    seen = _seen(
+        torca("--on", "host-a", "ticket", "add", "T", "--repo", "a", *given, stdin="typed")
+    )
     assert seen["args"] == ["ticket", "add", "T", "--repo", "a", *sent]
     assert seen["stdin"] == ("typed" if given == sent else "a story\n")
 

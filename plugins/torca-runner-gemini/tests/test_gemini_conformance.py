@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from torca_runner_gemini.runner import GeminiCliRunner
-
-from torca.testing.conformance import RunnerConformance
+from torca_testing.conformance import RunnerConformance
 
 
 class TestGeminiCliRunnerConformance(RunnerConformance):

@@ -124,7 +124,7 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
   an ssh address, or `owner/name` when exactly one publisher can serve it). An unknown address is
   registered with the ticket, with the route of `[defaults]`, the publisher that serves its host (`[defaults] publisher` or
   `--publisher` when more than one does) and the remote's default branch as the base. Addresses are compared after the
-  scheme, `.git`, the letter case of the host and a trailing slash are removed, so two spellings are one record. Two
+  scheme, `.git`, the letter case and a trailing slash are removed, so two spellings are one record. Two
   repositories with the same short name get `owner-name`.
 - Inside a git checkout, `torca ticket add` without `--repo` uses the address of the remote `origin` (a user name
   and password removed) and says which it took. It is read on the caller's machine, so it works with `--on` as well.
@@ -133,9 +133,12 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
   a credential.
 - `verify`, `after_job`, `mirror_path`, `cleanup` and `repo_settings` run a command or name a path on a machine: only
   `torca repo set` (or the import) sets them, never a ticket, a story file or a web request.
-- If the publisher cannot reach the repository (not found, or the GitHub App is not allowed on it), the ticket is
+- Before the first job, the Bridge looks at the repository with the publisher's read access (`read_token`, or the
+  GitHub App) and keeps its default branch. If the forge does not find it, or does not allow it, the ticket is
   `blocked` with a message that names the repository and what to do, once; `torca ticket requeue` runs it after
-  access was given. torca never creates a repository on the forge.
+  access was given. In an outage the ticket waits; without a read token on the Bridge it goes on, and the default
+  branch is read without credentials (`main` when that fails: give the base branch then). torca never creates a
+  repository on the forge.
 - `torca repo add | set | list | show | remove` manage them (`--json`, and `--on` for the remote CLI); `remove` is
   refused while the repository has open tickets. Each change is one event; the same value again writes nothing.
 - **The file is imported once.** At the first Bridge start each `[repos.*]` / `[projects.*]` entry is copied to the

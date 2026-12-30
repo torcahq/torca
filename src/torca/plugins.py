@@ -15,7 +15,7 @@ The runner, publisher and notifier tables are discovered at import: every module
 not imported, and each top-level class that sets ``PLUGIN_NAME = "<type>"`` in its body is listed
 under that name. Adding a plug-in is therefore one new module. Two classes with one name fail with
 :class:`DuplicatePluginError`, and a module-level ``PLUGIN_NAME`` with :class:`PluginLoadError`.
-The ``fake`` types live in ``torca.testing`` and stay registered explicitly (:data:`_REGISTERED`).
+The ``fake`` types live in ``torca_testing`` and stay registered explicitly (:data:`_REGISTERED`).
 
 A plug-in class may define a nested pydantic model ``Config`` (``extra="forbid"``) for the keys of
 its config table; :func:`config_model` returns it (see ``docs/plugin-config.md``).
@@ -702,11 +702,11 @@ _PACKAGES: dict[str, str] = {
     "publisher": "torca.publishers",
     "notifier": "torca.notifiers",
 }
-#: Plug-ins listed by hand: the fakes, whose code lives in ``torca.testing``.
+#: Plug-ins listed by hand: the fakes, whose code lives in ``torca_testing``.
 _REGISTERED: dict[str, dict[str, str]] = {
-    "runner": {"fake": "torca.runners.fake.FakeRunner"},
-    "publisher": {"fake": "torca.publishers.fake.FakePublisher"},
-    "notifier": {"fake": "torca.notifiers.fake.FakeNotifier"},
+    "runner": {"fake": "torca_testing.fake_runner.FakeRunner"},
+    "publisher": {"fake": "torca_testing.fake_publisher.FakePublisher"},
+    "notifier": {"fake": "torca_testing.fake_notifier.FakeNotifier"},
 }
 
 
@@ -819,7 +819,12 @@ def load(kind: PluginKind, type: str) -> Callable[..., object]:
     try:
         cls: Callable[..., object] = getattr(importlib.import_module(module_name), attr)
     except (ImportError, AttributeError) as exc:
-        raise PluginLoadError(f"cannot load {kind} type {type!r} from {path}: {exc}") from exc
+        hint = (
+            f"; {how_to_install('torca-testing')}"
+            if module_name.startswith("torca_testing")
+            else ""
+        )
+        raise PluginLoadError(f"cannot load {kind} type {type!r} from {path}: {exc}{hint}") from exc
     return cls
 
 
