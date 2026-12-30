@@ -287,6 +287,9 @@ Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca -
 - `show` adds the queue's id, route, old names and its history.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
+- `torca ticket edit <id> --queue <q>` moves a held or ready ticket to an existing queue like `assign --ticket`, with
+  the other fields of the ticket ([changing a waiting ticket](writing-tickets.md#changing-a-waiting-ticket)); it never
+  makes a queue.
 
 Every change is one queue event (who, when, what, the old and the new value), shown by `show`. A change to the value
 a queue already has writes nothing.

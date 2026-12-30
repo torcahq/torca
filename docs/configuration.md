@@ -498,7 +498,7 @@ See [writing-tickets.md](writing-tickets.md) and [kinds.md](kinds.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body; `[]` for none |
+| `required_sections` | list of strings | `["Why", "What to build", "Tests"]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
 | `kinds` | tables | none | `[tickets.kinds]`, one entry per `kind:<name>` label |
 | `label_prefix` | table | empty | how the labels torca reads begin |
