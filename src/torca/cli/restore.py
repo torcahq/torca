@@ -36,7 +36,7 @@ def restore(
 ) -> None:
     """Restore the Bridge's store from a backup. Stop the Bridge first."""
     chosen = options(ctx)
-    data = paths.data_dir(load_config(chosen.config).bridge.data_dir)
+    data = paths.data_dir(load_config(chosen.config, store=False).bridge.data_dir)
     try:
         plan = core.check(backup, data)
         command = shlex.join(

@@ -13,6 +13,8 @@ from typing import IO, Any, cast  # noqa: TID251 - existing cast; remove with th
 
 import typer
 
+from torca.cli.origin import origin_address
+
 _USAGE = 2
 _LOCAL_COMMANDS = ("worker", "up", "down", "dev")
 _PATH_OPTIONS = {"--config", "--host-config"}
@@ -169,6 +171,16 @@ def _ssh(command: list[str], stdin: IO[Any] | None) -> tuple[int, str]:
     return (code if code >= 0 else 128 - code), tail.decode("utf-8", "replace")
 
 
+def _names_repo(args: Sequence[str]) -> bool:
+    """False for ``ticket add`` that names no repository, so the caller's origin is needed."""
+    words = [a for a in args if not a.startswith("-")][:2]
+    if words != ["ticket", "add"] or any(a in ("--help", "-h") for a in args):
+        return True
+    return any(
+        a in ("--repo", "--project") or a.startswith(("--repo=", "--project=")) for a in args
+    )
+
+
 def run(host: str, argv: Sequence[str], stdin: IO[Any] | None) -> int:
     """Run ``torca`` with ``argv`` on ``host`` and return the exit code.
 
@@ -179,6 +191,13 @@ def run(host: str, argv: Sequence[str], stdin: IO[Any] | None) -> int:
     if reason := _refusal(scan):
         typer.echo(f"error: {reason}", err=True)
         return _USAGE
+    if not _names_repo(scan.args):
+        # The folder is on this machine, so its origin is read here and sent as --repo.
+        address = origin_address()
+        if address is not None:
+            typer.echo(f"using repository {address} (the origin of this folder)", err=True)
+            scan.args += ["--repo", address]
+        # Without one, the Bridge's own `ticket add` says to give --repo.
     source: contextlib.AbstractContextManager[IO[Any] | None] = contextlib.nullcontext(stdin)
     if scan.files:
         index, prefix, path = scan.files[0]

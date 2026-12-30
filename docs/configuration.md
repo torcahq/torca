@@ -2,8 +2,9 @@
 
 torca reads two TOML files, both from `~/.config/torca/` (or `TORCA_CONFIG_DIR`):
 
-- `torca.toml`, mainly on the Bridge. `--config PATH` or `TORCA_CONFIG` names another file. A repository profile (how to build one
-  repository) is a `[repos.<name>]` table; profiles may also live in `projects/*.toml` next to it. The old name
+- `torca.toml`, mainly on the Bridge. `--config PATH` or `TORCA_CONFIG` names another file. **No entry is needed for a
+  repository:** repositories live in the Bridge's store ([below](#repositories-in-the-store)). A repository profile in the
+  file (how to build one repository) is a `[repos.<name>]` table, copied to the store once; profiles may also live in `projects/*.toml` next to it. The old name
   `[projects.<name>]` is still read for this release, see [repository profiles](#torcatoml-reposname).
 - `host.toml`, on each worker, written by `torca worker join`. `--host-config PATH` names another file.
 
@@ -90,6 +91,7 @@ See [Which model a ticket takes](#which-model-a-ticket-takes).
 | `budget_usd` | number | none | cost limit per job, as the SDK estimates it, for a ticket and project that set none |
 | `runner` | string | `claude` | a `[runners.<name>]` |
 | `route` | string | `default` | a `[routes.<name>]` |
+| `publisher` | string | none | the `[publishers.<name>]` a repository registered by a ticket gets when more than one could serve it; unset means the only one |
 | `git` | table | empty | commit identity of all projects |
 
 ### torca.toml: `[defaults.git]`, `[repos.<name>.git]`
@@ -112,6 +114,34 @@ A repository profile holds how to build one repository: `repo`, `publisher`, `ro
 `on_no_changes`, `workflow_push` and `landing`. How its work is scheduled and grouped belongs to
 [queues](ticket-queues.md). The name of a profile is the key tickets, tags and job keys store; it does not change
 when the words people read do.
+
+**Repositories in the store**
+
+A repository is a record in the Bridge's store, with its name, address (never a credential), route, base branch,
+publisher, the settings above, who made it, when, and how (`file`, `ticket` or `cli`). No entry in `torca.toml` is needed:
+
+- `torca ticket add --repo` takes a known name **or** an address (`https://example.org/owner/name`,
+  an ssh address, or `owner/name` when exactly one publisher can serve it). An unknown address is
+  registered with the ticket, with the route of `[defaults]`, the publisher that serves its host (`[defaults] publisher` or
+  `--publisher` when more than one does) and the remote's default branch as the base. Addresses are compared after the
+  scheme, `.git`, the letter case of the host and a trailing slash are removed, so two spellings are one record. Two
+  repositories with the same short name get `owner-name`.
+- Inside a git checkout, `torca ticket add` without `--repo` uses the address of the remote `origin` (a user name
+  and password removed) and says which it took. It is read on the caller's machine, so it works with `--on` as well.
+- Only an address on a host that a configured publisher serves is registered by a ticket. `file:`, `ext::`, local
+  paths, an address that starts with `-` and one with a user name or password are refused; the message never repeats
+  a credential.
+- `verify`, `after_job`, `mirror_path`, `cleanup` and `repo_settings` run a command or name a path on a machine: only
+  `torca repo set` (or the import) sets them, never a ticket, a story file or a web request.
+- If the publisher cannot reach the repository (not found, or the GitHub App is not allowed on it), the ticket is
+  `blocked` with a message that names the repository and what to do, once; `torca ticket requeue` runs it after
+  access was given. torca never creates a repository on the forge.
+- `torca repo add | set | list | show | remove` manage them (`--json`, and `--on` for the remote CLI); `remove` is
+  refused while the repository has open tickets. Each change is one event; the same value again writes nothing.
+- **The file is imported once.** At the first Bridge start each `[repos.*]` / `[projects.*]` entry is copied to the
+  store under its present name, so tickets, queues, pauses and runs keep pointing at it. After that the store is the
+  truth: an entry left in the file gives one warning that it can be deleted and names each setting whose value differs
+  from the store. The file is never rewritten.
 
 **Repository profiles, the old name and fold**
 

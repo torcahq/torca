@@ -169,6 +169,7 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T9", _I.IN_REVIEW, _I.DONE, "pull request merged"),
     _IT("T10", _I.IN_REVIEW, _I.BLOCKED, "gate failed or review rejected"),
     _IT("T11", _I.BLOCKED, _I.READY, "a person re-queues the item"),
+    _IT("T18", _I.READY, _I.BLOCKED, "intake: the publisher cannot reach the repository"),
     _IT("T13", _I.READY, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.CLAIMED, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.RUNNING, _I.CANCELLED, "torca ticket cancel"),
@@ -190,7 +191,7 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
         "landing: the old pull request of a rebuild not started yet was merged (docs/landing.md)",
     ),
 )
-"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T17), one row per edge.
+"""Allowed work item transitions (SPEC §4.6: T1-T11, T13-T18), one row per edge.
 
 ``retry`` is the internal hold between the two halves of T7 (``release(to="retry")``, then
 ``claim``). A ticket starts ``ready`` or ``held``; ``held`` ends by approval (T15) or cancel.

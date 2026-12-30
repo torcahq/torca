@@ -50,6 +50,9 @@ a ticket that cannot start does not stop the ones behind it
 - A queue's `max running` counts its running and submitted jobs.
 - A tie between queues that are equally far behind goes to the queue with the larger weight, then to the one whose
   head ticket comes first.
+- A repository (the "project" of this page) needs no entry in `torca.toml`: a ticket that names an unknown address
+  registers it in the store and joins the queue it names, or the default one (`torca repo list`, `torca repo add`,
+  [configuration.md](configuration.md#torcatoml-reposname)).
 - A project has no weight and no limit of its own: its queue has them. To give a project its own share, give it a
   queue (`torca project set <project> --queue <queue>`). A queue that holds several projects is one line.
 - `[intake] max_running_total` (all queues together) and a runner's `max_concurrent` stay.

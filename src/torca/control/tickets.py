@@ -26,7 +26,7 @@ from pydantic import (
     model_serializer,
 )
 
-from torca import prefect_io, queue_store
+from torca import prefect_io, queue_store, repo_store
 from torca.bases import check_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
@@ -116,7 +116,11 @@ class LineInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     title: Filled
+    #: The name of a known repository, or an address (https://host/owner/name, git@host:owner/name,
+    #: owner/name): an unknown address is registered with the ticket (LEAN-REPOS-DB).
     repo: Filled
+    #: The publisher of a repository registered by this ticket, when more than one could serve it.
+    publisher: Filled | None = None
     body: str | None = None
     priority: Annotated[int, Field(ge=0, le=100)] | None = None
     #: The tracker's own priority word. Without ``priority`` the ticket follows it through the
@@ -413,10 +417,16 @@ def _errors() -> Iterator[None]:
         raise TicketError(str(error)) from error
 
 
+def _is_address(text: str) -> bool:
+    """Does ``text`` look like a repository address rather than the name of a repository?"""
+    return "/" in text or "@" in text or "://" in text
+
+
 def _open(config_path: str | None) -> _Context:
     config = load_config(config_path)
     with _errors():
         store = Store.in_data_dir(config.bridge.data_dir)
+        repo_store.ensure_imported(store, config, actor=_creator())
     return _Context(
         config, store, TicketsTracker(tracker_name(config), store=store, torca_config=config)
     )
@@ -462,8 +472,14 @@ def _add(
     made: set[str] | None = None,
 ) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
+    address = None
     if ticket.repo not in ctx.config.projects:
-        raise NotFound(f'no project "{ticket.repo}" in the configuration')
+        if not _is_address(ticket.repo):
+            raise NotFound(
+                f'no repository "{redact(ticket.repo)}": give the name of a known repository '
+                "or its address (https://example.org/owner/name, or owner/name)"
+            )
+        address = ticket.repo
     route = ticket.route if isinstance(ticket, NewTicket) else None
     if route is not None and route not in ctx.config.routes:
         raise NotFound(f'no route "{route}" in the configuration')
@@ -479,6 +495,21 @@ def _add(
     spec = ticket.queue
     now = ctx.store.clock()
     with ctx.store.transaction() as db:
+        if address is not None:
+            # A ticket is enough: an unknown address is registered in this transaction, so the
+            # ticket and the repository are made together or not at all (LEAN-REPOS-DB).
+            name, _made = repo_store.register_in(
+                db,
+                ctx.config,
+                address,
+                actor=created_by or _creator(),
+                at=now,
+                publisher=ticket.publisher,
+            )
+            ticket = ticket.model_copy(update={"repo": name})
+            found = repo_store.profile(db, name)
+            if found is not None:
+                ctx.config.projects[name] = found
         row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
         used: list[QueueUse] = []
         if spec is not None and created:
@@ -570,7 +601,7 @@ def add(config_path: str | None, ticket: NewTicket) -> AddView:
 
 
 def add_lines(
-    config_path: str | None, lines: Iterable[bytes]
+    config_path: str | None, lines: Iterable[bytes], *, default_repo: str | None = None
 ) -> Iterator[LineResult | LinesQueues]:
     """Add one ticket per JSON line, in order; blank lines are skipped.
 
@@ -595,6 +626,8 @@ def add_lines(
                 raise TicketError("expected a JSON object")
             given = data.get("external_ref")
             ref = given if isinstance(given, str) else None
+            if default_repo is not None and "repo" not in data:
+                data["repo"] = default_repo  # the origin of the caller's checkout
             ticket = LineInput.model_validate(data)
             for wanted in ticket.after or ():
                 if isinstance(wanted, str) and wanted in failed:

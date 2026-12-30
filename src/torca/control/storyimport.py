@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
-from torca import queue_store, storyfile
+from torca import queue_store, repo_store, storyfile
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import TorcaConfig
@@ -107,7 +107,9 @@ def _errors() -> Iterator[None]:
 def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
     config = load_config(config_path)
     with _errors():
-        return config, Store.in_data_dir(config.bridge.data_dir)
+        store = Store.in_data_dir(config.bridge.data_dir)
+        repo_store.ensure_imported(store, config, actor=_creator())
+        return config, store
 
 
 def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
@@ -123,7 +125,47 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
     )
 
 
-def read(config_path: str | None, source: str, *, text: str | None = None) -> ImportPlan:
+def _stage_repos(
+    config: TorcaConfig, store: Store, document: storyfile.StoryFile, default_repo: str | None
+) -> None:
+    """Let the file name a repository that is not known yet by its address (LEAN-REPOS-DB): the
+    profile it would get is put in ``config.projects`` for the checks and the preview, and
+    :func:`create` registers it. A ticket with neither ``project`` nor ``repo`` takes
+    ``default_repo`` (the ``origin`` of the caller's checkout). Writes nothing."""
+    with store.read() as db:
+        for ticket in document.tickets:
+            if ticket.project is None and ticket.repo is None and default_repo:
+                ticket.repo = default_repo
+            if ticket.repo is None or _known(ticket.repo, config):
+                continue
+            try:
+                name, found = repo_store.planned(db, config, ticket.repo)
+            except repo_store.RepoError:
+                continue  # validate reports it as an unknown repository
+            config.projects.setdefault(name, found)
+
+
+def _known(address: str, config: TorcaConfig) -> bool:
+    now = datetime.now(UTC)
+    item = WorkItem(
+        ref=ItemRef(tracker="storyfile", id="x"),
+        repo=address,
+        project="",
+        title="x",
+        created_at=now,
+        updated_at=now,
+    )
+    return project_for(item, config) is not None
+
+
+def read(
+    config_path: str | None,
+    source: str,
+    *,
+    text: str | None = None,
+    default_repo: str | None = None,
+    may_register: bool = True,
+) -> ImportPlan:
     """Read and check the story file ``source`` (``-`` is stdin). Writes no ticket.
 
     With ``text``, that is the file and ``source`` only names it. Raises
@@ -131,6 +173,9 @@ def read(config_path: str | None, source: str, *, text: str | None = None) -> Im
     """
     config, store = _open(config_path)
     document = storyfile.load(source) if text is None else storyfile.loads(text)
+    if may_register:  # a caller with limits (the MCP server) cannot make a repository
+        with _errors():
+            _stage_repos(config, store, document, default_repo)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
     problems = storyfile.validate(document, config, existing)
@@ -220,11 +265,23 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     used: dict[str, QueueUse] = {}
     made: set[str] = set()
     with _errors(), plan.store.transaction() as db:
+        # A repository the file named by its address is registered with the tickets.
+        names: dict[str, str] = {}
+        for project in {t.project for t in plan.tickets}:
+            if db.execute("SELECT 1 FROM repos WHERE name = ?", (project,)).fetchone() is None:
+                found = plan.config.projects.get(project)
+                if found is not None and plan.config.file_projects.get(project) is None:
+                    try:
+                        names[project], _ = repo_store.register_in(
+                            db, plan.config, found.repo, actor=created_by, at=now
+                        )
+                    except repo_store.RepoError as error:
+                        raise TicketError(str(error)) from None
         for ticket in _prerequisites_first(plan.tickets):
             story = ticket.story
             row, _ = plan.store.add_ticket(
                 db=db,
-                project=ticket.project,
+                project=names.get(ticket.project, ticket.project),
                 title=ticket.title,
                 body=story.body,
                 labels=story.labels,

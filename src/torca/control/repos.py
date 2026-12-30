@@ -14,7 +14,9 @@ from collections import Counter
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
-from torca import queue_store
+from pydantic import JsonValue
+
+from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.bases import check_base
 from torca.config.resolve import _repo_slug
@@ -27,11 +29,16 @@ from torca.store import Store, StoreError
 __all__ = [
     "FoldTicket",
     "FoldView",
+    "RepoAddView",
     "RepoListView",
+    "RepoSetView",
     "RepoShowView",
     "RepoView",
+    "add_repo",
     "fold_repo",
     "list_repos",
+    "remove_repo",
+    "set_repo",
     "show_repo",
 ]
 
@@ -54,6 +61,12 @@ class RepoView(ViewModel):
     address: str
     publisher: str
     base_branch: str
+    #: ``None``: the route of ``[defaults]``.
+    route: str | None = None
+    #: How it came to be: ``file`` (imported), ``ticket`` or ``cli``; ``None`` before the import.
+    how: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
     running: int
     ready: int
     held: int
@@ -108,12 +121,18 @@ def _views(config: TorcaConfig, store: Store) -> list[RepoView]:
     for ticket in store.list_tickets([ItemState.HELD, ItemState.READY, *_RUNNING], bodies=False):
         kind = "running" if ticket.state in _RUNNING else ticket.state.value
         counts[(ticket.project, kind)] += 1
+    with store.read() as db:
+        made = {e.name: e for e in repo_store.rows(db)} if repo_store.imported(db) else {}
     return [
         RepoView(
             name=name,
             address=config.projects[name].repo,
             publisher=config.projects[name].publisher,
             base_branch=config.projects[name].base_branch,
+            route=config.projects[name].route,
+            how=made[name].how if name in made else None,
+            created_by=made[name].created_by if name in made else None,
+            created_at=made[name].created_at if name in made else None,
             running=counts[(name, "running")],
             ready=counts[(name, "ready")],
             held=counts[(name, "held")],
@@ -241,3 +260,79 @@ def fold_repo(
     return FoldView(
         old=old, into=into, queue=target.name, base=base, dry_run=dry_run, moved=moved, left=left
     )
+
+
+class RepoAddView(ViewModel):
+    """The result of ``repo add``: the repository, and whether this call made it."""
+
+    repo: RepoView
+    created: bool
+
+
+class RepoSetView(ViewModel):
+    """The result of ``repo set``: per changed setting its ``old`` and ``new`` value; empty (and
+    nothing written) when the repository had every value already."""
+
+    name: str
+    changed: dict[str, dict[str, JsonValue]]
+
+
+def _store_of(config_path: str | None) -> tuple[TorcaConfig, Store]:
+    config, store = open_queues(config_path)
+    if store.read_only:
+        raise QueueError("the store is open read-only here; run this on the Bridge")
+    return config, store
+
+
+def add_repo(
+    config_path: str | None,
+    address: str,
+    *,
+    name: str | None = None,
+    values: dict[str, JsonValue] | None = None,
+) -> RepoAddView:
+    """``repo add``: register a repository (an address; any setting may be given). An address
+    that is a repository already returns it with ``created`` False."""
+    config, store = _store_of(config_path)
+    with _errors():
+        try:
+            entry, created = repo_store.add(
+                store, config, address, name=name, actor=actor_here(), values=values
+            )
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None
+        with store.read() as db:
+            repo_store.apply(config, db)
+        view = next(v for v in _views(config, store) if v.name == entry.name)
+    return RepoAddView(repo=view, created=created)
+
+
+def set_repo(
+    config_path: str | None,
+    name: str,
+    values: dict[str, JsonValue],
+    *,
+    unset: tuple[str, ...] = (),
+    operator: bool = True,
+) -> RepoSetView:
+    """``repo set``: change settings of ``name``. Settings that run a command or name a path need
+    ``operator`` (the command line on the Bridge, not a web request)."""
+    config, store = _store_of(config_path)
+    with _errors():
+        try:
+            changed = repo_store.set_values(
+                store, config, name, values, unset=unset, actor=actor_here(), operator=operator
+            )
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None
+    return RepoSetView(name=name, changed=changed)
+
+
+def remove_repo(config_path: str | None, name: str) -> None:
+    """``repo remove``; refused while the repository has an open ticket."""
+    _config, store = _store_of(config_path)
+    with _errors():
+        try:
+            repo_store.remove(store, name, actor=actor_here())
+        except repo_store.RepoError as error:
+            raise QueueError(str(error)) from None
