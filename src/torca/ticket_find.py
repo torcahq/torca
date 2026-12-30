@@ -99,10 +99,11 @@ def find(
 ) -> Found:
     """The page of tickets that match every filter given.
 
-    ``pr_url`` is the whole address; ``pr_number`` the number at its end (``/pull/N`` or
-    ``/merge_requests/N``, the way a forge writes it). ``order`` is ``updated`` (newest change
-    first) or ``priority`` (the line order). ``queue_id`` needs ``project_routes`` (the route of
-    each configured project) and the ``default_route`` of the configuration.
+    ``pr_url`` is the whole address; ``pr_number`` the number at its end (``/pull/N``,
+    ``/pulls/N`` or ``/merge_requests/N``, with or without a trailing ``/``, the way a forge
+    writes it). ``order`` is ``updated`` (newest change first) or ``priority`` (the line
+    order). ``queue_id`` needs ``project_routes`` (the route of each configured project) and
+    the ``default_route`` of the configuration.
     """
     where: list[str] = []
     params: list[object] = []
@@ -116,14 +117,17 @@ def find(
         ("t.external_ref", external_ref),
         ("t.branch", branch),
         ("t.batch", batch),
-        ("t.pr_url", pr_url),
     ):
         if value is not None:
             where.append(f"{column} = ?")
             params.append(value)
-    if pr_number is not None:
-        where.append("(t.pr_url LIKE ? OR t.pr_url LIKE ?)")  # the number is an int: no wildcard
-        params += [f"%/pull/{int(pr_number)}", f"%/merge_requests/{int(pr_number)}"]
+    if pr_url is not None:  # a stored address may end in "/"
+        where.append("rtrim(t.pr_url, '/') = ?")
+        params.append(pr_url.rstrip("/"))
+    if pr_number is not None:  # GLOB: "_" is no wildcard; the number is an int
+        number = int(pr_number)
+        where.append("(" + " OR ".join(["rtrim(t.pr_url, '/') GLOB ?"] * 3) + ")")
+        params += [f"*/pull/{number}", f"*/pulls/{number}", f"*/merge_requests/{number}"]
     if queue_id is not None:
         where.append(f"{expression} = ?")
         params += [*expression_params, queue_id]

@@ -56,7 +56,7 @@ tickets. The filters combine:
 | `group` | the ticket's group |
 | `external_ref` | the caller's own id for the ticket |
 | `branch` | the result branch |
-| `pr` | a pull request URL, or its number; a number needs `repo` |
+| `pr` | a pull request URL, or its number (matches `/pull/N`, `/pulls/N` and `/merge_requests/N`, with or without a trailing `/`); a number needs `repo` |
 | `batch` | the batch id `tickets_add` returned |
 | `limit`, `offset` | the page: `limit` is 1 to 100 (default 20) |
 

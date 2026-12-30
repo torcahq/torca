@@ -176,6 +176,22 @@ def test_pull_request_by_url_or_number() -> None:
     assert find(pr=1, repo="api")["total"] == 0
     assert find(pr=112, repo="api")["total"] == 0
 
+
+def test_pull_request_gitea_and_trailing_slash() -> None:
+    store = Store.in_data_dir()
+    a = add(store, 1, project="api")
+    b = add(store, 2, project="web")
+    c = add(store, 3, project="web")
+    set_columns(store, a, pr_url="https://example.org/example-org/api/pulls/12")
+    set_columns(store, b, pr_url="https://example.org/example-org/web/pulls/12/")
+    set_columns(store, c, pr_url="https://example.org/example-org/web/merge_requests/13/")
+    assert ids(find(pr=12, repo="api")) == [a]
+    assert ids(find(pr=12, repo="web")) == [b]
+    assert ids(find(pr=13, repo="web")) == [c]
+    assert find(pr=2, repo="web")["total"] == 0
+    assert ids(find(pr="https://example.org/example-org/web/pulls/12/")) == [b]
+    assert ids(find(pr="https://example.org/example-org/web/pulls/12")) == [b]
+
     async def check(client: Client) -> None:
         message = await refused(client, "tickets_find", {"pr": 12})
         assert "repo" in message
