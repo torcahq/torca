@@ -86,7 +86,8 @@ def test_api_url_refused(url: str) -> None:
         PublisherConfig.model_validate({"type": "gitea", "api_url": url})
 
 
-def test_gitea_can_be_promote_via(tmp_path: Path) -> None:
+def test_gitea_can_be_promote_via(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))  # not the store of another test
     path = tmp_path / "torca.toml"
     path.write_text(
         '[publishers.store]\ntype = "github"\n'
