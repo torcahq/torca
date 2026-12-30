@@ -1,6 +1,10 @@
-"""Collector for ``project``: the configured projects; the details only with ``config``, the
-queue, the values in effect (:func:`torca.project_store.projects_in_effect`) and the ticket counts
-only with ``state``."""
+"""Collector for ``project``: the configured projects, sent beside ``repo`` for this release; the
+details only with ``config``, the queue and the ticket counts only with ``state``.
+
+The share and limit moved to the queue (``tqueue``): ``weight``, ``max_running``, ``set_by``,
+``set_at`` and ``digest`` are always the values of "not set" (``null``), so an older web app shows
+no share and limit that no longer decide anything.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +12,7 @@ from collections.abc import Iterable
 
 from torca.cloud.allowlist import restrict
 from torca.cloud.collect._common import SourceUnavailable, config_of, open_store
-from torca.cloud.collect._projects import project_digest, shown_actor
-from torca.cloud.collect._tickets import digest_key
+from torca.cloud.collect.repo import public_address
 from torca.cloud.registry import Collector, Context
 from torca.contracts.cloud.base import KindData
 from torca.contracts.cloud.kinds.project import ProjectData
@@ -27,7 +30,6 @@ class ProjectCollector(Collector):
             views = {v.name: v for v in control.read_projects(config, open_store(config))}
         except (ControlError, QueueError) as error:
             raise SourceUnavailable(f"store: {error}") from error
-        key = digest_key(config)
         out: list[KindData] = []
         for name, project in sorted(config.projects.items()):
             v = views[name]
@@ -35,25 +37,13 @@ class ProjectCollector(Collector):
                 restrict(
                     ProjectData(
                         name=name,
-                        repo=project.repo,
+                        repo=public_address(project.repo),
                         publisher=project.publisher,
                         base_branch=project.base_branch,
-                        weight=v.weight,
-                        max_running=v.max_running,
                         queue=v.queue,
                         running=v.running,
                         ready=v.ready,
                         held=v.held,
-                        set_by=shown_actor(v.set_by),
-                        set_at=v.set_at,
-                        digest=project_digest(
-                            name,
-                            weight=v.weight,
-                            max_running=v.max_running,
-                            stored=v.stored,
-                            stored_queue=v.queue if v.queue_set else None,
-                            key=key,
-                        ),
                     ),
                     ctx.shared,
                 )

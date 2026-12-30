@@ -32,6 +32,7 @@ __all__ = [
     "RepoView",
     "fold_repo",
     "list_repos",
+    "read_repos",
     "show_repo",
 ]
 
@@ -127,6 +128,13 @@ def list_repos(config_path: str | None = None) -> RepoListView:
     config, store = open_queues(config_path)
     with _errors():
         return RepoListView(repos=_views(config, store))
+
+
+def read_repos(config: TorcaConfig, store: Store) -> list[RepoView]:
+    """:func:`list_repos` for a caller that holds the config and store, and writes nothing (the
+    web connector)."""
+    with _errors():
+        return _views(config, store)
 
 
 def show_repo(config_path: str | None, name: str) -> RepoShowView:

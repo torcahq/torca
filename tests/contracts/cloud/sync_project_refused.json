@@ -1,0 +1,39 @@
+{
+  "schema": "torca.cloud/1",
+  "message": "sync",
+  "epoch": "01JFX3Q5ZK0000000000000000",
+  "instance_id": "ci_01JFX4",
+  "clock": "2026-12-16T10:00:08Z",
+  "full": false,
+  "prefect": "ok",
+  "records": [],
+  "removed": [],
+  "events": [],
+  "events_left": 0,
+  "results": [
+    {
+      "id": "01JFX9B0TZ6H7V8W9X0Y1Z2A3B",
+      "state": "refused",
+      "refusal": {
+        "code": "changed",
+        "reason": "project.set is not available: the setting moved to the queue. Use queue.set for the share (weight), the limit (max_running), the budget windows and the base branch, and queue.assign to choose the queue of a repository",
+        "retry_after_s": null,
+        "protocols": null
+      },
+      "result": {
+        "moved_to": "queue",
+        "use": {
+          "queue.set": [
+            "weight",
+            "max_running",
+            "base"
+          ],
+          "queue.assign": [
+            "queue"
+          ]
+        }
+      },
+      "finished_at": "2026-12-16T10:00:09Z"
+    }
+  ]
+}
