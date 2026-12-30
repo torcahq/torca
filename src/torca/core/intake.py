@@ -84,7 +84,7 @@ from torca.prefect_io import (
     RunInfo,
     StateType,
 )
-from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError
+from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError, Ticket
 from torca.tracker_priority import follow_map
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
@@ -387,36 +387,50 @@ def _candidates(
 _INFLIGHT = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.IN_REVIEW, ItemState.RETRY)
 
 
-def _inflight(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
+def inflight_items(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
     """Tickets whose results are not merged yet, each with its repository and with ``touches``
     plus the files its latest run changed (``docs/landing.md``)."""
-    items: list[InflightItem] = []
-    tickets = store.list_tickets(_INFLIGHT)
+    tickets = store.list_tickets(_INFLIGHT, bodies=False)
+    queues = _queues_of(store, cfg, tickets)
+    items = (rival_of(t, cfg, queues, changed=changed_files(store, t.id)) for t in tickets)
+    return [i for i in items if i is not None]
+
+
+def _queues_of(
+    store: Store, cfg: TorcaConfig, tickets: Sequence[Ticket]
+) -> queue_store.QueueMap | None:
     try:
-        queues = queue_store.queue_map(store, cfg) if tickets else None
+        return queue_store.queue_map(store, cfg) if tickets else None
     except queue_store.QueueNotFound:
-        queues = None
-    for t in tickets:
-        proj = cfg.projects.get(t.project)
-        repo = t.repo or (proj.repo if proj is not None else None)
-        if not repo:
-            continue
-        paths = tuple(dict.fromkeys([*t.touches, *changed_files(store, t.id)]))
-        if paths:
-            base = None
-            if proj is not None:
-                queue = None if queues is None else queues.of(t)
-                base = ticket_base(
-                    t,
-                    None if queue is None else queue.name,
-                    None if queue is None else queue.base,
-                    shown_base(proj),
-                ).name
-                base = None if base == UNKNOWN_BASE else base
-            items.append(
-                InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths, base=base)
-            )
-    return items
+        return None
+
+
+def rival_of(
+    t: Ticket,
+    cfg: TorcaConfig,
+    queues: queue_store.QueueMap | None,
+    changed: Sequence[str] = (),
+) -> InflightItem | None:
+    """What another ticket's repository, paths (``touches`` and ``changed`` files) and base
+    branch say for the overlap rule; ``None`` without a repository or without paths."""
+    proj = cfg.projects.get(t.project)
+    repo = t.repo or (proj.repo if proj is not None else None)
+    if not repo:
+        return None
+    paths = tuple(dict.fromkeys([*t.touches, *changed]))
+    if not paths:
+        return None
+    base = None
+    if proj is not None:
+        queue = None if queues is None else queues.of(t)
+        base = ticket_base(
+            t,
+            None if queue is None else queue.name,
+            None if queue is None else queue.base,
+            shown_base(proj),
+        ).name
+        base = None if base == UNKNOWN_BASE else base
+    return InflightItem(ticket_id=str(t.id), repo=_repo_slug(repo), paths=paths, base=base)
 
 
 # ---------------------------------------------------------------------------------- writing
@@ -1051,7 +1065,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         report_interval_s=HOST_REPORT_INTERVAL_S,
         quota_reserve=cfg.quota.reserve,
         quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
-        inflight=_inflight(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
+        inflight=inflight_items(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
         landing={name: proj.landing for name, proj in cfg.projects.items()},
         running_by_project=running,
         max_running_total=cfg.intake.max_running_total,

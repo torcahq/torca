@@ -364,9 +364,24 @@ def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     return cycles
 
 
+def whole_folder(entry: str) -> bool:
+    """Whether a ``touches`` entry names a whole top folder (``docs/``, ``tests/**``) or the
+    whole repository (``**``): a ticket with it overlaps almost every other one."""
+    text = entry.removeprefix("./")
+    if text in ("", ".", "/", "*", "**", "**/*"):
+        return True
+    for tail in ("/**/*", "/**", "/*", "/"):
+        if text.endswith(tail):
+            text = text.removesuffix(tail)
+            break
+    else:
+        return False
+    return bool(text) and "/" not in text and not any(ch in text for ch in "*?[")
+
+
 def warnings(doc: StoryFile) -> list[Problem]:
     """What is allowed but probably not meant; it does not stop the file from being added."""
-    return [
+    found = [
         Problem(
             ticket.ref,
             "push_to",
@@ -376,6 +391,19 @@ def warnings(doc: StoryFile) -> list[Problem]:
         for ticket in doc.tickets
         if ticket.push_to is not None and ticket.touches
     ]
+    for ticket in doc.tickets:
+        wide = [e for e in ticket.touches if whole_folder(e)]
+        # A ticket with push_to and touches has its warning already.
+        if wide and ticket.push_to is None:
+            found.append(
+                Problem(
+                    ticket.ref,
+                    "touches",
+                    f"{', '.join(wide)} names a whole top folder: this ticket waits for almost "
+                    "every other ticket of the repository; name the files or subfolders it changes",
+                )
+            )
+    return found
 
 
 def validate(

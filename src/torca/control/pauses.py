@@ -98,12 +98,14 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def connect(config: TorcaConfig) -> ModuleType:
-    """Point :mod:`torca.prefect_io` at the configured server, as a Bridge process."""
+def connect(config: TorcaConfig, timeout_s: float | None = None) -> ModuleType:
+    """Point :mod:`torca.prefect_io` at the configured server, as a Bridge process. ``timeout_s``
+    is the budget of one call, retries included (default: ``prefect_io.DEFAULT_TIMEOUT_S``)."""
     data = paths.data_dir(config.bridge.data_dir)
     prefect_io.configure(
         config.prefect.api_url,
         bridge_prefect_home(config),
+        timeout_s=prefect_io.DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s,
         state_dir=paths.state_dir(config.bridge.state_dir),
         installation=config.bridge.installation or paths.installation_id(data),
     )
