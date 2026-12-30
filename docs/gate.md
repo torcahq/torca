@@ -90,7 +90,7 @@ is spent on runs that are thrown away. With `mode = "batch"` the gate lands **ev
 per batch** instead. It works on torca repos projects (`publisher` of type `repos`, with `promote_via`).
 
 ```toml
-[runners.merger]
+[runners.merge]
 type = "merge"            # the test job's runner: no agent
 
 [projects.web.gate]

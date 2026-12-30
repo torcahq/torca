@@ -82,7 +82,7 @@ def _matches(glob: str, path: str) -> bool:
 def glob_matches(glob: str, path: str) -> bool:
     """Whether the repository path ``path`` lies inside ``glob``: equal to it, under it when it
     is a folder (ends in ``/``), or matched by it (``*`` and ``?`` inside one segment, ``**``
-    across segments). The merger's ``hold_paths`` use it too."""
+    across segments)."""
     return _covered(_norm(path), _norm(glob))
 
 

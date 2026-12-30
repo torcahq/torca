@@ -72,7 +72,7 @@ _log = logging.getLogger(__name__)
 class EventKind(StrEnum):
     """The kinds of lifecycle events torca writes (``events.type``).
 
-    The merger's events (``merger.<what>``) have their own names in :mod:`torca.merger_model`.
+    Events named ``merger.<what>`` that an older store holds are still read; torca writes none.
     """
 
     # items and jobs (intake, report)

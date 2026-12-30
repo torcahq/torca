@@ -160,9 +160,6 @@ class StatusView(ViewModel):
     hosts: list[HostView]
     truncated: bool
     """True when a state had more runs than one read returns, so ``jobs`` is incomplete."""
-    merger: list[str] | None = None
-    """One line per merger lane; left out (also of the JSON) when no project has the merger on
-    and the store has no lane."""
     held_up: list[HeldUpView] | None = None
     """The first roots that ready tickets wait behind, most waiting first; left out (also of
     the JSON) when no ready ticket waits for one."""
@@ -170,10 +167,8 @@ class StatusView(ViewModel):
     """How many such roots there are; left out with ``held_up``."""
 
     @model_serializer(mode="wrap")
-    def _without_empty_merger(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+    def _without_empty_held_up(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         data: dict[str, object] = handler(self)
-        if self.merger is None:
-            data.pop("merger", None)
         if not self.held_up:
             data.pop("held_up", None)
             data.pop("held_up_total", None)
@@ -333,7 +328,6 @@ def status(
             jobs=jobs,
             hosts=[_host_view(r, held, now) for r in sorted(reports, key=lambda r: r.host)],
             truncated=truncated,
-            merger=_merger_lines(config, now),
             held_up=held_up,
             held_up_total=held_up_total,
         )
@@ -369,16 +363,6 @@ def _held_up(config: TorcaConfig) -> tuple[list[HeldUpView] | None, int | None]:
         for r in roots[:HELD_UP_SHOWN]
     ]
     return views, len(roots)
-
-
-def _merger_lines(config: TorcaConfig, now: datetime) -> list[str] | None:
-    """The status line of each merger lane; None (no store read) without the merger."""
-    if not config.merger_projects():
-        return None
-    from torca.control import merger  # the merger's views import the reconcile steps
-
-    store = Store.in_data_dir(config.bridge.data_dir)
-    return [lane.line for lane in merger.status(config, store, now=now).lanes]
 
 
 def budgets(

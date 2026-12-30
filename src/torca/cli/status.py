@@ -156,9 +156,6 @@ def render(view: control.StatusView) -> str:
         more = (view.held_up_total or 0) - len(view.held_up)
         if more > 0:
             parts.append(f"  and {more} more")
-    if view.merger is not None:
-        parts += ["", "Merger:"]
-        parts += [f"  {line}" for line in view.merger] or ["  no lane yet"]
     return "\n".join(parts)
 
 

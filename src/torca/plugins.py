@@ -640,10 +640,6 @@ class Notification(BaseModel):
         "version_skew",
         "merge_conflict",
         "merge_rebuilt",
-        "merger_red",
-        "merger_needs_you",
-        "merger_green",
-        "merger_stuck",
         "work_stuck",
         "queue_idle",
     ]

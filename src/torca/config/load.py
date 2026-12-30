@@ -1,5 +1,6 @@
 """Find, read and validate ``torca.toml`` (with ``projects/*.toml``) and ``host.toml``."""
 
+import logging
 import os
 import tomllib
 from collections.abc import Container, Iterable, Iterator
@@ -11,6 +12,15 @@ from pydantic import BaseModel, ValidationError
 
 from torca.config.schema import HostConfig, TorcaConfig
 from torca.paths import config_dir
+
+_log = logging.getLogger(__name__)
+
+REMOVED_MERGER_MESSAGE = "no longer part of torca (it moved to torca-merger), ignored"
+"""What a file is told about a setting of the merger, which left torca (``docs/merger.md``)."""
+
+_warned: set[tuple[str, str]] = set()
+"""``(file, key)`` pairs this process has logged, so a long-lived process logs each once. Only
+the log is deduplicated; nothing else reads it."""
 
 
 class ConfigError(Exception):
@@ -126,17 +136,58 @@ def _dangling_references(config: TorcaConfig) -> list[tuple[str, str]]:
     ]
 
 
+def _load_data(path: str | os.PathLike[str] | None) -> tuple[dict[str, Any], Path, dict[str, Path]]:
+    """The raw ``torca.toml`` with its ``projects/*.toml`` merged in, its path, and the file of
+    each project that came from ``projects/``."""
+    named = path or os.environ.get(CONFIG_VAR)
+    source = Path(named).expanduser() if named else config_dir() / "torca.toml"
+    data = _read_toml(source) if named or source.exists() else {}
+    origins = _merge_projects(data, source.parent / "projects", source)
+    return data, source, origins
+
+
+def _drop_removed(
+    data: dict[str, Any], source: Path, origins: dict[str, Path]
+) -> list[tuple[str, str, str]]:
+    """Take the settings of removed parts out of ``data``; return ``(file, key, message)`` for
+    each: ``[merger]`` and ``[projects.<name>.merger]``."""
+    found: list[tuple[str, str, str]] = []
+    if "merger" in data:
+        del data["merger"]
+        found.append((str(source), "merger", REMOVED_MERGER_MESSAGE))
+    projects = data.get("projects")
+    if isinstance(projects, dict):
+        for name, table in projects.items():
+            if isinstance(table, dict) and "merger" in table:
+                del table["merger"]
+                file = origins.get(name, source)
+                found.append((str(file), f"projects.{name}.merger", REMOVED_MERGER_MESSAGE))
+    return found
+
+
+def removed_settings(path: str | os.PathLike[str] | None = None) -> list[tuple[str, str, str]]:
+    """``(file, key, message)`` for each setting in the files that belongs to a removed part.
+    A file that cannot be read gives none: the loader reports that."""
+    try:
+        data, source, origins = _load_data(path)
+    except ConfigError:
+        return []
+    return _drop_removed(data, source, origins)
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> TorcaConfig:
     """Load ``torca.toml``.
 
     The file is ``path`` (the ``--config`` option), else ``TORCA_CONFIG``, else ``torca.toml``
     in the config folder. Only the last may be absent, which gives the built-in defaults.
-    ``projects/*.toml`` next to the file are merged in. Raises :class:`ConfigError`.
+    ``projects/*.toml`` next to the file are merged in. Settings of a removed part are ignored
+    with a warning in the log (:func:`removed_settings`). Raises :class:`ConfigError`.
     """
-    named = path or os.environ.get(CONFIG_VAR)
-    source = Path(named).expanduser() if named else config_dir() / "torca.toml"
-    data = _read_toml(source) if named or source.exists() else {}
-    origins = _merge_projects(data, source.parent / "projects", source)
+    data, source, origins = _load_data(path)
+    for file, key, message in _drop_removed(data, source, origins):
+        if (file, key) not in _warned:
+            _warned.add((file, key))
+            _log.warning("%s: [%s] is %s", file, key, message)
     try:
         config = _validate(TorcaConfig, data, source)
         if problems := _dangling_references(config):
