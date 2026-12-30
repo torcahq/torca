@@ -213,6 +213,41 @@ def _changed_at(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
     return {int(r["id"]): datetime.fromisoformat(r["at"]) for r in rows}
 
 
+def _joined_at(
+    store: Store, qmap: QueueMap, waiting: Sequence[tuple[Ticket, datetime]]
+) -> dict[int, datetime]:
+    """When a person's change last moved each ticket of ``waiting`` to another queue, by id: an
+    assign of it or its project, a queue deleted or restored, another default queue. A ticket is
+    missing if that did not happen since its own time in ``waiting``.
+
+    Reads ``queue_events`` newest first and only back to the oldest of these times."""
+    found: dict[int, datetime] = {}
+    if not waiting:
+        return found
+    lowest = min(since for _, since in waiting)
+    with store.read() as db:
+        rows = db.execute("SELECT ts, old_json, new_json FROM queue_events ORDER BY id DESC")
+        for row in rows:
+            ts = datetime.fromisoformat(row["ts"])
+            if ts < lowest or len(found) == len(waiting):
+                break
+            old, new = json.loads(row["old_json"]), json.loads(row["new_json"])
+            tickets = {int(t) for part in (old, new) for t in part.get("tickets") or ()}
+            projects = {p for part in (old, new) for p in part.get("projects") or ()}
+            default = "default_was" in old
+            for ticket, since in waiting:
+                if ticket.id in found or ts < since:
+                    continue
+                own = ticket.id in qmap.tickets  # moved by itself: its project does not count
+                if (
+                    ticket.id in tickets
+                    or (not own and ticket.project in projects)
+                    or (default and not own and ticket.project not in qmap.projects)
+                ):
+                    found[ticket.id] = ts
+    return found
+
+
 def notice_for(idle: Idle, key: str) -> Notification:
     """The ``queue_idle`` notice of one queue."""
     q = idle.queue
@@ -306,12 +341,16 @@ def check(
     tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
     changed_at = _changed_at(store, tickets)
     reasons = store.wait_reasons()
+    startable = [
+        (ticket, since)
+        for ticket in tickets
+        if (since := can_start(ticket, changed_at, reasons.get(ticket.id))) is not None
+    ]
+    joined_at = _joined_at(store, qmap, startable)
     waiting: dict[str, list[tuple[Ticket, datetime]]] = {}
     left_out: set[str] = set()  # queues with a ticket of a project a person paused
-    for ticket in tickets:
-        since = can_start(ticket, changed_at, reasons.get(ticket.id))
-        if since is None:
-            continue
+    for ticket, ready in startable:
+        since = joined_at.get(ticket.id, ready)
         queue_id = qmap.of(ticket).id
         if ticket.project in held_projects:
             left_out.add(queue_id)

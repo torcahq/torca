@@ -394,6 +394,48 @@ def test_a_comment_does_not_start_the_wait_again(world: World) -> None:
     assert len(world.run()) == 1
 
 
+def _other(world: World) -> str:
+    return queue_store.add_queue(world.store, "other", actor="test").queue.id
+
+
+@pytest.mark.parametrize("what", ["ticket", "project", "default"])
+def test_a_ticket_moved_to_a_queue_waits_there_from_then(world: World, what: str) -> None:
+    a = world.add()
+    other = _other(world)
+    world.later(7 * HOURS)
+    assert [n.facts["queue"] for n in world.run()] == ["default"]
+    if what == "ticket":
+        queue_store.assign_queue(world.store, "other", tickets=[a], actor="test")
+    elif what == "project":
+        queue_store.assign_queue(world.store, "other", projects=["api"], actor="test")
+    else:
+        with world.store.transaction() as db:
+            db.execute("UPDATE queues SET route = NULL")  # so the default queue takes the ticket
+        queue_store.rename_queue(world.store, "default", "main", actor="test")
+        queue_store.set_queue(world.store, "other", default=True, actor="test")
+    world.later(60)
+    assert world.run() == []
+    world.later(6 * HOURS)
+    (notice,) = world.run()
+    assert notice.facts["queue_id"] == other
+    assert notice.facts["since"] == "2026-12-23T15:00:00+00:00"
+
+
+def test_a_deleted_or_restored_queue_starts_the_wait_again(world: World) -> None:
+    a = world.add()
+    _other(world)
+    queue_store.assign_queue(world.store, "other", tickets=[a], actor="test")
+    world.later(7 * HOURS)
+    assert [n.facts["queue"] for n in world.run()] == ["other"]
+    queue_store.delete_queue(world.store, "other", actor="test")
+    world.later(60)
+    assert world.run() == []
+    world.later(HOURS)
+    queue_store.restore_queue(world.store, "other", actor="test")
+    world.later(60)
+    assert world.run() == []
+
+
 def test_a_start_after_the_notice_ends_the_episode(world: World) -> None:
     a, b = world.add(), world.add()
     world.later(7 * HOURS)
