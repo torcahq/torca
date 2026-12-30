@@ -818,8 +818,9 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             branch = named[0] if named else "the base branch"
             head = (
                 f"Run {run}: the base branch `{branch}` does not exist on the remote, so the "
-                "ticket is blocked and is not retried. Create the branch or change the base "
-                f"of the ticket or its queue, then `torca ticket requeue {key.id}`."
+                f"ticket is blocked and is not retried. Create the branch, then `torca ticket "
+                f"requeue {key.id}`; or change the queue's base, then `torca ticket requeue "
+                f"--reset {key.id}` (without --reset it keeps the base it started with)."
             )
         case "blocked" if is_workflow_push_refused(result):
             head = (

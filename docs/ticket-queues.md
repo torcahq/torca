@@ -235,7 +235,8 @@ watch all use it:
 - **Nothing is pushed to the base.** The worker clones from it and opens a pull request against it, as before.
   `push_to` is unchanged and independent.
 - **A base that is not on the remote** ends the job with its own cause (`base_missing`), and the ticket is blocked at
-  once with a text that names the branch. It is not retried. Create the branch, then `torca ticket requeue <id>`.
+  once with a text that names the branch. It is not retried. Create the branch, then `torca ticket requeue <id>`;
+  or change the queue's base, then `torca ticket requeue --reset <id>`.
 - **The landing watch and the overlap check compare tickets of one repository and one base.** Two tickets with the
   same `touches` on different bases of a repository run together; on the same base they do not.
 - **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does

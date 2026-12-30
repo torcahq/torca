@@ -753,6 +753,22 @@ def test_workflow_push_refused_comment_gives_the_next_step(tmp_path: Path) -> No
     assert detail in comment
 
 
+def test_missing_base_comment_says_how_to_go_on(tmp_path: Path) -> None:
+    from torca.contracts.cause import Cause
+
+    env = _env(tmp_path)
+    _start_run(env, 1)
+    result = _result(Outcome.TASK_FAILED, cause=Cause.BASE_MISSING, cause_paths=["release/9"])
+    env.report(result)
+
+    assert env.item().state is ItemState.BLOCKED
+    (comment,) = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+    assert "the base branch `release/9` does not exist on the remote" in comment
+    assert "Create the branch, then `torca ticket requeue 1`" in comment
+    # A plain requeue keeps the base of the first claim, so a changed queue needs --reset.
+    assert "change the queue's base, then `torca ticket requeue --reset 1`" in comment
+
+
 # ----------------------------------------------------------------------- EVENT-TYPES
 
 
