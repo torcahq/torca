@@ -351,7 +351,12 @@ class _Copy:
             if c.item.touches:
                 repo = spec.repo.slug or spec.repo.url
                 self.inflight.append(
-                    InflightItem(ticket_id=c.item.ref.id, repo=repo, paths=tuple(c.item.touches))
+                    InflightItem(
+                        ticket_id=c.item.ref.id,
+                        repo=repo,
+                        paths=tuple(c.item.touches),
+                        base=spec.repo.base_branch,
+                    )
                 )
         return True
 

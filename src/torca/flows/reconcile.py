@@ -32,7 +32,7 @@ def bridge_deps() -> ReconcileDeps:
     installation = bridge.installation or paths.installation_id(paths.data_dir(bridge.data_dir))
     return ReconcileDeps(
         config=config,
-        tracker=TicketsTracker(tracker_name(config), store=store),
+        tracker=TicketsTracker(tracker_name(config), store=store, torca_config=config),
         store=store,
         prefect=prefect_io,
         promote_target=lambda project: promote_target(config, project),

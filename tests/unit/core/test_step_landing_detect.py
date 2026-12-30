@@ -1696,3 +1696,30 @@ def test_ready_rebuild_cancelled_and_requeued_while_the_proof_is_read_is_left_al
     run.run()
     assert (run.item().state, run.item().runs) == (ItemState.READY, 1)
     assert not [c for k, c, _ in run.history() if k == "comment" and "Already in the base" in c]
+
+
+def test_the_watch_reads_the_base_of_the_ticket_not_the_projects(tmp_path: Path) -> None:
+    """LEAN-TICKET-BASE: two tickets on different bases of one repository do not share a base."""
+    pub = _github(tmp_path)
+    on_release = item("web", pr_url=PR_URL).model_copy(
+        update={"base": "release/2", "base_source": "ticket"}
+    )
+    run = Pass(tmp_path, GITHUB_CONFIG, [on_release], publisher=pub)
+    with respx.mock(assert_all_called=False) as router:
+        main = router.get(f"{API}/repos/example-org/web/git/ref/heads/main").mock(
+            return_value=httpx.Response(200, json={"object": {"sha": "a" * 40}})
+        )
+        release = router.get(f"{API}/repos/example-org/web/git/ref/heads/release/2").mock(
+            return_value=httpx.Response(200, json={"object": {"sha": "d" * 40}})
+        )
+        router.get(f"{API}/repos/example-org/web/pulls/12").mock(
+            return_value=httpx.Response(
+                200, json={"state": "open", "mergeable": True, "mergeable_state": "clean"}
+            )
+        )
+        run.run()
+        assert main.call_count == 0
+        assert release.call_count >= 1
+    assert run.events("landing.checked") == [
+        {"branch": BRANCH, "base": "d" * 40, "result": "clean"}
+    ]

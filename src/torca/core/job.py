@@ -83,7 +83,7 @@ from torca import __version__
 from torca.config.schema import HostConfig
 from torca.config.secrets import SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
-from torca.contracts.cause import Cause, cause_of
+from torca.contracts.cause import BASE_MISSING_DETAIL, Cause, cause_of
 from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import (
     DECLINE_PAUSED,
@@ -103,6 +103,7 @@ from torca.host.usage import DEFAULT_INTERVAL_S, UsageMeter, UsageStore, write_n
 from torca.host.verify_turns import HostBusy, VerifyTurns
 from torca.host.workspace import (
     DEFAULT_DENY_GLOBS,
+    BaseMissing,
     CredentialLeak,
     DeniedFile,
     Fenced,
@@ -1014,7 +1015,10 @@ class _Job:
                 fenced = exc
             except BaseException as exc:
                 outcome, detail, cause = self._classify(exc)
-                self.cause, self.cause_paths = cause, []
+                self.cause, self.cause_paths = (
+                    cause,
+                    ([exc.branch] if isinstance(exc, BaseMissing) else []),
+                )
                 log.log(
                     logging.INFO if outcome is Outcome.CANCELLED else logging.WARNING,
                     "job %s ended %s: %s",
@@ -1357,6 +1361,14 @@ class _Job:
             if not text.startswith(PUBLISHER_AUTH_DETAIL):
                 text = f"{PUBLISHER_AUTH_DETAIL} {text}"
             return Outcome.AUTH_EXPIRED, text, Cause.PUBLISHER_AUTH
+        if isinstance(exc, BaseMissing):
+            # Retrying cannot make the branch appear: the ticket is blocked at once.
+            branch = get_redactor().redact(exc.branch)
+            return (
+                Outcome.TASK_FAILED,
+                f"{BASE_MISSING_DETAIL} base branch {branch!r} does not exist on the remote",
+                Cause.BASE_MISSING,
+            )
         if isinstance(exc, CredentialLeak):
             return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}", None
         if _no_space(exc):

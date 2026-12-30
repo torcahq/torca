@@ -139,8 +139,15 @@ def check(
     notify_cfg: NotifyConfig,
     now: datetime,
     notifiers: Mapping[str, Notifier] | None = None,
+    base: str | None = None,
+    project_base: str | None = None,
 ) -> bool:
     """Pause ``project`` if enough tickets fail verify the same way on ``base_commit``.
+
+    ``base`` is the base branch the failing job used and ``project_base`` the project's own
+    ``base_branch`` (LEAN-TICKET-BASE). The pause stays one per project, so a broken base that is
+    not the project's own pauses nothing: a project is never stopped because one other branch is
+    broken (its tickets fail and are handled as before). The note of a pause names the branch.
 
     Returns True if this call added the ``project:<name>`` pause. An existing pause of that scope
     (whoever set it) is left as it is. The notice is sent once per project, base commit and
@@ -148,6 +155,8 @@ def check(
     sent (a crash in between), so a replay finishes the job.
     """
     if not project or not base_commit or not signature:
+        return False
+    if base and project_base and base != project_base:
         return False
     tickets = _matching_tickets(store, project, base_commit, signature)
     if len(tickets) < VERIFY_PAUSE_THRESHOLD:
@@ -161,8 +170,8 @@ def check(
         until=None,
         set_by=SET_BY,
         auto_resume=False,
-        note=f"verify `{command}` fails on base {base_commit} for tickets "
-        + ", ".join(str(t) for t in tickets),
+        note=f"verify `{command}` fails on base {base + ' at ' if base else ''}{base_commit}"
+        " for tickets " + ", ".join(str(t) for t in tickets),
     )
     added = False
     ours = False
@@ -185,7 +194,7 @@ def check(
             title=f"project {project} paused: verify fails on base {base_commit[:12]}",
             body_md=(
                 f"{len(tickets)} tickets ({listed}) failed verify the same way on base commit "
-                f"`{base_commit}`:\n\n```\n{signature}\n```\n\n"
+                f"`{base_commit}`{f' of {base}' if base else ''}:\n\n```\n{signature}\n```\n\n"
                 f"Fix the base branch, then run `torca resume {scope}`."
             ),
             dedup_key=f"verify_pause:{project}:{base_commit}:{_digest(signature)}",

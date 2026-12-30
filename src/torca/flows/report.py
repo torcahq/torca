@@ -37,7 +37,7 @@ def bridge_deps() -> ReportDeps:
     store = Store.in_data_dir(config.bridge.data_dir)
     return ReportDeps(
         config=config,
-        tracker=TicketsTracker(tracker_name(config), store=store),
+        tracker=TicketsTracker(tracker_name(config), store=store, torca_config=config),
         store=store,
         prefect=prefect_io,
     )

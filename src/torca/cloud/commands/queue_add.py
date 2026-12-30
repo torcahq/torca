@@ -26,6 +26,7 @@ class AddQueue(RequestHandler[AddQueueArgs]):
                 max_running=args.max_running,
                 projects=args.projects,
                 machines=None if args.machines == "any" else list(args.machines),
+                base=None if args.base in (None, "none") else args.base,
                 actor=ctx.request.created_by,
             )
         record(ctx, "cloud.queue_added", view.queue.id)

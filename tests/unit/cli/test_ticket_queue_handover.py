@@ -258,3 +258,60 @@ def test_a_refusal_after_the_queue_was_made_leaves_nothing(
     assert "changed in between" in result.output
     assert "fresh" not in queue_names(store)
     assert store.list_tickets() == []
+
+
+# ------------------------------------------------------------------------- LEAN-TICKET-BASE
+
+
+def test_a_ticket_and_a_queue_name_a_base(store: Store) -> None:
+    code, out = hand(
+        item(1, base="milestone/7"),
+        item(2, queue={"name": "rel", "base": "release/2"}),
+        item(3),
+    )
+    assert code == 0, out
+    assert out[1]["queue"] == "rel"
+    assert queue_store.find_queue(store, "rel")[0].base == "release/2"
+    ticket = store.get_ticket(1)
+    assert ticket is not None
+    assert ticket.base == "milestone/7"
+    for text in ("--base=-x", "--base= "):
+        bad = run("ticket", "add", "t", "--repo", "api", text, "--body", BODY)
+        assert bad.exit_code != 0
+
+
+def test_ticket_add_base_and_show_says_where_it_came_from(store: Store) -> None:
+    done = run("ticket", "add", "Fix it", "--repo", "api", "--base", "milestone/7", "--body", BODY)
+    assert done.exit_code == 0, done.output
+    assert run("queue", "add", "rel", "--base", "release/2").exit_code == 0
+    plain = run("ticket", "add", "Other", "--repo", "api", "--queue", "rel", "--body", BODY)
+    assert plain.exit_code == 0, plain.output
+    first = json.loads(run("ticket", "show", "1", json_flag=True).stdout)
+    assert (first["base"], first["resolved_base"], first["base_source"]) == (
+        "milestone/7",
+        "milestone/7",
+        "ticket",
+    )
+    second = json.loads(run("ticket", "show", "2", json_flag=True).stdout)
+    assert (second["base"], second["resolved_base"], second["base_source"]) == (
+        None,
+        "release/2",
+        "queue:rel",
+    )
+    assert "release/2 (queue rel)" in run("ticket", "show", "2").stdout
+    third = run("ticket", "add", "Third", "--repo", "api", "--body", BODY)
+    assert third.exit_code == 0
+    assert "main (project)" in run("ticket", "show", "3").stdout
+
+
+def test_queue_set_base_and_none_clears_it(store: Store) -> None:
+    assert run("queue", "add", "rel").exit_code == 0
+    assert run("queue", "set", "rel", "--base", "release/2").exit_code == 0
+    assert queue_store.find_queue(store, "rel")[0].base == "release/2"
+    shown = json.loads(run("queue", "show", "rel", json_flag=True).stdout)
+    assert shown["queue"]["base"] == "release/2" or shown["base"] == "release/2"
+    again = run("queue", "set", "rel", "--base", "release/2", json_flag=True)
+    assert json.loads(again.stdout)["changed"] is False
+    assert run("queue", "set", "rel", "--base", "none").exit_code == 0
+    assert queue_store.find_queue(store, "rel")[0].base is None
+    assert run("queue", "set", "rel", "--base", "-x").exit_code != 0

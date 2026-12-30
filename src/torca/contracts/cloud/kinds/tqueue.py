@@ -50,6 +50,10 @@ class TicketQueueData(KindData):
         default_factory=list,
         description="The hosts with a fresh report that match `machines` now (empty for any).",
     )
+    base: str | None = Field(
+        default=None,
+        description="The base branch of the queue's tickets that name none; `null`: the project's.",
+    )
     machines_ok: bool | None = Field(
         default=None,
         description="Whether one of `machine_hosts` takes work now; `null` for any machine.",

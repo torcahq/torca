@@ -20,6 +20,7 @@ A **route** says what a machine must have; a **queue** says in which order and h
 | weight | 1 or more; the queue's share is its weight against the weights of the queues of the same priority | `1` |
 | max running | a number, or `none` for no limit | `none` |
 | machines | `any`, or a list of `host:<name>` and `label:<label>` (see [Which machines a queue may use](#which-machines-a-queue-may-use)) | `any` |
+| base | a branch name, or `none`: the base branch of its tickets that name none (see [The base branch](#the-base-branch)) | `none` |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
@@ -211,6 +212,41 @@ other run until it is upgraded; the Bridge does not stop it (`min_worker_version
 this, because the binding lives in the store, not in the config). Upgrade every worker, also the ones
 that are offline, before you bind a queue.
 
+## The base branch
+
+A ticket's base branch is the branch its job clones from and its pull request targets. It belongs to the work, not to
+the repository, so a second line of work on one repository (a milestone or a release branch) needs no second project.
+One function works it out, and the job spec, the pull request's target, `ticket show`, the forecast and the landing
+watch all use it:
+
+1. the ticket's own `base` (`torca ticket add --base B`, `"base"` on a `--json -` line, `base` on a ticket of a
+   [story file](writing-tickets.md)), else
+2. the base of the ticket's queue (`torca queue add|set <q> --base B`; `--base none` clears it; the `queue` object of
+   a hand-over takes `base` when it makes the queue), else
+3. the project's `base_branch`.
+
+`torca ticket show` says where the value came from, for example `release/2 (queue rel)`, `milestone/7 (ticket)` or
+`main (project)`. A ticket with no base anywhere behaves exactly as before.
+
+- **A ticket keeps its base.** The base it resolved to from its own value or its queue's when it was first claimed
+  stays, also when the ticket is retried or in review: changing the queue's base later does not move a running or
+  reviewed ticket. A ready ticket that was never claimed follows the change. `torca ticket requeue --reset` takes the
+  base again.
+- **Nothing is pushed to the base.** The worker clones from it and opens a pull request against it, as before.
+  `push_to` is unchanged and independent.
+- **A base that is not on the remote** ends the job with its own cause (`base_missing`), and the ticket is blocked at
+  once with a text that names the branch. It is not retried. Create the branch, then `torca ticket requeue <id>`.
+- **The landing watch and the overlap check compare tickets of one repository and one base.** Two tickets with the
+  same `touches` on different bases of a repository run together; on the same base they do not.
+- **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does
+  not switch on the queue rule.
+- A project that publishes to [torca repos](repos.md) keeps its own `base_branch` only: a ticket or queue base that
+  differs from it is refused when the job is made, with a text that says so.
+
+The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per project, so it
+is made only when the failing base is the project's own. Tickets that fail verify on another base are handled as any
+failed ticket, and they never pause the project.
+
 ## Running jobs and restarts
 
 Every job run gets the tag `torca-queue:<id>`. After the Bridge restarts, the running and submitted jobs count for
@@ -234,6 +270,8 @@ torca queue add
 torca queue add nightly --priority low --weight 2 --max-running 1
 torca queue set nightly --max-running none
 torca queue set nightly --default
+torca queue set nightly --base release/2
+torca queue set nightly --base none
 torca queue rename nightly overnight
 torca queue assign overnight --project api --project web
 torca queue assign overnight --ticket 42
@@ -360,10 +398,12 @@ add, set, rename, delete, restore, assign, pause and resume queues, and set a pr
 `cloud:<member>`. Only an account's administrators may do that, and the Bridge trusts the service to check
 it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priority` and `follows_tracker`, and
 `ticket.set_priority` with `follow_tracker: true` gives a ticket's priority back to its tracker
-([protocol](cloud-protocol.md)).
+([protocol](cloud-protocol.md)). `queue.add` and `queue.set` take `base`; the record `tqueue` carries `base`, and
+the record `ticket` the `base` its job uses.
 
 ## Backups
 
 `torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
 `torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
-`host_events`).
+`host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`). A ticket
+that was claimed before the upgrade keeps resolving to its project's base.

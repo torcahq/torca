@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from torca import queues as rules
+from torca.bases import check_base
 
 __all__ = ["QueueRef", "QueueSpec"]
 
@@ -30,6 +31,8 @@ class QueueSpec(BaseModel):
     weight: int | None = None
     #: A number, or ``"none"`` / ``null`` for no limit.
     max_running: int | Literal["none"] | None = None
+    #: The base branch of the queue's tickets that name none (LEAN-TICKET-BASE).
+    base: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -50,6 +53,11 @@ class QueueSpec(BaseModel):
     def _weight(cls, value: int | None) -> int | None:
         return None if value is None else rules.check_weight(value)
 
+    @field_validator("base")
+    @classmethod
+    def _base(cls, value: str | None) -> str | None:
+        return None if value is None else check_base(value)
+
     @field_validator("max_running")
     @classmethod
     def _max_running(cls, value: int | str | None) -> int | str | None:
@@ -68,6 +76,8 @@ class QueueSpec(BaseModel):
             out["weight"] = self.weight
         if "max_running" in given:
             out["max_running"] = None if self.max_running in (None, "none") else self.max_running
+        if "base" in given and self.base is not None:
+            out["base"] = self.base
         return out
 
 
@@ -88,6 +98,7 @@ _SCHEMA: dict[str, object] = {
                 "priority": {"enum": list(rules.PRIORITIES)},
                 "weight": {"type": "integer", "minimum": 1},
                 "max_running": {"anyOf": [{"type": "integer", "minimum": 0}, {"const": "none"}]},
+                "base": {"type": "string", "minLength": 1},
             },
         },
         {"type": "null"},
