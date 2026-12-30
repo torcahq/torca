@@ -217,7 +217,9 @@ def test_an_unknown_base_never_raises_outside_a_job_and_is_said_in_words(bare: E
     ref = from_file(bare)
     base = shown_base(bare.config.projects["web"])
     assert base == UNKNOWN_BASE
-    shown = ticket_base(bare.store.get_ticket(int(ref.id)), None, None, base).describe()
+    ticket = bare.store.get_ticket(int(ref.id))
+    assert ticket is not None
+    shown = ticket_base(ticket, None, None, base).describe()
     assert shown == "the repository's default branch (not read yet)"
 
 
