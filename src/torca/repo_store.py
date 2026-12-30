@@ -44,6 +44,7 @@ __all__ = [
     "RepoError",
     "add",
     "apply",
+    "current",
     "ensure_imported",
     "file_warnings",
     "hosts_served",
@@ -153,6 +154,14 @@ def profile(db: sqlite3.Connection, name: str) -> ProjectConfig | None:
     """The one function that returns the profile of a repository from the store."""
     entry = _row(db, name)
     return None if entry is None else profile_of(entry)
+
+
+def current(store: Store, config: TorcaConfig, name: str) -> ProjectConfig | None:
+    """The profile of ``name`` as the store holds it now, for a process that keeps its ``config``
+    (the gateway): a repository registered or changed after it started counts at once. Before the
+    import it is the profile of ``config``."""
+    with store.read() as db:
+        return profile(db, name) if imported(db) else config.projects.get(name)
 
 
 def apply(config: TorcaConfig, db: sqlite3.Connection) -> None:
