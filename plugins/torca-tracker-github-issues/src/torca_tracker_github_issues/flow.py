@@ -1,8 +1,8 @@
 """The ``github_issues`` flow: one GitHub Issues feeder and sync pass on the Bridge (SPEC R14).
 
 A thin wrapper: it loads ``torca.toml``, opens the store, builds the real GitHub clients and calls
-:func:`torca.core.github_feeder.import_pass`, then
-:func:`torca.core.github_feeder.sync_pass`. ``torca bridge run`` serves it only when a
+:func:`torca_tracker_github_issues.feeder.import_pass`, then
+:func:`torca_tracker_github_issues.feeder.sync_pass`. ``torca bridge run`` serves it only when a
 ``github_issues`` tracker is configured, with concurrency limit 1, so two passes never overlap.
 
 Each pass is also recorded per tracker for :mod:`torca.core.outage`: it failed if any request
@@ -22,11 +22,11 @@ from prefect import flow
 from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.core import outage
-from torca.core.github_feeder import feeds_for, import_pass, sync_pass
 from torca.notify import notify
 from torca.plugins import TrackerUnavailable
 from torca.store import Store
-from torca.trackers.github_api import GithubIssuesApi
+from torca_tracker_github_issues.api import GithubIssuesApi
+from torca_tracker_github_issues.feeder import feeds_for, import_pass, sync_pass
 
 _log = logging.getLogger(__name__)
 

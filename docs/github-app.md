@@ -69,7 +69,7 @@ The app is private and asks for exactly these repository permissions, no more:
 |---|---|---|
 | Contents | read and write | push the result branches |
 | Pull requests | read and write | open pull requests and read their state |
-| Issues | read and write | the [GitHub Issues feeder](github-issues.md): read, label, comment and close issues |
+| Issues | read and write | the [GitHub Issues feeder](../plugins/torca-tracker-github-issues/docs/github-issues.md): read, label, comment and close issues |
 | Metadata | read | required by GitHub for every app |
 
 There is **no Workflows permission**: a GitHub App without it cannot push changes to `.github/workflows/`, so an

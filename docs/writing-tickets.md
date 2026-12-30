@@ -122,7 +122,7 @@ torca ticket list --source example-tracker --source-type task
 
 In a story file and in a line of `torca ticket add --json -`, `source` is an object with these keys; quote values that
 look like numbers (`rev: "7"`). `external_ref` alone decides whether a ticket exists already: two tickets may have the
-same source. Imported [GitHub issues](github-issues.md) have their source filled in.
+same source. Imported [GitHub issues](../plugins/torca-tracker-github-issues/docs/github-issues.md) have their source filled in.
 
 ## Groups and releases
 

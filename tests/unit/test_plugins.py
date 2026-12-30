@@ -21,7 +21,8 @@ from torca.plugins import (
 
 
 def test_builtin_table_lists_types() -> None:
-    assert available("tracker") == ["tickets"]
+    assert "tickets" in available("tracker")
+    assert available("tracker") == sorted(available("tracker"))
     # Runners are added by their own tickets: check these are listed, not the whole (growing) list.
     assert {"claude_agent", "fake"} <= set(available("runner"))
     assert available("runner") == sorted(available("runner"))
@@ -31,7 +32,7 @@ def test_builtin_table_lists_types() -> None:
     # every new notifier or forge conflict with every other.
     assert {"command", "fake", "smtp", "stdout", "webhook"} <= set(available("notifier"))
     assert available("notifier") == sorted(available("notifier"))
-    assert set(TRACKERS) == {"tickets"}
+    assert "tickets" in TRACKERS
     assert {"claude_agent", "fake"} <= set(RUNNERS)
     assert {"github", "repos", "fake"} <= set(PUBLISHERS)
     assert {"stdout", "command", "smtp", "fake", "webhook"} <= set(NOTIFIERS)

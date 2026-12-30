@@ -1,6 +1,6 @@
 # GitLab
 
-The `gitlab` publisher is a **promote target**: it is named in a project's `promote_via` (see [promote.md](promote.md))
+The `gitlab` publisher is a **promote target**: it is named in a project's `promote_via` (see [promote.md](../../../docs/promote.md))
 and runs on the Bridge only. The project's own publisher is `type = "repos"`, so workers hold no GitLab token. Using
 `gitlab` to publish from a worker is refused: `gitlab is a promote target; use a repos publisher`.
 

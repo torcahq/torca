@@ -19,14 +19,14 @@ from pydantic import ValidationError
 
 from tests.support.github_api import GithubEmulator, github_api
 from torca.codestore import CodeStore
-from torca.config.schema import PublisherConfig, TorcaConfig, TrackerConfig
+from torca.config.schema import PublisherConfig, TorcaConfig
 from torca.config.secrets import SecretResolver, SecretValue
 from torca.contracts.jobspec import RepoRef
 from torca.control.promote import promote_target
 from torca.control.repos import _token as repos_token
 from torca.core.code_refresh import BaseRefresher
 from torca.doctor import check_app
-from torca.plugins import PublisherAuthError, PublisherError, PublishRequest, TrackerError
+from torca.plugins import PublisherAuthError, PublisherError, PublishRequest
 from torca.publishers.github import GithubPublisher, origin_auth
 from torca.publishers.github_app import (
     APP_PERMISSIONS,
@@ -41,7 +41,6 @@ from torca.publishers.github_app import (
     app_manifest,
 )
 from torca.redact import Redactor
-from torca.trackers.github_api import GithubIssuesApi
 
 __all__ = ["github_api"]
 
@@ -306,21 +305,6 @@ def test_config_app_publisher_may_be_a_projects_own_publisher() -> None:
     assert cfg.projects["app"].publisher == "gh"
 
 
-def test_config_tracker_app_auth() -> None:
-    cfg = TrackerConfig.model_validate(
-        {
-            "type": "github_issues",
-            "repos": ["example-org/app"],
-            "auth": "app",
-            "app_id": 7,
-            "private_key": "file:/k",
-        }
-    )
-    assert cfg.token == ""
-    with pytest.raises(ValidationError, match="needs repos and token"):
-        TrackerConfig.model_validate({"type": "github_issues"})
-
-
 # ---------------------------------------------------------------- with the GitHub API emulator
 
 
@@ -438,14 +422,6 @@ def test_promote_target_with_app(emulator: GithubEmulator, key_file: Path, tmp_p
     assert token.get_secret_value() in emulator.minted
     req = PublishRequest(repo=target.forge_repo, branch="torca/2", base="main", title="Two")
     assert target.forge.open_pull_request(req).endswith("/pull/1")
-
-
-def test_issues_feeder_with_app(emulator: GithubEmulator, key_file: Path) -> None:
-    emulator.add_issue("example-org/app", title="Fix it", labels=["agent"])
-    api = GithubIssuesApi(token="", app=make_app(key_file))
-    assert [i.title for i in api.list_issues("example-org/app", "agent")] == ["Fix it"]
-    with pytest.raises(TrackerError, match="not installed on other-org/app"):
-        api.list_issues("other-org/app", "agent")
 
 
 def test_doctor_names_repos_without_the_app(emulator: GithubEmulator, key_file: Path) -> None:

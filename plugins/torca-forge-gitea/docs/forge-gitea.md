@@ -1,8 +1,8 @@
 # Gitea and Forgejo
 
-The `gitea` publisher is a [forge](forges.md) for Gitea and Forgejo. It is a **promote target only**: workers push
+The `gitea` publisher is a [forge](../../../docs/forges.md) for Gitea and Forgejo. It is a **promote target only**: workers push
 their results to torca repos on the Bridge and hold no forge token, and the Bridge opens the pull request (see
-[promote.md](promote.md)). A project cannot use it as its own `publisher`.
+[promote.md](../../../docs/promote.md)). A project cannot use it as its own `publisher`.
 
 ## Configuration
 
@@ -43,5 +43,5 @@ any user name; torca uses `x-access-token`.
 
 - `torca connect` and the pull request check of `torca doctor` know GitHub only; set the table up by hand.
 - Gitea Actions are seen only through the commit statuses they post.
-- torca is tested against an emulator of the API (`tests/support/gitea_api.py`). Check your server once: promote a
+- torca is tested against an emulator of the API (`torca_forge_gitea.testing`). Check your server once: promote a
   ticket and see that the pull request appears.

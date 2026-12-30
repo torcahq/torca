@@ -243,7 +243,7 @@ See [accounts.md](accounts.md), [tiers.md](tiers.md) and the [runner plug-in key
 
 ### torca.toml: `[trackers.<name>]`
 
-See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` takes keys besides `type`.
+See [github-issues.md](../plugins/torca-tracker-github-issues/docs/github-issues.md#importing-issues) and [github-app.md](github-app.md). `[trackers.tickets]` is built in; only `github_issues` (the package `torca-tracker-github-issues`, see [forge-plugins.md](forge-plugins.md)) takes keys besides `type`. Without the package, a `github_issues` tracker is a config error that names it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -259,7 +259,7 @@ See [github-issues.md](github-issues.md#importing-issues) and [github-app.md](gi
 
 ### torca.toml: `[publishers.<name>]`
 
-See [forges.md](forges.md), [forge-gitea.md](forge-gitea.md), [forge-gitlab.md](forge-gitlab.md), [repos.md](repos.md) and the [publisher plug-in keys](#plug-in-keys).
+See [forges.md](forges.md), [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md), [forge-gitlab.md](../plugins/torca-forge-gitlab/docs/forge-gitlab.md) (the packages `torca-forge-gitea` and `torca-forge-gitlab`, see [forge-plugins.md](forge-plugins.md)), [repos.md](repos.md) and the [publisher plug-in keys](#plug-in-keys).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -664,7 +664,7 @@ See [forges.md](forges.md#required-checks).
 
 ### Publisher `gitea`
 
-See [forge-gitea.md](forge-gitea.md).
+See [forge-gitea.md](../plugins/torca-forge-gitea/docs/forge-gitea.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

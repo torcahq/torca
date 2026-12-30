@@ -32,6 +32,9 @@ import httpx
 import pytest
 import respx
 import tomli_w
+from torca_tracker_github_issues import flow as flow_module
+from torca_tracker_github_issues.api import GithubIssuesApi
+from torca_tracker_github_issues.feeder import TrackerFeed
 
 from tests.integration.test_repos_promote_e2e import PROJECT, GithubServer, ReposStack
 from tests.integration.test_repos_promote_e2e import TOKEN as REPOS_TOKEN
@@ -41,15 +44,12 @@ from torca import prefect_io
 from torca.codestore import CodeStoreError
 from torca.config.schema import TorcaConfig
 from torca.config.secrets import SecretValue
-from torca.core.github_feeder import TrackerFeed
 from torca.core.reconcile import reconcile_pass
-from torca.flows import github_issues as flow_module
 from torca.model import ItemState
 from torca.promote import BranchPusher, PromoteTarget
 from torca.store import Store
 from torca.testing.fake_notifier import FakeNotifier
 from torca.testing.prefect_harness import PrefectServer, wait_until
-from torca.trackers.github_api import GithubIssuesApi
 
 __all__ = ["env"]  # keeps the imported fixture from looking unused
 
