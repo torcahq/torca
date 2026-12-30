@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from torca import queue_store
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
@@ -66,6 +67,7 @@ def test_jobs_per_day_3(tmp_path: Path) -> None:
         }
     )
     store = Store(tmp_path / DB_NAME, clock=clock)
+    queue_store.ensure_route_queues(store, config)  # as the Bridge does at its start
     prefect = FakePrefectIO(installation="inst01", clock=clock)
     channel = Recorder()
     deps = IntakeDeps(
