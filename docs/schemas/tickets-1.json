@@ -100,7 +100,7 @@
         },
         "after": {
           "default": [],
-          "description": "Tickets to wait for: a ref in this file (text) or a ticket id (number).",
+          "description": "Tickets to wait for: a ref in this file (text), a ticket id (number) or 'ref:<external_ref>' of an existing ticket.",
           "items": {
             "anyOf": [
               {
@@ -267,6 +267,86 @@
           ],
           "default": null,
           "description": "The queue the ticket is put in; this wins over the file's queue."
+        },
+        "external_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Your own id for the ticket, unique in the store. A ticket whose external_ref exists is not added and not changed, so a file can be added again safely.",
+          "title": "External Ref"
+        },
+        "push_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Do not give touches with it.",
+          "title": "Push To"
+        },
+        "start_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The branch, tag or revision the job starts from.",
+          "title": "Start Ref"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The job's time limit in seconds.",
+          "title": "Timeout S"
+        },
+        "max_turns": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The job's limit of turns.",
+          "title": "Max Turns"
+        },
+        "publisher": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The publisher of a repository this ticket registers, when more than one could serve it.",
+          "title": "Publisher"
         }
       },
       "required": [

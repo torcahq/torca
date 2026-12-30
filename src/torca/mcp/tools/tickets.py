@@ -21,6 +21,13 @@ def _problems(error: StoryFileError) -> list[dict[str, str]]:
     ]
 
 
+def _warnings(plan: storyimport.ImportPlan) -> list[dict[str, str]]:
+    return [
+        {"ref": p.ref, "field": p.field, "message": redact(p.message), "text": redact(str(p))}
+        for p in plan.warnings
+    ]
+
+
 def validate(config_path: str | None, story_file: str) -> dict[str, Any]:
     """Check a story file; ``errors`` is empty when it can be added."""
     with tool_errors():
@@ -29,7 +36,12 @@ def validate(config_path: str | None, story_file: str) -> dict[str, Any]:
         except StoryFileError as error:
             return {"valid": False, "errors": _problems(error)}
         preview = storyimport.preview(plan, approve=False)
-    return {"valid": True, "errors": [], "tickets": preview.model_dump(mode="json")["tickets"]}
+    return {
+        "valid": True,
+        "errors": [],
+        "warnings": _warnings(plan),
+        "tickets": preview.model_dump(mode="json")["tickets"],
+    }
 
 
 def add(config_path: str | None, story_file: str) -> dict[str, Any]:
@@ -41,12 +53,18 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
             return {"added": False, "errors": _problems(error)}
         # Never approve: a person does that with `torca ticket approve --batch`.
         view = storyimport.create(plan, approve=False, created_by=mcp_creator())
+    refs = view.model_dump(mode="json")["refs"]
     return {
         "added": True,
         "state": ItemState.HELD.value,
         "batch": view.batch,
         "tickets": view.tickets,
-        "approve_with": f"torca ticket approve --batch {view.batch}",
+        "refs": refs,
+        "created": sum(1 for r in refs.values() if r["created"]),
+        "warnings": _warnings(plan),
+        "approve_with": (
+            None if view.batch is None else f"torca ticket approve --batch {view.batch}"
+        ),
     }
 
 
@@ -125,7 +143,10 @@ def register(server: "MCPServer", config_path: str | None) -> None:
     def tickets_add(story_file: str) -> dict[str, Any]:
         """Add the tickets of a story file (YAML or JSON text), all or none, always held.
 
-        Returns the batch id and the ticket id of each ref. A person approves the batch.
+        Returns the batch id and the ticket id of each ref; refs says per ref the id, whether this
+        call created it, and its state. A ticket whose external_ref exists is not added and not
+        changed, so adding a file again is safe (batch is null when nothing was added). A person
+        approves the batch.
         """
         return add(config_path, story_file)
 

@@ -5,10 +5,11 @@ transaction with one batch id, ``held`` until a person approves them.
 """
 
 import contextlib
+import json
 import secrets
 import sqlite3
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,17 @@ from torca.control.tickets import QueueUse, TicketError, _creator
 from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import QueueSpec
-from torca.redact import redact_model
+from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
 from torca.tracker_priority import tracker_value
+
+
+@dataclass(frozen=True)
+class ExistingTicket:
+    """The ticket a story ticket's ``external_ref`` already names: it is left as it is."""
+
+    id: int
+    state: ItemState
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,8 @@ class PlannedTicket:
     story: storyfile.StoryTicket
     #: The ticket's own queue, else the file's.
     queue: QueueSpec | None = None
+    #: Set when the ticket's ``external_ref`` is in the store: nothing is added or changed for it.
+    existing: ExistingTicket | None = None
 
 
 @dataclass(frozen=True)
@@ -50,13 +61,46 @@ class ImportPlan:
     #: The file's name, or ``stdin``.
     name: str
     tickets: list[PlannedTicket]
+    #: What is allowed but probably not meant (``push_to`` with ``touches``).
+    warnings: list[storyfile.Problem] = field(default_factory=list)
+
+    @property
+    def new(self) -> list[PlannedTicket]:
+        """The tickets that would be added: those whose ``external_ref`` is not in the store."""
+        return [t for t in self.tickets if t.existing is None]
+
+
+class Note(ViewModel):
+    """A warning about one ticket of the file."""
+
+    ref: str
+    field: str
+    message: str
+
+
+class RefResult(ViewModel):
+    """What became of one ref: its ticket, whether this call made it, and its state now."""
+
+    id: int
+    created: bool
+    state: ItemState
+
+
+def _notes(warnings: list[storyfile.Problem]) -> list[Note]:
+    return [Note(ref=w.ref, field=w.field, message=w.message) for w in warnings]
 
 
 class ImportView(ViewModel):
-    """What ``ticket add --from`` added: the batch id and the ticket id of each ref."""
+    """What ``ticket add --from`` added: the batch id and the ticket id of each ref.
 
-    batch: str
+    ``tickets`` has every ref of the file, also those whose ``external_ref`` existed; ``refs``
+    says per ref whether this call made the ticket. ``batch`` is ``None`` when nothing was added.
+    """
+
+    batch: str | None
     tickets: dict[str, int]
+    refs: dict[str, RefResult] = Field(default_factory=dict)
+    warnings: list[Note] = Field(default_factory=list)
     #: The queue of each ref that named one (its own, or the file's); left out without any.
     ticket_queues: dict[str, str] = Field(default_factory=dict)
     #: The queues the file used, once each; left out without any.
@@ -81,6 +125,12 @@ class PreviewTicket(ViewModel):
     queue: str | None = None
     #: Refs of the file and ids of existing tickets.
     after: list[int | str]
+    external_ref: str | None = None
+    #: The ticket's id and state when its ``external_ref`` exists (it is then not added); else
+    #: ``None``, and ``created`` says that the call would make it.
+    id: int | None = None
+    created: bool = True
+    state: ItemState | None = None
 
 
 class PreviewView(ViewModel):
@@ -88,6 +138,7 @@ class PreviewView(ViewModel):
 
     state: ItemState
     tickets: list[PreviewTicket]
+    warnings: list[Note] = Field(default_factory=list)
 
 
 @contextlib.contextmanager
@@ -121,7 +172,13 @@ def _item(ticket: storyfile.StoryTicket, project: str) -> WorkItem:
         title=ticket.title,
         created_at=now,
         updated_at=now,
-        overrides=TicketOverrides(model=ticket.model),
+        overrides=_overrides(ticket),
+    )
+
+
+def _overrides(ticket: storyfile.StoryTicket) -> TicketOverrides:
+    return TicketOverrides(
+        model=ticket.model, timeout_s=ticket.timeout_s, max_turns=ticket.max_turns
     )
 
 
@@ -185,10 +242,15 @@ def read(
         unknown = _stage_repos(config, store, document, default_repo, may_register)
     with _errors(), store.read() as db:
         existing = {row["id"] for row in db.execute("SELECT id FROM tickets")}
+        named = _external_refs(document)
+        known = _known_refs(db, named)
     said = {(p.ref, p.field) for p in unknown}
     problems = unknown + [
-        p for p in storyfile.validate(document, config, existing) if (p.ref, p.field) not in said
+        p
+        for p in storyfile.validate(document, config, existing, set(known))
+        if (p.ref, p.field) not in said
     ]
+    problems += _elsewhere(document, known)
     problems += _queue_problems(store, document)
     if problems:
         raise storyfile.StoryFileError(problems)
@@ -196,11 +258,67 @@ def read(
     for story in document.tickets:
         project = project_for(_item(story, story.project or ""), config)
         assert project is not None  # noqa: S101 - validate checked it
+        found = known.get(story.external_ref or "")
         tickets.append(
-            PlannedTicket(story.ref, story.title, project, story, story.queue or document.queue)
+            PlannedTicket(
+                story.ref,
+                story.title,
+                project,
+                story,
+                story.queue or document.queue,
+                None if found is None else ExistingTicket(found.id, found.state),
+            )
         )
     name = source if text is not None else "stdin" if source == "-" else Path(source).name
-    return ImportPlan(config, store, name, tickets)
+    return ImportPlan(config, store, name, tickets, storyfile.warnings(document))
+
+
+@dataclass(frozen=True)
+class _Known:
+    id: int
+    state: ItemState
+    project: str
+
+
+def _external_refs(document: storyfile.StoryFile) -> set[str]:
+    """The external refs the file gives or names in ``after`` as ``ref:<external_ref>``."""
+    names = {t.external_ref for t in document.tickets if t.external_ref is not None}
+    for ticket in document.tickets:
+        names.update(
+            a.removeprefix(storyfile.EXTERNAL)
+            for a in ticket.after
+            if isinstance(a, str) and a.startswith(storyfile.EXTERNAL)
+        )
+    return names
+
+
+def _known_refs(db: sqlite3.Connection, names: set[str]) -> dict[str, _Known]:
+    """The tickets of the store that have one of the external refs ``names``."""
+    if not names:
+        return {}
+    rows = db.execute(
+        "SELECT id, state, project, external_ref FROM tickets WHERE external_ref IN"
+        " (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(names)),),
+    )
+    return {r["external_ref"]: _Known(r["id"], ItemState(r["state"]), r["project"]) for r in rows}
+
+
+def _elsewhere(document: storyfile.StoryFile, known: dict[str, _Known]) -> list[storyfile.Problem]:
+    """An ``external_ref`` that belongs to a ticket of another repository."""
+    return [
+        storyfile.Problem(ticket.ref, "external_ref", _elsewhere_text(found.id))
+        for ticket in document.tickets
+        if (found := known.get(ticket.external_ref or "")) is not None
+        and found.project != ticket.project
+    ]
+
+
+def _elsewhere_text(ticket_id: int) -> str:
+    return (
+        f"belongs to ticket {ticket_id} of another repository: give this ticket another "
+        "external_ref, or name that repository"
+    )
 
 
 def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfile.Problem]:
@@ -220,6 +338,7 @@ def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfi
 def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
     """What each ticket would run with and wait for."""
     views = []
+    state = ItemState.READY if approve else ItemState.HELD
     for ticket in plan.tickets:
         try:
             item = _item(ticket.story, ticket.project)
@@ -234,21 +353,32 @@ def preview(plan: ImportPlan, *, approve: bool) -> PreviewView:
                 resolved=resolved,
                 queue=None if ticket.queue is None else ticket.queue.name,
                 after=ticket.story.after,
+                external_ref=ticket.story.external_ref,
+                id=None if ticket.existing is None else ticket.existing.id,
+                created=ticket.existing is None,
+                state=state if ticket.existing is None else ticket.existing.state,
             )
         )
-    state = ItemState.READY if approve else ItemState.HELD
-    return redact_model(PreviewView(state=state, tickets=views))
+    return redact_model(PreviewView(state=state, tickets=views, warnings=_notes(plan.warnings)))
 
 
-def _prerequisites_first(tickets: list[PlannedTicket]) -> Iterator[PlannedTicket]:
-    """The tickets in file order, except that each comes after the refs it names."""
+def _file_after(ticket: PlannedTicket) -> list[str]:
+    """The refs of the file that a ticket waits for (not ``ref:<external_ref>`` ones)."""
+    return [
+        a for a in ticket.story.after if isinstance(a, str) and not a.startswith(storyfile.EXTERNAL)
+    ]
+
+
+def _prerequisites_first(
+    tickets: list[PlannedTicket], done: Iterable[str] = ()
+) -> Iterator[PlannedTicket]:
+    """The tickets in file order, except that each comes after the refs it names; ``done`` are
+    refs that are there already."""
     waiting = list(tickets)
-    done: set[str] = set()
+    done = set(done)
     while waiting:
         # There is always one: validate refused cycles and unknown refs.
-        ticket = next(
-            t for t in waiting if all(a in done for a in t.story.after if isinstance(a, str))
-        )
+        ticket = next(t for t in waiting if all(a in done for a in _file_after(t)))
         waiting.remove(ticket)
         done.add(ticket.ref)
         yield ticket
@@ -262,7 +392,9 @@ def _priority(config: TorcaConfig, project: str, given: int | None, word: str | 
 
 
 def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) -> ImportView:
-    """Add every ticket of ``plan`` in one transaction, ``held``, or ``ready`` with ``approve``.
+    """Add every new ticket of ``plan`` in one transaction, ``held``, or ``ready`` with
+    ``approve``. A ticket whose ``external_ref`` exists is neither added nor changed, and its id
+    serves the ``after`` of the others. A plan without new tickets writes nothing.
 
     ``created_by`` unset means the CLI user and the file's name.
     """
@@ -271,74 +403,138 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     if created_by is None:
         created_by = f"{_creator().removeprefix('cli:')} (story file {plan.name})"
     ids: dict[str, int] = {}
+    results: dict[str, RefResult] = {}
+    for ticket in plan.tickets:
+        if ticket.existing is not None:
+            ids[ticket.ref] = ticket.existing.id
+            results[ticket.ref] = RefResult(
+                id=ticket.existing.id, created=False, state=ticket.existing.state
+            )
     queue_names: dict[str, str] = {}
     used: dict[str, QueueUse] = {}
     made: set[str] = set()
-    with _errors(), plan.store.transaction() as db:
-        # A repository the file named by its address is registered with the tickets.
-        names: dict[str, str] = {}
-        for project in dict.fromkeys(t.project for t in plan.tickets):
-            if db.execute("SELECT 1 FROM repos WHERE name = ?", (project,)).fetchone() is None:
-                found = plan.config.projects.get(project)
-                if found is not None and plan.config.file_projects.get(project) is None:
-                    try:
-                        names[project], _ = repo_store.register_in(
-                            db, plan.config, found.repo, actor=created_by, at=now
-                        )
-                    except repo_store.RepoError as error:
-                        raise TicketError(str(error)) from None
-        for ticket in _prerequisites_first(plan.tickets):
-            story = ticket.story
-            row, _ = plan.store.add_ticket(
-                db=db,
-                project=names.get(ticket.project, ticket.project),
-                title=ticket.title,
-                body=story.body,
-                labels=story.labels,
-                touches=story.touches,
-                base=story.base,
-                source=story.source,
-                group=story.group,
-                release=story.release,
-                priority=_priority(
-                    plan.config, ticket.project, story.priority, story.tracker_priority
-                ),
-                tracker_priority=story.tracker_priority,
-                follows_tracker=story.priority is None,
-                after=[ids[a] if isinstance(a, str) else a for a in story.after],
-                state=ItemState.READY if approve else ItemState.HELD,
-                overrides=TicketOverrides(model=story.model),
+    fresh = plan.new
+    if fresh:
+        with _errors(), plan.store.transaction() as db:
+            _add_all(
+                plan,
+                fresh,
+                db,
+                ids,
+                results,
+                queue_names,
+                used,
+                made,
+                approve=approve,
                 created_by=created_by,
                 batch=batch,
+                now=now,
             )
-            ids[ticket.ref] = row.id
-            if ticket.queue is not None:
-                # In the same transaction as the tickets: a refused ticket leaves no queue.
-                hand = queue_store.hand_over_in(
-                    db,
-                    row.id,
-                    ticket.queue,
-                    now=now,
-                    actor=created_by,
-                    made=made,
-                )
-                name = hand.queue.name
-                queue_names[ticket.ref] = name
-                if hand.created:
-                    made.add(hand.queue.id)
-                before = used.get(name)
-                used[name] = QueueUse(
-                    name=name,
-                    created=hand.created or (before is not None and before.created),
-                    settings_kept=hand.settings_kept
-                    or (before is not None and before.settings_kept),
-                )
+    added = any(r.created for r in results.values())
     return ImportView(
-        batch=batch,
+        batch=batch if added else None,
         tickets={t.ref: ids[t.ref] for t in plan.tickets},
+        refs={t.ref: results[t.ref] for t in plan.tickets},
+        warnings=_notes(plan.warnings),
         ticket_queues={t.ref: queue_names[t.ref] for t in plan.tickets if t.ref in queue_names},
         queues=list(used.values()),
     )
+
+
+def _add_all(
+    plan: ImportPlan,
+    fresh: list[PlannedTicket],
+    db: sqlite3.Connection,
+    ids: dict[str, int],
+    results: dict[str, RefResult],
+    queue_names: dict[str, str],
+    used: dict[str, QueueUse],
+    made: set[str],
+    *,
+    approve: bool,
+    created_by: str,
+    batch: str,
+    now: datetime,
+) -> None:
+    # A repository the file named by its address is registered with the tickets.
+    names: dict[str, str] = {}
+    for project in dict.fromkeys(t.project for t in fresh):
+        if db.execute("SELECT 1 FROM repos WHERE name = ?", (project,)).fetchone() is None:
+            found = plan.config.projects.get(project)
+            if found is not None and plan.config.file_projects.get(project) is None:
+                publisher = next(
+                    (
+                        t.story.publisher
+                        for t in fresh
+                        if t.project == project and t.story.publisher
+                    ),
+                    None,
+                )
+                try:
+                    names[project], _ = repo_store.register_in(
+                        db, plan.config, found.repo, actor=created_by, at=now, publisher=publisher
+                    )
+                except repo_store.RepoError as error:
+                    raise TicketError(str(error)) from None
+    for ticket in _prerequisites_first(fresh, ids):
+        story = ticket.story
+        project = names.get(ticket.project, ticket.project)
+        row, created = plan.store.add_ticket(
+            db=db,
+            project=project,
+            title=ticket.title,
+            body=story.body,
+            labels=story.labels,
+            touches=story.touches,
+            base=story.base,
+            source=story.source,
+            group=story.group,
+            release=story.release,
+            priority=_priority(plan.config, ticket.project, story.priority, story.tracker_priority),
+            tracker_priority=story.tracker_priority,
+            follows_tracker=story.priority is None,
+            external_ref=story.external_ref,
+            start_ref=story.start_ref,
+            push_to=story.push_to,
+            after=[_prerequisite(a, ids) for a in story.after],
+            state=ItemState.READY if approve else ItemState.HELD,
+            overrides=_overrides(story),
+            created_by=created_by,
+            batch=batch,
+        )
+        ids[ticket.ref] = row.id
+        results[ticket.ref] = RefResult(id=row.id, created=created, state=row.state)
+        if not created:
+            # Another call added it between the check and now: keep it, and make no queue for it.
+            if row.project != project:
+                raise TicketError(
+                    f"external_ref of {redact(ticket.ref)}: {_elsewhere_text(row.id)}"
+                )
+            continue
+        if ticket.queue is not None:
+            # In the same transaction as the tickets: a refused ticket leaves no queue.
+            hand = queue_store.hand_over_in(
+                db, row.id, ticket.queue, now=now, actor=created_by, made=made
+            )
+            name = hand.queue.name
+            queue_names[ticket.ref] = name
+            if hand.created:
+                made.add(hand.queue.id)
+            before = used.get(name)
+            used[name] = QueueUse(
+                name=name,
+                created=hand.created or (before is not None and before.created),
+                settings_kept=hand.settings_kept or (before is not None and before.settings_kept),
+            )
+
+
+def _prerequisite(wanted: int | str, ids: dict[str, int]) -> int | str:
+    """A ticket id, or the external ref the store looks up; a ref of the file is its id."""
+    if isinstance(wanted, int):
+        return wanted
+    if wanted.startswith(storyfile.EXTERNAL):
+        return wanted.removeprefix(storyfile.EXTERNAL)
+    return ids[wanted]
 
 
 def held_in_batch(config_path: str | None, batch: str) -> list[int]:
