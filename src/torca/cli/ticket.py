@@ -348,6 +348,99 @@ def add(
         typer.echo(f"ticket {view.id} already has this external ref; nothing added")
 
 
+# ---------------------------------------------------------------------------------------- edit
+
+
+def _edit_lines(config_path: str | None) -> None:
+    failed = total = 0
+    for result in control.edit_lines(config_path, typer.get_binary_stream("stdin")):
+        total += 1
+        failed += result.error is not None
+        typer.echo(json.dumps(result.model_dump(mode="json", exclude_none=True)))
+    if failed:
+        raise PartialSuccess(f"{failed} of {total} line(s) failed")
+
+
+def _change_text(field: str, change: dict[str, Any]) -> str:
+    if field == "body":
+        return f"text changed ({change['old_length']} -> {change['new_length']} characters)"
+    return f"{field}: {change['old']!r} -> {change['new']!r}"
+
+
+@app.command()
+def edit(
+    ctx: typer.Context,
+    ticket_id: Annotated[
+        int | None, typer.Argument(metavar="ID", help="The ticket's number.")
+    ] = None,
+    title: Annotated[str | None, typer.Option(metavar="TITLE")] = None,
+    body: Annotated[str | None, typer.Option(metavar="TEXT", help="The new ticket text.")] = None,
+    body_file: Annotated[
+        str | None,
+        typer.Option("-F", "--body-file", metavar="FILE", help="Read the text from FILE or -."),
+    ] = None,
+    touches: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="PATH", help="Replace the files it will change; 'none' clears. Repeatable."
+        ),
+    ] = None,
+    after: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="ID", help="Replace what it waits for (ID or ref:X); 'none' clears. Repeatable."
+        ),
+    ] = None,
+    model: Annotated[str | None, typer.Option(metavar="M")] = None,
+    queue: Annotated[
+        str | None, typer.Option(metavar="NAME", help="Move it to this queue, which must exist.")
+    ] = None,
+    base: Annotated[
+        str | None, typer.Option(metavar="B", help="The base branch; 'none' clears.")
+    ] = None,
+    json_source: Annotated[
+        str | None,
+        typer.Option("--json", metavar="-", help="With -: read one edit per JSON line from stdin."),
+    ] = None,
+) -> None:
+    """Change a held or ready ticket; a field left out stays as it is."""
+    chosen = options(ctx)
+    cleared = ["none"]
+    given: dict[str, Any] = {
+        "title": title,
+        "body": _body(body, body_file),
+        "model": model,
+        "queue": queue,
+    }
+    if touches is not None:
+        given["touches"] = "none" if touches == cleared else touches
+    if after is not None:
+        given["after"] = "none" if after == cleared else _after(after)
+    if base is not None:
+        given["base"] = base
+    given = {k: v for k, v in given.items() if v is not None}
+    if json_source is not None:
+        if json_source != "-":
+            raise typer.BadParameter("--json reads from stdin: use --json -")
+        if ticket_id is not None or given:
+            raise typer.BadParameter("--json - takes everything from its lines: give no ID")
+        with _failures():
+            _edit_lines(_config(chosen))
+        return
+    if ticket_id is None:
+        raise typer.BadParameter("ID is required")
+    with _failures():
+        view = control.edit(_config(chosen), ticket_id, control.parse_edit(given))
+    if chosen.json_output:
+        emit_json(view)
+    elif not view.changed:
+        typer.echo(f"ticket {view.id} already has these values; nothing changed")
+    else:
+        typer.echo(f"edited ticket {view.id}")
+        for field, change in view.changes.items():
+            typer.echo(f"  {_clean(_change_text(field, change))}")
+
+
 # ------------------------------------------------------------------------------- list and show
 
 

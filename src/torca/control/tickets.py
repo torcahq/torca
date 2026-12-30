@@ -12,7 +12,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -617,6 +617,217 @@ def add_lines(
         yield LineResult(line=number, error=redact(message))
     if used:
         yield LinesQueues(queues=list(used.values()))
+
+
+# ---------------------------------------------------------------------------------------- edit
+
+
+class EditInput(BaseModel):
+    """What ``ticket edit`` changes; a field left out stays. One line of ``ticket edit --json -``
+    also has ``id``. ``touches`` and ``after`` replace the list (``"none"`` or ``[]`` clears it);
+    ``base`` ``"none"`` or ``null`` clears it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    id: Annotated[int, Field(ge=1, lt=2**63)] | None = None
+    title: Filled | None = None
+    body: str | None = None
+    touches: Touches | Literal["none"] | None = None
+    after: list[int | str] | Literal["none"] | None = None
+    model: Filled | None = None
+    queue: Filled | None = None
+    base: BaseRef | Literal["none"] | None = None
+
+    @property
+    def given(self) -> set[str]:
+        """The fields the caller named (``base: null`` counts: it clears)."""
+        return self.model_fields_set - {"id"}
+
+
+class EditView(ViewModel):
+    """The result of ``ticket edit``. ``changes`` has, per changed field, ``old`` and ``new``; for
+    ``body`` only ``old_length`` and ``new_length``. Empty (and ``changed`` False) when the
+    ticket already had every value."""
+
+    id: int
+    changed: bool
+    changes: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class EditLineResult(ViewModel):
+    """The result of one line of ``ticket edit --json -``."""
+
+    line: int
+    id: int | None = None
+    changed: bool | None = None
+    changes: dict[str, dict[str, Any]] | None = None
+    error: str | None = None
+
+
+def parse_edit(values: dict[str, Any]) -> EditInput:
+    """Check the values given on the command line (or one JSON line)."""
+    try:
+        edit = EditInput.model_validate(values)
+    except ValidationError as error:
+        raise TicketError(_problems(error)) from None
+    if not edit.given:
+        raise TicketError("nothing to change: give at least one field")
+    return edit
+
+
+def _sections_missing(config: TorcaConfig, body: str) -> list[str]:
+    from torca.storyfile import _headings
+
+    headings = _headings(body)
+    return [name for name in config.tickets.required_sections if name not in headings]
+
+
+def _body_problems(config: TorcaConfig, body: str) -> None:
+    limit = config.intake.max_body_bytes
+    size = len(body.encode("utf-8", errors="surrogatepass"))
+    if size > limit:
+        raise TicketError(f"body is {size} bytes; the limit is {limit} ([intake] max_body_bytes)")
+    missing = _sections_missing(config, body)
+    if missing:
+        raise TicketError("body is missing " + ", ".join(f'section "## {n}"' for n in missing))
+
+
+def edit(
+    config_path: str | None,
+    ticket_id: int,
+    edit: EditInput,
+    *,
+    by: str | None = None,
+    request_id: str | None = None,
+    guard: Guard | None = None,
+) -> EditView:
+    """Change a ``held`` or ``ready`` ticket's title, text, files, prerequisites, model, queue or
+    base, in one transaction with the check of its state: a ticket that intake claims at the same
+    moment is either edited first or refused. A field that already has the value changes nothing;
+    an edit that changes nothing writes nothing. One ticket event records who, when and the old
+    and new value of each changed field, and of the text only the old and new length.
+    """
+    ctx = _open(config_path)
+    who = by or _creator()
+    given = edit.given
+    if not given:
+        raise TicketError("nothing to change: give at least one field")
+    if edit.body is not None:
+        _body_problems(ctx.config, edit.body)
+    with _errors(), ctx.store.transaction() as db:
+        ticket = _find(ctx.store, db, ticket_id)
+        if ticket is None:
+            raise NotFound(f"no ticket {ticket_id}")
+        if guard is not None:
+            guard(ticket)
+        if ticket.state not in (ItemState.HELD, ItemState.READY):
+            raise TicketError(
+                f"ticket {ticket_id} is {ticket.state.value}: only a held or ready ticket can be "
+                "edited"
+            )
+        changes: dict[str, dict[str, Any]] = {}
+        write: dict[str, Any] = {}
+        if edit.title is not None and edit.title != ticket.title:
+            if len(edit.title.splitlines()) > 1:
+                raise TicketError("title must be one line")
+            changes["title"] = {"old": ticket.title, "new": edit.title}
+            write["title"] = edit.title
+        if edit.body is not None and edit.body != ticket.body:
+            changes["body"] = {"old_length": len(ticket.body), "new_length": len(edit.body)}
+            write["body"] = edit.body
+        if edit.touches is not None:
+            try:
+                touches = (
+                    []
+                    if edit.touches == "none"
+                    else TypeAdapter(Touches).validate_python(edit.touches)
+                )
+            except ValidationError as error:
+                raise TicketError(_problems(error)) from None
+            if tuple(touches) != ticket.touches:
+                changes["touches"] = {"old": list(ticket.touches), "new": touches}
+                write["touches"] = touches
+        if edit.after is not None:
+            try:
+                wanted = ctx.store.edit_prerequisites(
+                    db, ticket_id, [] if edit.after == "none" else edit.after
+                )
+            except ValueError as error:  # unknown prerequisite, cycle
+                raise TicketError(str(error)) from error
+            if tuple(wanted) != ticket.after:
+                changes["after"] = {"old": list(ticket.after), "new": wanted}
+                write["after"] = wanted
+        if edit.model is not None and edit.model != ticket.overrides.model:
+            changes["model"] = {"old": ticket.overrides.model, "new": edit.model}
+            write["overrides"] = ticket.overrides.model_copy(update={"model": edit.model})
+        if "base" in given:
+            new_base = None if edit.base in (None, "none") else edit.base
+            if new_base != ticket.base:
+                changes["base"] = {"old": ticket.base, "new": new_base}
+                write["base"] = new_base
+                write["clear_base"] = new_base is None
+        move_to: str | None = None
+        if edit.queue is not None:
+            try:
+                old_queue = queue_store.queue_name_of_in(db, ticket, ctx.config)
+                queue, _alias = queue_store._find(db, edit.queue, ctx.store.clock())
+            except queue_store.QueueNotFound:
+                raise TicketError(
+                    f'no queue "{edit.queue}"; make it first with torca queue add'
+                ) from None
+            if queue.name != old_queue:
+                changes["queue"] = {"old": old_queue, "new": queue.name}
+                move_to = queue.id
+        if not changes:
+            return EditView(id=ticket_id, changed=False)
+        ctx.store.edit_ticket(db, ticket_id, **write)
+        if move_to is not None:
+            try:
+                queue_store.move_ticket_in(
+                    db, ticket_id, move_to, now=ctx.store.clock(), actor=who, config=ctx.config
+                )
+            except (queue_store.QueueNotFound, queue_store.QueueConflict) as error:
+                raise TicketError(str(error)) from error
+        names = ", ".join(changes)
+        text = changes.get("body")
+        summary = f"edited by {_signed(who, request_id)}: {names}"
+        if text is not None:
+            summary += f" (text {text['old_length']} -> {text['new_length']} characters)"
+        ctx.store.record(
+            db,
+            ticket_id,
+            "comment",
+            body=summary,
+            data={"change": "edit", **_who_data(who, request_id), "fields": changes},
+        )
+    return EditView(id=ticket_id, changed=True, changes=changes)
+
+
+def edit_lines(config_path: str | None, lines: Iterable[bytes]) -> Iterator[EditLineResult]:
+    """Edit one ticket per JSON line (``{"id": 12, "title": ...}``), in order; blank lines are
+    skipped. A line that fails does not stop the others."""
+    for number, raw in enumerate(lines, start=1):
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(data, dict):
+                raise TicketError("expected a JSON object")
+            try:
+                parsed = EditInput.model_validate(data)
+            except ValidationError as error:
+                raise TicketError(_problems(error)) from None
+            if parsed.id is None:
+                raise TicketError("each line needs an id")
+            if not parsed.given:
+                raise TicketError("nothing to change: give at least one field")
+            view = edit(config_path, parsed.id, parsed)
+        except (ControlError, TicketError, ValueError, RecursionError) as error:
+            yield EditLineResult(line=number, error=redact(str(error)))
+        else:
+            yield EditLineResult(
+                line=number, id=view.id, changed=view.changed, changes=view.changes or None
+            )
 
 
 # ------------------------------------------------------------------------------- list and show

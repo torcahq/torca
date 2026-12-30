@@ -1068,6 +1068,31 @@ def hand_over_in(
     return HandOver(_get(db, result.queue.id), result.created, result.settings_kept)
 
 
+def queue_name_of_in(db: sqlite3.Connection, ticket: Ticket, config: TorcaConfig) -> str | None:
+    """The name of the queue ``ticket`` is in, read inside a transaction the caller holds;
+    ``None`` while the store has no queues."""
+    try:
+        return _queue_map(db, config).of(ticket).name
+    except QueueNotFound:
+        return None
+
+
+def move_ticket_in(
+    db: sqlite3.Connection,
+    ticket_id: int,
+    ref: str,
+    *,
+    now: datetime,
+    actor: str,
+    config: TorcaConfig,
+) -> Change:
+    """Move one held or ready ticket to the existing queue ``ref`` (a name, an old name or an id)
+    inside a transaction the caller holds. A queue is never made here: an unknown ``ref`` raises
+    :class:`QueueNotFound`."""
+    queue, alias = _find(db, ref, now)
+    return _assign_in(db, queue, alias, (), (ticket_id,), now, actor, config)
+
+
 def assign_project_in(
     db: sqlite3.Connection,
     ref: str,
