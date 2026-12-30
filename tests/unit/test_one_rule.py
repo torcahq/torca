@@ -20,7 +20,7 @@ from torca.cli.main import app
 from torca.config.schema import TorcaConfig
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.core.intake import IntakeDeps, intake_pass
-from torca.model import queue_key
+from torca.model import Pause, PauseReason, PauseScope, queue_key
 from torca.prefect_io import JOB_DEPLOYMENT
 from torca.store import DB_NAME, MIGRATIONS, Store
 from torca.testing.fake_prefect_io import FakePrefectIO
@@ -41,6 +41,16 @@ FILE: dict[str, tuple[int, int | None]] = {
 #: What a person stored with `torca project set` before: weight of p2, no limit for p4.
 STORED: dict[str, dict[str, int | None]] = {"p2": {"weight": 3}, "p4": {"max_running": None}}
 RUNNING = {"p1": 2, "p3": 1, "p4": 1, "p5": 2}
+
+
+def _fold(
+    store: Store, config: TorcaConfig, pauses: list[Pause] | None = None
+) -> tuple[list[queue_store.Queue], list[Pause]]:
+    """The routes' queues, then the fold as the intake pass runs it; the pauses it copies."""
+    copied: list[Pause] = []
+    queue_store.ensure_route_queues(store, config)
+    made = queue_store.fold_projects(store, config, pauses=pauses or [], copy_pauses=copied.extend)
+    return made, copied
 
 
 def _config() -> TorcaConfig:
@@ -182,6 +192,11 @@ def _new_starts(
 ) -> list[int]:
     """The tickets the intake pass starts, in order, with ``free`` free slots; the running tickets
     have their runs, tagged with the queue they had before the upgrade."""
+    deps = _deps(store, config, free, run_queue)
+    return [int(c.item.ref.id) for c in intake_pass(deps, dry_run=True).selected]
+
+
+def _deps(store: Store, config: TorcaConfig, free: int, run_queue: dict[str, str]) -> IntakeDeps:
     prefect = FakePrefectIO(installation="inst01", clock=lambda: NOW)
     used = sum(RUNNING.values())
     prefect.publish_host_report(
@@ -218,14 +233,13 @@ def _new_starts(
         from torca.prefect_io import StateType
 
         prefect.set_run_state(created.id, StateType.RUNNING)
-    deps = IntakeDeps(
+    return IntakeDeps(
         config=config,
         tracker=TicketsTracker(store=store),
         prefect=prefect,
         store=store,
         clock=lambda: NOW,
     )
-    return [int(c.item.ref.id) for c in intake_pass(deps, dry_run=True).selected]
 
 
 def _expected(
@@ -268,7 +282,7 @@ def test_the_upgrade_starts_the_same_tickets_in_the_same_order(
 
     # Before the upgrade the old function chose; here its copy, from the same rows.
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
-    queue_store.ensure_route_queues(store, config)
+    _fold(store, config)
     for free in range(1, 13):
         want = _expected(store, config, weights, caps, free)
         assert len(want) >= free
@@ -279,7 +293,7 @@ def test_a_project_rule_store_gets_one_queue_per_project_with_a_ticket(tmp_path:
     config = _config()
     _old_store(tmp_path / DB_NAME, queues_in_use=False)
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
-    made = queue_store.ensure_route_queues(store, config)
+    made, _ = _fold(store, config)
     assert sorted(q.name for q in made) == ["p1", "p2", "p3", "p4", "p5"]
     by_name = {q.name: q for q in queue_store.list_queues(store)}
     assert by_name["p2"].weight == 3  # the stored weight, not the file's 2
@@ -295,10 +309,10 @@ def test_a_project_rule_store_gets_one_queue_per_project_with_a_ticket(tmp_path:
     with store.read() as db:
         assert db.execute("SELECT count(*) FROM project_settings").fetchone()[0] == 2
     # Once only: a second pass makes and changes nothing.
-    assert queue_store.ensure_route_queues(store, config) == []
+    assert _fold(store, config)[0] == []
     with store.read() as db:
         before = db.execute("SELECT count(*) FROM queue_events").fetchone()[0]
-    queue_store.ensure_route_queues(store, config)
+    _fold(store, config)
     with store.read() as db:
         assert db.execute("SELECT count(*) FROM queue_events").fetchone()[0] == before
 
@@ -308,7 +322,7 @@ def test_a_queue_rule_store_keeps_its_queues(tmp_path: Path) -> None:
     _old_store(tmp_path / DB_NAME, queues_in_use=True)
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
     before = [q.settings() for q in queue_store.list_queues(store)]
-    assert queue_store.ensure_route_queues(store, config) == []
+    assert _fold(store, config)[0] == []
     assert [q.settings() for q in queue_store.list_queues(store)] == before
     assert all(q.closed_at is None for q in queue_store.list_queues(store))
 
@@ -325,7 +339,7 @@ def test_empty_queues_of_the_old_rule_are_closed_not_deleted(tmp_path: Path) -> 
             (stamp, stamp),
         )
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
-    queue_store.ensure_route_queues(store, config)
+    _fold(store, config)
     by_name = {q.name: q for q in queue_store.list_queues(store)}
     assert by_name["gpu"].closed_at is not None
     assert by_name["gpu"].deleted_at is None
@@ -337,7 +351,7 @@ def test_empty_queues_of_the_old_rule_are_closed_not_deleted(tmp_path: Path) -> 
 def test_a_new_store_makes_no_queue_and_closes_none(tmp_path: Path) -> None:
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
     config = _config()
-    queue_store.ensure_route_queues(store, config)
+    _fold(store, config)
     assert [q.name for q in queue_store.list_queues(store)] == ["default"]
     with store.read() as db:
         row = db.execute("SELECT in_use, done_at FROM queue_upgrade").fetchone()
@@ -352,7 +366,7 @@ def test_backup_and_restore_keep_the_upgrade(tmp_path: Path) -> None:
     config = _config()
     _old_store(tmp_path / "data" / DB_NAME, queues_in_use=False)
     store = Store(tmp_path / "data" / DB_NAME, clock=lambda: NOW)
-    queue_store.ensure_route_queues(store, config)
+    _fold(store, config)
     data = store.path.parent
     (tmp_path / "config").mkdir()
     folder, _ = backup.create_backup(data, tmp_path / "config", target=tmp_path / "backups")
@@ -363,6 +377,155 @@ def test_backup_and_restore_keep_the_upgrade(tmp_path: Path) -> None:
     assert _stored(restored, "p1") is not None
     with restored.read() as db:
         assert db.execute("SELECT done_at FROM queue_upgrade").fetchone()[0] is not None
+
+
+def _hold(store: Store, **columns: str) -> None:
+    """What a person set with ``torca queue set`` on the route queue of the old store."""
+    with store.transaction() as db:
+        for name, value in columns.items():
+            db.execute(f"UPDATE queues SET {name} = ? WHERE id = 'q_route1'", (value,))  # noqa: S608
+            db.execute(
+                "INSERT INTO queue_events (queue_id, ts, actor, what, old_json, new_json)"
+                " VALUES ('q_route1', ?, ?, 'set', '{}', ?)",
+                (_stamp(0), ME, f'{{"{name}": "x"}}'),
+            )
+
+
+def test_the_new_queues_take_the_machines_and_base_of_the_queue_they_came_from(
+    tmp_path: Path,
+) -> None:
+    config = _config()
+    _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    _hold(store, machines='["worker-1"]', base="develop")
+    with store.transaction() as db:  # tickets a person moved: to a twin queue, to a different one
+        for qid, name, machines in (
+            ("q_twin01", "twin", '["worker-1"]'),
+            ("q_other1", "other", '["worker-2"]'),
+        ):
+            db.execute(
+                "INSERT INTO queues (id, name, priority, weight, is_default, created_at,"
+                " created_by, changed_at, changed_by, machines, base) VALUES (?, ?, 'normal', 1,"
+                " 0, ?, ?, ?, ?, ?, 'develop')",
+                (qid, name, _stamp(0), ME, _stamp(0), ME, machines),
+            )
+        ids = [r[0] for r in db.execute("SELECT id FROM tickets WHERE project = 'p1' ORDER BY id")]
+        db.execute(
+            "INSERT INTO ticket_queues (ticket_id, queue_id) VALUES (?, 'q_twin01')", (ids[0],)
+        )
+        db.execute(
+            "INSERT INTO ticket_queues (ticket_id, queue_id) VALUES (?, 'q_other1')", (ids[1],)
+        )
+    made, _ = _fold(store, config)
+    assert made
+    assert {(q.machines, q.base) for q in made} == {(("worker-1",), "develop")}
+    p1 = next(q for q in made if q.name == "p1")
+    with store.read() as db:
+        moved = dict(db.execute("SELECT ticket_id, queue_id FROM ticket_queues").fetchall())
+    assert ids[0] not in moved  # the twin has the same machines and base: the project's queue
+    assert moved[ids[1]] == "q_other1"  # other machines: the person's choice stays
+    assert p1.id not in moved.values()
+
+
+def test_the_active_pauses_of_a_queue_go_to_the_queues_made_out_of_it(tmp_path: Path) -> None:
+    config = _config()
+    _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+
+    def pause(scope: str, until: datetime | None) -> Pause:
+        return Pause(
+            scope=PauseScope.parse(scope),
+            reason=PauseReason.MANUAL,
+            since=NOW - timedelta(hours=1),
+            until=until,
+            set_by=ME,
+            note="hold",
+        )
+
+    live = pause("queue:q_route1", None)
+    over = pause("queue:q_route1", NOW - timedelta(minutes=1))
+    other = pause("project:p1", None)
+    made, copied = _fold(store, config, [live, over, other])
+    assert sorted(str(p.scope) for p in copied) == sorted(f"queue:{q.id}" for q in made)
+    assert {(p.reason, p.set_by, p.until, p.note) for p in copied} == {
+        (live.reason, live.set_by, None, "hold")
+    }
+
+
+def test_a_pause_that_cannot_be_copied_leaves_the_fold_undone(tmp_path: Path) -> None:
+    config = _config()
+    _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    queue_store.ensure_route_queues(store, config)
+    held = Pause(
+        scope=PauseScope("queue", "q_route1"), reason=PauseReason.MANUAL, since=NOW, set_by=ME
+    )
+
+    def fail(_: list[Pause]) -> None:
+        raise OSError("prefect is down")
+
+    with pytest.raises(OSError, match="prefect is down"):
+        queue_store.fold_projects(store, config, pauses=[held], copy_pauses=fail)
+    assert queue_store.fold_pending(store)
+    assert [q.name for q in queue_store.list_queues(store)] == ["default"]
+
+
+def test_the_intake_pass_folds_and_a_paused_queue_keeps_its_tickets_held(tmp_path: Path) -> None:
+    config = _config()
+    _, run_queue = _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    queue_store.ensure_route_queues(store, config)
+    deps = _deps(store, config, 12, run_queue)
+    # Only the running tickets are in the old queue's runs; pause the old queue.
+    deps.prefect.update_pauses(
+        lambda env: env.model_copy(
+            update={
+                "pauses": [
+                    Pause(
+                        scope=PauseScope("queue", "q_route1"),
+                        reason=PauseReason.MANUAL,
+                        since=NOW - timedelta(hours=1),
+                        set_by=ME,
+                    )
+                ]
+            }
+        )
+    )
+    plan = intake_pass(deps)
+    assert plan.selected == []
+    assert not queue_store.fold_pending(store)
+    new = {q.id for q in queue_store.list_queues(store) if q.id != "q_route1" and q.name[0] == "p"}
+    scopes = {str(p.scope) for p in deps.prefect.read_pauses().pauses}
+    assert scopes == {"queue:q_route1", *(f"queue:{i}" for i in new)}
+
+
+def test_a_failing_fold_starts_nothing_and_is_logged_as_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = _config()
+    _, run_queue = _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    queue_store.ensure_route_queues(store, config)
+    deps = _deps(store, config, 12, run_queue)
+
+    def boom(*_: object, **__: object) -> None:
+        raise queue_store.QueueConflict("no")
+
+    monkeypatch.setattr(queue_store, "fold_projects", boom)
+    with caplog.at_level("ERROR"):
+        assert intake_pass(deps).selected == []
+    assert any(r.levelname == "ERROR" and "one rule" in r.message for r in caplog.records)
+    assert queue_store.fold_pending(store)  # the next pass tries again
+
+
+def test_a_dry_run_and_the_queue_commands_do_not_fold(tmp_path: Path) -> None:
+    config = _config()
+    _, run_queue = _old_store(tmp_path / DB_NAME, queues_in_use=False)
+    store = Store(tmp_path / DB_NAME, clock=lambda: NOW)
+    queue_store.ensure_route_queues(store, config)  # what `torca queue list` runs
+    intake_pass(_deps(store, config, 12, run_queue), dry_run=True)
+    assert queue_store.fold_pending(store)
+    assert [q.name for q in queue_store.list_queues(store)] == ["default"]
 
 
 # ---------------------------------------------------------------------------- project weight

@@ -967,6 +967,31 @@ def _follow_trackers(deps: IntakeDeps) -> None:
         _log.warning("tracker priorities not applied this pass: %s", exc)
 
 
+def _fold_projects(deps: IntakeDeps, pauses: Sequence[Pause]) -> Sequence[Pause] | None:
+    """The one-time step of the upgrade to one rule (``queue_store.fold_projects``), run here
+    because the pauses are read here: the pauses of a queue go to the queues made out of it before
+    any ticket is planned. Returns the pauses to plan with (read again after a fold); ``None``,
+    with an error logged, when it raised: this pass starts nothing and the next one tries again."""
+
+    def copy(new: list[Pause]) -> None:
+        def add(env: PausesEnvelope) -> PausesEnvelope:
+            held = list(env.pauses)
+            for pause in new:
+                held = add_pause(held, pause)
+            return env.model_copy(update={"pauses": held})
+
+        deps.prefect.update_pauses(add)
+
+    try:
+        if not queue_store.fold_pending(deps.store):
+            return pauses
+        queue_store.fold_projects(deps.store, deps.config, pauses=pauses, copy_pauses=copy)
+        return list(deps.prefect.read_pauses().pauses)
+    except Exception as exc:
+        _log.error("the upgrade to one rule failed, no ticket is started in this pass: %s", exc)
+        return None
+
+
 def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     """Run one intake pass and return what it did (or, with ``dry_run``, would do).
 
@@ -987,7 +1012,13 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
     candidates, unmatched, failed = _candidates(items, cfg, deps.installation_id(), deps)
     now = deps.clock()
     would_pause = _enforce_budgets(deps, now, dry_run)
-    pauses = [*deps.prefect.read_pauses().pauses, *would_pause]
+    read = list(deps.prefect.read_pauses().pauses)
+    pauses = [*read, *would_pause]
+    if not dry_run:
+        folded = _fold_projects(deps, read)
+        if folded is None:
+            return Plan()
+        pauses = [*folded, *would_pause]
     reports = list(deps.prefect.read_host_reports().values())
     unstarted_runs = deps.prefect.find_runs(["torca"], _UNSTARTED)
     unstarted = _unstarted_by_route(unstarted_runs)

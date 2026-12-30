@@ -21,7 +21,7 @@ from torca import queues as rules
 from torca.bases import check_base
 from torca.config.schema import TorcaConfig
 from torca.machines import check_selectors
-from torca.model import ItemState
+from torca.model import ItemState, Pause, PauseScope
 from torca.queue_spec import QueueSpec
 from torca.store import Store, Ticket
 
@@ -43,6 +43,7 @@ __all__ = [
     "delete_queue",
     "ensure_route_queues",
     "find_queue",
+    "fold_pending",
     "fold_projects",
     "hand_over_in",
     "list_queues",
@@ -1257,11 +1258,10 @@ def _route_queue_name(db: sqlite3.Connection, route: str, now: datetime, *, defa
 def ensure_route_queues(
     store: Store, config: TorcaConfig, *, rng: random.Random | None = None
 ) -> list[Queue]:
-    """The queues of the configured routes and the default queue (:func:`_ensure_routes`), then
-    the one-time step of the upgrade to one rule (:func:`fold_projects`). Returns the queues made.
-    """
-    made = _ensure_routes(store, config, rng=rng)
-    return [*made, *fold_projects(store, config, rng=rng)]
+    """The queues of the configured routes and the default queue (:func:`_ensure_routes`). It
+    does not fold the projects (:func:`fold_projects`): that needs the pauses, so only the intake
+    pass runs it, and a command that reads changes nothing more. Returns the queues made."""
+    return _ensure_routes(store, config, rng=rng)
 
 
 def _ensure_routes(
@@ -1340,8 +1340,40 @@ def _ensure_routes(
 _FOLD_STATES = (ItemState.HELD, ItemState.READY, ItemState.CLAIMED, ItemState.RUNNING)
 
 
+def fold_pending(store: Store) -> bool:
+    """True while the one-time step of the upgrade (:func:`fold_projects`) is still to be done."""
+    with store.read() as db:
+        if (
+            db.execute("SELECT 1 FROM sqlite_master WHERE name = 'queue_upgrade'").fetchone()
+            is None
+        ):
+            return False
+        row = db.execute("SELECT done_at FROM queue_upgrade WHERE id = 1").fetchone()
+        return row is not None and row["done_at"] is None and _default(db) is not None
+
+
+def _queue_pauses(pauses: Sequence[Pause], queue_id: str, now: datetime) -> list[Pause]:
+    scope = PauseScope("queue", queue_id)
+    return [p for p in pauses if p.scope == scope and p.active_at(now)]
+
+
+def _hold_of(queue: Queue, pauses: Sequence[Pause], now: datetime) -> tuple[object, ...]:
+    """What a queue's tickets are held by: its machines, base and active pauses (reason, who,
+    until)."""
+    held = sorted(
+        (p.reason.value, p.set_by, "" if p.until is None else p.until.isoformat())
+        for p in _queue_pauses(pauses, queue.id, now)
+    )
+    return (queue.machines, queue.base, held)
+
+
 def fold_projects(
-    store: Store, config: TorcaConfig, *, rng: random.Random | None = None
+    store: Store,
+    config: TorcaConfig,
+    *,
+    pauses: Sequence[Pause],
+    copy_pauses: Callable[[list[Pause]], None],
+    rng: random.Random | None = None,
 ) -> list[Queue]:
     """The one-time step of the upgrade to one rule (``docs/ticket-queues.md``), run once, in one
     transaction, by the first pass that has the configuration. Returns the queues it made.
@@ -1353,7 +1385,12 @@ def fold_projects(
     project is stored in it; a ticket of it that a person had moved to another queue goes back
     to it, or the order would change. Then every queue but the default that holds no project and
     no such ticket is closed (never deleted). Otherwise the queues stay as they are. Either way the
-    step is marked done; it never runs again."""
+    step is marked done; it never runs again.
+
+    The new queue takes the machines and base of the queue the project's tickets were in, and
+    ``copy_pauses`` gets the active pauses of that queue, moved to the new one, before the step is
+    marked done (it raises: nothing is folded). ``pauses`` are the ones now in force. A ticket
+    a person had put in a queue whose machines, base or pauses differ keeps that queue."""
     from torca import project_store
 
     with store.read() as db:
@@ -1383,7 +1420,10 @@ def fold_projects(
                 )
             ]
             values = project_store.values_in_effect(config, project_store.stored_in(db))
+            lookup = _queue_map(db, config)
+            copied: list[Pause] = []
             for project in projects:
+                source = lookup.project_queue(project)
                 found = values.get(project)
                 weight = 1 if found is None else found.weight
                 limit = None if found is None else found.max_running
@@ -1399,16 +1439,36 @@ def fold_projects(
                     now=now,
                     actor=UPGRADE_ACTOR,
                 )
+                if source.machines is not None:
+                    db.execute(
+                        "UPDATE queues SET machines = ? WHERE id = ?",
+                        (json.dumps(list(source.machines)), queue_id),
+                    )
+                if source.base is not None:
+                    db.execute("UPDATE queues SET base = ? WHERE id = ?", (source.base, queue_id))
                 queue = _get(db, queue_id)
                 _event(db, queue_id, now, UPGRADE_ACTOR, "add", {}, queue.settings())
                 made.append(queue)
+                copied += [
+                    p.model_copy(
+                        update={"scope": PauseScope("queue", queue_id), "changed_at": None}
+                    )
+                    for p in _queue_pauses(pauses, source.id, now)
+                ]
                 old = _assign(db, "project_queues", "project", [project], queue, now, UPGRADE_ACTOR)
                 if old:
                     _event(
                         db, queue_id, now, UPGRADE_ACTOR, "assign",
                         {"projects": old}, {"projects": {project: queue_id}},
                     )  # fmt: skip
-                _regroup_tickets(db, project, marks, queue_id, now)
+                same = {
+                    q.id
+                    for q in lookup.queues.values()
+                    if _hold_of(q, pauses, now) == _hold_of(source, pauses, now)
+                }
+                _regroup_tickets(db, project, marks, queue_id, now, same)
+            if copied:
+                copy_pauses(copied)
             _close_empty(db, config, {q.id for q in made}, now)
         db.execute("UPDATE queue_upgrade SET done_at = ? WHERE id = 1", (_stamp(now),))
     return [_reread(store, q.id) for q in made]
@@ -1420,10 +1480,16 @@ def _reread(store: Store, queue_id: str) -> Queue:
 
 
 def _regroup_tickets(
-    db: sqlite3.Connection, project: str, marks: str, queue_id: str, now: datetime
+    db: sqlite3.Connection,
+    project: str,
+    marks: str,
+    queue_id: str,
+    now: datetime,
+    same: set[str],
 ) -> None:
     """Forget the queue a person gave to a ticket of ``project`` that is not finished: the
-    project's queue holds it, as the project did in the share before."""
+    project's queue holds it, as the project did in the share before. A ticket in a queue not in
+    ``same`` (other machines, base or pauses) keeps it."""
     moved = db.execute(
         "SELECT ticket_id, queue_id FROM ticket_queues WHERE queue_id != ? AND ticket_id IN"  # noqa: S608
         f" (SELECT id FROM tickets WHERE project = ? AND state IN ({marks}))",
@@ -1431,6 +1497,8 @@ def _regroup_tickets(
     ).fetchall()
     by_queue: dict[str, dict[str, str]] = {}
     for r in moved:
+        if r["queue_id"] not in same:
+            continue
         db.execute("DELETE FROM ticket_queues WHERE ticket_id = ?", (r["ticket_id"],))
         by_queue.setdefault(r["queue_id"], {})[str(r["ticket_id"])] = r["queue_id"]
     for old_queue, tickets in by_queue.items():

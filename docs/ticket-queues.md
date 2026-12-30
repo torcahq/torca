@@ -81,15 +81,19 @@ torca queue set product --max-running 6
 
 Before this version two rules chose: the fair share over projects, used until a person made a queue or changed a
 queue's priority, weight or limit, and the queue rule with a second level of projects inside each queue. Now there is
-the one rule above. The first pass of the Bridge after the upgrade works out which rule was in use and changes the
+the one rule above. The first intake pass of the Bridge after the upgrade (not `torca intake --dry-run` and not
+`torca queue list`, which change nothing) works out which rule was in use and changes the
 store once; it changes no order:
 
 - **The project rule was in use** (no person ever made a queue or changed a queue's priority, weight or limit): for
   each project that has a ticket held, ready, claimed or running, one queue is made, named after the project (made
   valid as a route's name is), with the weight and max running of the project in effect (a value set with
   `torca project set` before wins over the file), priority `normal`, marked as made by a person. The project is
-  stored in it. A ticket of such a project that a person had moved to another queue is in the project's queue again,
-  or the order would change. A queue that then holds no project and no ticket is **closed**, never deleted; the
+  stored in it. The new queue takes the machines and base branch of the queue the project's tickets were in, and
+  every pause of that queue that is in force (same reason, who and end) is copied to it before any ticket is
+  planned. A ticket of such a project that a person had moved to another queue is in the project's queue again, or
+  the order would change, unless that queue has other machines, another base or other pauses: then the ticket stays
+  where the person put it. A queue that then holds no project and no ticket is **closed**, never deleted; the
   default queue stays the default. Each of these is a queue event of the actor `torca:upgrade`.
 - **The queue rule was in use**: the queues stay as they are. The level of projects inside a queue goes: **a queue
   that holds several projects is now one line**, where its projects used to share it by their weights.
@@ -97,7 +101,8 @@ store once; it changes no order:
 Either way, a project's stored `weight` and `max_running` stay in the store and are not used. `torca project set
 --weight` and `--max-running` (and `--reset` of them) are refused with a message that names `torca queue set`;
 `weight` and `max_running` in `[projects.<p>]` are a warning of `torca config validate`. Runs submitted before the
-upgrade count for the queue their ticket is in now, not for the queue in their tag.
+upgrade count for the queue their ticket is in now, not for the queue in their tag. If the step fails, or the pauses
+cannot be read, that pass starts no ticket, says why at error level, and the next pass tries again.
 
 ### Why a ticket waits
 

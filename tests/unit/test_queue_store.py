@@ -623,6 +623,7 @@ def test_previous_store_migrates_and_intake_selects_the_same(
         assert Store._version(db) == len(MIGRATIONS)
         assert db.execute("SELECT count(*) FROM queues").fetchone()[0] == 0
     queue_store.ensure_route_queues(new, config)
+    queue_store.fold_projects(new, config, pauses=[], copy_pauses=lambda _: None)
     assert names(new) == ["api", "default", "gpu", "web"]  # one per project; "gpu" is closed
     assert sorted(_intake(new, config)) == sorted(expected)
 
