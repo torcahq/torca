@@ -16,6 +16,7 @@ from torca.control import ticket_summary, tickets
 from torca.mcp import server
 from torca.mcp.common import UNTRUSTED_NOTICE
 from torca.model import ItemState, Pause, PauseReason
+from torca.plan import REASON_CODES
 from torca.prefect_io import LogLine, StateType, key_tag
 from torca.store import Store
 
@@ -166,6 +167,54 @@ def test_ready_paused_without_a_stored_reason(store: Store, bridge: FakePrefectI
     assert answer["reason"]["code"] == "paused"
     assert "torca resume repo:api" in answer["next"][1]
     assert all("pause list" not in line for line in answer["next"])
+
+
+def raw_event(store: Store, ticket_id: int, kind: str, body: str) -> None:
+    """A stored event as an older version wrote it, without the store's own redaction."""
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO ticket_events (ticket_id, ts, kind, body, data_json)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (ticket_id, WHEN.isoformat(), kind, body, "{}"),
+        )
+
+
+SLOT = {"full", "machines", "max_claims", "cap"}
+
+
+@pytest.mark.parametrize("code", [c for c in REASON_CODES if c != "paused"])
+def test_next_matches_the_wait_code(store: Store, code: str) -> None:
+    ticket_id = make(store, ItemState.READY)
+    other = make(store, ItemState.READY)
+    args = {"tickets": [other]} if code == "after" else {}
+    if code == "overlap":
+        args = {}  # no ticket named: it must not promise a slot
+    store.replace_wait_reasons({ticket_id: (code, args, f"why-{code}")}, WHEN)
+    answer = shown(ticket_id)
+    joined = " ".join(answer["next"])
+    if code != "after":  # that one names the ticket it waits for instead
+        assert f"why-{code}" in joined
+    assert ("slot is free" in joined) == (code in SLOT)
+    if code in ("no_project", "no_machine", "other", "budget"):
+        assert "do not retry" in joined
+        assert "torca status" in joined
+    if code == "quota":
+        assert "quota window" in joined
+    if code in ("after", "overlap"):
+        assert "slot is free" not in joined
+
+
+def test_blocked_flag_is_redacted_before_it_is_cut(store: Store) -> None:
+    ticket_id = make(store, ItemState.BLOCKED, runs=1, attempts=1)
+    raw_event(store, ticket_id, "flag", "x" * 285 + GHP + " tail")
+    assert GHP[:8] not in json.dumps(shown(ticket_id)["reason"])
+
+
+def test_history_is_redacted_before_it_is_cut(store: Store) -> None:
+    ticket_id = make(store, ItemState.HELD)
+    raw_event(store, ticket_id, "comment", "y" * 285 + GHP + " tail")
+    rows = shown(ticket_id, include=["history"])["history"]
+    assert GHP[:8] not in json.dumps(rows)
 
 
 def test_running_ticket_has_its_run(store: Store) -> None:

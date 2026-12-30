@@ -273,7 +273,7 @@ def _reason(
         )
     if state is ItemState.BLOCKED:
         text = flags[-1] if flags else BLOCKED_TEXT
-        return ReasonView(code="blocked", text=redact(_cut(text, 300)), ticket=None, path=None)
+        return ReasonView(code="blocked", text=_cut(redact(text), 300), ticket=None, path=None)
     if state is ItemState.RETRY:
         return ReasonView(
             code="retry", text="waits to run again after a failure", ticket=None, path=None
@@ -373,6 +373,9 @@ def _installation(ctx: tickets_control._Context) -> str:
     )
 
 
+_SLOT_CODES = frozenset({"full", "machines", "max_claims", "cap"})
+
+
 def _next(
     ticket: Ticket,
     reason: ReasonView | None,
@@ -399,7 +402,23 @@ def _next(
                 "A person sees the pauses with: torca status",
                 f"Lift this one with: torca resume {pause}",
             ]
-        return ["Caller: wait; it starts when a slot is free."]
+        if reason.code in _SLOT_CODES:
+            return [f"Caller: wait; it starts when a slot is free ({reason.text})."]
+        if reason.code in ("after", "overlap"):
+            return [
+                f"Caller: wait; it starts when the ticket it waits for is done ({reason.text})."
+            ]
+        if reason.code == "budget":
+            return [
+                f"A person raises the budget or waits for its reset: torca status ({reason.text})",
+                "Caller: do not retry; report it to a person.",
+            ]
+        if reason.code == "quota":
+            return [f"Caller: wait for the quota window to reopen ({reason.text}); then ask again."]
+        return [
+            f"A person fixes the configuration: torca status ({reason.text})",
+            "Caller: do not retry; report it to a person.",
+        ]
     if state in (ItemState.CLAIMED, ItemState.RUNNING):
         return ["Caller: wait for the run to end and ask again."]
     if state is ItemState.RETRY:
@@ -546,7 +565,7 @@ def answer(config_path: str | None, ticket_id: int, include: Collection[str] = (
     history = None
     if "history" in wanted:
         history = [
-            HistoryRow(at=e.ts, kind=e.kind, text=redact(_cut(e.body, _EVENT_TEXT_CHARS)))
+            HistoryRow(at=e.ts, kind=e.kind, text=_cut(redact(e.body), _EVENT_TEXT_CHARS))
             for e in ctx.store.ticket_events(ticket.id)[-HISTORY_SHOWN:]
         ]
     return ShortAnswer(
