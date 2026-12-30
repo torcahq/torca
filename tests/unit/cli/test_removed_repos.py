@@ -95,42 +95,6 @@ def test_validate_shows_the_warnings_and_still_passes(config_folder: Path) -> No
     assert {w["key"] for w in view["warnings"]} == {"repos", "projects.api.promote"}
 
 
-BATCH = """
-[publishers.gh]
-type = "github"
-token = "env:TORCA_FAKE_TOKEN"
-
-[projects.api]
-repo = "https://example.org/example-org/api.git"
-publisher = "gh"
-promote_via = "gh"
-
-[projects.api.gate]
-enabled = true
-mode = "batch"
-"""
-
-
-def test_gate_mode_batch_loads_with_a_warning_that_it_lands_nothing(
-    config_folder: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    path = write(config_folder, "torca.toml", BATCH)
-    config = load_config(path)
-    assert config.projects["api"].gate.mode == "batch"  # kept, not dropped
-    [(_, key, message)] = removed_settings(path)
-    assert key == "projects.api.gate.mode"
-    assert "lands nothing" in message
-    assert "projects.api.gate.mode" in caplog.text
-
-
-def test_validate_warns_about_gate_mode_batch(config_folder: Path) -> None:
-    write(config_folder, "torca.toml", BATCH)
-    result = CliRunner().invoke(app, ["--json", "config", "validate"])
-    assert result.exit_code == 0, result.output
-    keys = [w["key"] for w in json.loads(result.stdout)["warnings"]]
-    assert keys == ["projects.api.gate.mode"]
-
-
 def test_the_path_of_an_old_repos_table_is_kept_for_backup(config_folder: Path) -> None:
     path = write(config_folder, "torca.toml", '[repos]\npath = "/srv/code"\n')
     assert load_config(path).legacy_repos_path == "/srv/code"

@@ -431,7 +431,7 @@ def _epoch(value: float | None) -> datetime | None:
 def _never_prompts(ev: ClaudeEvidence) -> bool:
     """Whether the session ran with ``bypassPermissions``. A refused call is then the work of a
     deny rule or a hook, for example the repository's own guard: the agent was told why and went
-    on, so its result counts and verify, review and the merge gate judge the work. In every other
+    on, so its result counts and verify, review judges the work. In every other
     mode a refusal is a prompt that nobody could answer."""
     return (ev.init or {}).get("permissionMode") == "bypassPermissions"
 

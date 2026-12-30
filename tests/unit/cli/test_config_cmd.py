@@ -125,7 +125,7 @@ def test_the_old_merger_settings_are_ignored_and_logged(
     good.write_text(GOOD + OLD_SETTINGS)
     config = load_config(good)
     assert "merger" not in config.model_dump()
-    assert "merge" in config.runners  # the runner of the batch train and the rebuild stays
+    assert "merge" in config.runners  # the runner of the rebuild stays
     assert "[projects.api.merger] is no longer part of torca" in caplog.text
 
 

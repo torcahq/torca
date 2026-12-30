@@ -93,7 +93,7 @@ store once; it changes no order:
   every pause of that queue that is in force (same reason, who and end) is copied to it before any ticket is
   planned. A ticket of such a project that a person had moved to another queue is in the project's queue again, or
   the order would change, unless that queue has other machines, another base or other pauses: then the ticket stays
-  where the person put it. A queue that then holds no project and no ticket is **closed**, never deleted; the
+  where the person put it. A ticket that its own `route` put in such a queue stays there too. A queue that then holds no project and no ticket is **closed**, never deleted; the
   default queue stays the default. Each of these is a queue event of the actor `torca:upgrade`.
 - **The queue rule was in use**: the queues stay as they are. The level of projects inside a queue goes: **a queue
   that holds several projects is now one line**, where its projects used to share it by their weights.
@@ -191,7 +191,7 @@ so the Bridge cannot place a run itself:
 
 - Every run of a bound queue is submitted with the tag `torca-machines` next to `torca-queue:<id>`:
   the first run from intake, the next run of a ticket (retry) and the run the
-  reconciler submits for a claim without a run. Runs submitted without a ticket queue (a batch train's
+  reconciler submits for a claim without a run. Runs submitted without a ticket queue (old batch train
   jobs) are never marked.
 - The Bridge publishes the bindings and the labels in the Prefect variable `torca_machines` when they
   change and again at every intake pass, as it publishes the pauses. Workers read it at every poll that

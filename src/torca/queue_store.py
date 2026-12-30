@@ -1390,7 +1390,8 @@ def fold_projects(
     The new queue takes the machines and base of the queue the project's tickets were in, and
     ``copy_pauses`` gets the active pauses of that queue, moved to the new one, before the step is
     marked done (it raises: nothing is folded). ``pauses`` are the ones now in force. A ticket
-    a person had put in a queue whose machines, base or pauses differ keeps that queue."""
+    a person or its own route had put in a queue whose machines, base or pauses differ keeps that
+    queue."""
     from torca import project_store
 
     with store.read() as db:
@@ -1467,6 +1468,7 @@ def fold_projects(
                     if _hold_of(q, pauses, now) == _hold_of(source, pauses, now)
                 }
                 _regroup_tickets(db, project, marks, queue_id, now, same)
+                _keep_route_queues(db, lookup, project, marks, now, same)
             if copied:
                 copy_pauses(copied)
             _close_empty(db, config, {q.id for q in made}, now)
@@ -1504,6 +1506,38 @@ def _regroup_tickets(
     for old_queue, tickets in by_queue.items():
         _event(
             db, old_queue, now, UPGRADE_ACTOR, "assign",
+            {"tickets": tickets}, {"tickets": dict.fromkeys(tickets, queue_id)},
+        )  # fmt: skip
+
+
+def _keep_route_queues(
+    db: sqlite3.Connection,
+    lookup: QueueMap,
+    project: str,
+    marks: str,
+    now: datetime,
+    same: set[str],
+) -> None:
+    """Store the queue of each ticket of ``project`` that is not finished and that its own route put
+    in a queue not in ``same`` (other machines, base or pauses): once the project has a queue, that
+    one comes before the route, and the ticket would lose what holds it. ``lookup`` is the state
+    before the step."""
+    kept: dict[str, dict[str, None]] = {}
+    for (ticket_id,) in db.execute(
+        f"SELECT id FROM tickets WHERE project = ? AND state IN ({marks}) ORDER BY id",  # noqa: S608
+        [project, *[s.value for s in _FOLD_STATES]],
+    ).fetchall():
+        ticket = Store.find_ticket(db, ticket_id)
+        if ticket is None or ticket_id in lookup.tickets:
+            continue
+        queue = lookup.of(ticket)
+        if queue.id in same:
+            continue
+        _assign(db, "ticket_queues", "ticket_id", [ticket_id], queue, now, UPGRADE_ACTOR)
+        kept.setdefault(queue.id, {})[str(ticket_id)] = None
+    for queue_id, tickets in kept.items():
+        _event(
+            db, queue_id, now, UPGRADE_ACTOR, "assign",
             {"tickets": tickets}, {"tickets": dict.fromkeys(tickets, queue_id)},
         )  # fmt: skip
 

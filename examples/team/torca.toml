@@ -19,7 +19,7 @@ type = "claude_agent"
 [runners.codex]
 type = "codex_cli"
 
-# Workers push their branches and open pull requests; the Bridge reads pull requests and merges.
+# Workers push their branches and open pull requests; the Bridge reads pull requests (merging is not torca's job).
 [publishers.gh]
 type  = "github"
 token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca connect github`
@@ -27,13 +27,10 @@ token = "file:~/.config/torca/secrets/github-gh.token"    # written by `torca co
 [projects.app]
 repo        = "https://github.com/example-org/app.git"
 publisher   = "gh"
-promote_via = "gh"                         # the forge the merge gate works through
+promote_via = "gh"                         # the forge the Bridge reads pull requests through
 
 [projects.app.verify]
 commands = ["make test"]
-
-[projects.app.gate]
-enabled = true                             # merge pull requests one at a time, when CI is green
 
 [projects.site]
 repo        = "https://github.com/example-org/site.git"
