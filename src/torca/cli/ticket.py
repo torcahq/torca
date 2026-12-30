@@ -178,6 +178,8 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
             lines.append(f"  exists: ticket {t.id} ({t.state.value if t.state else '-'}); kept")
         waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
         lines.append(f"  waits on: {', '.join(waits) or '-'}")
+        lines += [f"  would wait: {_clean(w.text)}" for w in t.would_wait_for]
+        lines += [f"  note: {_clean(n)}" for n in t.wait_notes]
     lines += [f"warning: ticket {_clean(w.ref)}: {_clean(w.message)}" for w in view.warnings]
     return lines
 

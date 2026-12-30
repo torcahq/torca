@@ -4,9 +4,10 @@ from typing import TYPE_CHECKING, Any
 
 from torca.control import find as find_control
 from torca.control import storyimport, ticket_summary
+from torca.control import waits as waits_control
 from torca.mcp.common import adds, mcp_creator, quote_untrusted, read_only, tool_errors
 from torca.model import ItemState
-from torca.redact import redact
+from torca.redact import redact, redact_model
 from torca.storyfile import StoryFileError
 
 if TYPE_CHECKING:
@@ -50,6 +51,11 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
             plan = storyimport.read(config_path, "mcp", text=story_file, may_register=False)
         except StoryFileError as error:
             return {"added": False, "errors": _problems(error)}
+        # Read before adding: once added, the tickets would be their own rivals.
+        waits = {
+            ref: redact_model(w).model_dump(mode="json")
+            for ref, w in waits_control.check(plan).items()
+        }
         # Never approve: a person does that with `torca ticket approve --batch`.
         view = storyimport.create(plan, approve=False, created_by=mcp_creator())
     refs = view.model_dump(mode="json")["refs"]
@@ -59,6 +65,8 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
         "batch": view.batch,
         "tickets": view.tickets,
         "refs": refs,
+        "would_wait_for": {ref: w["would_wait_for"] for ref, w in waits.items()},
+        "wait_notes": {ref: w["wait_notes"] for ref, w in waits.items()},
         "created": sum(1 for r in refs.values() if r["created"]),
         "warnings": _warnings(plan),
         "approve_with": (

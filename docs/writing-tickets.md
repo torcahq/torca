@@ -183,6 +183,29 @@ tickets:
 - `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). With `touches` the ticket would
   wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
 
+## What a ticket would wait for
+
+`torca ticket add --from FILE --dry-run` (text and `--json`), the MCP tool `tickets_validate` and the answer of
+`tickets_add` say, per ticket, what it would wait for. Nothing is stored, no event is written and no forge is called;
+only the store and the Bridge's pauses are read. Each entry of `would_wait_for` has `kind`, `ticket` (a stored ticket's
+id, else `null`), `ref` (a ticket of the same file, else `null`), `path` and `text`:
+
+| `kind` | Meaning |
+|---|---|
+| `after` | a prerequisite that is not `done` yet: an id, `ref:<external_ref>`, or a `ref` of the file |
+| `overlap` | a ticket of the same repository and base branch that is in flight (`claimed`, `running`, `in_review`, `retry`), or an earlier ticket of the same file, whose paths overlap yours; `path` is your first entry that overlaps |
+| `ready_overlap` | a `held` or `ready` ticket with overlapping paths and the same or a higher priority: it may start first. A **hint**, its text starts with `hint:` |
+| `paused` | an active pause that covers the repository (`repo:`), the ticket's queue, or everything |
+
+The overlap is the rule of the intake pass ([landing](landing.md)): the same comparison of paths, the project's
+`hold_on_overlap` (off: no `overlap` and no `ready_overlap`) and `shared` paths, and the same base-branch rule (a ticket
+whose base is not known counts as the same). In a file, a ticket waits for the tickets before it with the same or a
+higher priority, not for those after it.
+
+`wait_notes` holds what the check cannot tell: a ticket without `touches` ("torca cannot tell what it overlaps"), and
+pauses that could not be read (the Bridge was not reachable within 3 seconds). A `touches` entry that names a whole top
+folder (`docs/`, `tests/**`) gives a warning: such a ticket waits for almost every other ticket of the repository.
+
 ## Handing tickets over with their queue
 
 A planner can name the [ticket queue](ticket-queues.md) of the tickets it writes, so that one command hands the work
