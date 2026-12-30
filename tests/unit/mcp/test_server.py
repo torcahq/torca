@@ -69,6 +69,9 @@ def test_tool_list_is_exact() -> None:
         assert sorted(t.name for t in tools) == sorted(
             [
                 "capacity",
+                "plan_show",
+                "queues_list",
+                "repos_list",
                 "ticket_show",
                 "tickets_add",
                 "tickets_find",
@@ -115,9 +118,14 @@ def test_guide_tool_matches_cli_guide() -> None:
         result = await client.call_tool("torca_guide", {})
         assert not result.is_error
         [content] = result.content
-        assert content.text + "\n" == cli.stdout  # type: ignore[union-attr]
+        text = content.text  # type: ignore[union-attr]
+        # The CLI's guide, then one line that names the look-up tools.
+        body, _, last = text.rpartition("\n\n")
+        assert body + "\n" == cli.stdout
+        assert "\n" not in last
+        assert all(name in last for name in ("repos_list", "queues_list", "plan_show"))
         resource = await client.read_resource(server.GUIDE_URI)
-        assert resource.contents[0].text + "\n" == cli.stdout  # type: ignore[union-attr]
+        assert resource.contents[0].text == text  # type: ignore[union-attr]
 
     session(check)
 
