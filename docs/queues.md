@@ -330,3 +330,6 @@ Run `torca bridge apply` again after the old runs have drained to retire the bar
 once every worker has restarted.
 
 Route names cannot contain `@`: it separates the route from the runner in a queue name.
+
+A waiting ticket's `model` can be changed with `torca ticket edit <id> --model M` ([changing a waiting
+ticket](writing-tickets.md#changing-a-waiting-ticket)); its route is chosen when the ticket is added.

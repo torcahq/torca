@@ -713,6 +713,76 @@ class Store:
             return _ticket(row), True
 
     @staticmethod
+    def edit_prerequisites(
+        db: sqlite3.Connection, ticket_id: int, after: Sequence[int | str]
+    ) -> list[int]:
+        """The ids ``after`` names for the existing ticket ``ticket_id``, in order.
+
+        Raises :class:`UnknownPrerequisite`, or :class:`DependencyCycle` when the ticket would
+        wait for itself, directly or through the prerequisites of its prerequisites.
+        """
+        ids = _prerequisites(db, after, None)
+        if ticket_id in ids:
+            raise DependencyCycle(f"ticket {ticket_id} cannot come after itself")
+        seen: set[int] = set()
+        todo = list(ids)
+        while todo:
+            current = todo.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            row = db.execute("SELECT after_json FROM tickets WHERE id = ?", (current,)).fetchone()
+            for nxt in json.loads(row["after_json"]) if row is not None else ():
+                if nxt == ticket_id:
+                    raise DependencyCycle(
+                        f"ticket {ticket_id} cannot come after ticket {current}: "
+                        f"ticket {current} already waits for it"
+                    )
+                todo.append(nxt)
+        return ids
+
+    @staticmethod
+    def edit_ticket(
+        db: sqlite3.Connection,
+        ticket_id: int,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        touches: Sequence[str] | None = None,
+        after: Sequence[int] | None = None,
+        overrides: TicketOverrides | None = None,
+        base: str | None = None,
+        clear_base: bool = False,
+    ) -> None:
+        """Write the given fields of a ticket inside a transaction; ``None`` leaves a field.
+
+        Checks nothing about the state and records no event: the caller reads the ticket in the
+        same transaction, and records who changed what.
+        """
+        sets: dict[str, object] = {}
+        if title is not None:
+            sets["title"] = title
+        if body is not None:
+            sets["body"] = body
+        if touches is not None:
+            paths = _TOUCHES.validate_python(list(touches))
+            sets["touches_json"] = json.dumps(paths) if paths else None
+        if after is not None:
+            sets["after_json"] = json.dumps(list(after))
+        if overrides is not None:
+            sets["overrides_json"] = overrides.model_dump_json(exclude_none=True)
+        if base is not None or clear_base:
+            sets["base"] = base
+        if not sets:
+            return
+        # The column names are the constants above; values go through the parameters.
+        assignments = ", ".join(f"{name} = ?" for name in sets)
+        db.execute(
+            f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
+            (*sets.values(), ticket_id),
+        )
+
+    @staticmethod
     def find_ticket(db: sqlite3.Connection, ticket_id: int) -> Ticket | None:
         """:meth:`get_ticket` inside an open connection or transaction."""
         row = db.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
