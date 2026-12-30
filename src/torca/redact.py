@@ -55,9 +55,9 @@ _SHAPES: tuple[str, ...] = (
     r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}",
     # AWS access key id.
     r"\bAKIA[0-9A-Z]{16}\b",
-    # torca Cloud connection tokens, torca host tokens and torca keys (`torca_c_…`, `torca_h_…`,
-    # `torca_dk_…`).
-    r"(?<![A-Za-z0-9_-])torca_(?:c|h|dk)_[A-Za-z0-9_-]{16,}",
+    # torca Cloud connection tokens, torca host and agent tokens and torca keys (`torca_c_…`,
+    # `torca_h_…`, `torca_a_…`, `torca_dk_…`).
+    r"(?<![A-Za-z0-9_-])torca_(?:c|h|a|dk)_[A-Za-z0-9_-]{16,}",
     # JSON Web Tokens (seen in recorded agent output).
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
     # PEM private keys: the whole block when its END line is there, else the header and the

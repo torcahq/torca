@@ -15,6 +15,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import httpx
 from starlette.applications import Starlette
@@ -29,12 +30,23 @@ from torca.gateway import github_token, proxy, tokens
 from torca.gateway.metrics_route import metrics_endpoint
 from torca.store import Store
 
-__all__ = ["TOKEN_CACHE_S", "TokenCache", "bearer_token", "create_app", "store_verifier"]
+if TYPE_CHECKING:
+    from torca.gateway.mcp_route import Authorize, McpEndpoint
+
+__all__ = [
+    "TOKEN_CACHE_S",
+    "TokenCache",
+    "bearer_token",
+    "create_app",
+    "store_agent_verifier",
+    "store_verifier",
+]
 
 TOKEN_CACHE_S = 10.0
 """A verified token is trusted this long without asking the store again, so a revoked token
 stops working within one worker poll interval."""
 
+MCP_PATH = "/mcp"
 _CACHE_ENTRIES = 1024
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
@@ -60,15 +72,26 @@ def store_verifier(store: Store) -> Callable[[str], str | None]:
     return verify
 
 
-class TokenCache:
+def store_agent_verifier(store: Store) -> Callable[[str], tokens.AgentIdentity | None]:
+    """:func:`torca.gateway.tokens.verify_agent` against ``store``, for a :class:`TokenCache`."""
+
+    def verify(token: str) -> tokens.AgentIdentity | None:
+        return tokens.verify_agent(store, token)
+
+    return verify
+
+
+class TokenCache[T]:
     """Verified tokens, kept for at most ``ttl`` seconds; refused tokens are not kept.
+
+    A host token maps to its host name, an agent token to its identity.
 
     Entries are keyed by a SHA-256 of the token, so the cache holds no token.
     """
 
     def __init__(
         self,
-        verify: Callable[[str], str | None],
+        verify: Callable[[str], T | None],
         *,
         ttl: float = TOKEN_CACHE_S,
         clock: Callable[[], float] = time.monotonic,
@@ -76,10 +99,10 @@ class TokenCache:
         self._verify = verify
         self._ttl = ttl
         self._clock = clock
-        self._entries: dict[bytes, tuple[str, float]] = {}
+        self._entries: dict[bytes, tuple[T, float]] = {}
 
-    async def host(self, token: str) -> str | None:
-        """The host of ``token``, or None if the token is unknown, wrong or revoked."""
+    async def host(self, token: str) -> T | None:
+        """What ``token`` verifies to (its host), or None if it is unknown, wrong or revoked."""
         key = hashlib.sha256(token.encode("utf-8")).digest()
         now = self._clock()
         hit = self._entries.get(key)
@@ -113,6 +136,8 @@ def create_app(
     metrics: Callable[[], str] | None = None,
     claims: Store | None = None,
     lender: github_token.Lender | None = None,
+    mcp: Callable[[Authorize], McpEndpoint] | None = None,
+    agent_verify: Callable[[str], tokens.AgentIdentity | None] | None = None,
 ) -> Starlette:
     """The gateway app, forwarding to ``prefect_url`` (the Prefect API URL, ending in ``/api``).
 
@@ -120,9 +145,14 @@ def create_app(
     ``clock`` times the token and metrics caches; ``metrics`` gives the text of ``/metrics``.
     With ``claims``, the store records which host took each
     job run (a host's accepted move to Pending); ``lender`` answers
-    ``POST /torca/v1/github-token`` (404 without one).
+    ``POST /torca/v1/github-token`` (404 without one). ``mcp`` makes the MCP endpoint at ``/mcp``
+    from the agent-token check (with ``agent_verify``); without it ``/mcp`` is not served.
     """
     cache = TokenCache(verify, clock=clock)
+    endpoint: McpEndpoint | None = None
+    if mcp is not None:
+        assert agent_verify is not None  # noqa: S101 - the two come together
+        endpoint = mcp(TokenCache(agent_verify, clock=clock).host)
     clients: list[httpx.AsyncClient] = []
 
     @asynccontextmanager
@@ -135,7 +165,11 @@ def create_app(
         )
         clients.append(client)
         try:
-            yield
+            if endpoint is None:
+                yield
+            else:
+                async with endpoint.lifespan():
+                    yield
         finally:
             clients.remove(client)
             await client.aclose()
@@ -189,8 +223,10 @@ def create_app(
         finally:
             log.info("WS %s closed host=%s", path, host)
 
+    mcp_routes = [] if endpoint is None else [Route(MCP_PATH, endpoint)]
     return Starlette(
         routes=[
+            *mcp_routes,
             Route("/healthz", healthz, methods=["GET", "HEAD"]),
             Route("/metrics", metrics_endpoint(authorize, metrics, clock=clock), methods=["GET"]),
             Route(

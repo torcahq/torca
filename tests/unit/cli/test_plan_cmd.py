@@ -87,6 +87,8 @@ def test_plan_json() -> None:
             "project": "app",
             "code": "paused",
             "reason": "paused: project:app until resumed",
+            "ticket": None,
+            "path": None,
         }
     ]
 

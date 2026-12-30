@@ -439,6 +439,8 @@ See [gateway.md](gateway.md).
 | `enabled` | boolean | `false` | `torca up` starts `torca gateway run` and keeps Prefect on loopback ([more](gateway.md#torca-up-with-the-gateway)) |
 | `listen` | string | `127.0.0.1:4220` | `HOST:PORT` the gateway listens on, plain HTTP ([more](gateway.md#proxy)) |
 | `prefect_url` | string | `[prefect] api_url` | the Prefect API the gateway forwards to, ending in `/api` |
+| `mcp` | bool | `false` | serve the MCP tools at `/mcp` to agents with an [agent token](mcp.md#over-http) (needs the `mcp` extra) |
+| `mcp_origins` | list of strings | `[]` | origins (for example `https://console.example.org`) a browser page may call `/mcp` from; a request without an `Origin` header, or from the gateway's own origin, needs no entry |
 
 ### torca.toml: `[tickets]`
 

@@ -6,6 +6,27 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.9.0 (2026-12-30)
+
+## Added
+
+- The MCP server has a new read-only tool, `changes_since`: what changed on tickets since a cursor (added, approved, held, started, in review, done, blocked, cancelled, requeued, retry, new pull request), oldest first, with one filter (`tickets`, `group`, `queue`, `repo` or `batch`), a `limit` and an optional `wait_s` (up to 50 seconds) that returns early on a change. A store migration (29) writes a `ticket.added` event for every new ready ticket, as held tickets already had a first row. (MCP-CHANGES)
+- The gateway serves the MCP tools at `/mcp` over streamable HTTP (stateless) when `[gateway] mcp = true` (off by default; needs the `mcp` extra, else the gateway says so at start and does not serve the path). Every request needs an agent token (`401` without a body otherwise), a request from a browser page of another origin is refused (`[gateway] mcp_origins` lists origins to allow), the body is limited to 1 MB, one token may hold at most 5 `changes_since` waits, and tickets are added with `created_by` `mcp:<token name>`; a token limited to repositories makes `tickets_validate` and `tickets_add` refuse a file that names another repository, and adds nothing from it. `torca mcp setup-line --url URL` prints the `claude mcp add` line for HTTP, with the token read from an environment variable. (MCP-HTTP)
+- The MCP server has three new read-only tools: `repos_list` (repositories with base branch, queue, the defaults a ticket gets and whether paused), `queues_list` (priority, weight, limit, counts, paused, closed) and `plan_show` (what the last pass starts next and what it holds back and why, with `repo`, `queue` and `limit`); `torca_guide` ends with a line that names them. `torca plan --json` also gives the ticket and file a wait reason names. (MCP-LOOK)
+- New `torca mcp token add NAME [--repo NAME]`, `list` and `revoke NAME-OR-PREFIX` (each with `--json`) make agent tokens: `torca_a_` and 43 characters that can only be used for MCP, limited to the repositories named when they were made, in a new table (store migration 30). A host token and an agent token never replace each other, and redaction knows the `torca_a_` prefix. (MCP-TOKENS)
+
+## Changed
+
+- **Change of behaviour:** the MCP tool `tickets_list` now returns short rows (`id`, `title`, `state`, `repo`, `queue`, `group`, `external_ref`, `priority`, `pr_url`, `updated_at`) with a `total`, and at most `limit` of them (default 20, at most 100) instead of every ticket with all its fields; the new `tickets_find` filters by repository, queue, state, group, your own id, branch, pull request and batch, counts per state and pages with `limit` and `offset`, newest change first; the MCP server now reports torca's version, and its tools are one module each in `torca/mcp/tools/`. (MCP-LISTS)
+- **Change of behaviour:** the MCP tool `ticket_show` now answers with one short summary (under 4 KB): why the ticket waits (`reason`), its `run`, what torca pushed (`result`: commit, branch, pull request, checks, from the run's own report and never from the agent's text), what failed (`failure`: `agent`, `checks`, `conflict`, `budget`, `timeout`, `quota`, `infrastructure` or `other`) and what can be done now (`next`). The body, the result summary, the log (last 40 lines), every run and the history are added with `include`; the old `include_summary` still works; the long answer with all its other fields is gone. `torca ticket show --short` (and `--short --json`) prints the same facts; without it the output does not change. `run.attempt` is `null` when it cannot be told (a requeued ticket, or a run that did not count). (MCP-TICKET-SUMMARY)
+- A story file can be added twice safely and can hold a fix ticket: a ticket may now give `external_ref` (a ticket whose `external_ref` exists is not added and not changed; the answer says per ref `id`, `created` and `state`, and a file whose tickets all exist adds nothing), `push_to`, `start_ref`, `timeout_s`, `max_turns` and `publisher`; `after` takes `ref:<external_ref>`; `push_to` with `touches` gives a warning. `ticket add --from`, `tickets_validate` and `tickets_add` carry the new facts beside the old keys. The `publisher` of a ticket picks the publisher of a new repository named by address (tickets of one new repository must agree; it is ignored for a known repository). A file `ref` that starts with `ref:` is now refused. (STORY-FIELDS)
+- The check before adding says what each ticket would wait for and because of which file: `would_wait_for` (`after`, `overlap`, `ready_overlap` as a hint, `paused`) and `wait_notes` in `ticket add --from --dry-run`, `tickets_validate` and `tickets_add`, by the same rule as the intake pass (`landing.first_overlap`); a ticket without `touches` gets a note, and `touches` that name a whole top folder get a warning. The check reads only. (STORY-WAITS)
+
+## Fixed
+
+- A ticket that stayed `in_review` after its pull request was closed, because a rebuild had replaced that pull request, now goes to `blocked` on the next reconcile pass, also when the pull request was already settled; no manual step is needed. `torca ticket cancel` now also cancels an `in_review` ticket; the pull request and its branch stay as they are. (REVIEW-STUCK)
+
+
 # torca 1.8.0 (2026-12-30)
 
 ## Added

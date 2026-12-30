@@ -182,6 +182,30 @@ def test_revoked_token_refused_within_10s(
     assert denied.value.status_code == 401
 
 
+def test_agent_token_refused_on_api_and_host_token_refused_for_agent(
+    client: TestClient, store: Store, token: str, clock: Clock
+) -> None:
+    from torca.gateway.app import TokenCache, store_agent_verifier
+
+    agent, _ = tokens.issue_agent(store, "planner", ["api"], "cli:octo-maintainer")
+    assert client.get("/api/flow_runs", headers=_auth(agent)).status_code == 401
+    assert client.get("/metrics", headers=_auth(agent)).status_code == 401
+    with pytest.raises(WebSocketDenialResponse):
+        client.websocket_connect("/api/events/in", headers=_auth(agent)).__enter__()
+
+    cache = TokenCache(store_agent_verifier(store), clock=clock)
+    assert asyncio.run(cache.host(token)) is None  # a host token is not an agent token
+    found = asyncio.run(cache.host(agent))
+    assert found is not None
+    assert (found.name, found.repos) == ("planner", ("api",))
+    # Revoked: still trusted from the cache for TOKEN_CACHE_S seconds, then refused.
+    store.revoke_agent_tokens(name="planner")
+    clock.now += TOKEN_CACHE_S - 1
+    assert asyncio.run(cache.host(agent)) is not None
+    clock.now += 1
+    assert asyncio.run(cache.host(agent)) is None
+
+
 def test_forward_get_post_stream(client: TestClient, token: str) -> None:
     got = client.get("/api/flows/a%2Fb?limit=5&x=%20", headers=_auth(token))
     assert got.status_code == 200

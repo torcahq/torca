@@ -37,6 +37,10 @@ torca hosts token revoke worker-1
 A revoked token is refused from then on; revoked tokens stay in the list. Every command takes
 `--json`. `revoke` exits with code 6 when no valid token matches.
 
+A **host token** (`torca_h_`) is not an **agent token** (`torca_a_`, [MCP](mcp.md#agent-tokens)): the gateway's
+`/api/...` and `/metrics` refuse an agent token with `401`, and the MCP check refuses a host token. The two share
+the code that makes, hashes, caches and revokes them, not the table.
+
 ## Proxy
 
 `torca gateway run` serves the gateway: the one inbound service of the Bridge. Prefect keeps
@@ -56,6 +60,7 @@ machine. It is configured in `torca.toml`:
 [gateway]
 listen = "127.0.0.1:4220"                   # HOST:PORT, plain HTTP
 prefect_url = "http://127.0.0.1:4210/api"   # unset means [prefect] api_url
+mcp = false                                 # true: also serve the MCP tools at /mcp (docs/mcp.md#over-http)
 ```
 
 What it does:

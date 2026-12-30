@@ -882,7 +882,9 @@ class _Pass:
         """With the repository's snapshot: does the pull request of ``item`` need its own read?
 
         No when the snapshot failed (asked again next pass, never read as closed), when the head
-        has an open pull request (open: nothing to do), or when it is settled.
+        has an open pull request (open: nothing to do), or when it is settled and a replacement
+        of this ticket's own may still come. A settled pull request does not hide a ticket that
+        has none: it is read once more, and the ticket leaves ``in_review``.
         """
         snapshot = self.pulls.snapshot(name, repo)
         if snapshot is None:
@@ -891,7 +893,9 @@ class _Pass:
         if snapshot.with_head(head) is not None or snapshot.with_url(pr_url) is not None:
             pull_snapshots.reopen(self.deps.store, pr_url, tid)
             return False
-        return not pull_snapshots.settled(self.deps.store, pr_url)
+        if not pull_snapshots.settled(self.deps.store, pr_url):
+            return True
+        return not landing_act.replacement_pending(self.deps.store, item)
 
     def _pr_moves(self, item: WorkItem, pr_url: str, state: str) -> None:
         ref = ItemRef(tracker=item.ref.tracker, id=item.ref.id)
@@ -908,15 +912,26 @@ class _Pass:
                 data={"pr_url": pr_url, "to": ItemState.DONE.value},
             )
         elif state == "closed":
-            if landing_act.superseded(self.deps.store, pr_url):
-                # A rebuild replaced it (docs/landing.md): not a rejection, and nothing more to
-                # ask until the ticket gets another pull request or this one is reopened.
+            replaced = landing_act.superseded(self.deps.store, pr_url)
+            if replaced and landing_act.replacement_pending(self.deps.store, item):
+                # A rebuild of this ticket will replace it (docs/landing.md): not a rejection,
+                # and nothing more to ask until the ticket gets another pull request or this one
+                # is reopened.
                 pull_snapshots.settle(self.deps.store, pr_url, tid, "closed and superseded")
                 return
-            note = (
-                f"The pull request {pr_url} was closed without a merge, so the ticket is blocked. "
-                f"Requeue it with `torca ticket requeue {item.ref.id}` if the work is still wanted."
-            )
+            if replaced:
+                note = (
+                    f"The pull request {pr_url} was closed after a rebuild replaced it, and no "
+                    f"rebuild of this ticket is pending, so the ticket is blocked. Requeue it "
+                    f"with `torca ticket requeue {item.ref.id}` if the work is still wanted, or "
+                    f"cancel it with `torca ticket cancel {item.ref.id}`."
+                )
+            else:
+                note = (
+                    f"The pull request {pr_url} was closed without a merge, so the ticket is "
+                    f"blocked. Requeue it with `torca ticket requeue {item.ref.id}` if the work "
+                    f"is still wanted."
+                )
             self.deps.tracker.comment(ref, note, f"pr_closed:{pr_url}")
             self.deps.tracker.set_state(ref, ItemState.BLOCKED, f"pull request closed: {pr_url}")
             self._repair(

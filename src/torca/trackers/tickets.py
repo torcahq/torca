@@ -382,7 +382,7 @@ class TicketsTracker:
             self.store.record(db, ticket.id, "link", body=pr_url)
 
     def cancel(self, ref: ItemRef, note: str = "") -> None:
-        """Cancel a ready, claimed, running or retry-held ticket (T13).
+        """Cancel a held, ready, claimed, running, retry-held or in-review ticket (T13).
 
         This only changes the ticket; stopping its job run is the caller's task.
         """
