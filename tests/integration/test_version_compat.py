@@ -38,14 +38,14 @@ from typing import Any, NoReturn
 
 import pytest
 from packaging.version import InvalidVersion, Version
+from torca_testing.faults import ENV_VAR as FAULTS_VAR
+from torca_testing.prefect_harness import PrefectServer, wait_until
 
 from tests.integration.torca_e2e_stack import SLUG, WORKERS, Stack, git, running_stack, torca_exe
 from torca import prefect_io
 from torca.contracts.jobspec import JobSpec
 from torca.model import job_key
 from torca.prefect_io import RunInfo, StateType
-from torca.testing.faults import ENV_VAR as FAULTS_VAR
-from torca.testing.prefect_harness import PrefectServer, wait_until
 
 pytestmark = [
     pytest.mark.integration,

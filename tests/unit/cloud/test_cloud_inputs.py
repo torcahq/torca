@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_cloud import Ed25519Signer
 
 from torca.cloud import actions
 from torca.cloud.state import STATE_FILE, ConnectorState, load_state, save_state
@@ -21,7 +22,6 @@ from torca.contracts.cloud.messages import Expect, SyncAnswer
 from torca.contracts.cloud.signing import b64url, signed_bytes
 from torca.control.cloud import read_pinned
 from torca.model import ItemState
-from torca.testing.fake_cloud import Ed25519Signer
 
 NOW = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
 SIGNER = Ed25519Signer.test_key()

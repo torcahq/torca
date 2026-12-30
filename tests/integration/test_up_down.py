@@ -15,10 +15,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from torca_testing.prefect_harness import PrefectServer, descendants, free_port, pid_alive, scaled
 
 from torca import prefect_server as ps
 from torca.control.up import torca_command
-from torca.testing.prefect_harness import PrefectServer, descendants, free_port, pid_alive, scaled
 
 TIMEOUT_S = 240
 

@@ -25,6 +25,7 @@ from prefect import flow
 from prefect.client.orchestration import get_client
 from prefect.settings import PREFECT_API_KEY, PREFECT_API_URL, temporary_settings
 from prefect.states import Completed, Pending, Running
+from torca_testing.prefect_harness import PrefectServer, free_port, scaled
 
 from tests.support.github_api import GithubEmulator
 from torca import prefect_io
@@ -41,7 +42,6 @@ from torca.publishers.github_app import (
     GithubApp,
 )
 from torca.store import DB_NAME, Store
-from torca.testing.prefect_harness import PrefectServer, free_port, scaled
 
 APP_ID = 4242
 JOB = "torca:a1b2:tickets:42:r1"

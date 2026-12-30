@@ -6,9 +6,9 @@ import sys
 from collections.abc import Iterator
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer
 
 from tests.integration.torca_e2e_stack import SLUG, Stack, git, running_stack
-from torca.testing.prefect_harness import PrefectServer
 
 pytestmark = [
     pytest.mark.integration,

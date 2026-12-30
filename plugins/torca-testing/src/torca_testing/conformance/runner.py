@@ -8,7 +8,7 @@ a test module, name the class so that pytest collects it, and set the two hooks:
 
 .. code-block:: python
 
-    from torca.testing.conformance.runner import RunnerConformance
+    from torca_testing.conformance.runner import RunnerConformance
 
 
     class TestMyRunner(RunnerConformance):

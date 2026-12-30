@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from torca_testing.prefect_harness import build_env
+
 from torca import paths
-from torca.testing.prefect_harness import build_env
 
 
 def test_child_env_drops_the_exported_state_dir(tmp_path: Path) -> None:

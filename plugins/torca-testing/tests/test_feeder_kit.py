@@ -4,9 +4,8 @@ import itertools
 import subprocess
 
 import pytest
-
-from torca.testing.conformance import SUITE_VERSION
-from torca.testing.feeder import assert_idempotent_import, temp_bridge
+from torca_testing.conformance import SUITE_VERSION
+from torca_testing.feeder import assert_idempotent_import, temp_bridge
 
 
 def _add(store, external_ref):

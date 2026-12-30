@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 import tomli_w
+from torca_testing.prefect_harness import PrefectServer, wait_until
 
 from tests.chaos.conftest import ChaosStack
 from tests.integration.torca_e2e_stack import WORKERS
@@ -39,7 +40,6 @@ from torca import prefect_io
 from torca.model import job_key
 from torca.prefect_io import RunInfo, StateType
 from torca.redact import REDACTED
-from torca.testing.prefect_harness import PrefectServer, wait_until
 
 pytestmark = [
     pytest.mark.chaos,

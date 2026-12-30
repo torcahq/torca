@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 import pytest
 from prefect import flow
+from torca_testing.prefect_harness import ManagedProcess, PrefectServer, free_port, wait_until
 
 from torca import prefect_io
 from torca.contracts.hostreport import GuardStatus, HostReport, SlotInfo
@@ -35,7 +36,6 @@ from torca.contracts.jobresult import JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.model import Outcome, job_key
 from torca.prefect_io import RunInfo, StateType
-from torca.testing.prefect_harness import ManagedProcess, PrefectServer, free_port, wait_until
 
 HERE = Path(__file__).resolve().parent
 SPEC_FIXTURE = HERE.parent / "contracts" / "v1" / "jobspec.json"

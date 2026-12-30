@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca import queue_store
 from torca.cloud import allowlist
@@ -20,7 +21,6 @@ from torca.control import pauses
 from torca.control import queues as control
 from torca.model import ItemState, PauseScope
 from torca.store import Store
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 CONFIG = """
 [bridge]

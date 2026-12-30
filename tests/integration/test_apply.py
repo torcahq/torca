@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer
 
 from torca import compat, prefect_io
 from torca.config.schema import TorcaConfig
@@ -14,7 +15,6 @@ from torca.contracts.base import CONTRACT_MAJOR
 from torca.contracts.pauses import PausesEnvelope
 from torca.model import Pause, PauseReason, PauseScope
 from torca.prefect_io import Change, ChangeAction, ObjectKind
-from torca.testing.prefect_harness import PrefectServer
 
 POOL = "torca-apply"
 INSTALLATION = "it01"

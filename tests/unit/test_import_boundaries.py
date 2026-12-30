@@ -8,10 +8,11 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 PACKAGE = SRC / "torca"
+TESTING = SRC.parent / "plugins" / "torca-testing" / "src"
 
 # The only module allowed to talk to the Prefect API, and the integration test harness (M1-E2-S4),
 # which needs a raw client to set up servers in tests and is never used by torca itself.
-CLIENT_ALLOWED = {"torca/prefect_io.py", "torca/testing/prefect_harness.py"}
+CLIENT_ALLOWED = {"torca/prefect_io.py", "torca_testing/prefect_harness.py"}
 
 
 def _client_imports(source: str) -> list[str]:
@@ -52,8 +53,10 @@ def _prefect_imports(source: str) -> list[str]:
 
 def test_prefect_client_import_boundary() -> None:
     offenders = {}
-    for path in sorted(PACKAGE.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
+    paths = [(SRC, p) for p in sorted(PACKAGE.rglob("*.py"))]
+    paths += [(TESTING, p) for p in sorted((TESTING / "torca_testing").rglob("*.py"))]
+    for root, path in paths:
+        rel = path.relative_to(root).as_posix()
         if rel in CLIENT_ALLOWED:
             continue
         imports = _client_imports(path.read_text(encoding="utf-8"))
@@ -63,7 +66,7 @@ def test_prefect_client_import_boundary() -> None:
 
 
 def test_fake_prefect_io_imports_no_prefect() -> None:
-    source = (PACKAGE / "testing" / "fake_prefect_io.py").read_text(encoding="utf-8")
+    source = (TESTING / "torca_testing" / "fake_prefect_io.py").read_text(encoding="utf-8")
     assert _prefect_imports(source) == []
 
 

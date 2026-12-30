@@ -20,7 +20,6 @@ import json
 import os
 import signal
 import time
-from typing import Any
 
 __all__ = ["ENV_VAR", "FaultInjected", "hit"]
 
@@ -35,7 +34,7 @@ class FaultInjected(RuntimeError):
         self.point = point
 
 
-def _plan() -> dict[str, Any]:
+def _plan() -> dict[str, object]:
     raw = os.environ.get(ENV_VAR, "").strip()
     if not raw:
         return {}

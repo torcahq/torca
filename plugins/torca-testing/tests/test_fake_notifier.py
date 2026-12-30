@@ -1,7 +1,8 @@
 from pathlib import Path
 
+from torca_testing.fake_notifier import FakeNotifier
+
 from torca.plugins import Notification, Notifier, load
-from torca.testing.fake_notifier import FakeNotifier
 
 
 def note(key: str) -> Notification:

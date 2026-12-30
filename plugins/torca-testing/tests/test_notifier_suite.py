@@ -6,7 +6,7 @@ pytest_plugins = ["pytester"]
 
 BROKEN = """
 from torca.plugins import CheckResult
-from torca.testing.conformance.notifier import NotifierConformance
+from torca_testing.conformance.notifier import NotifierConformance
 
 
 class Raising:

@@ -12,11 +12,11 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from torca_testing.conformance import RunnerConformance
 
 from torca import plugins
 from torca.config.load import ConfigError, load_config
 from torca.plugins import RUNNERS, RunnerProbe
-from torca.testing.conformance import RunnerConformance
 
 RUNNER_SOURCE = """
 from torca.plugins import CredentialPlan, RunContext, RunnerProbe, RunnerRequest, RunnerResult

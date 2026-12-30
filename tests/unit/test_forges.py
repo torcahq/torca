@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from torca_testing.fake_publisher import FakePublisher
+
 from torca.forges import FORGE_METHODS, CheckStatus, Forge, MergeResult, is_forge
-from torca.publishers.fake import FakePublisher
 from torca.publishers.github import GithubPublisher
 
 

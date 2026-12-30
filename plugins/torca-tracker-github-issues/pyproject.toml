@@ -14,6 +14,10 @@ github_issues = "torca_tracker_github_issues.tracker:GithubIssuesTracker"
 [project.entry-points."torca.tracker_flows"]
 github_issues = "torca_tracker_github_issues.flow:github_issues"
 
+[dependency-groups]
+# The fakes and conformance suites the tests of this package run (plugins/torca-testing).
+dev = ["torca-testing"]
+
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
 build-backend = "hatchling.build"
@@ -32,3 +36,4 @@ include = ["/src", "/tests", "/docs"]
 [tool.uv.sources]
 # torca from this repository (a workspace member); a released package depends on a released torca.
 torca = { workspace = true }
+torca-testing = { workspace = true }

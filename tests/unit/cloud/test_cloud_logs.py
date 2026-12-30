@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_cloud import BASE_URL, FakeCloud, FakeToken
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.cloud import loop
 from torca.cloud.client import CloudClient
@@ -20,8 +22,6 @@ from torca.core.report import FINISHED_EVENT
 from torca.prefect_io import KEY_TAG_PREFIX, LogLine, StateInfo, StateType
 from torca.redact import get_redactor
 from torca.store import Store
-from torca.testing.fake_cloud import BASE_URL, FakeCloud, FakeToken
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 TOKEN = "torca_c_" + "FAKE" * 10 + "logs"  # fake, made for these tests only
 T0 = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)

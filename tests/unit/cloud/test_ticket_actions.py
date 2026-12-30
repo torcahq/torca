@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from torca_testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
 
 from torca.cloud import actions, loop
 from torca.cloud.client import CloudClient
@@ -25,7 +26,6 @@ from torca.contracts.cloud.messages import Limits
 from torca.control import tickets as control
 from torca.model import ItemState
 from torca.store import Store, Ticket, set_read_only
-from torca.testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
 
 TOKEN = "torca_c_" + "FAKE" * 10 + "tkt"  # fake, made for these tests only
 MEMBER = "cloud:mem_3Fq9"

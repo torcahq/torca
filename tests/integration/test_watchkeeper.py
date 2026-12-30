@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.prefect_harness import PrefectServer, pid_alive, scaled, wait_until
 
 from torca import paths, prefect_io
 from torca.contracts.hostreport import HOSTREPORT_MAX_BYTES, HostReport, host_variable_name
 from torca.prefect_io import StateType
-from torca.testing.prefect_harness import PrefectServer, pid_alive, scaled, wait_until
 
 HOST = "host-it"
 

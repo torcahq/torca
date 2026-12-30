@@ -20,10 +20,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from torca_testing.conformance.notifier import NotifierConformance
 
 from torca.notifiers.smtp import SmtpNotifier
 from torca.plugins import Notification, SecretResolver
-from torca.testing.conformance.notifier import NotifierConformance
 
 PASSWORD = "FAKE-smtp-password-5d1f"  # noqa: S105
 

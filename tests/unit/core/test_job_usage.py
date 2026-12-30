@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from torca_testing.fake_publisher import FakePublisher
 
 from torca.config.schema import HostConfig
 from torca.contracts.jobresult import JobResult
@@ -23,7 +24,6 @@ from torca.host.guards import GuardResult
 from torca.host.usage import UsageStore, repo_key
 from torca.model import JobPhase, Outcome
 from torca.plugins import CredentialPlan, RunContext, RunnerProbe, RunnerRequest, RunnerResult
-from torca.testing.fake_publisher import FakePublisher
 
 pytestmark = [
     pytest.mark.skipif(not Path("/proc/self/smaps_rollup").exists(), reason="Linux /proc only"),

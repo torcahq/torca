@@ -9,8 +9,8 @@ and Gitea are interchangeable. A forge is a publisher that can also:
 - report the CI checks of a head (:meth:`Forge.check_status`) and merge (:meth:`Forge.merge`).
 
 Raise :class:`~torca.plugins.PublisherAuthError` for credential problems and
-:class:`~torca.plugins.PublisherError` for everything else. ``torca.testing.conformance.forge``
-holds the suite every forge must pass; ``torca.testing.fake_forge.FakeForge`` is the scripted
+:class:`~torca.plugins.PublisherError` for everything else. ``torca_testing.conformance.forge``
+holds the suite every forge must pass; ``torca_testing.fake_forge.FakeForge`` is the scripted
 in-memory one.
 """
 

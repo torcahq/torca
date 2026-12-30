@@ -19,11 +19,11 @@ import sys
 import time
 
 import pytest
+from torca_testing.prefect_harness import scaled
 
 from tests.chaos.conftest import ChaosStack
 from torca import prefect_io
 from torca.model import job_key
-from torca.testing.prefect_harness import scaled
 
 pytestmark = [
     pytest.mark.chaos,

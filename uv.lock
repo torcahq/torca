@@ -18,6 +18,7 @@ members = [
     "torca-runner-codex",
     "torca-runner-gemini",
     "torca-runner-shell",
+    "torca-testing",
     "torca-tracker-github-issues",
 ]
 
@@ -2960,6 +2961,7 @@ dev = [
     { name = "torca-runner-codex" },
     { name = "torca-runner-gemini" },
     { name = "torca-runner-shell" },
+    { name = "torca-testing" },
     { name = "torca-tracker-github-issues" },
     { name = "towncrier" },
     { name = "types-jsonschema" },
@@ -3010,6 +3012,7 @@ dev = [
     { name = "torca-runner-codex", editable = "plugins/torca-runner-codex" },
     { name = "torca-runner-gemini", editable = "plugins/torca-runner-gemini" },
     { name = "torca-runner-shell", editable = "plugins/torca-runner-shell" },
+    { name = "torca-testing", editable = "plugins/torca-testing" },
     { name = "torca-tracker-github-issues", editable = "plugins/torca-tracker-github-issues" },
     { name = "towncrier", specifier = ">=24.8" },
     { name = "types-jsonschema", specifier = ">=4" },
@@ -3025,8 +3028,16 @@ dependencies = [
     { name = "torca" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
 [package.metadata]
 requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 
 [[package]]
 name = "torca-forge-gitlab"
@@ -3035,8 +3046,16 @@ dependencies = [
     { name = "torca" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
 [package.metadata]
 requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 
 [[package]]
 name = "torca-runner-codex"
@@ -3045,8 +3064,16 @@ dependencies = [
     { name = "torca" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
 [package.metadata]
 requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 
 [[package]]
 name = "torca-runner-gemini"
@@ -3055,12 +3082,38 @@ dependencies = [
     { name = "torca" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
 [package.metadata]
 requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 
 [[package]]
 name = "torca-runner-shell"
 source = { editable = "plugins/torca-runner-shell" }
+dependencies = [
+    { name = "torca" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
+
+[[package]]
+name = "torca-testing"
+source = { editable = "plugins/torca-testing" }
 dependencies = [
     { name = "torca" },
 ]
@@ -3075,8 +3128,16 @@ dependencies = [
     { name = "torca" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "torca-testing" },
+]
+
 [package.metadata]
 requires-dist = [{ name = "torca", editable = "." }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 
 [[package]]
 name = "towncrier"

@@ -87,9 +87,9 @@ def test_lazy_load(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeRunner:
         pass
 
-    module = types.ModuleType("torca.runners.fake")
+    module = types.ModuleType("torca_testing.fake_runner")
     module.FakeRunner = FakeRunner  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "torca.runners.fake", module)
+    monkeypatch.setitem(sys.modules, "torca_testing.fake_runner", module)
     for name in ("claude_agent_sdk", "torca.runners.claude_agent"):
         monkeypatch.delitem(sys.modules, name, raising=False)
 

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from torca_testing.fake_prefect_io import FakePrefectIO
 
 from tests.unit.host.test_watchkeeper import (
     HOST,
@@ -34,7 +35,6 @@ from torca.host.watchkeeper import Watchkeeper
 from torca.model import Pause, PauseReason, PauseScope
 from torca.plugins import CheckResult
 from torca.prefect_io import StateType
-from torca.testing.fake_prefect_io import FakePrefectIO
 
 # fixtures shared with test_watchkeeper
 __all__ = ["checks", "clock", "fake", "keeper", "killed", "spawner"]

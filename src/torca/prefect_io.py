@@ -2,7 +2,7 @@
 
 This is the only module that imports ``prefect.client``. Version drift is fixed here and caught by
 ``tests/integration/test_prefect_contract.py``; ``docs/prefect-notes.md`` says what each call
-relies on. :mod:`torca.testing.fake_prefect_io` is an in-memory double with the same functions.
+relies on. :mod:`torca_testing.fake_prefect_io` is an in-memory double with the same functions.
 
 **Isolation (SPEC §8, R23).** A process calls :func:`configure` once with the API URL and torca's
 own ``PREFECT_HOME``. Every inherited ``PREFECT_*`` variable is then removed from the process
