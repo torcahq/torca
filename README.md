@@ -15,7 +15,7 @@ brings back pull requests for you to review.
 **Free and open source, forever:** download it, host it yourself, use it for anything. No account, no seat limit, no
 ticket limit. torca even builds itself: its own tickets run on torca.
 
-torca works with your Anthropic API key. You write what you want as a ticket. A free machine runs the agent in a fresh checkout, your tests run, and the result
+torca runs Claude Code on your own machines, using the account each machine is already signed in to. You write what you want as a ticket. A free machine runs the agent in a fresh checkout, your tests run, and the result
 waits for your review as a pull request. torca handles the queue, tickets that wait for each other, usage limits,
 budgets and a fair share between pieces of work.
 
@@ -61,7 +61,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 
 | Agent | Runner `type` | Notes |
 |---|---|---|
-| Claude | `claude_agent` | the default; works with your Anthropic API key ([`credentials`](https://github.com/torcahq/torca/blob/main/docs/configuration.md)) |
+| Claude | `claude_agent` | the default; uses the account each machine is already signed in to |
 | [Codex CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
 | [Gemini CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
 | [Any command](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
@@ -95,7 +95,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
   reset. Quota never marks a ticket as failed.
 - **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
   and ends as a pull request. torca never merges or pushes to your base branch ([where the merge gate went](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)).
-- **No stored AI credentials.** torca works with your Anthropic API key, and its settings hold only a reference to it.
+- **No stored AI credentials.** Each machine uses the account already signed in on it.
   The agent's environment holds no forge or tracker tokens, but with no sandbox it can read files of the user it runs as
   ([security limits](https://github.com/torcahq/torca/blob/main/docs/operations.md#security-limits)).
 
