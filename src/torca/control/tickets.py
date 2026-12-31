@@ -119,6 +119,11 @@ DELIVERS_HELP = (
     "What the ticket delivers: `change` (default: a pull request), `report` (a written answer) or "
     "`review` (an answer with a pass or block verdict). A report or review changes nothing."
 )
+AFTER_REVIEW_HELP = (
+    "Review tickets that must say PASS before this one starts (ids, or `ref:<external_ref>`); a "
+    "review that said BLOCK keeps it waiting. Each is also a prerequisite in `after`. Only a "
+    "ticket that delivers a `review` can be named."
+)
 FROM_REF_HELP = "The base of the range a report or review reads: from_ref..start_ref."
 
 
@@ -165,6 +170,8 @@ class LineInput(BaseModel):
     external_ref: Filled | None = None
     #: Ticket ids (integers) and external refs (strings).
     after: list[int | str] | None = None
+    #: Review tickets that must say PASS (the same shape as ``after``); each is also in ``after``.
+    after_pass: list[int | str] | None = Field(default=None, description=AFTER_REVIEW_HELP)
     start_ref: GitRef | None = None
     push_to: GitRef | None = None
     #: What the ticket delivers, and the base of the range a report or review reads.
@@ -289,6 +296,7 @@ class TicketView(ViewModel):
     group: str | None
     release: str | None
     after: list[int]
+    after_pass: list[int] = Field(default_factory=list)
     branch: str | None
     pr_url: str | None
     cost_usd: float | None
@@ -664,6 +672,7 @@ def _insert_ticket(
         group=ticket.group,
         release=ticket.release,
         after=ticket.after or (),
+        after_pass=ticket.after_pass or (),
         state=ItemState.HELD if ticket.held else ItemState.READY,
         overrides=TicketOverrides(
             model=ticket.model,
@@ -714,7 +723,7 @@ def add_lines(
             if default_repo is not None and "repo" not in data:
                 data["repo"] = default_repo  # the origin of the caller's checkout
             ticket = LineInput.model_validate(data)
-            for wanted in ticket.after or ():
+            for wanted in (*(ticket.after or ()), *(ticket.after_pass or ())):
                 if isinstance(wanted, str) and wanted in failed:
                     raise TicketError(f"prerequisite line {failed[wanted]} failed")
             with _errors():
@@ -759,6 +768,9 @@ class EditInput(BaseModel):
     body: str | None = None
     touches: Touches | Literal["none"] | None = None
     after: list[int | str] | Literal["none"] | None = None
+    after_pass: list[int | str] | Literal["none"] | None = Field(
+        default=None, description=AFTER_REVIEW_HELP + " Replaces the list; `none` clears it."
+    )
     model: Filled | None = None
     queue: Filled | None = None
     base: BaseRef | Literal["none"] | None = None
@@ -876,16 +888,41 @@ def edit(
             if tuple(touches) != ticket.touches:
                 changes["touches"] = {"old": list(ticket.touches), "new": touches}
                 write["touches"] = touches
+        if edit.after_pass is not None:
+            try:
+                reviews = edit.after_pass
+                passing = ctx.store.edit_after_pass(
+                    db, ticket_id, [] if reviews == "none" else reviews
+                )
+            except ValueError as error:  # unknown prerequisite, not a review, cycle
+                raise TicketError(str(error)) from error
+            if tuple(passing) != ticket.after_pass:
+                changes["after_pass"] = {"old": list(ticket.after_pass), "new": passing}
+                write["after_pass"] = passing
         if edit.after is not None:
             try:
                 wanted = ctx.store.edit_prerequisites(
-                    db, ticket_id, [] if edit.after == "none" else edit.after
+                    db,
+                    ticket_id,
+                    [] if edit.after == "none" else edit.after,
+                    keep=write.get("after_pass", ticket.after_pass),
                 )
             except ValueError as error:  # unknown prerequisite, cycle
                 raise TicketError(str(error)) from error
             if tuple(wanted) != ticket.after:
                 changes["after"] = {"old": list(ticket.after), "new": wanted}
                 write["after"] = wanted
+        if "after_pass" in write or "after" in write:
+            # What must pass stays a prerequisite.
+            now_pass = write.get("after_pass", ticket.after_pass)
+            joined = [*write.get("after", ticket.after)]
+            joined += [n for n in now_pass if n not in joined]
+            if tuple(joined) != ticket.after:
+                changes["after"] = {"old": list(ticket.after), "new": joined}
+                write["after"] = joined
+            else:
+                changes.pop("after", None)
+                write.pop("after", None)
         if edit.delivers is not None or edit.from_ref is not None:
             if ticket.runs:
                 raise TicketError(
@@ -897,6 +934,14 @@ def edit(
             if edit.from_ref is not None:
                 new_from = None if edit.from_ref == "none" else edit.from_ref
             if new_delivers != ticket.delivers:
+                if ticket.delivers == "review":
+                    waiting = ctx.store.waiting_for_pass(db, ticket_id)
+                    if waiting:
+                        names = ", ".join(str(n) for n in waiting)
+                        raise TicketError(
+                            f"ticket {ticket_id} stays a review: ticket(s) {names} wait for it "
+                            "to pass"
+                        )
                 changes["delivers"] = {"old": ticket.delivers, "new": new_delivers}
                 write["delivers"] = new_delivers
             if new_from != ticket.from_ref:
@@ -1029,6 +1074,7 @@ def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, 
         "group": ticket.group,
         "release": ticket.release,
         "after": list(ticket.after),
+        "after_pass": list(ticket.after_pass),
         "branch": ticket.branch,
         "pr_url": ticket.pr_url,
         "cost_usd": ticket.cost_usd,
@@ -1173,7 +1219,11 @@ def _next_tickets(stored: WaitReasonRow | None, own: int) -> set[int]:
     named: set[int] = {own}
     if stored is None:
         return named
-    values = stored.args.get("tickets") if stored.code == "after" else [stored.args.get("ticket")]
+    values = (
+        stored.args.get("tickets")
+        if stored.code in ("after", "after_pass")
+        else [stored.args.get("ticket")]
+    )
     for value in values if isinstance(values, list) else []:
         text = str(value)
         if text.isdigit():

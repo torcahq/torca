@@ -66,7 +66,7 @@ def test_set_verdict_inside_a_transaction(tmp_path: Path) -> None:
 
 def test_after_pass_ids_are_also_in_after(tmp_path: Path) -> None:
     store = Store(tmp_path / DB_NAME)
-    a, b = _add(store, "a"), _add(store, "b")
+    a, b = _add(store, "a"), _add(store, "b", delivers="review")
     tid = _add(store, "c", after=[a], after_pass=[b])
     ticket = store.get_ticket(tid)
     assert ticket is not None

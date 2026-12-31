@@ -83,6 +83,12 @@ class StoryTicket(_Model):
         description="Tickets to wait for: a ref in this file (text), a ticket id (number) or "
         "'ref:<external_ref>' of an existing ticket.",
     )
+    after_pass: list[int | str] = Field(
+        default=[],
+        description="Review tickets that must say PASS before this one starts: like `after`, "
+        "but a review that said BLOCK (or gave no verdict) keeps the ticket waiting. Each is "
+        "also waited for as in `after`. Only a ticket that delivers a `review` can be named.",
+    )
     priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
         default=None, description="Higher runs first."
     )
@@ -228,7 +234,7 @@ def _shape_problems(error: ValidationError, data: object) -> list[Problem]:
         loc, ref, message = item["loc"], "", item["msg"]
         if len(loc) > 1 and loc[0] == "tickets" and isinstance(loc[1], int):
             ref, loc = _ticket_name(data, loc[1]), loc[2:]
-        if len(loc) > 2 and loc[0] == "after":  # one error per member of the union
+        if len(loc) > 2 and loc[0] in ("after", "after_pass"):  # one error per member of the union
             loc, message = loc[:2], "expected a ref (text) or a ticket id (number)"
         elif item["type"] == "extra_forbidden":
             message = "unknown key"
@@ -305,6 +311,7 @@ def _ticket_problems(
     refs: Collection[str],
     ids: Collection[int],
     external: Collection[str],
+    reviews: Collection[str] = (),
 ) -> Iterable[tuple[str, str]]:
     """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
     if not ticket.ref.strip():
@@ -338,21 +345,24 @@ def _ticket_problems(
         if getattr(ticket, name) is not None:
             yield name, "is no longer part of torca: name a `model` of the ticket or its project"
 
-    for wanted in ticket.after:
-        if isinstance(wanted, str) and wanted.startswith(EXTERNAL):
-            if wanted.removeprefix(EXTERNAL) not in external:
-                yield (
-                    "after",
-                    (
-                        f'no ticket has the external_ref "{wanted.removeprefix(EXTERNAL)}": '
-                        "add that "
-                        "ticket first, or name a ref of this file"
-                    ),
-                )
-        elif isinstance(wanted, str) and wanted not in refs:
-            yield "after", f'no ticket in this file has the ref "{wanted}"'
-        elif isinstance(wanted, int) and wanted not in ids:
-            yield "after", f"no ticket {wanted}"
+    for field, wanteds in (("after", ticket.after), ("after_pass", ticket.after_pass)):
+        for wanted in wanteds:
+            if isinstance(wanted, str) and wanted.startswith(EXTERNAL):
+                if wanted.removeprefix(EXTERNAL) not in external:
+                    yield (
+                        field,
+                        (
+                            f'no ticket has the external_ref "{wanted.removeprefix(EXTERNAL)}": '
+                            "add that "
+                            "ticket first, or name a ref of this file"
+                        ),
+                    )
+            elif isinstance(wanted, str) and wanted not in refs:
+                yield field, f'no ticket in this file has the ref "{wanted}"'
+            elif isinstance(wanted, int) and wanted not in ids:
+                yield field, f"no ticket {wanted}"
+            elif field == "after_pass" and isinstance(wanted, str) and wanted not in reviews:
+                yield field, f'"{wanted}" does not deliver a review: only a review says PASS'
 
 
 def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
@@ -372,7 +382,9 @@ def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
 def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
     for ticket in tickets:
-        graph[ticket.ref] += [a for a in ticket.after if isinstance(a, str) and a in graph]
+        graph[ticket.ref] += [
+            a for a in (*ticket.after, *ticket.after_pass) if isinstance(a, str) and a in graph
+        ]
     cycles: list[list[str]] = []
     reported: set[str] = set()
     for ref in graph:
@@ -439,6 +451,7 @@ def validate(
     known = set(refs)
     seen: set[str] = set()
     external: set[str] = set()
+    reviews = {ticket.ref for ticket in doc.tickets if ticket.delivers == "review"}
     problems: list[Problem] = []
     for ticket in doc.tickets:
         if ticket.ref in seen:
@@ -461,7 +474,7 @@ def validate(
         problems += [
             Problem(ticket.ref, field, message)
             for field, message in _ticket_problems(
-                ticket, config, known, existing_ids, existing_refs
+                ticket, config, known, existing_ids, existing_refs, reviews
             )
         ]
     problems += [

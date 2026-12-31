@@ -69,8 +69,8 @@ def _block(text: str) -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
-def _after(values: list[str]) -> list[int | str]:
-    """``--after`` values: ticket ids (also as ``1,2``) and ``ref:EXTERNAL_REF``."""
+def _after(values: list[str], option: str = "--after") -> list[int | str]:
+    """``--after`` or ``--after-pass`` values: ids (also as ``1,2``) and ``ref:EXTERNAL_REF``."""
     wanted: list[int | str] = []
     for value in values:
         if value.startswith("ref:"):
@@ -81,7 +81,7 @@ def _after(values: list[str]) -> list[int | str]:
                 wanted.append(int(part))
             except ValueError:
                 raise typer.BadParameter(
-                    f"--after takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
+                    f"{option} takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
                 ) from None
     return wanted
 
@@ -289,6 +289,13 @@ def add(
         list[str] | None,
         typer.Option(metavar="ID", help="Wait for this ticket (ID or ref:X). Repeatable."),
     ] = None,
+    after_pass: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="ID",
+            help="Wait for this review to say PASS (ID or ref:X; also an --after). Repeatable.",
+        ),
+    ] = None,
     model: Annotated[str | None, typer.Option(metavar="M")] = None,
     timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
     max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
@@ -383,6 +390,7 @@ def add(
         "priority": priority,
         "tracker_priority": tracker_priority,
         "after": _after(after or []) or None,
+        "after_pass": _after(after_pass or [], "--after-pass") or None,
         "model": model,
         "timeout_s": timeout,
         "max_turns": max_turns,
@@ -785,6 +793,7 @@ def show(
         ("group", view.group),
         ("release", view.release),
         ("after", ", ".join(str(i) for i in view.after) or None),
+        ("after pass", ", ".join(str(i) for i in view.after_pass) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         (
             "ignored",

@@ -104,56 +104,69 @@ def _mine(plan: ImportPlan, ticket: PlannedTicket) -> _Mine | None:
     )
 
 
-def _states(plan: ImportPlan, ids: set[int]) -> dict[int, ItemState]:
+def _states(plan: ImportPlan, ids: set[int]) -> dict[int, tuple[ItemState, str | None]]:
+    """Per existing ticket of ``ids`` its state and verdict."""
     if not ids:
         return {}
     with plan.store.read() as db:
         rows = db.execute(
-            "SELECT id, state FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
+            "SELECT id, state, verdict FROM tickets WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(ids)),),
         )
-        return {r["id"]: ItemState(r["state"]) for r in rows}
+        return {r["id"]: (ItemState(r["state"]), r["verdict"]) for r in rows}
+
+
+def _unmet(state: ItemState, verdict: str | None, must_pass: bool) -> str | None:
+    """Why a prerequisite is not met, or ``None``: it must be ``done``, and with ``after_pass``
+    say PASS."""
+    if state is not ItemState.DONE:
+        return f"({state.value}) to {'pass' if must_pass else 'be done'}"
+    if must_pass and verdict != "pass":
+        return f"to pass; it said {verdict.upper()}" if verdict else "to pass; it gave no verdict"
+    return None
 
 
 def _after(
     plan: ImportPlan,
     ticket: PlannedTicket,
     by_ref: dict[str, PlannedTicket],
-    states: dict[int, ItemState],
+    states: dict[int, tuple[ItemState, str | None]],
     known: dict[str, _Known],
 ) -> list[Wait]:
-    """The prerequisites that are not done yet."""
+    """The prerequisites that are not met yet: not done, or in ``after_pass`` without a PASS."""
     waits: list[Wait] = []
-    for wanted in ticket.story.after:
+    passing = list(ticket.story.after_pass)
+    for wanted in dict.fromkeys([*ticket.story.after, *passing]):
+        must_pass = wanted in passing
         if isinstance(wanted, int):
-            state = states.get(wanted)
-            if state is not None and state is not ItemState.DONE:
+            found = states.get(wanted)
+            why = None if found is None else _unmet(*found, must_pass)
+            if why is not None:
                 waits.append(
-                    Wait(
-                        kind="after",
-                        ticket=wanted,
-                        text=f"waits for ticket {wanted} ({state.value}) to be done",
-                    )
+                    Wait(kind="after", ticket=wanted, text=f"waits for ticket {wanted} {why}")
                 )
         elif wanted.startswith(storyfile.EXTERNAL):
-            found = known.get(wanted.removeprefix(storyfile.EXTERNAL))
-            if found is not None and found.state is not ItemState.DONE:
-                text = f"waits for ticket {found.id} ({found.state.value}) to be done"
-                waits.append(Wait(kind="after", ticket=found.id, text=text))
+            other = known.get(wanted.removeprefix(storyfile.EXTERNAL))
+            why = None if other is None else _unmet(other.state, other.verdict, must_pass)
+            if other is not None and why is not None:
+                waits.append(
+                    Wait(kind="after", ticket=other.id, text=f"waits for ticket {other.id} {why}")
+                )
         else:
             prior = by_ref.get(wanted)
-            if prior is not None and (
-                prior.existing is None or prior.existing.state is not ItemState.DONE
-            ):
-                tid = None if prior.existing is None else prior.existing.id
-                waits.append(
-                    Wait(
-                        kind="after",
-                        ticket=tid,
-                        ref=wanted,
-                        text=f'waits for "{wanted}" of this file to be done',
-                    )
-                )
+            if prior is None:
+                continue
+            if prior.existing is None:
+                tid, why = None, f"to {'pass' if must_pass else 'be done'}"
+            else:
+                tid = prior.existing.id
+                why = _unmet(prior.existing.state, prior.existing.verdict, must_pass)
+            if why is not None:
+                kind = "pass" if must_pass else "be done"
+                text = f'waits for "{wanted}" of this file to {kind}'
+                if prior.existing is not None and prior.existing.state is ItemState.DONE:
+                    text += why.removeprefix("to pass")
+                waits.append(Wait(kind="after", ticket=tid, ref=wanted, text=text))
     return waits
 
 
@@ -202,12 +215,14 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
     holding = {m.repo for m in mines.values() if m.paths and _holds(plan, m)}
     inflight = [i for i in inflight_items(plan.store, config) if i.repo in holding]
     stored = _stored(plan, holding) if holding else []
-    ids = {a for t in plan.tickets for a in t.story.after if isinstance(a, int)}
+    ids = {
+        a for t in plan.tickets for a in (*t.story.after, *t.story.after_pass) if isinstance(a, int)
+    }
     states = _states(plan, ids)
     names = {
         a.removeprefix(storyfile.EXTERNAL)
         for t in plan.tickets
-        for a in t.story.after
+        for a in (*t.story.after, *t.story.after_pass)
         if isinstance(a, str) and a.startswith(storyfile.EXTERNAL)
     }
     from torca.control.storyimport import _known_refs

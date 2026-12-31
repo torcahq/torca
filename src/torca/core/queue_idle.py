@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -62,7 +62,7 @@ END_EVENT = EventKind.RECONCILE_QUEUE_IDLE_ENDED
 
 _SUBMITTED = EventKind.JOB_SUBMITTED.value
 _OUTAGE_REASONS = (PauseReason.TRACKER_DOWN, PauseReason.FORGE_DOWN)
-_WAITS_FOR_TICKET = ("after", "overlap")
+_WAITS_FOR_TICKET = ("after", "after_pass", "overlap")
 _CLOSES = ("nothing_to_start", "started")
 """The ``why`` of the events that end an episode whose notice was sent."""
 
@@ -111,18 +111,22 @@ def reason_label(reason: WaitReasonRow | None) -> str:
 
 
 def can_start(
-    ticket: Ticket, changed_at: Mapping[int, datetime], reason: WaitReasonRow | None
+    ticket: Ticket,
+    changed_at: Mapping[int, datetime],
+    reason: WaitReasonRow | None,
+    unpassed: Collection[int] = (),
 ) -> datetime | None:
     """When ``ticket`` became a ticket that could start, or ``None`` if it cannot (not ready, or it
     waits for another ticket). ``changed_at`` holds when the ticket and each of its ``done``
-    prerequisites last changed state."""
+    prerequisites last changed state; ``unpassed`` holds the prerequisites that have not the verdict
+    ``pass``, and one of them in ``after_pass`` keeps the ticket from starting."""
     if ticket.state is not ItemState.READY:
         return None
     if reason is not None and reason.code in _WAITS_FOR_TICKET:
         return None
     since = changed_at.get(ticket.id, ticket.created_at)
     for dep in ticket.after:
-        if dep not in changed_at:
+        if dep not in changed_at or (dep in ticket.after_pass and dep in unpassed):
             return None
         since = max(since, changed_at[dep])
     return since
@@ -211,6 +215,20 @@ def _changed_at(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
             (json.dumps(ids),),
         ).fetchall()
     return {int(r["id"]): datetime.fromisoformat(r["at"]) for r in rows}
+
+
+def _unpassed(store: Store, tickets: Sequence[Ticket]) -> set[int]:
+    """The ids ``tickets`` must wait for a PASS of that have not the verdict ``pass`` (one read)."""
+    ids = sorted({i for t in tickets for i in t.after_pass})
+    if not ids:
+        return set()
+    with store.read() as db:
+        rows = db.execute(
+            "SELECT id FROM tickets WHERE verdict IS NOT 'pass'"
+            " AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ).fetchall()
+    return {int(r["id"]) for r in rows}
 
 
 def _joined_at(
@@ -340,11 +358,12 @@ def check(
     qmap = queue_map(store, config)
     tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
     changed_at = _changed_at(store, tickets)
+    unpassed = _unpassed(store, tickets)
     reasons = store.wait_reasons()
     startable = [
         (ticket, since)
         for ticket in tickets
-        if (since := can_start(ticket, changed_at, reasons.get(ticket.id))) is not None
+        if (since := can_start(ticket, changed_at, reasons.get(ticket.id), unpassed)) is not None
     ]
     joined_at = _joined_at(store, qmap, startable)
     waiting: dict[str, list[tuple[Ticket, datetime]]] = {}

@@ -178,6 +178,7 @@ Each reason has a code with arguments, set where the reason is found, next to th
 | `no_project` | no project matches | — |
 | `other` | the resolve, base refresh, claim or submit failed | — |
 | `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
+| `after_pass` | a prerequisite in `after_pass` is not `done` with the verdict `pass` (and no plain one is waited for) | `tickets`, the unfinished ones |
 
 A ticket whose several runner steps all wait has the code and arguments of its first step, and `steps`: the
 `runner`, `code` and `args` of each step in order.
