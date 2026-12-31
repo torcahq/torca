@@ -84,6 +84,8 @@ class QueueView(ViewModel):
     #: Tickets in review, and blocked ones.
     in_review: int = 0
     blocked: int = 0
+    #: Tickets that wait for another try.
+    retry: int = 0
     #: Ready tickets that wait, directly or through others, for a ticket that is blocked or
     #: cancelled, that does not exist, or in a cycle. A ticket behind a held one is not stuck.
     stuck: int = 0
@@ -199,7 +201,11 @@ def read_queues(
     that still work with the time each one ends, by queue id. Only reads (the cloud connector);
     :class:`~torca.control.NotFound` while the store has no queue yet."""
     with _errors():
-        views = _views(store, config, queue_store.list_queues(store, deleted=True))
+        views = [
+            v
+            for v in _views(store, config, queue_store.list_queues(store, deleted=True))
+            if not _catch_all_hidden(v, routes=False)
+        ]
         now = store.clock()
         names: dict[str, dict[str, datetime]] = {}
         with store.read() as db:
@@ -208,6 +214,23 @@ def read_queues(
                 if until > now:
                     names.setdefault(r["queue_id"], {})[r["name"]] = until
     return views, names
+
+
+DEFAULT_REFUSED = queue_store.DEFAULT_REFUSED
+
+
+def _unfinished(view: QueueView) -> int:
+    return view.running + view.ready + view.held + view.in_review + view.blocked + view.retry
+
+
+def _catch_all_hidden(view: QueueView, *, routes: bool) -> bool:
+    """The queue every ticket without a queue of its own falls into (and, with ``routes``, the
+    queue made from a route) is an internal detail: left out while it has no unfinished ticket."""
+    return (
+        view.deleted_at is None
+        and (view.default or (routes and view.route is not None))
+        and not _unfinished(view)
+    )
 
 
 def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
@@ -265,6 +288,7 @@ def _build(
             held=counts[(q.id, "held")],
             in_review=counts[(q.id, "in_review")],
             blocked=counts[(q.id, "blocked")],
+            retry=counts[(q.id, "retry")],
             stuck=counts[(q.id, "stuck")],
             needs_attention=bool(counts[(q.id, "blocked")] or counts[(q.id, "stuck")]),
             created_at=q.created_at,
@@ -367,7 +391,10 @@ def list_queues(
             for q in queue_store.list_queues(store)
             if (all_queues or q.closed_at is None) and wanted <= set(q.tags)
         ]
-        return QueueListView(queues=_views(store, config, queues))
+        views = _views(store, config, queues)
+        if not all_queues:
+            views = [v for v in views if not _catch_all_hidden(v, routes=True)]
+        return QueueListView(queues=views)
 
 
 class QueueSummary(ViewModel):
@@ -407,11 +434,15 @@ def summarize_queues(config_path: str | None = None, tags: Sequence[str] = ()) -
     config, store = _open(config_path)
     with _errors():
         wanted = set(rules.check_tags(tags)) if tags else set()
-        views = _views(
-            store,
-            config,
-            [q for q in queue_store.list_queues(store) if wanted <= set(q.tags)],
-        )
+        views = [
+            v
+            for v in _views(
+                store,
+                config,
+                [q for q in queue_store.list_queues(store) if wanted <= set(q.tags)],
+            )
+            if not _catch_all_hidden(v, routes=True)
+        ]
     scopes = pauses.active_scopes(config)
     return redact_model(
         QueueSummaryView(
@@ -483,6 +514,8 @@ def add_queue(
     """Make a standing queue with a drawn name (torca names queues; tags describe them), and store
     ``projects`` in it in the same transaction (all or nothing).
     ``machines`` binds it (refused while an old worker would not keep the binding)."""
+    if default:
+        raise QueueError(DEFAULT_REFUSED)
     config, store = _open(config_path)
     _check_projects(config, projects)
     if machines is not None:
@@ -547,6 +580,8 @@ def set_queue(
     (refused while a worker of the queue's route with a fresh report runs an older torca).
     ``budget`` maps some of :data:`torca.queues.BUDGET_KEYS` to a cap, or ``None`` for no cap;
     the same value again writes nothing."""
+    if default:
+        raise QueueError(DEFAULT_REFUSED)
     config, store = _open(config_path)
     if machines != "keep" and machines is not None:
         with _errors():
@@ -608,7 +643,9 @@ def delete_queue(
 ) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
-        change = queue_store.delete_queue(store, ref, actor=actor or _actor(), guard=guard)
+        change = queue_store.delete_queue(
+            store, ref, actor=actor or _actor(), config=config, guard=guard
+        )
         return _change(store, config, "rm", change)
 
 
@@ -664,13 +701,22 @@ def assign(
     tickets: Sequence[int] = (),
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
+    undo: bool = False,
 ) -> QueueChangeView:
     """Store projects in the queue and move tickets (held or ready) to it. ``detail`` holds the
-    queue each one was in before (``old_projects``, ``old_tickets``)."""
+    queue each one was in before (``old_projects``, ``old_tickets``). The catch-all queue is
+    refused, but for ``undo``: a ticket may have been in it before an assign."""
     if not projects and not tickets:
         raise QueueError("name at least one --project or --ticket")
     config, store = _open(config_path)
     _check_projects(config, projects)
+
+    def check(queue: queue_store.Queue) -> None:
+        if queue.is_default and not undo:
+            raise queue_store.QueueConflict(DEFAULT_REFUSED)
+        if guard is not None:
+            guard(queue)
+
     with _errors():
         change = queue_store.assign_queue(
             store,
@@ -678,7 +724,7 @@ def assign(
             projects=projects,
             tickets=tickets,
             actor=actor or _actor(),
-            guard=guard,
+            guard=check,
             config=config,
         )
         return _change(store, config, "assign", change)

@@ -258,7 +258,7 @@ def test_setup_keeps_what_a_person_renamed_or_deleted(store: Store) -> None:
     queue_store.rename_queue(store, "default", "main", actor=ME)
     queue_store.add_queue(store, "spare", actor=ME)
     queue_store.set_queue(store, "spare", default=True, actor=ME)
-    queue_store.delete_queue(store, "main", actor=ME)
+    queue_store.delete_queue(store, "main", actor=ME, config=_config())
     count = all_events(store)
     assert queue_store.ensure_route_queues(store, _config()) == []
     assert names(store) == ["cuda", "spare"]
@@ -398,8 +398,8 @@ def test_default_queue_can_be_renamed_but_not_to_a_reserved_name(store: Store) -
 
 
 def test_default_cannot_be_deleted(store: Store) -> None:
-    with pytest.raises(QueueConflict, match="default queue"):
-        queue_store.delete_queue(store, "default", actor=ME)
+    with pytest.raises(QueueConflict, match="no queue of their own"):
+        queue_store.delete_queue(store, "default", actor=ME, config=_config())
 
 
 def test_moving_the_default_flag(store: Store) -> None:
@@ -460,30 +460,37 @@ def test_delete_and_restore(store: Store, clock: Clock) -> None:
     queue_store.assign_queue(
         store, "fast", projects=["api", "web"], tickets=[started, waiting], actor=ME
     )
-    default, _ = queue_store.find_queue(store, "default")
+    gpu, _ = queue_store.find_queue(store, "gpu")
 
-    gone = queue_store.delete_queue(store, "fast", actor=ME)
+    with pytest.raises(QueueConflict, match=r"queue assign.*ticket cancel"):
+        queue_store.delete_queue(store, "fast", actor=ME, config=_config())
+    assert names(store) == ["default", "fast", "gpu"]  # nothing changed
+    _state(store, started, ItemState.DONE)
+    _state(store, waiting, ItemState.CANCELLED)
+
+    gone = queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     assert gone.changed
     assert gone.queue.deleted_at == START
-    assert gone.detail == {
-        "projects": ["api", "web"],
-        "tickets": [started, waiting],
-        "moved_to": default.id,
-    }
+    assert gone.detail == {"projects": ["api", "web"], "tickets": [], "moved_to": None}
     assert names(store) == ["default", "gpu"]
     lookup = queue_store.queue_map(store, _config())
-    assert lookup.projects == {"api": default.id, "web": default.id}
+    assert lookup.projects == {}
+    # The finished tickets still name the deleted queue.
+    for ticket_id in (started, waiting):
+        ticket = store.get_ticket(ticket_id)
+        assert ticket is not None
+        assert lookup.of(ticket).id == q.id
+    assert gpu.id
     with pytest.raises(QueueNotFound):
         queue_store.set_queue(store, "fast", weight=1, actor=ME)
     with pytest.raises(QueueConflict, match="deleted queue"):
         queue_store.add_queue(store, "fast", actor=ME)
 
-    _state(store, started, ItemState.RUNNING)
     queue_store.assign_queue(store, "gpu", projects=["web"], actor=ME)
     clock.advance(timedelta(days=6))
     back = queue_store.restore_queue(store, "fast", actor=ME)
     assert back.changed
-    assert back.detail == {"projects": ["api"], "tickets": [waiting]}
+    assert back.detail == {"projects": ["api"], "tickets": []}
     r = back.queue
     assert (r.id, r.name, r.weight, r.priority, r.deleted_at) == (q.id, "fast", 4, "high", None)
     assert events(store, q.id) == ["add", "assign", "delete", "restore"]
@@ -495,7 +502,7 @@ def test_delete_and_restore(store: Store, clock: Clock) -> None:
 
 def test_restore_too_late_and_name_free_again(store: Store, clock: Clock) -> None:
     q = queue_store.add_queue(store, "fast", actor=ME).queue
-    queue_store.delete_queue(store, "fast", actor=ME)
+    queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     clock.advance(rules.RESTORE_KEEP + timedelta(seconds=1))
     with pytest.raises(QueueConflict, match="cannot be restored"):
         queue_store.restore_queue(store, q.id, actor=ME)
@@ -545,8 +552,14 @@ def test_queue_of_a_ticket_each_step(store: Store) -> None:
 
     override = _ticket(store, "api", overrides={"route": "gpu"})
     assert of(override) == gpu.id  # 3. the route of the ticket itself
-    queue_store.delete_queue(store, "gpu", actor=ME)
-    assert of(override) == default.id  # 4. the default queue
+    # The queue is deleted only when nothing in it is unfinished; a finished ticket stays in it.
+    queue_store.assign_queue(store, "gpu", tickets=[override], actor=ME)
+    _state(store, override, ItemState.CANCELLED)
+    _state(store, on_route, ItemState.CANCELLED)
+    queue_store.delete_queue(store, "gpu", actor=ME, config=_config())
+    assert of(override) == gpu.id
+    fresh = _ticket(store, "api", overrides={"route": "gpu"})
+    assert of(fresh) == default.id  # 4. the catch-all queue
 
 
 # ---------------------------------------------------------------------- backup and restore
@@ -558,7 +571,7 @@ def test_backup_and_restore_keep_queues(store: Store, tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     folder, _ = backup.create_backup(data, config_dir, target=tmp_path / "backups")
-    queue_store.delete_queue(store, "fast", actor=ME)
+    queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     plan = restore_module.check(folder, data)
     restore_module.restore(plan)
     restored = Store(store.path, clock=store.clock)

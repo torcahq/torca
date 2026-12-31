@@ -70,6 +70,14 @@ def batch(*lines: dict[str, Any] | str) -> tuple[int, list[dict[str, Any]]]:
     return result.exit_code, [json.loads(line) for line in result.stdout.splitlines()]
 
 
+def without_queue(
+    result: tuple[int, list[dict[str, Any]]],
+) -> tuple[int, list[dict[str, Any]]]:
+    """The lines of a call without the queue every ticket is put in (QUEUE-NO-DEFAULT)."""
+    code, out = result
+    return code, [{k: v for k, v in x.items() if k != "queue"} for x in out if "queues" not in x]
+
+
 def line(title: str = "t", **keys: Any) -> dict[str, Any]:
     return {"title": title, "repo": "api", **keys}
 
@@ -220,7 +228,7 @@ def test_refusals(arguments: list[str], code: int, store: Store) -> None:
 
 
 def test_add_json_lines(store: Store) -> None:
-    code, out = batch(line("one"), line("two", priority=200), line("three"))
+    code, out = without_queue(batch(line("one"), line("two", priority=200), line("three")))
     assert code == 7
     assert out[0] == {"line": 1, "id": 1, "created": True}
     assert out[1]["line"] == 2
@@ -236,6 +244,7 @@ def test_add_json_bad_lines_fail_alone(store: Store) -> None:
     result = run("add", "--json", "-", stdin=text)
     assert result.exit_code == 7
     out = [json.loads(x) for x in result.stdout.splitlines()]
+    out = [x for x in out if "queues" not in x]
     assert [x["line"] for x in out] == [1, 2, 4, 5, 6]
     assert [("error" in x) for x in out] == [True, True, True, True, False]
     assert [t.title for t in store.list_tickets()] == ["good"]
@@ -243,9 +252,9 @@ def test_add_json_bad_lines_fail_alone(store: Store) -> None:
 
 def test_external_ref_twice_one_ticket(store: Store) -> None:
     same = line(external_ref="ws:a:s1")
-    assert batch(same) == (0, [{"line": 1, "id": 1, "created": True}])
-    assert batch(same) == (0, [{"line": 1, "id": 1, "created": False}])
-    assert batch(same, same)[1][1] == {"line": 2, "id": 1, "created": False}
+    assert without_queue(batch(same)) == (0, [{"line": 1, "id": 1, "created": True}])
+    assert without_queue(batch(same)) == (0, [{"line": 1, "id": 1, "created": False}])
+    assert without_queue(batch(same, same))[1][1] == {"line": 2, "id": 1, "created": False}
     assert len(store.list_tickets()) == 1
 
 

@@ -2,6 +2,10 @@
 
 What `torca up` does and its options are in [operations.md](operations.md#one-command-start).
 
+A fresh installation needs no queue command: `torca up` makes no queue to choose, and the first
+`torca ticket add` makes a queue of its own with a drawn name and starts from it (see
+[ticket queues](ticket-queues.md#which-queue-a-ticket-is-in)).
+
 ## Use PostgreSQL (local, Neon or another provider)
 
 The Prefect server that `torca up` starts uses a SQLite file by default. SQLite has one writer, so with many

@@ -207,8 +207,9 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         Returns the batch id and the ticket id of each ref; refs says per ref the id, whether this
         call created it, and its state. A ticket whose external_ref exists is not added and not
         changed, so adding a file again is safe (batch is null when nothing was added). A person
-        approves the batch. A file that names no queue and adds two or more tickets gets them one
-        new queue with a generated name (queue: new asks for one); the answer names it in queues.
+        approves the batch. A call that names no queue puts all its tickets in one new
+        queue with a generated name; the answer names it in queues. To put the tickets of later
+        calls in the same queue, name it: queue: <that name>.
         """
         return add(config_path, story_file)
 
