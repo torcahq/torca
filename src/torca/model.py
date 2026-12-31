@@ -176,6 +176,7 @@ ITEM_TRANSITIONS: tuple[Transition[ItemState], ...] = (
     _IT("T13", _I.RETRY, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.HELD, _I.CANCELLED, "torca ticket cancel"),
     _IT("T13", _I.IN_REVIEW, _I.CANCELLED, "torca ticket cancel (the pull request stays)"),
+    _IT("T13", _I.BLOCKED, _I.CANCELLED, "torca ticket cancel (the pull request, if any, stays)"),
     _IT("T14", _I.CANCELLED, _I.READY, "torca ticket requeue"),
     _IT("T15", _I.HELD, _I.READY, "torca ticket approve"),
     _IT("T16", _I.READY, _I.HELD, "torca ticket hold"),
