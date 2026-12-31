@@ -221,6 +221,7 @@ class PrefectJobPorts:
             state_dir=self._state_dir,
             environ=self._environ,
             pass_env=(*self._host.pass_env, SLOT_ENV, JOB_ID_ENV),
+            credentials=spec.runner.credentials,
         )
         factory = self._runner_factory
         return {spec.runner.name: lambda: factory(setup).probe()}

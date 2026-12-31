@@ -1,0 +1,1 @@
+A runner's `credentials` setting (an API-key secret reference) now reaches the worker, which resolves it with its own secrets and runs the agent with that key; a worker too old to know it is held by the Bridge and `torca doctor` says why, and a reference a worker cannot resolve fails the job at once, naming it. (RUNNER-KEY)

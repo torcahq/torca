@@ -74,3 +74,26 @@ def test_max_of_features(monkeypatch: pytest.MonkeyPatch) -> None:
     assert required_worker_version(make()) == "0.10.0"
     monkeypatch.setattr(compat, "MIN_WORKER_VERSION", "1.0.0")
     assert required_worker_version(make()) == "1.0.0"
+
+
+def test_a_runner_api_key_needs_a_worker_that_sends_it_to_the_agent() -> None:
+    plain = make(app="github")
+    keyed = TorcaConfig.model_validate(
+        {
+            **plain.model_dump(),
+            "runners": {"claude": {"type": "claude_agent", "credentials": "env:KEY"}},
+        }
+    )
+    assert "runner_credentials" not in features_in_use(plain)
+    assert "runner_credentials" in features_in_use(keyed)
+    assert required_worker_version(keyed) == compat.FEATURE_MIN_VERSION["runner_credentials"]
+    assert "machine's login" in compat.worker_version_reasons(keyed)["runner_credentials"]
+    # A worker without the field is held, never given the job.
+    with pytest.raises(PolicyRefused, match="version skew"):
+        check_compatibility(
+            {
+                "contract_major": CONTRACT_MAJOR,
+                "min_worker_version": required_worker_version(keyed),
+            },
+            own_version="1.10.0",
+        )
