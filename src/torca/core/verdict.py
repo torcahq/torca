@@ -11,19 +11,21 @@ from typing import Literal
 
 Verdict = Literal["pass", "block"]
 
-_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,}) *$")
+# Any indent: a block inside a list item is indented further than CommonMark allows at top level,
+# and list containers are not tracked here.
+_OPEN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 _LINES: dict[str, Verdict] = {"VERDICT: PASS": "pass", "VERDICT: BLOCK": "block"}
 
 
 def parse_verdict(text: str) -> Verdict | None:
     """The verdict a review text gives, or ``None``.
 
-    Only lines outside fenced code blocks count (CommonMark: three or more backticks or tildes
-    open one; a run of the same character, at least as long and followed only by spaces, closes
-    it). A line matches when it is exactly ``VERDICT: PASS`` or ``VERDICT: BLOCK``, ignoring case
-    and surrounding spaces. Matches that all agree give that verdict; none, or matches that
-    disagree, give ``None``.
+    Only lines outside fenced code blocks count (as in CommonMark, at any indent: three or more
+    backticks or tildes open one; a run of the same character, at least as long and followed only
+    by spaces, closes it). A line matches when it is exactly ``VERDICT: PASS`` or
+    ``VERDICT: BLOCK``, ignoring case and surrounding spaces. Matches that all agree give that
+    verdict; none, or matches that disagree, give ``None``.
     """
     found: set[Verdict] = set()
     fence: str | None = None  # the opening run of the open block

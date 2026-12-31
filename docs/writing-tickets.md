@@ -111,9 +111,10 @@ tickets:
 | `queue` | the queue the ticket is put in (`new` for a new, generated one); wins over the file's `queue` ([rules](#handing-tickets-over-with-their-queue)) |
 | `tracker_priority` | the tracker's own priority word, such as `P1`; without `priority`, torca's follows it through the project's `tracker_priorities` |
 | `external_ref` | your own id for the ticket, unique in the store; a ticket whose `external_ref` exists is not added again ([rules](#adding-a-file-again-and-fix-tickets)) |
-| `push_to` | an existing branch the job pushes onto (fast-forward only), for a fix ticket; not with `touches` ([rules](#adding-a-file-again-and-fix-tickets)) |
+| `push_to` | an existing branch the job pushes onto (fast-forward only), for a fix ticket; with `touches` it gives a warning ([rules](#adding-a-file-again-and-fix-tickets)) |
 | `delivers`, `from_ref` | `change` (default), `report` or `review`, and the base of the range a report or review reads ([keys](reports.md#delivers-start_ref-and-from_ref)) |
 | `start_ref` | the branch, tag or revision the job starts from ([reports](reports.md#delivers-start_ref-and-from_ref)) |
+| `model` | the model of the job; else the project's, else the one in `[defaults]` |
 | `timeout_s`, `max_turns` | the job's time limit in seconds and its limit of turns |
 | `publisher` | the publisher of a repository this ticket registers, when more than one could serve it; ignored when the repository is known |
 

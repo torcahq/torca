@@ -33,6 +33,8 @@ def test_parse_verdict(text: str, expected: str | None) -> None:
         ("```\nVERDICT: PASS\n````\nVERDICT: BLOCK", "block"),
         ("~~~\n```\nVERDICT: PASS\n~~~\nVERDICT: BLOCK", "block"),
         ("```\nVERDICT: PASS\n```   \nVERDICT: BLOCK", "block"),
+        # A block inside a list item: indented by four or more.
+        ("- step\n    ```\n    VERDICT: PASS\n    ```\nVERDICT: BLOCK", "block"),
     ],
 )
 def test_parse_verdict_commonmark_fences(text: str, expected: str | None) -> None:
