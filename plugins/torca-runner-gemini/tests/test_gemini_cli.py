@@ -22,7 +22,14 @@ from torca_runner_gemini.runner import GeminiCliRunner, GeminiEvidence
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
 from torca.model import Outcome
-from torca.plugins import CredentialPlan, HomeBind, RunContext, RunnerRequest, RunnerResult
+from torca.plugins import (
+    CredentialPlan,
+    HomeBind,
+    RunContext,
+    RunnerRequest,
+    RunnerResult,
+    auth_flag_name,
+)
 from torca.runners.stream import StreamEnd
 
 pytestmark = [
@@ -341,3 +348,12 @@ def test_argv_golden(run: Run) -> None:
 
 def test_plugin_name() -> None:
     assert GeminiCliRunner.PLUGIN_NAME == "gemini_cli"
+
+
+def test_a_keyed_runner_has_an_auth_flag_of_its_own(tmp_path: Path) -> None:
+    """A bad API key must not block the machine sign-in jobs of the same runner, or the reverse."""
+    host = GeminiCliRunner("gemini", state_dir=tmp_path)
+    keyed = GeminiCliRunner("gemini", {"credentials": "env:SOME_KEY"}, state_dir=tmp_path)
+    assert host.auth_flag.name == "gemini"
+    assert keyed.auth_flag.name == auth_flag_name("gemini", "env:SOME_KEY")
+    assert keyed.auth_flag != host.auth_flag

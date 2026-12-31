@@ -57,6 +57,7 @@ from torca.plugins import (
     SecretResolver,
     SecretValue,
     Usage,
+    auth_flag_name,
 )
 from torca.redact import get_redactor
 from torca.runners.stream import (
@@ -266,7 +267,7 @@ class GeminiCliRunner(StreamRunner[GeminiEvidence]):
             xdg = self._environ.get("XDG_STATE_HOME", "")
             root = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".local" / "state"
             base = root / "torca"
-        return base / "auth_failed" / self.name
+        return base / "auth_failed" / auth_flag_name(self.name, self.config.credentials)
 
     def credentials(self) -> CredentialPlan:
         """``host_login``: the real ``HOME`` with a writable ``~/.gemini`` (tokens are refreshed
