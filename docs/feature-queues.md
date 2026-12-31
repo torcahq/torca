@@ -105,7 +105,7 @@ A closed queue opens again when a ticket is added to it.
 | State | What it means | What to do |
 |---|---|---|
 | open | it has tickets that are not done or cancelled, or a person made it | nothing; it runs by its share |
-| needs attention | `queue list` and `queue show` say so when a ticket is `blocked`, or a ready ticket waits for a ticket that is blocked or cancelled (it is `stuck`) | `queue show` names the tickets that hold the queue up, with the command that helps, such as `torca ticket requeue <id>` or `torca ticket cancel <id>` |
+| needs attention | `queue list` and `queue show` say so when a ticket is `blocked`, or a ready ticket waits for a ticket that is blocked or cancelled (it is `stuck`) | `queue show` names the tickets that hold the queue up, with the command that helps: `torca ticket requeue <id>`, or `torca ticket edit <id> --after ...` to drop a cancelled prerequisite. A blocked ticket nobody wants can be cancelled with `torca ticket cancel <id>` |
 | closed | every ticket is done or cancelled | nothing; a new ticket in it opens it again |
 
 A queue made by adding tickets closes by itself when all its tickets are done or cancelled. A closed queue and its
