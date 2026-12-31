@@ -253,10 +253,10 @@ torca ticket add "Add CSV export" --repo api --queue clarify
 - The ticket is put in the queue as `torca queue assign <q> --ticket <id>` does it (same table, same event). A ticket
   that already exists (same `external_ref`) is left where it is and makes no queue; see
   [Adding a file again](#adding-a-file-again-and-fix-tickets).
-- Without `queue` nothing changes: the project's queue, else the route's, else the default queue.
+- Without `queue` a ticket goes to the queue of its project, else of its route, else to the default queue, except
+  for the cases of [a queue with a generated name](#a-queue-with-a-generated-name) below.
 - A queue made this way is marked as made by a hand-over, so it
-  [closes by itself](ticket-queues.md#closing-a-queue) when none of its tickets is held, ready, claimed, running or in
-  review. A later ticket that names a closed queue opens it again, keeps its settings and says `created: false`.
+  [closes by itself](ticket-queues.md#closing-a-queue) only when all its tickets are done or cancelled. A later ticket that names a closed queue opens it again, keeps its settings and says `created: false`.
 - `--dry-run` reports a bad name or detail, or a name a deleted queue still holds, like any other problem and makes
   nothing.
 
@@ -265,6 +265,45 @@ true|false}]`, with `"settings_kept": true` when details were given for a queue 
 the last line is `{"queues": [...]}`, printed when any line named a queue. For a story file the answer has
 `ticket_queues` (ref to queue name) next to `tickets`, and `queues`. The text form prints `made queue <name>` once per
 queue made. Nothing is added to the answer of a call that names no queue.
+
+### A queue with a generated name
+
+For one piece of work that should not hide among everything else, let torca make the queue and draw its name
+(`misty-otter`, as `torca queue add` does without a name):
+
+```yaml
+schema: torca.tickets/1
+queue: new                       # or { name: new, priority: high }; or `queue: new` on single tickets
+tickets: [...]
+```
+
+```sh
+echo '{"title": "Add CSV export", "repo": "api", "queue": "new"}' | torca ticket add --json -
+torca ticket add "Add CSV export" --repo api --queue new
+```
+
+- **`queue: new`** (`new` is a reserved name, so no queue has it) asks for a new queue with a generated name. It works
+  for a story file, for one of its tickets, for a line of `ticket add --json -` and for `ticket add --queue new`. All
+  tickets of one call that say `new` share **one** queue. In the object form the details of the first ticket that gives
+  any count; different details in the same call are an error of the file (story file) or of that line (JSON lines).
+  For JSON lines that includes a later line that gives details when the queue was made by an earlier line without
+  them: that line fails and its ticket is not added.
+  A drawn name that is taken is never used.
+- **A story file without a queue** (`ticket add --from`, and the MCP tool `tickets_add`) that adds two or more tickets
+  that name no queue gives those tickets one new queue, as if they had said `new`. The exception is a ticket whose
+  repository was given a queue by a person (`torca queue assign <q> --project <p>`): it goes there, as before, because
+  that is a person's choice.
+- **Not changed:** a single `ticket add`, a story file that adds one ticket, and the lines of `ticket add --json -`
+  without `queue`. Programs send JSON lines a few at a time, all day; a new queue for each call would make hundreds
+  of queues. A program that wants a queue for a call says `queue: new` on its lines.
+- **Adding the file again.** When tickets of the file exist already and all of them are in one queue that a hand-over
+  made, the new tickets of the file without a queue join that queue. Otherwise the rule above applies to the new ones.
+  A file whose tickets all exist makes no queue.
+- The queue is made in the transaction of the tickets (a refused file leaves none) and counts as made by a hand-over,
+  so it closes by itself when all its tickets are done or cancelled.
+- The answer names the queue as for a named one: `queues` with `"created": true`, `ticket_queues`, and the text
+  `made queue <name>`. `--dry-run` and the MCP tool `tickets_validate` say that a new queue would be made and which
+  tickets go in it (`new_queue` on those tickets, and the list of their refs), without a name, and make nothing.
 
 ## Changing a waiting ticket
 

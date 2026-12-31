@@ -6,17 +6,18 @@ transaction with one batch id, ``held`` until a person approves them.
 
 import contextlib
 import json
+import random
 import secrets
 import sqlite3
 from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
-from torca import queue_store, repo_store, storyfile
+from torca import auto_queue, queue_store, repo_store, storyfile
 from torca.config.load import load_config
 from torca.config.resolve import ResolveError, project_for, resolved_choice
 from torca.config.schema import TorcaConfig
@@ -24,7 +25,7 @@ from torca.control import NotFound, ViewModel, waits
 from torca.control.tickets import QueueUse, TicketError, _creator
 from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
-from torca.queue_spec import QueueSpec
+from torca.queue_spec import NEW, QueueSpec
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError
 from torca.tracker_priority import tracker_value
@@ -63,6 +64,8 @@ class ImportPlan:
     tickets: list[PlannedTicket]
     #: What is allowed but probably not meant (``push_to`` with ``touches``).
     warnings: list[storyfile.Problem] = field(default_factory=list)
+    #: Where the tickets that name no queue go (QUEUE-NAME); read when the file was checked.
+    placement: auto_queue.Placement = field(default_factory=auto_queue.Placement)
 
     @property
     def new(self) -> list[PlannedTicket]:
@@ -121,8 +124,12 @@ class PreviewTicket(ViewModel):
     project: str
     #: ``resolved_choice`` of the ticket, or ``{"error": ...}`` when it cannot resolve.
     resolved: dict[str, Any]
-    #: The queue the ticket would be put in (made if missing), when it names one.
+    #: The queue the ticket would be put in (made if missing), when it names one. Left ``None``
+    #: for a ticket that goes into a new queue: its name is drawn when the tickets are added.
     queue: str | None = None
+    #: The ticket would be put in the one new queue of the call (``queue: new``, or a file
+    #: without a queue that adds two or more tickets).
+    new_queue: bool = False
     #: Refs of the file and ids of existing tickets.
     after: list[int | str]
     external_ref: str | None = None
@@ -143,6 +150,9 @@ class PreviewView(ViewModel):
     state: ItemState
     tickets: list[PreviewTicket]
     warnings: list[Note] = Field(default_factory=list)
+    #: The refs of the tickets that would go into one new queue made by the call (it has no name
+    #: yet); empty when the call makes none.
+    new_queue: list[str] = Field(default_factory=list)
 
 
 @contextlib.contextmanager
@@ -273,6 +283,7 @@ def read(
     ]
     problems += _elsewhere(document, known)
     problems += _queue_problems(store, document)
+    problems += _new_queue_problems(document)
     if problems:
         raise storyfile.StoryFileError(problems)
     tickets = []
@@ -295,7 +306,10 @@ def read(
     if problems:  # a repository the caller's token does not cover: the whole file is refused
         raise storyfile.StoryFileError(problems)
     name = source if text is not None else "stdin" if source == "-" else Path(source).name
-    return ImportPlan(config, store, name, tickets, storyfile.warnings(document))
+    plan = ImportPlan(config, store, name, tickets, storyfile.warnings(document))
+    with _errors(), store.read() as db:
+        placement = auto_queue.implicit(db, config, _entries(plan), store.clock())
+    return replace(plan, placement=placement)
 
 
 @dataclass(frozen=True)
@@ -362,10 +376,42 @@ def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfi
         now = store.clock()
         for story in document.tickets:
             spec = story.queue or document.queue
-            why = None if spec is None else queue_store.queue_spec_problem(db, spec, now)
+            why = (
+                None
+                if spec is None or spec.is_new
+                else queue_store.queue_spec_problem(db, spec, now)
+            )
             if why is not None:
                 problems.append(storyfile.Problem(story.ref, "queue", why))
     return problems
+
+
+def _new_queue_problems(document: storyfile.StoryFile) -> list[storyfile.Problem]:
+    """``queue: new`` with different details on tickets of one file: they share one queue."""
+    problems: list[storyfile.Problem] = []
+    first: QueueSpec | None = None
+    for story in document.tickets:
+        spec = story.queue or document.queue
+        if spec is None or not spec.is_new or not spec.details():
+            continue
+        if first is None:
+            first = spec
+        elif (why := auto_queue.specs_problem([first, spec])) is not None:
+            problems.append(storyfile.Problem(story.ref, "queue", why))
+    return problems
+
+
+def _entries(plan: ImportPlan) -> list[auto_queue.Entry]:
+    """The tickets of ``plan`` for :func:`torca.auto_queue.implicit`."""
+    return [
+        auto_queue.Entry(
+            t.ref,
+            t.project,
+            t.queue is not None,
+            None if t.existing is None else plan.store.get_ticket(t.existing.id),
+        )
+        for t in plan.tickets
+    ]
 
 
 def preview(
@@ -377,6 +423,13 @@ def preview(
     would = waits.check(plan, pauses)
     state = ItemState.READY if approve else ItemState.HELD
     for ticket in plan.tickets:
+        goes_new = ticket.existing is None and (
+            (ticket.queue is not None and ticket.queue.is_new)
+            or (
+                (ticket.queue is None and ticket.ref in plan.placement.refs)
+                and plan.placement.queue is None
+            )
+        )
         try:
             item = _item(ticket.story, ticket.project)
             resolved = resolved_choice(item, ticket.project, plan.config)
@@ -388,7 +441,8 @@ def preview(
                 title=ticket.title,
                 project=ticket.project,
                 resolved=resolved,
-                queue=None if ticket.queue is None else ticket.queue.name,
+                queue=_preview_queue(plan, ticket, goes_new),
+                new_queue=goes_new,
                 after=ticket.story.after,
                 external_ref=ticket.story.external_ref,
                 id=None if ticket.existing is None else ticket.existing.id,
@@ -397,7 +451,24 @@ def preview(
                 **would[ticket.ref].model_dump(),
             )
         )
-    return redact_model(PreviewView(state=state, tickets=views, warnings=_notes(plan.warnings)))
+    return redact_model(
+        PreviewView(
+            state=state,
+            tickets=views,
+            warnings=_notes(plan.warnings),
+            new_queue=[v.ref for v in views if v.new_queue],
+        )
+    )
+
+
+def _preview_queue(plan: ImportPlan, ticket: PlannedTicket, goes_new: bool) -> str | None:
+    if goes_new:
+        return None
+    if ticket.queue is not None:
+        return ticket.queue.name
+    if ticket.existing is None and ticket.ref in plan.placement.refs:
+        return plan.placement.queue
+    return None
 
 
 def _file_after(ticket: PlannedTicket) -> list[str]:
@@ -429,12 +500,19 @@ def _priority(config: TorcaConfig, project: str, given: int | None, word: str | 
     return 50 if word is None else tracker_value(config, project, word)
 
 
-def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) -> ImportView:
+def create(
+    plan: ImportPlan,
+    *,
+    approve: bool,
+    created_by: str | None = None,
+    rng: random.Random | None = None,
+) -> ImportView:
     """Add every new ticket of ``plan`` in one transaction, ``held``, or ``ready`` with
     ``approve``. A ticket whose ``external_ref`` exists is neither added nor changed, and its id
     serves the ``after`` of the others. A plan without new tickets writes nothing.
 
-    ``created_by`` unset means the CLI user and the file's name.
+    ``created_by`` unset means the CLI user and the file's name. ``rng`` draws the name of a new
+    queue (QUEUE-NAME); without it the system's random source does.
     """
     now = plan.store.clock().astimezone(UTC)
     batch = f"b-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}"
@@ -452,6 +530,7 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
     used: dict[str, QueueUse] = {}
     made: set[str] = set()
     fresh = plan.new
+    entries = _entries(plan) if fresh else []
     if fresh:
         with _errors(), plan.store.transaction() as db:
             _add_all(
@@ -463,6 +542,8 @@ def create(plan: ImportPlan, *, approve: bool, created_by: str | None = None) ->
                 queue_names,
                 used,
                 made,
+                entries,
+                rng,
                 approve=approve,
                 created_by=created_by,
                 batch=batch,
@@ -488,6 +569,8 @@ def _add_all(
     queue_names: dict[str, str],
     used: dict[str, QueueUse],
     made: set[str],
+    entries: list[auto_queue.Entry],
+    rng: random.Random | None,
     *,
     approve: bool,
     created_by: str,
@@ -514,6 +597,12 @@ def _add_all(
                     )
                 except repo_store.RepoError as error:
                     raise TicketError(str(error)) from None
+    # Tickets that name no queue may go to one of the file (QUEUE-NAME), read in this transaction.
+    placement = auto_queue.implicit(db, plan.config, entries, now)
+    wants_new = [t.queue for t in fresh if t.queue is not None and t.queue.is_new]
+    if placement.makes_queue:
+        wants_new.append(QueueSpec(name=NEW))
+    drawn = auto_queue.NewQueue(rng, wants_new)
     for ticket in _prerequisites_first(fresh, ids):
         story = ticket.story
         project = names.get(ticket.project, ticket.project)
@@ -549,11 +638,17 @@ def _add_all(
                     f"external_ref of {redact(ticket.ref)}: {_elsewhere_text(row.id)}"
                 )
             continue
-        if ticket.queue is not None:
+        spec = ticket.queue
+        if spec is None and ticket.ref in placement.refs:
+            spec = QueueSpec(name=placement.queue or NEW)
+        if spec is not None:
+            if spec.is_new:
+                try:
+                    spec = drawn.resolve(db, spec, now)
+                except queue_store.QueueConflict as error:
+                    raise TicketError(f"queue of {redact(ticket.ref)}: {error}") from None
             # In the same transaction as the tickets: a refused ticket leaves no queue.
-            hand = queue_store.hand_over_in(
-                db, row.id, ticket.queue, now=now, actor=created_by, made=made
-            )
+            hand = queue_store.hand_over_in(db, row.id, spec, now=now, actor=created_by, made=made)
             name = hand.queue.name
             queue_names[ticket.ref] = name
             if hand.created:
