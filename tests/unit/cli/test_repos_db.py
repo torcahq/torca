@@ -249,7 +249,7 @@ def test_repo_commands_with_json_and_a_queue_and_group_that_do_not_exist(
     home: Path, tmp_path: Path
 ) -> None:
     home.write_text(BARE)
-    ok("ticket", "add", "x", "--repo", "acme/api", "--queue", "fresh", "--group", "story-9")
+    ok("ticket", "add", "x", "--repo", "acme/api", "--queue", "new", "--group", "story-9")
     shown = json.loads(ok("--json", "repo", "show", "api").stdout)
     assert shown["repo"]["how"] == "ticket"
     assert shown["repo"]["address"] == "https://github.com/acme/api"

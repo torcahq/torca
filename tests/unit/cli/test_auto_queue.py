@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from tests.support.queues import cli_queue
 from torca import auto_queue, queue_store
 from torca import queues as rules
 from torca.cli.main import app
@@ -124,7 +125,7 @@ def test_the_same_file_again_makes_nothing_and_a_fourth_ticket_joins(
 def test_existing_tickets_in_a_queue_of_a_person_do_not_pull_new_ones(
     store: Store, tmp_path: Path
 ) -> None:
-    run("queue", "add", "mine")
+    cli_queue("mine")
     run("queue", "assign", "mine", "--project", "web")
     add_file(story(tmp_path, keyed(("a", "web"))))  # one ticket: no new queue, goes to `mine`
     assert made(store) == []
@@ -135,7 +136,7 @@ def test_existing_tickets_in_a_queue_of_a_person_do_not_pull_new_ones(
 
 
 def test_a_repository_with_a_queue_of_a_person_keeps_it(store: Store, tmp_path: Path) -> None:
-    run("queue", "add", "mine")
+    cli_queue("mine")
     assert run("queue", "assign", "mine", "--project", "web").exit_code == 0
     view = add_file(story(tmp_path, [ticket("a"), ticket("b", "web"), ticket("c")]))
     (queue,) = made(store)
@@ -146,9 +147,10 @@ def test_a_repository_with_a_queue_of_a_person_keeps_it(store: Store, tmp_path: 
 def test_one_ticket_or_a_ticket_with_a_queue_changes_nothing(store: Store, tmp_path: Path) -> None:
     view = add_file(story(tmp_path, [ticket("a")]))
     assert "queues" not in view
+    cli_queue("own")
     view = add_file(story(tmp_path, [ticket("b", queue="own"), ticket("c")]))
     assert view["ticket_queues"] == {"b": "own"}
-    assert [q.name for q in made(store)] == ["own"]
+    assert made(store) == []  # "own" was made by a person; nothing was made for the file
 
 
 def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:

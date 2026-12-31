@@ -12,6 +12,7 @@ import anyio
 import pytest
 from mcp import Client
 
+from tests.support.queues import control_queue
 from torca.control import pauses as pauses_control
 from torca.control import queues as queues_control
 from torca.mcp import server
@@ -121,8 +122,8 @@ def pause(scope: str) -> Pause:
 def world() -> dict[str, int]:
     """Two queues (``fast`` holds ``api``; ``slow`` is the other), tickets and a stored pass in
     which ticket ``b`` waits on ``a`` for a file."""
-    queues_control.add_queue(None, "fast", projects=["api"], max_running=3, priority="high")
-    queues_control.add_queue(None, "slow", weight=2)
+    control_queue("fast", projects=["api"], max_running=3, priority="high")
+    control_queue("slow", weight=2)
     store = Store.in_data_dir()
     ids: dict[str, int] = {}
     for key, project in (("a", "api"), ("b", "api"), ("c", "web"), ("h", "web")):

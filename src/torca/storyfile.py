@@ -136,9 +136,10 @@ class StoryFile(_Model):
     schema_name: Literal["torca.tickets/1"] = Field(alias="schema")
     queue: QueueRef = Field(
         default=None,
-        description="The queue of every ticket that names none. Made with these details when "
-        "no queue has the name; an existing queue is never changed. `new`: a new queue with a "
-        "generated name.",
+        description="The queue of every ticket that names none: `new` (or an object without "
+        "`name`) makes a new queue with a generated name, with these details; any other name "
+        "must be a queue "
+        "that exists, and an existing queue is never changed.",
     )
     tickets: Annotated[list[StoryTicket], Field(min_length=1)]
 

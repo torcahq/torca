@@ -9,6 +9,7 @@ nothing. The rules themselves (names, limits, the order of :func:`torca.queues.p
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import random
@@ -23,7 +24,7 @@ from torca.bases import check_base
 from torca.config.schema import TorcaConfig
 from torca.machines import check_selectors
 from torca.model import ItemState, Pause, PauseScope
-from torca.queue_spec import QueueSpec
+from torca.queue_spec import NEW, QueueSpec
 from torca.store import Store, Ticket
 
 _log = logging.getLogger(__name__)
@@ -555,9 +556,8 @@ def _make_default(db: sqlite3.Connection, queue_id: str, now: datetime, actor: s
     before = _default(db)
     if before is not None and before.name == rules.DEFAULT_NAME:
         raise QueueConflict(
-            f"queue {rules.DEFAULT_NAME!r} would no longer be the default queue, and only the "
-            f"default queue may have that name: rename it first (queue rename "
-            f"{rules.DEFAULT_NAME} <new>)"
+            f"queue {rules.DEFAULT_NAME!r} stays the default queue: only the default queue may "
+            f"have that name, and torca does not rename queues"
         )
     if before is not None:
         db.execute("UPDATE queues SET is_default = 0 WHERE id = ?", (before.id,))
@@ -995,23 +995,31 @@ class HandOver:
     settings_kept: bool = False
 
 
+def _unknown(db: sqlite3.Connection, name: str, now: datetime) -> str:
+    """The refusal for a queue name no queue has: a hand-over never makes a queue with a name."""
+    names = [r["name"] for r in db.execute("SELECT name FROM queues WHERE deleted_at IS NULL")]
+    names += [
+        r["name"]
+        for r in db.execute("SELECT name FROM queue_aliases WHERE until > ?", (_stamp(now),))
+    ]
+    close = difflib.get_close_matches(name, names, n=1, cutoff=0.5)
+    hint = f"; the closest queue is {close[0]!r}" if close else ""
+    return (
+        f"no queue {name!r}{hint}. torca names new queues: leave the queue out of a story file, "
+        f"or use {NEW!r}, for a new one"
+    )
+
+
 def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -> str | None:
-    """Why a hand-over naming ``spec`` would be refused (a name held by a deleted queue, or an old
-    name of one), or ``None``. Writes nothing; an existing live queue is no problem."""
+    """Why a hand-over naming ``spec`` would be refused (no queue has the name), or ``None``.
+    Writes nothing."""
+    if spec.is_new:
+        return None
     try:
         _find(db, spec.name, now)
     except QueueNotFound:
-        return _cannot_make(db, spec.name, now)
+        return _unknown(db, spec.name, now)
     return None
-
-
-def _cannot_make(db: sqlite3.Connection, name: str, now: datetime) -> str | None:
-    """Why a hand-over cannot make a queue called ``name``, or ``None``."""
-    try:
-        rules.check_name(name)
-    except rules.QueueRuleError as error:
-        return str(error)
-    return _holder(db, name, now)
 
 
 def _ensure_in(
@@ -1020,9 +1028,11 @@ def _ensure_in(
     now: datetime,
     actor: str,
     rng: random.Random | None,
+    generated: bool,
 ) -> HandOver:
-    """The live queue ``spec`` names (its name or an old name within 30 days), made with the given
-    details when there is none. An existing queue is never changed."""
+    """The live queue ``spec`` names (its name or an old name within 30 days). An existing queue is
+    never changed. A name no queue has is refused, unless torca drew it (``generated``): then the
+    queue is made with the given details."""
     details = spec.details()
     try:
         queue, _ = _find(db, spec.name, now)
@@ -1033,8 +1043,8 @@ def _ensure_in(
         settings.setdefault("base", None)
         kept = any(settings[key] != value for key, value in details.items())
         return HandOver(queue, False, kept)
-    if (why := _cannot_make(db, spec.name, now)) is not None:
-        raise QueueConflict(why)
+    if not generated:
+        raise QueueConflict(_unknown(db, spec.name, now))
     queue_id = _new_id(db, rng or random.SystemRandom())
     _insert(
         db,
@@ -1065,14 +1075,18 @@ def hand_over_in(
     config: TorcaConfig | None = None,
     rng: random.Random | None = None,
     made: Collection[str] = (),
+    generated: bool = False,
 ) -> HandOver:
     """Put a new ticket in the queue ``spec`` names, inside the caller's transaction: the queue is
     made first when it is missing, then the ticket is assigned as ``torca queue assign <q>
     --ticket <id>`` does (:func:`_assign_in`). Nothing is left when the caller's transaction is
     rolled back, so a refused ticket leaves no queue.
 
-    ``made`` holds the ids of the queues made earlier in the same call: they stay ``created``."""
-    result = _ensure_in(db, spec, now, actor, rng)
+    ``made`` holds the ids of the queues made earlier in the same call: they stay ``created``.
+    ``generated``: ``spec`` carries a name torca drew for ``new``; only then is a queue made. Any
+    other name must be a queue that exists (a name, an old name or an id), else
+    :class:`QueueConflict`."""
+    result = _ensure_in(db, spec, now, actor, rng, generated)
     if result.queue.id in made:
         result = HandOver(result.queue, True, result.settings_kept)
     _assign_in(db, result.queue, None, (), (ticket_id,), now, actor, config)

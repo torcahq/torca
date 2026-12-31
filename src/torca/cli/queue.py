@@ -293,7 +293,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         )
 
 
-@app.command("add", help="Make a queue; without a name one is made up.")
+@app.command("add", help="Make a standing queue; torca draws its two-word name.")
 def add_command(
     ctx: typer.Context,
     name: Annotated[str | None, typer.Argument(metavar="[NAME]")] = None,
@@ -306,13 +306,17 @@ def add_command(
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
+    if name is not None:
+        raise typer.BadParameter(
+            "torca names queues: `torca queue add` takes no name and draws two words "
+            "(tags describe a queue)"
+        )
     limit = _max_running(max_running)
     bound = _machines(machines)
     branch = _base(base)
     with _failures():
         view = control.add_queue(
             _config(chosen),
-            name,
             priority=_priority(priority) or "normal",
             weight=1 if weight is None else weight,
             max_running=None if limit == "keep" else limit,  # type: ignore[arg-type]
@@ -376,7 +380,7 @@ def set_command(
     _report(chosen, json_output, view)
 
 
-@app.command("rename", help="Rename a queue; the old name keeps working for 30 days.")
+@app.command("rename", help="Refused: torca names queues; tags describe a queue.")
 def rename_command(
     ctx: typer.Context,
     old: QueueArg,

@@ -1,5 +1,6 @@
-"""The ``queue`` of a new ticket (LEAN-TICKET-QUEUE): a name, or a name with the details of
-``torca queue add``. Used by ``ticket add --json -``, story files and ``ticket add --queue``.
+"""The ``queue`` of a new ticket (LEAN-TICKET-QUEUE): ``new``, the name of a queue that exists, or
+either with the details of ``torca queue add``. Used by ``ticket add --json -``, story files and
+``ticket add --queue``.
 
 Only the shape is checked here, with the rules of :mod:`torca.queues`; whether the queue exists,
 or its name is held by another queue, is read from the store (:mod:`torca.queue_store`).
@@ -29,7 +30,8 @@ class QueueSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, frozen=True)
 
-    name: str
+    #: Left out: the same as ``new``.
+    name: str = NEW
     priority: str | None = None
     weight: int | None = None
     #: A number, or ``"none"`` / ``null`` for no limit.
@@ -95,14 +97,13 @@ def _spec(value: object) -> object:
 
 
 _SCHEMA: dict[str, object] = {
-    "description": "A queue name (`new`: a new queue with a generated name), or an object that "
-    "also gives the details to make it with.",
+    "description": "`new` (a new queue with two drawn words) or the name of a queue that exists, "
+    "or an object that also gives details for a new queue; `name` left out means `new`.",
     "anyOf": [
         {"type": "string"},
         {
             "type": "object",
             "additionalProperties": False,
-            "required": ["name"],
             "properties": {
                 "name": {"type": "string"},
                 "priority": {"enum": list(rules.PRIORITIES)},

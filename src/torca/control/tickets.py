@@ -524,6 +524,7 @@ def _add(
             row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
             used: list[QueueUse] = []
             if spec is not None and created:
+                generated = spec.is_new
                 if spec.is_new:
                     drawn = fresh if fresh is not None else auto_queue.NewQueue()
                     try:
@@ -539,6 +540,7 @@ def _add(
                     now=now,
                     actor=created_by or _creator(),
                     made=made if made is not None else (),
+                    generated=generated,
                 )
                 used = [
                     QueueUse(
@@ -837,7 +839,7 @@ def edit(
                 queue, _alias = queue_store._find(db, edit.queue, ctx.store.clock())
             except queue_store.QueueNotFound:
                 raise TicketError(
-                    f'no queue "{edit.queue}"; make it first with torca queue add'
+                    f'no queue "{edit.queue}"; use a queue that exists (torca queue list)'
                 ) from None
             if queue.name != old_queue:
                 changes["queue"] = {"old": old_queue, "new": queue.name}

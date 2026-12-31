@@ -64,9 +64,9 @@ def add(text: str, *flags: str) -> Any:
 
 def test_adding_the_same_file_twice_adds_nothing(store: Store) -> None:
     text = document(
-        ticket("a", external_ref="x-a", queue="work"),
+        ticket("a", external_ref="x-a", queue="new"),
         ticket("b", external_ref="x-b", after=["a"]),
-        queue="work",
+        queue="new",
     )
     first = add(text)
     assert [r["created"] for r in first["refs"].values()] == [True, True]
@@ -118,7 +118,7 @@ def test_problems_of_external_ref(store: Store) -> None:
 
 
 def test_two_calls_at_once_make_one_ticket(store: Store) -> None:
-    text = document(ticket("a", external_ref="x-a", queue="work"))
+    text = document(ticket("a", external_ref="x-a", queue="new"))
     plans = [storyimport.read(None, "x", text=text) for _ in range(2)]
     views: list[storyimport.ImportView] = []
     gate = threading.Barrier(2)
