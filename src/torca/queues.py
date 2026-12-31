@@ -83,15 +83,16 @@ plum pond poppy quartz rabbit raven reef river robin sparrow spruce summit tulip
 willow wren almond aspen bamboo barley bay beam bear beetle berry bison blossom breeze bridge
 bubble bunny butter cabin candle canoe carrot cattle cave clam cliff cloud cobble coast cocoa
 cotton coyote crane creek crow dawn deer dune eagle ember feather field fig firefly flint flower
-fossil frog gecko ginger glade glen goose grape grove gull hare hazelnut hill hollow honey horizon
-iris ivy jasmine kettle kitten koala lake lawn leaf lime lynx magnet marsh meteor mint moon moss
+fossil frog gecko glade glen goose grape grove gull hare hazelnut hill hollow honey horizon
+iris ivy kettle kitten koala lake lawn leaf lime lynx magnet marsh meteor mint moon moss
 moth nectar nest oak oasis ocean orchid owl palm parrot path pear pigeon pillow prairie puffin
 pumpkin quail quill rain rainbow reed ridge rose saddle sand seed shell shore sky snail spark
 squirrel star stone storm stream sunrise swan thistle thunder timber trail trout valley walrus
-wave wheat whale wind wolf yarrow zebra bobcat cinder cove dragonfly elm gorge heath moose mussel
+wave wheat whale wind wolf yarrow zebra cinder cove dragonfly elm gorge heath moose mussel
 newt pasture pelican plateau
 """
-#: The words of made-up names (``generate_name``), exactly as the QUEUES-STORE ticket lists them.
+#: The words of made-up names (``generate_name``): at least 200 in each list. A word that is a
+#: slur, a brand or the name of a person is left out.
 ADJECTIVES: tuple[str, ...] = tuple(_ADJECTIVE_TEXT.split())
 NOUNS: tuple[str, ...] = tuple(_NOUN_TEXT.split())
 

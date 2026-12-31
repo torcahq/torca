@@ -144,13 +144,16 @@ def test_a_repository_with_a_queue_of_a_person_keeps_it(store: Store, tmp_path: 
     assert [queue_of(store, i) for i in (1, 2, 3)] == [queue.name, "mine", queue.name]
 
 
-def test_one_ticket_or_a_ticket_with_a_queue_changes_nothing(store: Store, tmp_path: Path) -> None:
+def test_one_ticket_file_gets_its_own_queue_and_a_named_queue_makes_none(
+    store: Store, tmp_path: Path
+) -> None:
     view = add_file(story(tmp_path, [ticket("a")]))
-    assert "queues" not in view
+    (queue,) = made(store)
+    assert view["queues"] == [{"name": queue.name, "created": True}]
     cli_queue("own")
-    view = add_file(story(tmp_path, [ticket("b", queue="own"), ticket("c")]))
-    assert view["ticket_queues"] == {"b": "own"}
-    assert made(store) == []  # "own" was made by a person; nothing was made for the file
+    view = add_file(story(tmp_path, [ticket("b", queue="own"), ticket("c", "web")]))
+    assert view["ticket_queues"]["b"] == "own"
+    assert len(made(store)) == 2  # one for `a`, one for `c`; "own" was made by a person
 
 
 def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
@@ -162,9 +165,9 @@ def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
     assert result.exit_code == 0, result.output
     out = [json.loads(x) for x in result.stdout.splitlines()]
     (queue,) = made(store)
-    assert [x.get("queue") for x in out[:3:2]] == [queue.name, None]
+    assert [x.get("queue") for x in out[:3]] == [queue.name] * 3
     assert out[3] == {"queues": [{"name": queue.name, "created": True}]}
-    # JSON lines without queue: no new queue, as before.
+    # Lines without queue in another call: one more queue for the call, not one per line.
     result = run(
         "ticket",
         "add",
@@ -172,7 +175,39 @@ def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
         "-",
         stdin=json.dumps(line(4)) + "\n" + json.dumps(line(5)) + "\n",
     )
+    assert len(made(store)) == 2
+
+
+def test_five_json_lines_without_a_queue_make_one_queue_and_named_lines_go_there(
+    store: Store,
+) -> None:
+    cli_queue("mine")
+    items = [{"title": f"t{n}", "repo": "api", "external_ref": f"y{n}"} for n in range(5)]
+    items.append({"title": "named", "repo": "api", "queue": "mine", "external_ref": "y9"})
+    result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
+    assert result.exit_code == 0, result.output
+    out = [json.loads(x) for x in result.stdout.splitlines()]
+    (queue,) = made(store)
+    assert [x["queue"] for x in out[:5]] == [queue.name] * 5
+    assert out[5]["queue"] == "mine"
+
+
+def test_queue_new_file_added_again_with_one_more_ticket_joins_its_queue(
+    store: Store, tmp_path: Path
+) -> None:
+    both = keyed(("a", "api"), ("b", "web"))
+    add_file(story(tmp_path, both, queue="new"))
+    (queue,) = made(store)
+    more = add_file(story(tmp_path, [*both, *keyed(("c", "api"))], queue="new"))
+    assert more["ticket_queues"] == {"c": queue.name}
     assert len(made(store)) == 1
+    # The tickets of the file are in two queues, or in one a person made: a new queue is made.
+    cli_queue("mine")
+    moved = run("ticket", "edit", str(more["tickets"]["c"]), "--queue", "mine")
+    assert moved.exit_code == 0, moved.output
+    again = add_file(story(tmp_path, [*both, *keyed(("c", "api"), ("d", "api"))], queue="new"))
+    assert again["ticket_queues"]["d"] != queue.name
+    assert len(made(store)) == 2
 
 
 def test_different_details_for_new_are_an_error_of_the_line_and_of_the_file(

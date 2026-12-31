@@ -26,7 +26,7 @@ A **route** says what a machine must have; a **queue** says in which order and h
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
 
-The names `new`, `all`, `any`, `none`, `queue` and `held` are reserved. `default` is allowed for the default queue only.
+The names `new`, `all`, `any`, `none`, `queue` and `held` are reserved. `default` is allowed for the catch-all queue only.
 
 ## Queues from the routes
 
@@ -305,10 +305,16 @@ ticket's present queue.
 ## Which queue a ticket is in
 
 1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), or that the ticket named when it
-   was added (`"queue"`, `--queue`; it is the same record), else
+   was added (`"queue"`, `--queue`; it is the same record), or the new queue that its call made for it (every call
+   that adds tickets without a queue makes one, see [writing tickets](writing-tickets.md#a-queue-with-a-generated-name)),
+   else
 2. its project's queue (`torca queue assign <q> --project <p>`), else
 3. the queue made from its route, else
-4. the default queue.
+4. the catch-all queue.
+
+A new ticket is always in 1, or in 2 when a person gave its repository a queue. Steps 3 and 4 only decide for
+tickets that exist without a queue of their own (made before this rule) and tickets that reach the store another way.
+After an upgrade the waiting tickets stay in the queue they are in, so the order does not change.
 
 ## Commands
 
@@ -384,11 +390,13 @@ Each takes `--json` and works through the [remote CLI](remote-cli.md).
 torca names queues, so `torca queue rename` is refused for every queue; tags describe a queue. A name from an earlier
 rename keeps working for its 30 days, in every command and in a hand-over.
 
-## The default queue
+## The catch-all queue
 
-There is always exactly one default queue. It can be changed, but not deleted.
-`torca queue set <q> --default` makes another queue the default. This is refused while the default queue is called
-`default`: only the default queue may have that name, and torca does not rename queues.
+There is no default queue to see or choose. Inside, the store keeps one catch-all queue for the tickets that have no
+queue of their own, and it cannot be deleted. `queue list` and the cloud record leave it out while it has no ticket
+that is not done or cancelled; so does `queue list` for the queue made from a route (`queue list --all` shows
+them). `queue add --default` and `queue set --default` are refused. Every new ticket is in a queue made for its call,
+or in one its sender named, or in the queue a person gave its repository.
 
 ## Closing a queue
 
@@ -402,7 +410,7 @@ closed, so a list of dead queues does not hide the live ones.
 - **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
   every ticket in it is done or cancelled. A ticket in any other state keeps it open: held, ready, claimed, running,
   in review, blocked or waiting for a retry (a ticket in `retry` can be cancelled with `ticket cancel`; a `blocked` one is put back with `ticket requeue`). A queue
-  without any ticket closes too. The default queue, a queue a person made, a queue made from a route and
+  without any ticket closes too. The catch-all queue, a queue a person made, a queue made from a route and
   a queue with a project stored in it (`queue assign --project`) never close by themselves.
 - **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
   stay. A paused queue that closes keeps its pause. The queue's name stays taken.
@@ -414,17 +422,19 @@ closed, so a list of dead queues does not hide the live ones.
   with a blocked ticket in it opens at the first pass after the upgrade. `torca queue reopen <q>` opens it by
   hand. Each is one `reopen` event; opening an open queue writes nothing. A queue a hand-over made closes again
   when its work is done again, also after `reopen` by hand with no ticket in it.
-- **`torca queue close <q>`** closes any queue by hand but the default queue. It is refused while the queue has a
+- **`torca queue close <q>`** closes any queue by hand but the catch-all queue. It is refused while the queue has a
   ticket that is not done or cancelled, and writes nothing for a queue that is closed already. A person-made queue
   closed this way stays closed until a ticket comes to it or `queue reopen`.
 
 ## Deleting and restoring
 
-`torca queue rm <q>` deletes a queue. Its projects and the tickets moved into it go to the default queue. Running jobs
-are not touched.
+`torca queue rm <q>` deletes a queue. It is refused while the queue has a ticket that is not done or cancelled; the
+message names `torca queue assign <q> --ticket <id>` and `torca ticket cancel <id>`, and nothing changes. The projects
+stored in the queue go back to their route. Finished tickets keep pointing at the deleted queue, so `ticket show`
+still names it and its record stays true. Running jobs are not touched.
 
-`torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
-the default queue, and the moved tickets that have not started. The name stays reserved in that time.
+`torca queue restore <q>` within 7 days brings back the queue's id, name and settings and the projects that were in
+it. The name stays reserved in that time.
 
 ## The tracker's priority
 

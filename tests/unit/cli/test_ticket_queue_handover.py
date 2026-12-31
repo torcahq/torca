@@ -177,11 +177,14 @@ def test_old_name_counts_as_that_queue(store: Store) -> None:
     assert "clarify" not in queue_names(store)
 
 
-def test_without_queue_the_result_is_as_before(store: Store) -> None:
+def test_without_queue_the_call_gets_a_queue_of_its_own(store: Store) -> None:
     result = run("ticket", "add", "Add it", "--repo", "api", json_flag=True)
-    assert json.loads(result.stdout) == {"id": 1, "created": True, "tracker_changed": False}
+    view = json.loads(result.stdout)
+    assert view["id"] == 1
+    assert view["created"] is True
+    assert view["queues"] == [{"name": view["queue"], "created": True}]
     _, out = hand(item(2))
-    assert out == [{"line": 1, "id": 2, "created": True}]
+    assert out[0]["queue"] != view["queue"]  # another call: another queue
 
 
 def test_refused_ticket_leaves_no_queue(store: Store) -> None:
@@ -331,13 +334,13 @@ def test_a_refusal_after_the_queue_was_made_leaves_nothing(
 
 def test_a_ticket_and_a_queue_name_a_base(store: Store) -> None:
     code, out = hand(
-        item(1, base="milestone/7"),
         item(2, queue={"base": "release/2"}),
+        item(1, base="milestone/7"),
         item(3),
     )
     assert code == 0, out
-    assert queue_store.find_queue(store, out[1]["queue"])[0].base == "release/2"
-    ticket = store.get_ticket(1)
+    assert queue_store.find_queue(store, out[0]["queue"])[0].base == "release/2"
+    ticket = store.get_ticket(2)
     assert ticket is not None
     assert ticket.base == "milestone/7"
     for text in ("--base=-x", "--base= "):

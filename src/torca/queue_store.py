@@ -384,6 +384,8 @@ class QueueMap:
     projects: dict[str, str]
     tickets: dict[int, str]
     config: TorcaConfig
+    #: Deleted queues that finished tickets still point at, by ticket id.
+    gone: dict[int, Queue] = field(default_factory=dict)
 
     def route_of(self, ticket: Ticket) -> str:
         project = self.config.projects.get(ticket.project)
@@ -408,7 +410,10 @@ class QueueMap:
         return self.queues[chosen]
 
     def of(self, ticket: Ticket) -> Queue:
-        """The queue of ``ticket``: see :func:`torca.queues.pick_queue`."""
+        """The queue of ``ticket``: see :func:`torca.queues.pick_queue`. A finished ticket of a
+        deleted queue stays in it."""
+        if ticket.id in self.gone and ticket.state in FINISHED_STATES:
+            return self.gone[ticket.id]
         chosen = rules.pick_queue(
             self.tickets.get(ticket.id),
             self.projects.get(ticket.project),
@@ -452,7 +457,18 @@ def _queue_map(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
         for r in db.execute("SELECT * FROM ticket_queues")
         if r["queue_id"] in live
     }
-    return QueueMap(live, default, by_route, projects, tickets, config)
+    gone: dict[int, Queue] = {}
+    deleted = {
+        q.id: q
+        for q in map(_queue, db.execute("SELECT * FROM queues WHERE deleted_at IS NOT NULL"))
+    }
+    if deleted:
+        gone = {
+            r["ticket_id"]: deleted[r["queue_id"]]
+            for r in db.execute("SELECT * FROM ticket_queues")
+            if r["queue_id"] in deleted
+        }
+    return QueueMap(live, default, by_route, projects, tickets, config, gone)
 
 
 def queue_map_in(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
@@ -827,8 +843,17 @@ def rename_queue(
         return Change(_get(db, queue.id), True, alias, detail={"old_name": queue.name})
 
 
-def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = None) -> Change:
-    """Delete a queue (softly): its projects and moved tickets go to the default queue."""
+def delete_queue(
+    store: Store,
+    ref: str,
+    *,
+    actor: str,
+    config: TorcaConfig,
+    guard: Guard | None = None,
+) -> Change:
+    """Delete a queue (softly). Refused while it has a ticket that is not done or cancelled, and
+    the catch-all queue. The projects stored in it go back to their route; finished tickets keep
+    pointing at the deleted queue, so its record stays true."""
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
@@ -836,11 +861,15 @@ def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = No
             guard(queue)
         if queue.is_default:
             raise QueueConflict(
-                f"queue {queue.name!r} is the default queue and cannot be deleted; "
-                "make another queue the default first (queue set <q> --default)"
+                f"queue {queue.name!r} holds the tickets that have no queue of their own and "
+                "cannot be deleted"
             )
-        default = _default(db)
-        assert default is not None  # noqa: S101 - the queue above is live and not the default
+        if busy := _tickets_by_queue(db, config, OPEN_STATES).get(queue.id):
+            raise QueueConflict(
+                f"queue {queue.name!r} has {busy} ticket(s) that are not done or cancelled: "
+                "move them with `torca queue assign <queue> --ticket <id>` or stop them with "
+                "`torca ticket cancel <id>`, then delete the queue"
+            )
         projects = [
             r[0]
             for r in db.execute(
@@ -848,24 +877,13 @@ def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = No
                 (queue.id,),
             )
         ]
-        tickets = [
-            r[0]
-            for r in db.execute(
-                "SELECT ticket_id FROM ticket_queues WHERE queue_id = ? ORDER BY ticket_id",
-                (queue.id,),
-            )
-        ]
-        for table in ("project_queues", "ticket_queues"):
-            db.execute(
-                f"UPDATE {table} SET queue_id = ? WHERE queue_id = ?",  # noqa: S608 - constants
-                (default.id, queue.id),
-            )
+        db.execute("DELETE FROM project_queues WHERE queue_id = ?", (queue.id,))
         db.execute(
             "UPDATE queues SET deleted_at = ?, deleted_by = ? WHERE id = ?",
             (_stamp(now), actor, queue.id),
         )
         _touch(db, queue.id, now, actor)
-        moved = {"projects": projects, "tickets": tickets, "moved_to": default.id}
+        moved = {"projects": projects, "tickets": [], "moved_to": None}
         _event(db, queue.id, now, actor, "delete", moved, {"deleted": True})
         return Change(_get(db, queue.id), True, alias, detail=moved)
 
@@ -898,10 +916,17 @@ def restore_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = N
         projects = [
             p
             for p in moved.get("projects", [])
-            if db.execute(
-                "UPDATE project_queues SET queue_id = ? WHERE project = ? AND queue_id = ?",
-                (queue.id, p, moved_to),
-            ).rowcount
+            if (
+                db.execute(
+                    "INSERT OR IGNORE INTO project_queues (project, queue_id) VALUES (?, ?)",
+                    (p, queue.id),
+                ).rowcount
+                if moved_to is None
+                else db.execute(
+                    "UPDATE project_queues SET queue_id = ? WHERE project = ? AND queue_id = ?",
+                    (queue.id, p, moved_to),
+                ).rowcount
+            )
         ]
         waiting = tuple(s.value for s in MOVABLE_STATES)
         tickets = [

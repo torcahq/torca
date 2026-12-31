@@ -95,10 +95,10 @@ class Env:
         return {int(r.record_key()): r.model_dump() for r in TicketCollector().collect(self.ctx)}
 
     def default_id(self) -> str:
-        return next(q.id for q in control.list_queues().queues if q.default)
+        return next(q.id for q in control.list_queues(all_queues=True).queues if q.default)
 
     def route_id(self, route: str) -> str:
-        return next(q.id for q in control.list_queues().queues if q.route == route)
+        return next(q.id for q in control.list_queues(all_queues=True).queues if q.route == route)
 
 
 @pytest.fixture
@@ -133,7 +133,9 @@ def test_the_record_has_the_tags_and_one_without_them_is_valid(env: Env) -> None
 
 def test_a_record_after_each_kind_of_change(env: Env) -> None:
     first = env.sync()
-    assert {d["name"] for d in first.values() if d} == {"default", "gpu"}
+    assert {d["name"] for d in first.values() if d} == {
+        "gpu"
+    }  # the catch-all is left out while it has no ticket
     assert env.sync() == {}  # nothing changed: nothing is sent
 
     queue_id = control_queue("fast", weight=2).queue.id
@@ -194,7 +196,7 @@ def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
     records = env.records()
     # Normal: default 1, gpu 1, fast 3; high: top alone. The planner shares inside a priority.
     assert records[fast]["share_pct"] == 60.0
-    assert records[env.default_id()]["share_pct"] == 20.0
+    assert records[env.route_id("gpu")]["share_pct"] == 20.0
     assert next(r for r in records.values() if r["name"] == "top")["share_pct"] == 100.0
     assert (records[fast]["ready"], records[fast]["held"], records[fast]["running"]) == (1, 1, 0)
     assert records[fast]["projects"] == ["web"]
@@ -215,14 +217,14 @@ def test_an_unchanged_queue_with_a_float_share_sends_nothing(env: Env) -> None:
 def test_a_field_left_out_of_the_allow_list_does_not_leave(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pauses.pause(None, PauseScope("queue", env.default_id()))
+    pauses.pause(None, PauseScope("queue", env.route_id("gpu")))
     listed = dict(allowlist.KIND_FIELDS["tqueue"])
-    assert env.records()[env.default_id()]["paused"] is True
+    assert env.records()[env.route_id("gpu")]["paused"] is True
     del listed["paused"]
     del listed["changed_by"]
     monkeypatch.setitem(allowlist.KIND_FIELDS, "tqueue", listed)
 
-    record = env.records()[env.default_id()]
+    record = env.records()[env.route_id("gpu")]
     assert record["paused"] is False
     assert record["changed_by"] is None
 

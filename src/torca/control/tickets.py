@@ -48,7 +48,7 @@ from torca.model import (
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
-from torca.queue_spec import QueueRef
+from torca.queue_spec import NEW, QueueRef, QueueSpec
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
 from torca.tracker_priority import tracker_value
@@ -523,6 +523,14 @@ def _add(
                     ctx.config.projects[name] = found
             row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
             used: list[QueueUse] = []
+            if (
+                spec is None
+                and created
+                and queue_store.stored_project_queue_in(db, ticket.repo) is None
+            ):
+                # No queue named: the call gets one new queue (QUEUE-NO-DEFAULT); a repository
+                # a person gave a queue keeps its tickets there.
+                spec = QueueSpec(name=NEW)
             if spec is not None and created:
                 generated = spec.is_new
                 if spec.is_new:
@@ -550,10 +558,11 @@ def _add(
                 queue_name: str | None = hand.queue.name
                 if hand.created and made is not None:
                     made.add(hand.queue.id)
-            elif spec is not None:
-                queue_name = _queue_name(ctx, row)
             else:
-                queue_name = None
+                # The ticket exists, or its repository has a queue a person gave it.
+                queue_name = _queue_name(ctx, row)
+                if created and queue_name is not None:
+                    used = [QueueUse(name=queue_name, created=False)]
     except BaseException:
         if drawn is not None:
             drawn.forget()

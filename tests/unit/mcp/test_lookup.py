@@ -227,6 +227,7 @@ publisher = "github"
 
 
 def test_a_pause_that_cannot_be_read_is_unknown_not_false() -> None:
+    world()  # queues of a person's: the catch-all and the route queues are left out while empty
     PORT.broken = True
     assert {r["paused"] for r in call("repos_list")["repos"]} == {None}
     assert {q["paused"] for q in call("queues_list")["queues"]} == {None}

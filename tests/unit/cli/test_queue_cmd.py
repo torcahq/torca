@@ -1,6 +1,7 @@
 """``torca queue`` (docs/ticket-queues.md)."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,8 @@ def as_json(*arguments: str) -> Any:
 
 
 def test_list_after_first_start() -> None:
-    view = as_json("list")
+    assert as_json("list")["queues"] == []  # no unfinished ticket: no catch-all, no route queue
+    view = as_json("list", "--all")
     rows = {q["name"]: q for q in view["queues"]}
     assert set(rows) == {"default", "gpu"}
     assert rows["default"]["default"]
@@ -65,7 +67,11 @@ def test_list_after_first_start() -> None:
     assert rows["gpu"]["share_pct"] == 50.0
     assert "rule" not in view
     assert "note" not in view
-    text = ok("list").stdout
+    Store(Path(os.environ["TORCA_DATA_DIR"]) / "torca.db").add_ticket(
+        project="api", title="t", created_by="me"
+    )
+    assert [q["name"] for q in as_json("list")["queues"]] == ["default"]  # while a ticket is in it
+    text = ok("list", "--all").stdout
     assert text.splitlines()[0].split() == [
         "NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "TAGS", "PROJECTS", "RUNNING", "READY",
         "HELD",
@@ -103,7 +109,7 @@ def test_add_with_a_name_is_refused() -> None:
     refused = run("add", "fast")
     assert refused.exit_code == 2
     assert "takes no name" in refused.output
-    assert {q["name"] for q in as_json("list")["queues"]} == {"default", "gpu"}
+    assert {q["name"] for q in as_json("list", "--all")["queues"]} == {"default", "gpu"}
 
 
 def test_add_without_a_name() -> None:
@@ -137,6 +143,13 @@ def test_rm_restore_and_assign(bridge: Path) -> None:
     }
     assert assigned["queue"]["ready"] == 1
     assert run("assign", "fast", "--ticket", str(running)).exit_code == 1
+    refused = run("rm", "fast")  # two tickets are not finished
+    assert refused.exit_code == 1
+    assert "queue assign" in refused.output
+    assert "ticket cancel" in refused.output
+    assert "fast" in [q["name"] for q in as_json("list")["queues"]]
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = ?", (ItemState.DONE,))
     assert as_json("rm", "fast")["queue"]["deleted_at"] is not None
-    assert "fast" not in [q["name"] for q in as_json("list")["queues"]]
-    assert as_json("restore", "fast")["detail"] == {"projects": ["api"], "tickets": [ready]}
+    assert "fast" not in [q["name"] for q in as_json("list", "--all")["queues"]]
+    assert as_json("restore", "fast")["detail"] == {"projects": ["api"], "tickets": []}

@@ -1,11 +1,11 @@
-"""A queue with a generated name for tickets that asked for one, or that name none (QUEUE-NAME).
+"""A queue with a generated name for every call that adds tickets without one (QUEUE-NO-DEFAULT).
 
 * ``queue: new`` (:data:`torca.queue_spec.NEW`) asks for a new queue; all the tickets of one call
   that say it share one queue (:class:`NewQueue`).
-* A story file whose new tickets name no queue gets one new queue for them, as if they had said
-  ``new`` (:func:`implicit`): two or more of them, and not for a repository that a person gave a
-  queue. When tickets of the file exist already and all sit in one queue that a hand-over made,
-  the new ones join that queue instead.
+* Tickets that name no queue are put in one new queue as if they had said ``new`` (:func:`implicit`
+  for a story file; ``torca.control.tickets`` for a ticket and the lines of one call), except for
+  a repository that a person gave a queue. When tickets of the file exist already and all sit in
+  one queue that a hand-over made, the new ones (also those that say ``new``) join that queue.
 
 The queue is made by :func:`torca.queue_store.hand_over_in` in the transaction of the tickets, so a
 refused file leaves none. Nothing is written here and :mod:`torca.queue_store` is not changed.
@@ -24,9 +24,6 @@ from torca.queue_spec import QueueSpec
 from torca.store import Ticket
 
 __all__ = ["Entry", "NewQueue", "Placement", "implicit", "specs_problem"]
-
-#: Tickets a file needs without a queue before they get a new one together.
-MIN_TICKETS = 2
 
 
 def specs_problem(specs: Sequence[QueueSpec]) -> str | None:
@@ -120,10 +117,12 @@ class Entry:
 
     ref: str
     project: str
-    #: The ticket or the file named a queue (``new`` too).
+    #: The ticket or the file named a queue other than ``new``.
     named: bool
     #: The ticket of the store when its ``external_ref`` exists: it is not added.
     existing: Ticket | None = None
+    #: The ticket or the file said ``queue: new``.
+    new: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,18 +147,17 @@ def implicit(
     """The tickets of a story file without a queue that go to a queue of the file, and which.
     Reads only."""
     unnamed = [e for e in entries if e.existing is None and not e.named]
-    # A repository a person gave a queue goes there as before: that is their choice.
+    # A repository a person gave a queue goes there as before: that is their choice (unless the
+    # ticket asks for a new queue).
     free = tuple(
-        e.ref for e in unnamed if queue_store.stored_project_queue_in(db, e.project) is None
+        e.ref
+        for e in unnamed
+        if e.new or queue_store.stored_project_queue_in(db, e.project) is None
     )
     if not free:
         return Placement()
     joined = _handover_queue(db, config, [e.existing for e in entries if e.existing], now)
-    if joined is not None:
-        return Placement(free, joined)
-    if len(unnamed) >= MIN_TICKETS:
-        return Placement(free)
-    return Placement()
+    return Placement(free, joined)
 
 
 def _handover_queue(

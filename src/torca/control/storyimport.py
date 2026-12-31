@@ -412,8 +412,9 @@ def _entries(plan: ImportPlan) -> list[auto_queue.Entry]:
         auto_queue.Entry(
             t.ref,
             t.project,
-            t.queue is not None,
+            t.queue is not None and not t.queue.is_new,
             None if t.existing is None else plan.store.get_ticket(t.existing.id),
+            new=t.queue is not None and t.queue.is_new,
         )
         for t in plan.tickets
     ]
@@ -428,12 +429,10 @@ def preview(
     would = waits.check(plan, pauses)
     state = ItemState.READY if approve else ItemState.HELD
     for ticket in plan.tickets:
-        goes_new = ticket.existing is None and (
-            (ticket.queue is not None and ticket.queue.is_new)
-            or (
-                (ticket.queue is None and ticket.ref in plan.placement.refs)
-                and plan.placement.queue is None
-            )
+        goes_new = (
+            ticket.existing is None
+            and ticket.ref in plan.placement.refs
+            and plan.placement.queue is None
         )
         try:
             item = _item(ticket.story, ticket.project)
@@ -469,10 +468,10 @@ def preview(
 def _preview_queue(plan: ImportPlan, ticket: PlannedTicket, goes_new: bool) -> str | None:
     if goes_new:
         return None
-    if ticket.queue is not None:
-        return ticket.queue.name
     if ticket.existing is None and ticket.ref in plan.placement.refs:
         return plan.placement.queue
+    if ticket.queue is not None:
+        return ticket.queue.name
     return None
 
 
@@ -604,7 +603,11 @@ def _add_all(
                     raise TicketError(str(error)) from None
     # Tickets that name no queue may go to one of the file (QUEUE-NAME), read in this transaction.
     placement = auto_queue.implicit(db, plan.config, entries, now)
-    wants_new = [t.queue for t in fresh if t.queue is not None and t.queue.is_new]
+    wants_new = (
+        []
+        if placement.queue is not None
+        else [t.queue for t in fresh if t.queue is not None and t.queue.is_new]
+    )
     if placement.makes_queue:
         wants_new.append(QueueSpec(name=NEW))
     drawn = auto_queue.NewQueue(rng, wants_new)
@@ -644,8 +647,16 @@ def _add_all(
                 )
             continue
         spec = ticket.queue
-        if spec is None and ticket.ref in placement.refs:
-            spec = QueueSpec(name=placement.queue or NEW)
+        if ticket.ref in placement.refs and (spec is None or spec.is_new):
+            # The queue a hand-over made for the tickets of this file, or a new one.
+            if placement.queue is not None:
+                spec = (
+                    QueueSpec(name=placement.queue)
+                    if spec is None
+                    else spec.model_copy(update={"name": placement.queue})
+                )
+            else:
+                spec = spec or QueueSpec(name=NEW)
         if spec is not None:
             generated = spec.is_new
             if spec.is_new:
