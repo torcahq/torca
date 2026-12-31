@@ -16,7 +16,8 @@ from torca.store import TICKET_ORDER, Store
 
 #: The columns of a short row, in the order of the SELECT below.
 _COLUMNS = (
-    "t.id, t.title, t.state, t.project, t.grp, t.external_ref, t.priority, t.pr_url, t.updated_at"
+    "t.id, t.title, t.state, t.project, t.grp, t.external_ref, t.priority, t.pr_url, t.updated_at,"
+    " t.delivers, t.verdict"
 )
 
 
@@ -35,6 +36,8 @@ class Row:
     updated_at: datetime
     #: The id of the queue the ticket is in; ``None`` while the store has no default queue.
     queue_id: str | None
+    delivers: str = "change"
+    verdict: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +175,8 @@ def _rows(db: sqlite3.Connection, query: str, params: list[object]) -> list[Row]
             pr_url=r["pr_url"],
             updated_at=datetime.fromisoformat(r["updated_at"]),
             queue_id=r["qid"],
+            delivers=r["delivers"],
+            verdict=r["verdict"],
         )
         for r in db.execute(query, params)
     ]
