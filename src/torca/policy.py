@@ -27,11 +27,13 @@ from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
+from torca.core.verdict import Verdict, parse_verdict
 from torca.model import (
     ITEM_TRANSITIONS,
     LANDED_TRANSITION,
     OUTCOME_COUNTED,
     Counted,
+    Delivers,
     ItemState,
     Outcome,
     Pause,
@@ -70,6 +72,10 @@ CommentKind = Literal[
     "quota_pause",
     "auth_expired",
     "publisher_auth",
+    "reported",
+    "reviewed",
+    "no_answer",
+    "no_verdict",
 ]
 """What the ticket comment explains; the report flow owns the wording."""
 
@@ -98,6 +104,8 @@ class Decision:
     pause: Pause | None = None
     notify_kinds: tuple[NoticeKind, ...] = ()
     comment_kind: CommentKind | None = None
+    verdict: Verdict | None = None
+    """The verdict of a finished review (``None`` for everything else)."""
 
     @property
     def target(self) -> ItemState | None:
@@ -159,7 +167,7 @@ def cause_speaks_for(cause: Cause, outcome: Outcome) -> bool:
             return outcome is Outcome.INFRA_FAILURE
         case Cause.PAUSED:
             return outcome is Outcome.DECLINED
-        case Cause.BASE_MISSING:
+        case Cause.BASE_MISSING | Cause.RUNNER_CREDENTIALS:
             return outcome is Outcome.TASK_FAILED
         case _:
             assert_never(cause)
@@ -353,6 +361,13 @@ def decide(
             )
         outcome = Outcome.INFRA_FAILURE
 
+    # A report or review is meant to change nothing: the answer decides, not `on_no_changes`.
+    if item.delivers in (Delivers.REPORT, Delivers.REVIEW) and outcome in (
+        Outcome.SUCCESS,
+        Outcome.NO_CHANGES,
+    ):
+        return _answer(result, item, outcome, src)
+
     match outcome:
         case Outcome.SUCCESS:
             draft = (
@@ -375,7 +390,11 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
-            if cause in (Cause.WORKFLOW_PUSH_REFUSED, Cause.BASE_MISSING):
+            if cause in (
+                Cause.WORKFLOW_PUSH_REFUSED,
+                Cause.BASE_MISSING,
+                Cause.RUNNER_CREDENTIALS,
+            ):
                 return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if cause is Cause.BUDGET_STOP else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:
@@ -442,6 +461,20 @@ def decide(
 
         case Outcome.DECLINED:  # pragma: no cover - handled above
             raise AssertionError("unreachable")
+
+
+def _answer(result: JobResult, item: WorkItem, outcome: Outcome, src: ItemState) -> Decision:
+    """A report or review that ran to the end: done with its answer, else blocked (not retried)."""
+    if not result.summary_md.strip():
+        return _blocked(outcome, src, "no_answer")
+    verdict: Verdict | None = None
+    if item.delivers is Delivers.REVIEW:
+        verdict = parse_verdict(result.summary_md)
+        if verdict is None:
+            return _blocked(outcome, src, "no_verdict")
+    edge = _edge(src, ItemState.DONE, "T5", f"{item.delivers.value} finished with an answer")
+    kind: CommentKind = "reviewed" if item.delivers is Delivers.REVIEW else "reported"
+    return Decision(outcome, edge, None, Counted.ATTEMPT, comment_kind=kind, verdict=verdict)
 
 
 def _requeue(

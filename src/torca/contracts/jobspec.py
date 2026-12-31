@@ -100,6 +100,12 @@ class RunnerSpec(WireModel):
     options: dict[str, Any] = Field(default_factory=dict)
     provider: str | None = None
     account: str | None = None
+    credentials: str = "host_login"
+    """``[runners.<name>] credentials``: ``"host_login"`` or a secret REFERENCE (``env:``,
+    ``file:``, ``keyring:``), never the secret; the worker resolves it with its own secrets. A
+    worker that does not know the field would run the job with the machine's login, so ``bridge
+    apply`` raises ``min_worker_version`` when a runner sets it (``torca.compat``). Added within
+    major 1."""
 
     @property
     def account_key(self) -> str | None:

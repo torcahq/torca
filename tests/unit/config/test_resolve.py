@@ -386,3 +386,47 @@ def test_no_pull_request_label_and_the_protected_branches_travel_in_the_spec():
 def test_a_protected_branch_that_would_protect_nothing_is_refused(name):
     with pytest.raises(ValidationError):
         make_cfg(defaults={"protected_branches": [name]})
+
+
+# ------------------------------------------------------------------- report and review tickets
+
+
+def test_change_ticket_jobspec_is_unchanged():
+    import json
+    from pathlib import Path
+
+    snap = Path(__file__).parent / "snapshots" / "change_jobspec.json"
+    assert json.loads(spec().model_dump_json()) == json.loads(snap.read_text())
+
+
+@pytest.mark.parametrize("delivers", ["report", "review"])
+def test_report_and_review_publish_nothing(delivers):
+    cfg = make_cfg()
+    changed = spec(make_item(delivers=delivers, push_to="feature/x"), cfg)
+    assert (changed.publish.type, changed.publish.clone_type) == ("none", "github")
+    assert changed.publish.open_pr is False
+    assert changed.publish.push_to is None
+    assert changed.verify.commands == []
+    assert (changed.verify.timeout_s, changed.verify.on_fail) == (1800, "fail")
+    assert changed.after_job == ["cleanup.sh"]
+    assert ("VERDICT: PASS" in changed.prompt) is (delivers == "review")
+    assert "git log -p" not in changed.prompt
+    assert "ticket 42: Fix the thing" in changed.prompt
+    assert "DECIDE:" in changed.prompt
+
+
+def test_report_prompt_names_start_ref_and_from_ref_as_plain_text():
+    item = make_item(delivers="report", start_ref="abc123", from_ref="v1.{item.id}")
+    prompt = spec(item).prompt
+    assert "HEAD is abc123" in prompt
+    assert "`git log -p v1.{item.id}..HEAD`" in prompt
+    assert "asks for a report, not a change" in prompt
+    assert "HEAD is the tip of develop" in spec(make_item(delivers="review")).prompt
+
+
+def test_custom_template_is_ignored_for_a_report_but_append_stays():
+    cfg = make_cfg(projects__api={"prompt": {"template": "CUSTOM {item.id}", "append": "EXTRA"}})
+    prompt = spec(make_item(delivers="report"), cfg).prompt
+    assert "CUSTOM" not in prompt
+    assert prompt.rstrip().endswith("EXTRA")
+    assert "CUSTOM" in spec(make_item(), cfg).prompt

@@ -43,7 +43,7 @@ __all__ = [
 
 BLOCKED_TEXT = "blocked: it needs a person"
 """The reason text torca writes itself; any other ``blocked`` text is a flag an agent wrote."""
-INCLUDE = ("body", "summary", "log", "runs", "history")
+INCLUDE = ("body", "summary", "log", "runs", "history", "report")
 """What ``include`` may name; the default answer is the summary alone."""
 LOG_LINES = 40
 LOG_BYTES = 8 * 1024
@@ -140,6 +140,17 @@ class HistoryRow(ViewModel):
     text: str
 
 
+class ReportAnswer(ViewModel):
+    """The latest report of the ticket, for ``include`` ``report``."""
+
+    text: str
+    commit: str | None
+    from_ref: str | None
+    truncated: bool
+    run: int
+    at: datetime
+
+
 class ShortAnswer(ViewModel):
     """The summary and what ``include`` asked for; a part not asked for is ``None``."""
 
@@ -150,6 +161,9 @@ class ShortAnswer(ViewModel):
     log: LogView | None = None
     runs: list[RunRow] | None = None
     history: list[HistoryRow] | None = None
+    #: The latest report (its text was written by an agent: quote it); ``None`` when there is none
+    #: or it was not asked for.
+    report: ReportAnswer | None = None
 
 
 # ----------------------------------------------------------------------------------- the events
@@ -419,6 +433,12 @@ def _next(
             ]
         if reason.code in _SLOT_CODES:
             return [f"Caller: wait; it starts when a slot is free ({reason.text})."]
+        if reason.code == "after_pass":
+            return [
+                "A person looks at the review it waits for; it starts when that review says "
+                f"PASS ({reason.text}).",
+                "Caller: do not retry; report it to a person if the review did not pass.",
+            ]
         if reason.code in ("after", "overlap"):
             return [
                 f"Caller: wait; it starts when the ticket it waits for is done ({reason.text})."
@@ -591,6 +611,20 @@ def answer(config_path: str | None, ticket_id: int, include: Collection[str] = (
             HistoryRow(at=e.ts, kind=e.kind, text=_cut(redact(e.body), _EVENT_TEXT_CHARS))
             for e in events[-HISTORY_SHOWN:]
         ]
+    report = None
+    if "report" in wanted:
+        with tickets_control._errors():
+            reports = ctx.store.reports(ticket.id)
+        if reports:
+            last = reports[-1]
+            report = ReportAnswer(
+                text=redact(last.text),
+                commit=last.commit,
+                from_ref=redact(last.from_ref) if last.from_ref else None,
+                truncated=last.truncated,
+                run=last.run,
+                at=last.at,
+            )
     return ShortAnswer(
         summary=built,
         body=redact(ticket.body) if "body" in wanted else None,
@@ -598,4 +632,5 @@ def answer(config_path: str | None, ticket_id: int, include: Collection[str] = (
         log=_log(config_path, ticket.id) if "log" in wanted else None,
         runs=_runs(finished) if "runs" in wanted else None,
         history=history,
+        report=report,
     )

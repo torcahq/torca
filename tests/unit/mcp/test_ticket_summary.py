@@ -188,13 +188,13 @@ SLOT = {"full", "machines", "max_claims", "cap"}
 def test_next_matches_the_wait_code(store: Store, code: str) -> None:
     ticket_id = make(store, ItemState.READY)
     other = make(store, ItemState.READY)
-    args = {"tickets": [other]} if code == "after" else {}
+    args = {"tickets": [other]} if code.startswith("after") else {}
     if code == "overlap":
         args = {}  # no ticket named: it must not promise a slot
     store.replace_wait_reasons({ticket_id: (code, args, f"why-{code}")}, WHEN)
     answer = shown(ticket_id)
     joined = " ".join(answer["next"])
-    if code != "after":  # that one names the ticket it waits for instead
+    if not code.startswith("after"):  # that one names the ticket it waits for instead
         assert f"why-{code}" in joined
     assert ("slot is free" in joined) == (code in SLOT)
     if code in ("no_project", "no_machine", "other", "budget"):
@@ -202,7 +202,7 @@ def test_next_matches_the_wait_code(store: Store, code: str) -> None:
         assert "torca status" in joined
     if code == "quota":
         assert "quota window" in joined
-    if code in ("after", "overlap"):
+    if code in ("after", "after_pass", "overlap"):
         assert "slot is free" not in joined
 
 
@@ -418,7 +418,7 @@ def test_include_summary_still_works_and_unknown_include_is_refused(store: Store
     async def check(client: Client) -> None:
         bad = await client.call_tool("ticket_show", {"ticket_id": ticket_id, "include": ["all"]})
         assert bad.is_error
-        assert "valid: body, summary, log, runs, history" in bad.content[0].text  # type: ignore[union-attr]
+        assert "valid: body, summary, log, runs, history, report" in bad.content[0].text  # type: ignore[union-attr]
         missing = await client.call_tool("ticket_show", {"ticket_id": 999})
         assert missing.is_error
         assert "no ticket 999" in missing.content[0].text  # type: ignore[union-attr]
@@ -566,3 +566,46 @@ def test_text_others_wrote_is_redacted_in_every_field(store: Store) -> None:
         .invoke(app, ["ticket", "show", str(ticket_id), "--short", "--json"])
         .stdout
     )
+
+
+def test_include_report_gives_the_quoted_answer(store: Store) -> None:
+    ticket_id = make(store, ItemState.DONE, delivers="review", from_ref="main")
+    assert shown(ticket_id, include=["report"])["report"] is None
+    store.add_report(
+        ticket_id,
+        job_key="j1",
+        run=1,
+        commit="abc123",
+        from_ref="main",
+        verdict="block",
+        truncated=True,
+        text=f"Bad: {GHP}\nVERDICT: BLOCK",
+    )
+    answer = shown(ticket_id, include=["report"])
+    report = answer["report"]
+    assert (report["commit"], report["from_ref"], report["truncated"], report["run"]) == (
+        "abc123",
+        "main",
+        True,
+        1,
+    )
+    assert UNTRUSTED_NOTICE in report["text"]
+    assert "VERDICT: BLOCK" in report["text"]
+    assert GHP not in report["text"]
+    assert "report" not in shown(ticket_id)
+
+
+def test_tickets_list_rows_carry_delivers_and_verdict(store: Store) -> None:
+    change = make(store)
+    review = make(store, ItemState.DONE, delivers="review")
+    with store.transaction() as db:
+        store.set_verdict(db, review, "pass")
+    out: dict[str, Any] = {}
+
+    async def check(client: Client) -> None:
+        out.update(await call(client, "tickets_list", {}))
+
+    session(check)
+    rows = {r["id"]: r for r in out["tickets"]}
+    assert (rows[change]["delivers"], rows[change]["verdict"]) == ("change", None)
+    assert (rows[review]["delivers"], rows[review]["verdict"]) == ("review", "pass")

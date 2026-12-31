@@ -134,6 +134,34 @@ def test_done_removes_labels(bridge: Bridge) -> None:
     assert f"<!-- torca dedup=state:{ticket}:done:1 -->" in comment
 
 
+@pytest.mark.parametrize(
+    ("delivers", "verdict", "text"),
+    [
+        ("review", "pass", "is done; the review says PASS."),
+        ("review", "block", "is done; the review says BLOCK."),
+        ("change", None, "is done."),
+    ],
+)
+def test_done_comment_says_the_verdict_of_a_review(
+    bridge: Bridge, delivers: str, verdict: str | None, text: str
+) -> None:
+    ticket = bridge.issue()
+    with bridge.store.transaction() as db:
+        bridge.store.edit_ticket(db, ticket, delivers=delivers)
+    bridge.move(ticket, ItemState.CLAIMED, ItemState.RUNNING)
+    bridge.tracker.comment(
+        ItemRef(tracker="tickets", id=str(ticket)), "Summary:\n\nSECRET-REPORT", "result:1"
+    )
+    if verdict:
+        with bridge.store.transaction() as db:
+            bridge.store.set_verdict(db, ticket, verdict)
+    bridge.move(ticket, ItemState.DONE)
+    bridge.run()
+    [comment] = bridge.comments()
+    assert f"torca ticket {ticket} {text}" in comment
+    assert "SECRET" not in comment
+
+
 def test_cancelled_removes_labels(bridge: Bridge) -> None:
     ticket = bridge.issue()
     bridge.move(ticket, ItemState.CANCELLED)

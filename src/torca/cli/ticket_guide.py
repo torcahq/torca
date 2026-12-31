@@ -115,6 +115,9 @@ def _text(view: GuideView) -> str:
         "ref:<external_ref>.",
         "push_to (optional) is an open pull request's branch: the ticket is a fix that pushes onto "
         "it (leave touches out). start_ref, timeout_s, max_turns and publisher are optional too.",
+        "delivers (optional) is change (default), report or review: a report or review changes "
+        "nothing, so leave out push_to and touches; from_ref (only with them) is the base of the "
+        "range it reads, from_ref..start_ref.",
         "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
         f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",

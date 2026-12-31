@@ -316,7 +316,16 @@ def _hold_ups(held_up: HoldUp, queue_of: Mapping[int, str], queue_id: str) -> li
     roots = held_up.roots(among)
     for root in roots[:HOLD_UPS_LISTED]:
         ticket = root.ticket
-        if root.kind != "state":  # the ready ticket itself waits for something that is not there
+        if root.kind == "verdict":  # the review is done: what waits for it is what changes
+            first = min(
+                (i for i in held_up.stuck() if ticket.id in held_up.tickets[i].after_pass),
+                key=lambda i: (i not in among, i),
+            )
+            command = (
+                f'echo \'{{"id": {first}, "after_pass": [NEW_REVIEW_ID]}}\''
+                " | torca ticket edit --json -"
+            )
+        elif root.kind != "state":  # the ready ticket itself waits for something that is not there
             command = f"torca ticket edit {ticket.id} --after ..."
         elif ticket.state is ItemState.CANCELLED:
             waiter = min(

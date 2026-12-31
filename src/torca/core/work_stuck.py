@@ -7,6 +7,7 @@ waits through ``ready`` tickets until it reaches one that is not ``ready``. That
 (:data:`ROOT_STATES`); for the notice also ``in_review`` (:data:`NOTICE_STATES`): when nothing has
 run or changed for that long, its pull request waits for someone too. Else a wait that ends at a
 ticket in flight (``claimed``, ``running``, ``in_review``, ``retry``) or ``done`` is not stuck. A
+``done`` prerequisite in ``after_pass`` that did not say PASS is a root too (``verdict``). A
 ready ticket whose prerequisite does not exist is its own root (``missing``), and so is the lowest
 ticket of a cycle of ready tickets (``cycle``): neither can start until a person changes what it
 waits for. The graph is walked once, by strongly connected components, so cycles cannot hang it
@@ -69,7 +70,7 @@ LISTED = 10
 REASON_CHARS = 160
 """Longest reason a notice shows of a root."""
 
-RootKind = Literal["state", "missing", "cycle"]
+RootKind = Literal["state", "missing", "cycle", "verdict"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +80,9 @@ class Root:
     ticket: Ticket
     kind: RootKind
     """``state``: its state is in :data:`ROOT_STATES`; ``missing``: a ready ticket that waits
-    for a ticket that does not exist; ``cycle``: the lowest ready ticket of a cycle."""
+    for a ticket that does not exist; ``cycle``: the lowest ready ticket of a cycle;
+    ``verdict``: a ``done`` review that a ready ticket is to wait for a PASS of, and it did not
+    say PASS."""
     behind: int
     """How many ready tickets wait behind it, directly or through others (itself not counted)."""
     missing: tuple[int, ...] = ()
@@ -87,11 +90,14 @@ class Root:
 
     @property
     def what(self) -> str:
-        """The state, ``waits for missing ticket N`` or ``in a cycle of waits``."""
+        """The state, ``waits for missing ticket N``, ``in a cycle of waits`` or the verdict."""
         if self.kind == "missing":
             return "waits for missing ticket " + ", ".join(str(i) for i in self.missing)
         if self.kind == "cycle":
             return "in a cycle of waits"
+        if self.kind == "verdict":
+            said = self.ticket.verdict
+            return f"said {said.upper()}" if said else "gave no verdict"
         return self.ticket.state.value
 
 
@@ -220,6 +226,13 @@ def hold_up(
                 nexts.append(dep)
             elif other.state in root_states:
                 own.add(dep)
+            elif (
+                other.state is ItemState.DONE
+                and dep in by_id[ticket_id].after_pass
+                and other.verdict != "pass"
+            ):
+                own.add(dep)  # done, but not what the ticket waits for: a person must act
+                kinds.setdefault(dep, "verdict")
         if gone:
             own.add(ticket_id)
             missing[ticket_id] = tuple(gone)

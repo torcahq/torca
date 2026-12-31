@@ -12,15 +12,23 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from torca.bases import check_base
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.control.tickets import Filled, GitRef, Positive
+from torca.control.tickets import (
+    DELIVERS_HELP,
+    FROM_REF_HELP,
+    DeliversWord,
+    Filled,
+    GitRef,
+    Positive,
+    check_delivery,
+)
 from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import QueueRef
@@ -75,6 +83,12 @@ class StoryTicket(_Model):
         description="Tickets to wait for: a ref in this file (text), a ticket id (number) or "
         "'ref:<external_ref>' of an existing ticket.",
     )
+    after_pass: list[int | str] = Field(
+        default=[],
+        description="Review tickets that must say PASS before this one starts: like `after`, "
+        "but a review that said BLOCK (or gave no verdict) keeps the ticket waiting. Each is "
+        "also waited for as in `after`. Only a ticket that delivers a `review` can be named.",
+    )
     priority: Annotated[int, Field(ge=0, le=100)] | None = Field(
         default=None, description="Higher runs first."
     )
@@ -117,6 +131,8 @@ class StoryTicket(_Model):
         description="An existing branch the job pushes onto (fast-forward only): a fix ticket "
         "for an open pull request. Do not give touches with it.",
     )
+    delivers: DeliversWord = Field(default="change", description=DELIVERS_HELP)
+    from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
     start_ref: GitRef | None = Field(
         default=None, description="The branch, tag or revision the job starts from."
     )
@@ -128,6 +144,11 @@ class StoryTicket(_Model):
         "could serve it. Ignored when the repository is already known, as in `ticket add`; "
         "tickets of one new repository must give the same one.",
     )
+
+    @model_validator(mode="after")
+    def _delivery(self) -> Self:
+        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches)
+        return self
 
 
 class StoryFile(_Model):
@@ -213,7 +234,7 @@ def _shape_problems(error: ValidationError, data: object) -> list[Problem]:
         loc, ref, message = item["loc"], "", item["msg"]
         if len(loc) > 1 and loc[0] == "tickets" and isinstance(loc[1], int):
             ref, loc = _ticket_name(data, loc[1]), loc[2:]
-        if len(loc) > 2 and loc[0] == "after":  # one error per member of the union
+        if len(loc) > 2 and loc[0] in ("after", "after_pass"):  # one error per member of the union
             loc, message = loc[:2], "expected a ref (text) or a ticket id (number)"
         elif item["type"] == "extra_forbidden":
             message = "unknown key"
@@ -290,6 +311,7 @@ def _ticket_problems(
     refs: Collection[str],
     ids: Collection[int],
     external: Collection[str],
+    reviews: Collection[str] = (),
 ) -> Iterable[tuple[str, str]]:
     """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
     if not ticket.ref.strip():
@@ -323,21 +345,24 @@ def _ticket_problems(
         if getattr(ticket, name) is not None:
             yield name, "is no longer part of torca: name a `model` of the ticket or its project"
 
-    for wanted in ticket.after:
-        if isinstance(wanted, str) and wanted.startswith(EXTERNAL):
-            if wanted.removeprefix(EXTERNAL) not in external:
-                yield (
-                    "after",
-                    (
-                        f'no ticket has the external_ref "{wanted.removeprefix(EXTERNAL)}": '
-                        "add that "
-                        "ticket first, or name a ref of this file"
-                    ),
-                )
-        elif isinstance(wanted, str) and wanted not in refs:
-            yield "after", f'no ticket in this file has the ref "{wanted}"'
-        elif isinstance(wanted, int) and wanted not in ids:
-            yield "after", f"no ticket {wanted}"
+    for field, wanteds in (("after", ticket.after), ("after_pass", ticket.after_pass)):
+        for wanted in wanteds:
+            if isinstance(wanted, str) and wanted.startswith(EXTERNAL):
+                if wanted.removeprefix(EXTERNAL) not in external:
+                    yield (
+                        field,
+                        (
+                            f'no ticket has the external_ref "{wanted.removeprefix(EXTERNAL)}": '
+                            "add that "
+                            "ticket first, or name a ref of this file"
+                        ),
+                    )
+            elif isinstance(wanted, str) and wanted not in refs:
+                yield field, f'no ticket in this file has the ref "{wanted}"'
+            elif isinstance(wanted, int) and wanted not in ids:
+                yield field, f"no ticket {wanted}"
+            elif field == "after_pass" and isinstance(wanted, str) and wanted not in reviews:
+                yield field, f'"{wanted}" does not deliver a review: only a review says PASS'
 
 
 def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
@@ -357,7 +382,9 @@ def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
 def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
     for ticket in tickets:
-        graph[ticket.ref] += [a for a in ticket.after if isinstance(a, str) and a in graph]
+        graph[ticket.ref] += [
+            a for a in (*ticket.after, *ticket.after_pass) if isinstance(a, str) and a in graph
+        ]
     cycles: list[list[str]] = []
     reported: set[str] = set()
     for ref in graph:
@@ -424,6 +451,7 @@ def validate(
     known = set(refs)
     seen: set[str] = set()
     external: set[str] = set()
+    reviews = {ticket.ref for ticket in doc.tickets if ticket.delivers == "review"}
     problems: list[Problem] = []
     for ticket in doc.tickets:
         if ticket.ref in seen:
@@ -446,7 +474,7 @@ def validate(
         problems += [
             Problem(ticket.ref, field, message)
             for field, message in _ticket_problems(
-                ticket, config, known, existing_ids, existing_refs
+                ticket, config, known, existing_ids, existing_refs, reviews
             )
         ]
     problems += [

@@ -69,8 +69,8 @@ def _block(text: str) -> str:
 # ----------------------------------------------------------------------------------------- add
 
 
-def _after(values: list[str]) -> list[int | str]:
-    """``--after`` values: ticket ids (also as ``1,2``) and ``ref:EXTERNAL_REF``."""
+def _after(values: list[str], option: str = "--after") -> list[int | str]:
+    """``--after`` or ``--after-pass`` values: ids (also as ``1,2``) and ``ref:EXTERNAL_REF``."""
     wanted: list[int | str] = []
     for value in values:
         if value.startswith("ref:"):
@@ -81,7 +81,7 @@ def _after(values: list[str]) -> list[int | str]:
                 wanted.append(int(part))
             except ValueError:
                 raise typer.BadParameter(
-                    f"--after takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
+                    f"{option} takes ticket ids or ref:EXTERNAL_REF, not {part!r}"
                 ) from None
     return wanted
 
@@ -289,6 +289,13 @@ def add(
         list[str] | None,
         typer.Option(metavar="ID", help="Wait for this ticket (ID or ref:X). Repeatable."),
     ] = None,
+    after_pass: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="ID",
+            help="Wait for this review to say PASS (ID or ref:X; also an --after). Repeatable.",
+        ),
+    ] = None,
     model: Annotated[str | None, typer.Option(metavar="M")] = None,
     timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
     max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
@@ -299,6 +306,17 @@ def add(
     push_to: Annotated[
         str | None,
         typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
+    ] = None,
+    delivers: Annotated[
+        str | None,
+        typer.Option(
+            metavar="WHAT",
+            help="change (default), report or review: a report or review changes nothing.",
+        ),
+    ] = None,
+    from_ref: Annotated[
+        str | None,
+        typer.Option(metavar="REF", help="With report or review: read REF..start_ref."),
     ] = None,
     base: Annotated[
         str | None,
@@ -372,12 +390,15 @@ def add(
         "priority": priority,
         "tracker_priority": tracker_priority,
         "after": _after(after or []) or None,
+        "after_pass": _after(after_pass or [], "--after-pass") or None,
         "model": model,
         "timeout_s": timeout,
         "max_turns": max_turns,
         "route": route,
         "start_ref": start_ref,
         "push_to": push_to,
+        "delivers": delivers,
+        "from_ref": from_ref,
         "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
@@ -484,6 +505,14 @@ def edit(
     base: Annotated[
         str | None, typer.Option(metavar="B", help="The base branch; 'none' clears.")
     ] = None,
+    delivers: Annotated[
+        str | None,
+        typer.Option(metavar="WHAT", help="change, report or review; only before it first runs."),
+    ] = None,
+    from_ref: Annotated[
+        str | None,
+        typer.Option(metavar="REF", help="The base of a report's range; 'none' clears."),
+    ] = None,
     json_source: Annotated[
         str | None,
         typer.Option("--json", metavar="-", help="With -: read one edit per JSON line from stdin."),
@@ -504,6 +533,10 @@ def edit(
         given["after"] = "none" if after == cleared else _after(after)
     if base is not None:
         given["base"] = base
+    if delivers is not None:
+        given["delivers"] = delivers
+    if from_ref is not None:
+        given["from_ref"] = from_ref
     given = {k: v for k, v in given.items() if v is not None}
     if json_source is not None:
         if json_source != "-":
@@ -539,6 +572,13 @@ def _since(value: str | None) -> datetime | None:
         raise typer.BadParameter(
             f"--since takes an ISO 8601 time such as 2026-01-31T12:00:00Z, not {value!r}"
         ) from None
+
+
+def _state_text(ticket: control.TicketView) -> str:
+    """The state, with the verdict of a review in brackets once one is set: ``done (BLOCK)``."""
+    if ticket.verdict is None:
+        return ticket.state.value
+    return f"{ticket.state.value} ({ticket.verdict.upper()})"
 
 
 def _attention_line(ticket: control.TicketView) -> str:
@@ -594,13 +634,13 @@ def list_command(
             typer.echo(_attention_line(ticket))
     elif view.tickets:
         typer.echo(
-            f"{'ID':>5}  {'STATE':<9}  {'PRI':>3}  {'PROJECT':<12}  {'QUEUE':<12}  "
+            f"{'ID':>5}  {'STATE':<12}  {'PRI':>3}  {'PROJECT':<12}  {'QUEUE':<12}  "
             f"{'PLACE':>5}  TITLE"
         )
         for t in view.tickets:
             place = "-" if t.queue_place is None else str(t.queue_place)
             typer.echo(
-                f"{t.id:>5}  {t.state.value:<9}  {t.priority:>3}  {_clean(t.project):<12}  "
+                f"{t.id:>5}  {_state_text(t):<12}  {t.priority:>3}  {_clean(t.project):<12}  "
                 f"{_clean(t.queue or '-'):<12}  {place:>5}  {_clean(t.title)}"
             )
 
@@ -729,6 +769,15 @@ def show(
     ignored = view.overrides.model_dump(exclude_none=True, include={"tier", "size"})
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
+        ("delivers", None if view.delivers == "change" else view.delivers),
+        ("verdict", None if view.verdict is None else view.verdict.upper()),
+        (
+            "read",
+            None
+            if view.report is None or view.report.commit is None
+            else f"{view.report.commit}"
+            + (f" (from {view.report.from_ref})" if view.report.from_ref else ""),
+        ),
         ("waiting", _waiting_text(view)),
         ("queue", view.queue),
         ("place in its queue's line", view.queue_place),
@@ -744,6 +793,7 @@ def show(
         ("group", view.group),
         ("release", view.release),
         ("after", ", ".join(str(i) for i in view.after) or None),
+        ("after pass", ", ".join(str(i) for i in view.after_pass) or None),
         ("overrides", ", ".join(f"{k}={v}" for k, v in overrides.items()) or None),
         (
             "ignored",
@@ -753,6 +803,7 @@ def show(
             else None,
         ),
         ("start ref", view.start_ref),
+        ("from ref", view.from_ref),
         ("push to", view.push_to),
         ("base", _base_line(view)),
         ("runs", view.runs),
@@ -782,6 +833,10 @@ def show(
     for name, text in (("body", view.body), ("summary", view.summary)):
         if text:
             typer.echo(f"{name}:\n{_block(text)}")
+    if view.report is not None:
+        typer.echo(f"report:\n{_block(view.report.text)}")
+        if view.report.truncated:
+            typer.echo("(cut at 8 KB)")
 
 
 # ------------------------------------------------------------------------------------- approve

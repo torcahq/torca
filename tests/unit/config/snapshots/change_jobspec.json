@@ -1,0 +1,101 @@
+{
+  "after_job": [
+    "cleanup.sh"
+  ],
+  "branch": "torca/42-fix-the-thing/r1",
+  "cleanup": {
+    "delete_repo_on": [
+      "success",
+      "no_changes"
+    ],
+    "keep_failed_h": 48,
+    "rebuildable": [
+      "node_modules",
+      ".venv",
+      "venv",
+      "target",
+      "dist",
+      "build",
+      ".next",
+      ".tox",
+      "__pycache__",
+      ".gradle",
+      ".cache"
+    ]
+  },
+  "context_repos": [
+    {
+      "dest": "ctx",
+      "url": "https://example.com/example-org/ctx.git"
+    }
+  ],
+  "git": {
+    "allowed_emails": [
+      "torca@localhost"
+    ],
+    "email": "torca@localhost",
+    "name": "torca"
+  },
+  "installation": "inst",
+  "item": {
+    "body": "Do it.",
+    "external_ref": null,
+    "id": "42",
+    "title": "Fix the thing",
+    "tracker": "tickets",
+    "url": null
+  },
+  "job_key": "torca:inst:tickets:42:r1",
+  "mirror_path": "/mirrors/api",
+  "project": "api",
+  "prompt": "You are working on ticket 42: Fix the thing\n\nDo it.\n\nWork in the current directory (a fresh clone of example-org/api, branch torca/42-fix-the-thing/r1).\nCommit your changes locally. Do not push. Do not open a pull request.\nFinish with a short summary of what you changed and how you tested it.\nFinish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; write none if there is nothing.\n",
+  "publish": {
+    "clone_type": null,
+    "credentials": null,
+    "draft": true,
+    "open_pr": true,
+    "pr_labels": [],
+    "protected_branches": [],
+    "publisher": "github",
+    "push_to": null,
+    "title": null,
+    "type": "github",
+    "workflow_push": false
+  },
+  "repo": {
+    "base_branch": "develop",
+    "http_path": null,
+    "local_path": null,
+    "slug": "example-org/api",
+    "start_ref": null,
+    "url": "https://example.com/example-org/api.git"
+  },
+  "requires": [],
+  "route": "default",
+  "run": 1,
+  "runner": {
+    "account": "main",
+    "limits": {
+      "budget_usd": null,
+      "max_turns": 10,
+      "timeout_s": 100
+    },
+    "model": "d-model",
+    "name": "claude",
+    "options": {
+      "permission_mode": "bypassPermissions",
+      "repo_settings": "ignore"
+    },
+    "provider": "anthropic",
+    "type": "claude_agent",
+    "credentials": "host_login"
+  },
+  "schema": "torca.jobspec/1",
+  "verify": {
+    "commands": [
+      "make test"
+    ],
+    "on_fail": "fail",
+    "timeout_s": 1800
+  }
+}

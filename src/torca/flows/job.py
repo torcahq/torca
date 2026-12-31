@@ -54,6 +54,7 @@ from torca.core.job import (
     SLOT_ENV,
     JobFenced,
     ReportUndelivered,
+    RunnerCredentialsError,
     RunnerFactory,
     RunnerSetup,
     default_runner_factory,
@@ -65,7 +66,7 @@ from torca.host.guards import GuardContext, GuardResult, default_guards, run_gua
 from torca.host.process import kill_group
 from torca.host.workspace import job_dir_name, read_job_meta
 from torca.model import JobPhase, Outcome, Pause
-from torca.plugins import Publisher, PublisherError, RunnerProbe, load
+from torca.plugins import Publisher, PublisherError, RunnerProbe, auth_key, load
 from torca.policy import decline_backoff
 from torca.prefect_io import host_tag
 from torca.publishers.bridge_tokens import BridgeTokens
@@ -213,7 +214,9 @@ class PrefectJobPorts:
 
     def _probes(self) -> dict[str, Callable[[], RunnerProbe]]:
         spec = self._spec
-        if spec is None:
+        if spec is None or not self._reference_resolves(spec.runner.credentials):
+            # A reference this worker cannot resolve is not a sign-in problem of the machine: no
+            # probe, so no decline; the job itself fails and names the reference.
             return {}
         setup = RunnerSetup(
             name=spec.runner.name,
@@ -221,9 +224,34 @@ class PrefectJobPorts:
             state_dir=self._state_dir,
             environ=self._environ,
             pass_env=(*self._host.pass_env, SLOT_ENV, JOB_ID_ENV),
+            credentials=spec.runner.credentials,
         )
         factory = self._runner_factory
+        if setup.credentials != "host_login":
+            # A runner type that cannot take the key must fail the job (in ``_work``, naming the
+            # cause), not raise inside the sign-in guard, which would decline it again and again.
+            try:
+                factory(setup)
+            except RunnerCredentialsError:
+                return {}
         return {spec.runner.name: lambda: factory(setup).probe()}
+
+    def _reference_resolves(self, ref: str) -> bool:
+        if ref == "host_login":
+            return True
+        try:
+            SecretResolver(environ=self._environ).resolve(ref)
+        except SecretError:
+            return False
+        return True
+
+    def _probe_keys(self) -> dict[str, str]:
+        """A runner with a key reference has a probe answer of its own, apart from the machine's
+        login (which the health checks read)."""
+        spec = self._spec
+        if spec is None or spec.runner.credentials == "host_login":
+            return {}
+        return {spec.runner.name: auth_key(spec.runner.name, spec.runner.credentials)}
 
     def _pauses(self) -> list[Pause]:
         try:
@@ -242,7 +270,7 @@ class PrefectJobPorts:
             job=self._spec,
             pauses=self._pauses(),
         )
-        return run_guards(ctx, default_guards(self._state_dir, self._probes()))
+        return run_guards(ctx, default_guards(self._state_dir, self._probes(), self._probe_keys()))
 
     def decline(self, reason: str) -> None:
         """Try to put the run back (V4); in Release 1 that is refused and the flow ends the run

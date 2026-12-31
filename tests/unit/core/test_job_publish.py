@@ -709,3 +709,35 @@ def test_cancel_while_waiting_for_a_verify_turn(
     assert time.monotonic() - started < 15
     assert remote_ref(publisher, BRANCH) is None
     holder.release()
+
+
+class CommitRunner(FileRunner):
+    """A runner that commits in the clone."""
+
+    def run(self, req: RunnerRequest, ctx: RunContext) -> RunnerResult:
+        result = super().run(req, ctx)
+        _git(req.workspace, "add", "--all")
+        _git(req.workspace, "commit", "-q", "-m", "agent commit")
+        return result
+
+
+def test_a_report_job_whose_agent_commits_pushes_nothing(
+    publisher: FakePublisher, tmp_path: Path, env: dict[str, str]
+) -> None:
+    ports = Ports()
+    spec = make_spec(
+        publisher,
+        publish={"publisher": "fake", "type": "none", "clone_type": None, "open_pr": False},
+        git={"allowed_emails": ["test@example.org"]},
+    )
+    result = run(
+        spec,
+        ports,
+        publisher,
+        tmp_path,
+        env,
+        runner_factory=lambda _spec: CommitRunner({"notes.txt": "x\n"}),
+    )
+    assert result.outcome is Outcome.SUCCESS, result.detail
+    assert remote_ref(publisher, BRANCH) is None
+    assert publisher.pull_requests() == []

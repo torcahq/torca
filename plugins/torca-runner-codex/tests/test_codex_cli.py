@@ -13,7 +13,7 @@ from torca_runner_codex.runner import CodexCliRunner, Collector
 
 from torca.contracts.parts import Limits, QuotaKind
 from torca.host.process import ProcessHost
-from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult
+from torca.plugins import Outcome, RunContext, RunnerRequest, RunnerResult, auth_flag_name
 from torca.runners.stream import StreamEnd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,3 +232,12 @@ def test_credentials_plan(tmp_path: Path) -> None:
     plan = make_runner(tmp_path).credentials()
     assert plan.keep_home
     assert [(b.path, b.writable) for b in plan.binds] == [("~/.codex", True)]
+
+
+def test_a_keyed_runner_has_an_auth_flag_of_its_own(tmp_path: Path) -> None:
+    """A bad API key must not block the machine sign-in jobs of the same runner, or the reverse."""
+    host = CodexCliRunner("codex", state_dir=tmp_path)
+    keyed = CodexCliRunner("codex", {"credentials": "env:SOME_KEY"}, state_dir=tmp_path)
+    assert host.auth_flag.name == "codex"
+    assert keyed.auth_flag.name == auth_flag_name("codex", "env:SOME_KEY")
+    assert keyed.auth_flag != host.auth_flag

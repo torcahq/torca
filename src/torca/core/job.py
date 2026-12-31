@@ -81,9 +81,14 @@ from pydantic import ValidationError
 
 from torca import __version__, faults
 from torca.config.schema import HostConfig
-from torca.config.secrets import SecretValue
+from torca.config.secrets import SecretError, SecretResolver, SecretValue
 from torca.contracts.base import ContractVersionError, truncate_utf8_tail
-from torca.contracts.cause import BASE_MISSING_DETAIL, Cause, cause_of
+from torca.contracts.cause import (
+    BASE_MISSING_DETAIL,
+    RUNNER_CREDENTIALS_DETAIL,
+    Cause,
+    cause_of,
+)
 from torca.contracts.event import JobEvent
 from torca.contracts.jobresult import (
     DECLINE_PAUSED,
@@ -132,6 +137,7 @@ from torca.plugins import (
     RunnerResult,
     UnknownPluginError,
     WorkflowPushRefused,
+    auth_key,
     load,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
@@ -325,6 +331,21 @@ def acquire_slot(state_dir: Path, limit: int, holder: str = "") -> Slot | None:
 # ----------------------------------------------------------------------------------------- runner
 
 
+_SHAPED_REF = re.compile(r"(env|file|keyring):\S+")
+
+
+class RunnerCredentialsError(Exception):
+    """The runner's ``credentials`` reference cannot be resolved on this worker. The text names the
+    reference (when it is shaped like one: a pasted secret is never echoed) and the reason, never a
+    value."""
+
+    def __init__(self, ref: str, reason: str) -> None:
+        named = f"reference {ref!r}" if _SHAPED_REF.fullmatch(ref) else "a malformed reference"
+        super().__init__(
+            f"the runner's credentials {named} cannot be resolved on this worker: {reason}"
+        )
+
+
 @dataclass(frozen=True)
 class RunnerSetup:
     """What the core offers a runner's constructor."""
@@ -337,6 +358,8 @@ class RunnerSetup:
     the job's ``GIT_AUTHOR_*``/``GIT_COMMITTER_*`` identity."""
     pass_env: tuple[str, ...]
     """``host.toml`` ``pass_env`` plus the ``TORCA_JOB_*`` and identity variables."""
+    credentials: str = "host_login"
+    """``JobSpec.runner.credentials``: ``host_login`` or a secret reference, never the secret."""
 
 
 RunnerFactory = Callable[[RunnerSetup], Runner]
@@ -346,8 +369,9 @@ def default_runner_factory(setup: RunnerSetup) -> Runner:
     """Load ``setup.type`` from the built-in runner table and build it.
 
     Only the keywords the class accepts are passed (``name``, ``state_dir``, ``environ``,
-    ``pass_env``). The runner's ``[runners.<name>]`` table is not on the worker in Release 1, so the
-    runner's defaults apply (for ``claude_agent``: the host's own login).
+    ``pass_env``, and ``config``). The runner's ``[runners.<name>]`` table is not on the worker in
+    Release 1, so its defaults apply, except ``credentials``, which the job spec carries: for
+    ``claude_agent`` the host's own login, or the API key the secret reference points to.
     """
     cls = load("runner", setup.type)
     offered: dict[str, Any] = {
@@ -356,10 +380,25 @@ def default_runner_factory(setup: RunnerSetup) -> Runner:
         "environ": setup.environ,
         "pass_env": setup.pass_env,
     }
+    if setup.credentials != "host_login":
+        offered["config"] = {"credentials": setup.credentials}
+    keyed = setup.credentials != "host_login"
     try:
         params = inspect.signature(cls).parameters
     except (TypeError, ValueError):
+        if keyed:
+            # Cannot tell whether it takes `config`: never fall back to the machine's login.
+            raise RunnerCredentialsError(
+                setup.credentials,
+                f"the constructor of runner type {setup.type!r} cannot be read, so it is not known"
+                " to take credentials",
+            ) from None
         params = {}  # type: ignore[assignment]
+    if keyed and "config" not in params:
+        # Never fall back to the machine's login for a job that asked for a key.
+        raise RunnerCredentialsError(
+            setup.credentials, f"runner type {setup.type!r} does not take credentials"
+        )
     kwargs = {k: v for k, v in offered.items() if k in params}
     return cast(Runner, cls(**kwargs))
 
@@ -1080,6 +1119,7 @@ class _Job:
 
     def _work(self, spec: JobSpec) -> tuple[Outcome, str, RunnerResult | None]:
         self._phase(JobPhase.PREPARING)
+        self._check_runner_credentials(spec)
         publisher = self.publisher_factory(spec) if self.publisher_factory is not None else None
         # Only git sees the publisher's environment (GIT_SSH_COMMAND for repos); the runner's
         # environment is built from self.environ below.
@@ -1114,6 +1154,7 @@ class _Job:
             state_dir=self.state_dir,
             environ=environ,
             pass_env=(*self.host_cfg.pass_env, SLOT_ENV, JOB_ID_ENV, *identity),
+            credentials=spec.runner.credentials,
         )
         self.runner = runner = self.runner_factory(setup)
         creds: CredentialPlan | None = None
@@ -1337,6 +1378,17 @@ class _Job:
                     else:
                         child.unlink()
 
+    def _check_runner_credentials(self, spec: JobSpec) -> None:
+        """Resolve the runner's ``credentials`` reference before anything is cloned, so a reference
+        this worker cannot resolve fails the job at once (``RunnerCredentialsError``)."""
+        ref = spec.runner.credentials
+        if ref == "host_login":
+            return
+        try:
+            SecretResolver(environ=self.environ).resolve(ref)
+        except SecretError as exc:
+            raise RunnerCredentialsError(ref, str(exc)) from None
+
     def _check_cancel(self) -> None:
         if self.ports.cancel_requested():
             raise _Cancelled("cancel requested")
@@ -1367,6 +1419,12 @@ class _Job:
                 Outcome.TASK_FAILED,
                 f"{BASE_MISSING_DETAIL} base branch {branch!r} does not exist on the remote",
                 Cause.BASE_MISSING,
+            )
+        if isinstance(exc, RunnerCredentialsError):
+            return (
+                Outcome.TASK_FAILED,
+                f"{RUNNER_CREDENTIALS_DETAIL} {text}",
+                Cause.RUNNER_CREDENTIALS,
             )
         if isinstance(exc, CredentialLeak):
             return Outcome.INFRA_FAILURE, f"credential found in the workspace: {text}", None
@@ -1609,7 +1667,7 @@ class _Job:
         cause, _ = cause_of(self.cause, self.cause_paths, detail)
         if outcome is Outcome.AUTH_EXPIRED and cause is not Cause.PUBLISHER_AUTH:
             # The agent's login (SPEC §9.1). A rejected forge token is not this runner's problem.
-            self._set_auth_flag(spec.runner.name)
+            self._set_auth_flag(spec.runner.name, spec.runner.credentials)
         if self.slot is not None:
             self.slot.release()
 
@@ -1625,11 +1683,11 @@ class _Job:
             except (OSError, ValueError) as exc:
                 log.warning("could not kill process group %d: %s", pgid, exc)
 
-    def _set_auth_flag(self, name: str) -> None:
+    def _set_auth_flag(self, name: str, credentials: str = "host_login") -> None:
         """The sticky per-machine auth flag (SPEC §9.1): the guards' one, and the runner's own
         flag file when it has one (``claude_agent``: ``<state_dir>/auth_failed/<name>``)."""
         try:
-            mark_auth_failed(self.state_dir, name)
+            mark_auth_failed(self.state_dir, auth_key(name, credentials))
         except OSError as exc:
             log.warning("could not set the auth flag of %s: %s", name, exc)
         flag = getattr(self.runner, "auth_flag", None)

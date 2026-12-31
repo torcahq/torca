@@ -211,6 +211,8 @@ The runner's `permission_mode` defaults to `bypassPermissions`. A stricter mode 
 verify commands, and is not a sandbox. Verify commands run code from the repository, including code the agent just
 wrote.
 
+Report and review tickets push nothing, but torca cannot stop an agent from using credentials the worker can read: see [what "pushes nothing" means](reports.md#what-pushes-nothing-means).
+
 ## The forge token on the Bridge
 
 The Bridge's token pushes result branches and opens pull requests; a person or the forge merges. Give

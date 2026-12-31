@@ -90,14 +90,14 @@ version, copy the folder over and install from it with the command above.
 # Release checklist: `v1.0.0` (record)
 
 Release 2 is `v1.0.0`. This record is filled in the release pull request, after every Release 2 ticket has landed. It
-is written against commit `9e277e4`. The changelog is built there with towncrier; nothing in this section edits
+is written against commit `465e5ba`. The changelog is built there with towncrier; nothing in this section edits
 `CHANGELOG.md` or `changes/`.
 
 ## 1. Changelog fragments
 
-- [ ] Every merged Release 2 story has a fragment in `changes/`. Missing at `9e277e4`: `M2-E4-S4b`, `M2-E6-S4`
+- [ ] Every merged Release 2 story has a fragment in `changes/`. Missing at `465e5ba`: `M2-E4-S4b`, `M2-E6-S4`
       (GAP: add them, or record in the release pull request why they need none).
-- [ ] Release 2 tickets still in progress at `9e277e4` add their fragments before the release PR is merged.
+- [ ] Release 2 tickets still in progress at `465e5ba` add their fragments before the release PR is merged.
 - [ ] `uv run towncrier build --version 1.0.0` in the release pull request, then delete the fragments it used.
 
 ## 2. Acceptance on `main`

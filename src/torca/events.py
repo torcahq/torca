@@ -22,7 +22,7 @@ import logging
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import (
     BaseModel,
@@ -213,6 +213,8 @@ class StoredPlan(BaseModel):
     runner: str | None = None
     project: str | None = None
     account: str | None = None
+    verdict: Literal["pass", "block"] | None = None
+    """The verdict of a finished review; an event without it reads as ``None``."""
 
 
 class JobFinished(EventPayload):
@@ -257,6 +259,7 @@ class JobFinished(EventPayload):
     changed_files: list[str] = []
     verify_signature: str | None = None
     summary_md: str | None = None
+    verdict: Literal["pass", "block"] | None = None
 
     @field_serializer("scheduled_at", "decided_at", "started_at")
     def _iso(self, value: datetime | None) -> str | None:
