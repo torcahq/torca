@@ -374,15 +374,14 @@ Each takes `--json` and works through the [remote CLI](remote-cli.md).
 
 ## Renaming
 
-The id stays. The old name keeps working for 30 days: every command accepts it and prints `now called <new>`, and no
-other queue can take it in that time.
+torca names queues, so `torca queue rename` is refused for every queue; tags describe a queue. A name from an earlier
+rename keeps working for its 30 days, in every command and in a hand-over.
 
 ## The default queue
 
 There is always exactly one default queue. It can be changed, but not deleted.
-`torca queue set <q> --default` makes another queue the default. Only the default queue may be named `default`, so
-when the old default has that name, torca gives it a drawn two-word name (the answer says which, as
-`default_renamed_to`; `default` is not kept as an alias).
+`torca queue set <q> --default` makes another queue the default. This is refused while the default queue is called
+`default`: only the default queue may have that name, and torca does not rename queues.
 
 ## Closing a queue
 

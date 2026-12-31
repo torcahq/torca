@@ -187,8 +187,6 @@ def _report(chosen: CliOptions, json_output: bool, view: control.QueueChangeView
         "reopen": "reopened",
     }[view.action]
     typer.echo(f"queue {q.name} ({q.id}): {text}")
-    if renamed := view.detail.get("default_renamed_to"):
-        typer.echo(f"  the old default queue is now called {_clean(str(renamed))}")
     for key, values in sorted(view.detail.items()):
         if isinstance(values, list) and values:
             typer.echo(f"  {key}: {', '.join(_clean(str(v)) for v in values)}")

@@ -64,7 +64,7 @@ autumn azure balmy beige bold bouncy brave candid cheery chilly civil classic co
 dapper dewy distant dizzy early eager easy even fair famous fancy fluffy foggy fresh frosty fuzzy
 gleaming glossy graceful grand happy hardy hearty humble icy jaunty keen leafy lofty loyal lucky
 mild modern neat noble north novel oaken patient peppy pleasant polite pretty prime pure rapid
-ready regal rich ripe royal sage shady sharp shiny silent silky simple sleek smooth snug soft
+ready regal rich ripe royal sage sparkly sharp shiny silent silky simple sleek smooth snug soft
 sound speedy spry stable stormy sturdy sweet swift tall tender tiny trusty twin upbeat vivid wavy
 wide wild wise witty woolly young brainy cuddly fine agile alert amiable bubbly clever crystal
 daring dreamy elegant fiery gallant glad lavish mighty gleeful honest ideal jovial lush nifty

@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import json
 import random
 import re
 import sqlite3
@@ -404,19 +403,11 @@ def test_default_cannot_be_deleted(store: Store) -> None:
 
 
 def test_moving_the_default_flag(store: Store) -> None:
+    with pytest.raises(QueueConflict, match="stays the default queue"):
+        queue_store.set_queue(store, "gpu", default=True, actor=ME)
+    queue_store.rename_queue(store, "default", "main", actor=ME)
     change = queue_store.set_queue(store, "gpu", default=True, actor=ME)
     assert change.changed
-    drawn = change.detail["default_renamed_to"]
-    assert drawn != "default"
-    assert queue_store.find_queue(store, drawn)[0].id == change.detail["old"]["default_was"]
-    with pytest.raises(QueueNotFound):  # ``default`` is not left as an alias
-        queue_store.find_queue(store, "default")
-    with store.read() as db:
-        row = db.execute(
-            "SELECT old_json, new_json FROM queue_events WHERE what = 'rename'"
-        ).fetchone()
-    assert row is not None
-    assert (json.loads(row[0]), json.loads(row[1])) == ({"name": "default"}, {"name": drawn})
     assert change.queue.is_default
     assert [q.name for q in queue_store.list_queues(store) if q.is_default] == ["gpu"]
     count = all_events(store)
