@@ -301,6 +301,30 @@
           "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Do not give touches with it.",
           "title": "Push To"
         },
+        "delivers": {
+          "default": "change",
+          "description": "What the ticket delivers: `change` (default: a pull request), `report` (a written answer) or `review` (an answer with a pass or block verdict). A report or review changes nothing.",
+          "enum": [
+            "change",
+            "report",
+            "review"
+          ],
+          "title": "Delivers",
+          "type": "string"
+        },
+        "from_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The base of the range a report or review reads: from_ref..start_ref.",
+          "title": "From Ref"
+        },
         "start_ref": {
           "anyOf": [
             {
