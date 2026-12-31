@@ -12,15 +12,23 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from torca.bases import check_base
 from torca.config.resolve import project_for
 from torca.config.schema import TorcaConfig
-from torca.control.tickets import Filled, GitRef, Positive
+from torca.control.tickets import (
+    DELIVERS_HELP,
+    FROM_REF_HELP,
+    DeliversWord,
+    Filled,
+    GitRef,
+    Positive,
+    check_delivery,
+)
 from torca.model import ShortText, TicketSource, Touches, TrackerPriority, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import QueueRef
@@ -117,6 +125,8 @@ class StoryTicket(_Model):
         description="An existing branch the job pushes onto (fast-forward only): a fix ticket "
         "for an open pull request. Do not give touches with it.",
     )
+    delivers: DeliversWord = Field(default="change", description=DELIVERS_HELP)
+    from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
     start_ref: GitRef | None = Field(
         default=None, description="The branch, tag or revision the job starts from."
     )
@@ -128,6 +138,11 @@ class StoryTicket(_Model):
         "could serve it. Ignored when the repository is already known, as in `ticket add`; "
         "tickets of one new repository must give the same one.",
     )
+
+    @model_validator(mode="after")
+    def _delivery(self) -> Self:
+        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches)
+        return self
 
 
 class StoryFile(_Model):

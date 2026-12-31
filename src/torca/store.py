@@ -832,6 +832,9 @@ class Store:
         overrides: TicketOverrides | None = None,
         base: str | None = None,
         clear_base: bool = False,
+        delivers: str | None = None,
+        from_ref: str | None = None,
+        clear_from_ref: bool = False,
     ) -> None:
         """Write the given fields of a ticket inside a transaction; ``None`` leaves a field.
 
@@ -852,6 +855,10 @@ class Store:
             sets["overrides_json"] = overrides.model_dump_json(exclude_none=True)
         if base is not None or clear_base:
             sets["base"] = base
+        if delivers is not None:
+            sets["delivers"] = delivers
+        if from_ref is not None or clear_from_ref:
+            sets["from_ref"] = from_ref
         if not sets:
             return
         # The column names are the constants above; values go through the parameters.

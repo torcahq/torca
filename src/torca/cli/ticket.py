@@ -300,6 +300,17 @@ def add(
         str | None,
         typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
     ] = None,
+    delivers: Annotated[
+        str | None,
+        typer.Option(
+            metavar="WHAT",
+            help="change (default), report or review: a report or review changes nothing.",
+        ),
+    ] = None,
+    from_ref: Annotated[
+        str | None,
+        typer.Option(metavar="REF", help="With report or review: read REF..start_ref."),
+    ] = None,
     base: Annotated[
         str | None,
         typer.Option(
@@ -378,6 +389,8 @@ def add(
         "route": route,
         "start_ref": start_ref,
         "push_to": push_to,
+        "delivers": delivers,
+        "from_ref": from_ref,
         "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
@@ -484,6 +497,14 @@ def edit(
     base: Annotated[
         str | None, typer.Option(metavar="B", help="The base branch; 'none' clears.")
     ] = None,
+    delivers: Annotated[
+        str | None,
+        typer.Option(metavar="WHAT", help="change, report or review; only before it first runs."),
+    ] = None,
+    from_ref: Annotated[
+        str | None,
+        typer.Option(metavar="REF", help="The base of a report's range; 'none' clears."),
+    ] = None,
     json_source: Annotated[
         str | None,
         typer.Option("--json", metavar="-", help="With -: read one edit per JSON line from stdin."),
@@ -504,6 +525,10 @@ def edit(
         given["after"] = "none" if after == cleared else _after(after)
     if base is not None:
         given["base"] = base
+    if delivers is not None:
+        given["delivers"] = delivers
+    if from_ref is not None:
+        given["from_ref"] = from_ref
     given = {k: v for k, v in given.items() if v is not None}
     if json_source is not None:
         if json_source != "-":
@@ -769,6 +794,7 @@ def show(
             else None,
         ),
         ("start ref", view.start_ref),
+        ("from ref", view.from_ref),
         ("push to", view.push_to),
         ("base", _base_line(view)),
         ("runs", view.runs),

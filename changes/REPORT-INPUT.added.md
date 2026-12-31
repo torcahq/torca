@@ -1,0 +1,1 @@
+A ticket can say what it delivers (`delivers`: change, report or review) and, for a report or review, the base of the range it reads (`from_ref`): in a story file, `ticket add --delivers/--from-ref`, `--json -` lines and `ticket edit` (before its first run). Files without them give `change` tickets as before.

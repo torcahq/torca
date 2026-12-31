@@ -229,3 +229,25 @@ def test_tickets_add_twice_and_fix_ticket_warning() -> None:
         assert known["tickets"][0]["created"] is False
 
     session(check)
+
+
+def test_tickets_add_delivers_and_from_ref() -> None:
+    async def check(client: Client) -> None:
+        story = document(
+            ticket("r", delivers="report", from_ref="v1.0"), ticket("plain"), ticket("c")
+        )
+        checked = await call(client, "tickets_validate", {"story_file": story})
+        assert checked["valid"] is True
+        await call(client, "tickets_add", {"story_file": story})
+        bad = await call(
+            client,
+            "tickets_validate",
+            {"story_file": document(ticket("x", delivers="review", push_to="b"))},
+        )
+        assert bad["valid"] is False
+        assert "changes nothing" in json.dumps(bad["errors"])
+
+    session(check)
+    by_title = {t.title: t for t in Store.in_data_dir().list_tickets()}
+    assert (by_title["Do r"].delivers, by_title["Do r"].from_ref) == ("report", "v1.0")
+    assert (by_title["Do plain"].delivers, by_title["Do plain"].from_ref) == ("change", None)

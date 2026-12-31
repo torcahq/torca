@@ -631,6 +631,8 @@ def _add_all(
             external_ref=story.external_ref,
             start_ref=story.start_ref,
             push_to=story.push_to,
+            delivers=story.delivers,
+            from_ref=story.from_ref,
             after=[_prerequisite(a, ids) for a in story.after],
             state=ItemState.READY if approve else ItemState.HELD,
             overrides=_overrides(story),
