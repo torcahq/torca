@@ -877,6 +877,21 @@ def delete_queue(
                 (queue.id,),
             )
         ]
+        # Finished tickets that reach this queue only through a project keep naming it.
+        lookup = _queue_map(db, config)
+        for (ticket_id,) in db.execute("SELECT id FROM tickets").fetchall():
+            ticket = Store.find_ticket(db, ticket_id)
+            if (
+                ticket is not None
+                and ticket.state in FINISHED_STATES
+                and ticket.id not in lookup.tickets
+                and ticket.id not in lookup.gone
+                and lookup.of(ticket).id == queue.id
+            ):
+                db.execute(
+                    "INSERT INTO ticket_queues (ticket_id, queue_id) VALUES (?, ?)",
+                    (ticket.id, queue.id),
+                )
         db.execute("DELETE FROM project_queues WHERE queue_id = ?", (queue.id,))
         db.execute(
             "UPDATE queues SET deleted_at = ?, deleted_by = ? WHERE id = ?",

@@ -478,6 +478,7 @@ def _add(
     created_by: str | None = None,
     made: set[str] | None = None,
     fresh: auto_queue.NewQueue | None = None,
+    implicit: auto_queue.NewQueue | None = None,
 ) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user. ``fresh``
     is the one new queue of a call whose tickets say ``queue: new``."""
@@ -523,6 +524,7 @@ def _add(
                     ctx.config.projects[name] = found
             row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
             used: list[QueueUse] = []
+            implied = False
             if (
                 spec is None
                 and created
@@ -531,10 +533,11 @@ def _add(
                 # No queue named: the call gets one new queue (QUEUE-NO-DEFAULT); a repository
                 # a person gave a queue keeps its tickets there.
                 spec = QueueSpec(name=NEW)
+                implied = True
             if spec is not None and created:
                 generated = spec.is_new
                 if spec.is_new:
-                    drawn = fresh if fresh is not None else auto_queue.NewQueue()
+                    drawn = (implicit if implied else fresh) or auto_queue.NewQueue()
                     try:
                         spec = drawn.resolve(db, spec, now)
                     except queue_store.QueueConflict as error:
@@ -648,6 +651,7 @@ def add_lines(
     ctx = _open(config_path)
     made: set[str] = set()
     fresh = auto_queue.NewQueue()  # the one new queue of lines that say `queue: new`
+    implicit = auto_queue.NewQueue()  # the one of lines that name none; its own details
     used: dict[str, QueueUse] = {}
     failed: dict[str, int] = {}  # external_ref of a failed line -> its number
     added: set[str] = set()
@@ -668,7 +672,7 @@ def add_lines(
                 if isinstance(wanted, str) and wanted in failed:
                     raise TicketError(f"prerequisite line {failed[wanted]} failed")
             with _errors():
-                view = _add(ctx, ticket, made=made, fresh=fresh)
+                view = _add(ctx, ticket, made=made, fresh=fresh, implicit=implicit)
         except ValidationError as error:
             message = _problems(error)
         except (ControlError, TicketError, ValueError, RecursionError) as error:

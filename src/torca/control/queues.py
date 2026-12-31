@@ -84,6 +84,8 @@ class QueueView(ViewModel):
     #: Tickets in review, and blocked ones.
     in_review: int = 0
     blocked: int = 0
+    #: Tickets that wait for another try.
+    retry: int = 0
     #: Ready tickets that wait, directly or through others, for a ticket that is blocked or
     #: cancelled, that does not exist, or in a cycle. A ticket behind a held one is not stuck.
     stuck: int = 0
@@ -222,7 +224,7 @@ DEFAULT_REFUSED = (
 
 
 def _unfinished(view: QueueView) -> int:
-    return view.running + view.ready + view.held + view.in_review + view.blocked
+    return view.running + view.ready + view.held + view.in_review + view.blocked + view.retry
 
 
 def _catch_all_hidden(view: QueueView, *, routes: bool) -> bool:
@@ -290,6 +292,7 @@ def _build(
             held=counts[(q.id, "held")],
             in_review=counts[(q.id, "in_review")],
             blocked=counts[(q.id, "blocked")],
+            retry=counts[(q.id, "retry")],
             stuck=counts[(q.id, "stuck")],
             needs_attention=bool(counts[(q.id, "blocked")] or counts[(q.id, "stuck")]),
             created_at=q.created_at,

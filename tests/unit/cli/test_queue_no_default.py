@@ -175,6 +175,48 @@ def test_rm_is_refused_with_an_unfinished_ticket_and_keeps_the_name_of_finished_
     assert shown["queue"] == name
 
 
+def test_rm_keeps_the_queue_name_of_finished_tickets_that_reached_it_by_their_project(
+    store: Store,
+) -> None:
+    cli_queue("mine")
+    assert run("queue", "assign", "mine", "--project", "api").exit_code == 0
+    view = add("one")
+    assert view["queue"] == "mine"
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'done'")
+    assert run("queue", "rm", "mine").exit_code == 0
+    shown = json.loads(run("--json", "ticket", "show", str(view["id"])).stdout)
+    assert shown["queue"] == "mine"
+
+
+def test_a_queue_with_only_a_retry_ticket_is_listed(store: Store) -> None:
+    config = load_config(None)
+    queue_store.ensure_route_queues(store, config)
+    store.add_ticket(project="api", title="old", created_by="me")
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'retry'")
+    assert listed() == ["default"]
+
+
+def test_json_lines_unnamed_first_then_a_new_queue_with_details_each_get_their_own(
+    store: Store,
+) -> None:
+    items = [
+        {"title": "a", "repo": "api", "external_ref": "u1"},
+        {
+            "title": "b",
+            "repo": "api",
+            "external_ref": "u2",
+            "queue": {"name": "new", "priority": "high"},
+        },
+    ]
+    result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
+    assert result.exit_code == 0, result.output
+    out = [json.loads(x) for x in result.stdout.splitlines()]
+    assert out[0]["queue"] != out[1]["queue"]
+    assert len(made(store)) == 2
+
+
 def test_an_old_store_plans_the_same_before_and_after_the_upgrade(store: Store) -> None:
     config = load_config(None)
     queue_store.ensure_route_queues(store, config)
