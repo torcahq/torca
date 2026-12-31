@@ -69,10 +69,10 @@ pass](writing-tickets.md#waiting-for-a-pass)). Check the file first with `torca 
 | What the job does | The ticket |
 |---|---|
 | a report with an answer | `done`; the answer is kept |
-| a review whose first line is `VERDICT: PASS` | `done`, verdict PASS |
-| a review whose first line is `VERDICT: BLOCK` | `done`, verdict BLOCK, and the ticket is flagged for attention |
+| a review with a `VERDICT: PASS` line (the prompt asks for it as the first line) | `done`, verdict PASS |
+| a review with a `VERDICT: BLOCK` line | `done`, verdict BLOCK, and the ticket is flagged for attention |
 | no answer (the agent's final message is empty) | `blocked` |
-| a review without a `VERDICT:` line | `blocked` |
+| a review with no `VERDICT:` line outside code blocks, or with both PASS and BLOCK | `blocked` |
 
 A BLOCK is finished work: a plain `after` on the review lets the tickets behind it start, and `after_pass` keeps them
 waiting. A blocked ticket is looked at by a person like any other ([queues](queues.md)).
