@@ -15,7 +15,15 @@ from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal
-from torca.model import ITEM_TRANSITIONS, Counted, ItemState, Outcome, PauseReason, WorkItem
+from torca.model import (
+    ITEM_TRANSITIONS,
+    Counted,
+    Delivers,
+    ItemState,
+    Outcome,
+    PauseReason,
+    WorkItem,
+)
 from torca.policy import (
     BUDGET_ENFORCED,
     BUDGET_STOP_DETAIL,
@@ -679,3 +687,56 @@ def test_workflow_push_refused_blocks_at_once() -> None:
     assert not decision.requeue
     assert decision.counted is Counted.ATTEMPT  # never an infra failure
     assert decision.notify_kinds == ("blocked",)
+
+
+# --------------------------------------------------------------------- report and review tickets
+
+
+def _delivering(delivers: str, **kw: Any) -> WorkItem:
+    return _item(**kw).model_copy(update={"delivers": Delivers(delivers)})
+
+
+@pytest.mark.parametrize("delivers", ["report", "review"])
+@pytest.mark.parametrize("outcome", [O.SUCCESS, O.NO_CHANGES])
+def test_report_with_an_answer_is_done(delivers: str, outcome: Outcome) -> None:
+    text = "Found it.\nVERDICT: BLOCK\n" if delivers == "review" else "Found it."
+    d = _decide(_result(outcome, summary_md=text), _delivering(delivers))
+    assert d.target is S.DONE
+    assert d.counted is Counted.ATTEMPT
+    assert d.comment_kind == ("reviewed" if delivers == "review" else "reported")
+    assert d.verdict == ("block" if delivers == "review" else None)
+
+
+@pytest.mark.parametrize("delivers", ["report", "review"])
+@pytest.mark.parametrize("outcome", [O.SUCCESS, O.NO_CHANGES])
+def test_report_without_an_answer_is_blocked_not_retried(delivers: str, outcome: Outcome) -> None:
+    d = _decide(_result(outcome, summary_md="  \n"), _delivering(delivers), on_no_changes="done")
+    assert d.target is S.BLOCKED
+    assert d.counted is Counted.ATTEMPT
+    assert not d.requeue
+    assert d.comment_kind == "no_answer"
+
+
+@pytest.mark.parametrize("outcome", [O.SUCCESS, O.NO_CHANGES])
+def test_review_without_a_verdict_is_blocked_not_retried(outcome: Outcome) -> None:
+    d = _decide(_result(outcome, summary_md="Looks fine."), _delivering("review"))
+    assert d.target is S.BLOCKED
+    assert d.counted is Counted.ATTEMPT
+    assert not d.requeue
+    assert d.comment_kind == "no_verdict"
+
+
+@pytest.mark.parametrize("delivers", ["report", "review"])
+def test_report_task_failed_is_retried_as_today(delivers: str) -> None:
+    retry = RetryConfig(task_attempts=3)
+    result = _result(O.TASK_FAILED, summary_md="VERDICT: PASS")
+    d = _decide(result, _delivering(delivers), retry=retry)
+    assert d == _decide(result, _delivering("change"), retry=retry)
+    assert d.target is S.RETRY
+    assert d.requeue
+
+
+def test_change_ticket_no_changes_still_follows_on_no_changes() -> None:
+    d = _decide(_result(O.NO_CHANGES, summary_md="text"), _delivering("change"))
+    assert d.target is S.BLOCKED
+    assert d.comment_kind == "no_changes"

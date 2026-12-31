@@ -1,0 +1,24 @@
+"""``parse_verdict``: the verdict line of a review."""
+
+import pytest
+
+from torca.core.report import parse_verdict
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("VERDICT: PASS\nrest", "pass"),
+        ("a\nVERDICT: BLOCK\nb", "block"),
+        ("a\nb\n  verdict: pass  ", "pass"),
+        ("```\nVERDICT: PASS\n```\nno verdict", None),
+        ("~~~\nVERDICT: PASS\n~~~\nVERDICT: BLOCK", "block"),
+        ("VERDICT: PASS\ntext\nVERDICT: pass", "pass"),
+        ("VERDICT: PASS\nVERDICT: BLOCK", None),
+        ("VERDICT: MAYBE", None),
+        ("The VERDICT: PASS is near", None),
+        ("", None),
+    ],
+)
+def test_parse_verdict(text: str, expected: str | None) -> None:
+    assert parse_verdict(text) == expected
