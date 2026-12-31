@@ -1,0 +1,1 @@
+Report and review tickets have a page: `docs/reports.md` covers `delivers`, `from_ref`, the verdict, the 8 KB limit, reading the report back, and exactly what "pushes nothing" promises. The README no longer says every ticket becomes a pull request.

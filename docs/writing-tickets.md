@@ -122,6 +122,8 @@ A review that says BLOCK is finished work (`done`), so a plain `after` lets the 
 - The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A person must change what waits: a done review does not run again, so add a new review and name it in `after_pass`, or edit `after_pass` otherwise. An id removed from `after_pass` stays in `after`. `work_stuck` counts such a ticket as stuck behind the review.
 - A plain `after` of the same review starts on BLOCK too: use it for a ticket that fixes the findings.
 
+A ticket can deliver a written report or review instead of a pull request: see [report and review tickets](reports.md).
+
 ## Where a ticket came from
 
 A ticket made from an item of another tracker can say so. Every field is optional text; torca stores and shows them and
