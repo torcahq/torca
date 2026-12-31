@@ -54,6 +54,7 @@ from torca.core.job import (
     SLOT_ENV,
     JobFenced,
     ReportUndelivered,
+    RunnerCredentialsError,
     RunnerFactory,
     RunnerSetup,
     default_runner_factory,
@@ -226,6 +227,13 @@ class PrefectJobPorts:
             credentials=spec.runner.credentials,
         )
         factory = self._runner_factory
+        if setup.credentials != "host_login":
+            # A runner type that cannot take the key must fail the job (in ``_work``, naming the
+            # cause), not raise inside the sign-in guard, which would decline it again and again.
+            try:
+                factory(setup)
+            except RunnerCredentialsError:
+                return {}
         return {spec.runner.name: lambda: factory(setup).probe()}
 
     def _reference_resolves(self, ref: str) -> bool:

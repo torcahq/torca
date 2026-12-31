@@ -24,7 +24,7 @@ from torca.config.schema import HostConfig, TorcaConfig
 from torca.contracts.cause import Cause
 from torca.contracts.jobspec import JobSpec, RunnerSpec
 from torca.contracts.parts import Limits
-from torca.core.job import RunnerSetup, default_runner_factory
+from torca.core.job import RunnerCredentialsError, RunnerSetup, default_runner_factory
 from torca.flows import job as job_flow
 from torca.model import Outcome
 from torca.plugins import RunContext, RunnerRequest, RunnerResult, auth_flag_name
@@ -195,6 +195,7 @@ def test_the_sign_in_guard_does_not_decline_for_an_unresolvable_reference(
     ):
         data["runner"]["credentials"] = ref
         data["runner"]["name"] = "claude"
+        data["runner"]["type"] = "claude_agent"
         ports = job_flow.PrefectJobPorts(
             HostConfig.model_validate({"name": "test-host", "limit": 1}),
             spec=JobSpec.model_validate(data),
@@ -235,3 +236,23 @@ def test_an_auth_failure_of_a_keyed_job_sets_the_flag_of_that_key_only(
     assert auth_failed_at(state, auth_key(name, "env:TORCA_KEY")) is not None
     assert auth_failed_at(state, name) is None  # the machine's login is not blamed
     assert not (state / "auth_failed" / name).exists()
+
+
+def test_a_runner_that_cannot_take_the_key_is_not_declined(remote: str, tmp_path: Path) -> None:
+    """The guard must not raise: the job fails in ``_work`` with its cause instead."""
+    data = make_spec(remote).model_dump(by_alias=True)
+    data["runner"]["credentials"] = "env:GOOD_KEY"
+
+    def refuses(setup: RunnerSetup) -> Any:
+        raise RunnerCredentialsError(setup.credentials, "this runner type takes no key")
+
+    ports = job_flow.PrefectJobPorts(
+        HostConfig.model_validate({"name": "test-host", "limit": 1}),
+        spec=JobSpec.model_validate(data),
+        state_dir=tmp_path / "state",
+        scratch=tmp_path / "scratch",
+        run_id="00000000-0000-0000-0000-000000000001",
+        environ={"GOOD_KEY": KEY},
+        runner_factory=refuses,
+    )
+    assert ports._probes() == {}

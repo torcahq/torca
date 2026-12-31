@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -76,6 +77,8 @@ def test_a_host_without_login_but_with_the_key_is_not_blocked(
 def test_without_a_reference_the_machine_login_is_what_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # On macOS a missing credential file is not proof (the Keychain holds the login).
+    monkeypatch.setattr(sys, "platform", "linux")
     keeper = _keeper(tmp_path, _route(None))
     result = _runner_auth(keeper, monkeypatch)
     assert result is not None
