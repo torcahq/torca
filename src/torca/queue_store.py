@@ -77,16 +77,12 @@ CONFIG_ACTOR = "torca:config"
 UPGRADE_ACTOR = "torca:upgrade"
 #: Who closes and opens the queues in a reconcile pass.
 RECONCILE_ACTOR = "torca:reconcile"
-#: The queue a hand-over made closes by itself when none of its tickets is in one of these states.
-BUSY_STATES = (
-    ItemState.HELD,
-    ItemState.READY,
-    ItemState.CLAIMED,
-    ItemState.RUNNING,
-    ItemState.IN_REVIEW,
-)
-#: A queue is closed by hand only when every ticket in it is in one of these states.
+#: A queue is closed only when every ticket in it is in one of these states, by hand or by itself.
 FINISHED_STATES = (ItemState.DONE, ItemState.CANCELLED)
+#: Every other state keeps a queue open (a state added later does too): held, ready, claimed,
+#: running, in review, blocked and retry. Worked out from :data:`FINISHED_STATES` so the rule by
+#: hand and the one at a reconcile pass cannot differ.
+OPEN_STATES = tuple(s for s in ItemState if s not in FINISHED_STATES)
 #: ``origin`` of a queue made by a person, a route or the upgrade, and of one a hand-over made.
 PERSON = "person"
 HANDOVER = "handover"
@@ -1212,8 +1208,7 @@ def close_queue(
             raise QueueConflict(f"queue {queue.name!r} is the default queue and cannot be closed")
         if queue.closed_at is not None:
             return Change(queue, False, alias)
-        unfinished = [s for s in ItemState if s not in FINISHED_STATES]
-        if (n := _tickets_by_queue(db, config, unfinished).get(queue.id, 0)) > 0:
+        if (n := _tickets_by_queue(db, config, OPEN_STATES).get(queue.id, 0)) > 0:
             raise QueueConflict(
                 f"queue {queue.name!r} has {n} ticket{'s' if n != 1 else ''} that "
                 "is not done or cancelled; finish or move them first"
@@ -1239,8 +1234,9 @@ def reconcile_closing(
     store: Store, config: TorcaConfig, *, actor: str = RECONCILE_ACTOR
 ) -> tuple[list[Queue], list[Queue]]:
     """One reconcile pass over the queues, in one transaction: close the queues a hand-over made
-    that have no ticket held, ready, claimed, running or in review, and open again a closed queue
-    that has one (a ticket that came to it by its project or route). Returns the queues closed and
+    whose tickets are all done or cancelled, and open again a closed queue that has a ticket in any
+    other state (held, ready, claimed, running, in review, blocked or retry; also one that an older
+    torca closed with a blocked ticket). Returns the queues closed and
     the queues opened. A second run over the same state does nothing.
 
     Left open, whatever their tickets: the default queue, a queue a person made, a queue of a
@@ -1251,7 +1247,7 @@ def reconcile_closing(
     reopened: list[Queue] = []
     with store.transaction() as db:
         try:
-            busy = _tickets_by_queue(db, config, BUSY_STATES)
+            busy = _tickets_by_queue(db, config, OPEN_STATES)
         except QueueNotFound:
             return closed, reopened
         stored = {r["queue_id"] for r in db.execute("SELECT queue_id FROM project_queues")}
@@ -1701,8 +1697,8 @@ def _close_empty(
     db: sqlite3.Connection, config: TorcaConfig, made: set[str], now: datetime
 ) -> None:
     """Close the open queues, but the default one and the ones just made, that hold no project
-    and no ticket that is held, ready, claimed, running or in review."""
-    busy = _tickets_by_queue(db, config, BUSY_STATES)
+    and no ticket that is not done or cancelled (:data:`OPEN_STATES`)."""
+    busy = _tickets_by_queue(db, config, OPEN_STATES)
     stored = {r["queue_id"] for r in db.execute("SELECT queue_id FROM project_queues")}
     for row in db.execute(
         "SELECT * FROM queues WHERE deleted_at IS NULL AND closed_at IS NULL ORDER BY id"
