@@ -31,9 +31,9 @@ The names `new`, `all`, `any`, `none`, `queue` and `held` are reserved. `default
 ## Queues from the routes
 
 When the Bridge reads its config, each route in it gets one queue of the same name, with priority `normal`, weight 1
-and no limit. The queue of the route `default` (or, if there is none, of `[defaults] route`) is the **default
-queue**. A route added later gets its queue the same way. A route name that is not a valid queue name is turned
-into one (`Big_Mem` becomes `big-mem`). A queue that a person renamed or deleted is never brought back.
+and no limit. The queue of the route `default` (or, if there is none, of `[defaults] route`) is the internal
+[catch-all queue](#the-catch-all-queue). A route added later gets its queue the same way. A route name that is not a
+valid queue name is turned into one (`Big_Mem` becomes `big-mem`). A queue that a person renamed or deleted is never brought back.
 
 ## How tickets start
 
@@ -52,8 +52,8 @@ a ticket that cannot start does not stop the ones behind it
 - A tie between queues that are equally far behind goes to the queue with the larger weight, then to the one whose
   head ticket comes first.
 - A repository (the "project" of this page) needs no entry in `torca.toml`: a ticket that names an unknown address
-  registers it in the store and joins the queue it names, or the default one (`torca repo list`, `torca repo add`,
-  [configuration.md](configuration.md#torcatoml-reposname)).
+  registers it in the store and joins the queue it names, or the new queue of its call (`torca repo list`,
+  `torca repo add`, [configuration.md](configuration.md#torcatoml-reposname)).
 - A project has no weight and no limit of its own: its queue has them. To give a project its own share, give it a
   queue (`torca project set <project> --queue <queue>`). A queue that holds several projects is one line.
 - `[intake] max_running_total` (all queues together) and a runner's `max_concurrent` stay.
@@ -98,7 +98,7 @@ store once; it changes no order:
   planned. A ticket of such a project that a person had moved to another queue is in the project's queue again, or
   the order would change, unless that queue has other machines, another base or other pauses: then the ticket stays
   where the person put it. A ticket that its own `route` put in such a queue stays there too. A queue that then holds no project and no ticket is **closed**, never deleted; the
-  default queue stays the default. Each of these is a queue event of the actor `torca:upgrade`.
+  catch-all queue stays the catch-all. Each of these is a queue event of the actor `torca:upgrade`.
 - **The queue rule was in use**: the queues stay as they are. The level of projects inside a queue goes: **a queue
   that holds several projects is now one line**, where its projects used to share it by their weights.
 
@@ -329,7 +329,6 @@ torca queue tag add overnight design
 torca queue tag rm overnight design
 torca queue list --tag checkout --tag q1
 torca queue set nightly --max-running none
-torca queue set nightly --default
 torca queue set nightly --base release/2
 torca queue set nightly --base none
 torca queue assign nightly --project api --project web

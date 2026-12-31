@@ -306,7 +306,7 @@ torca ticket add "Add CSV export" --repo api --queue new
   for every call. Take the name from the first answer (`queue`, or `queues`) and send it in each later call:
 
   ```sh
-  torca ticket add "First" --repo api --json        # the answer names the new queue, for example white-snow
+  torca --json ticket add "First" --repo api        # the answer names the new queue, for example white-snow
   torca ticket add "Second" --repo api --queue white-snow
   echo '{"title": "Third", "repo": "api", "queue": "white-snow"}' | torca ticket add --json -
   ```

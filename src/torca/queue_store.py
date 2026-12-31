@@ -1294,7 +1294,7 @@ def close_queue(
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
-    """Close any queue by hand but the default queue; refused while it has a ticket that is not
+    """Close any queue by hand but the catch-all queue; refused while it has a ticket that is not
     done or cancelled. Nothing is deleted. A queue that is closed already is left as it is."""
     now = store.clock()
     with store.transaction() as db:
@@ -1302,7 +1302,7 @@ def close_queue(
         if guard is not None:
             guard(queue)
         if queue.is_default:
-            raise QueueConflict(f"queue {queue.name!r} is the default queue and cannot be closed")
+            raise QueueConflict(f"queue {queue.name!r} is the catch-all queue and cannot be closed")
         if queue.closed_at is not None:
             return Change(queue, False, alias)
         if (n := _tickets_by_queue(db, config, OPEN_STATES).get(queue.id, 0)) > 0:

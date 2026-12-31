@@ -91,8 +91,8 @@ squirrel star stone storm stream sunrise swan thistle thunder timber trail trout
 wave wheat whale wind wolf yarrow zebra cinder cove dragonfly elm gorge heath moose mussel
 newt pasture pelican plateau
 """
-#: The words of made-up names (``generate_name``): at least 200 in each list. A word that is a
-#: slur, a brand or the name of a person is left out.
+#: The words of made-up names (``generate_name``): at least 200 in each list. Leave out a word
+#: that is a slur or a brand.
 ADJECTIVES: tuple[str, ...] = tuple(_ADJECTIVE_TEXT.split())
 NOUNS: tuple[str, ...] = tuple(_NOUN_TEXT.split())
 
