@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "Put your computers on the night shift: tickets in, pull requests out, by AI coding agents on your own machines."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=42",
