@@ -27,7 +27,7 @@ from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import NEW, QueueSpec
 from torca.redact import redact, redact_model
-from torca.store import Store, StoreError
+from torca.store import NotAReview, Store, StoreError
 from torca.tracker_priority import tracker_value
 
 
@@ -37,6 +37,7 @@ class ExistingTicket:
 
     id: int
     state: ItemState
+    verdict: str | None = None
 
 
 @dataclass(frozen=True)
@@ -300,7 +301,7 @@ def read(
                 project,
                 story,
                 story.queue or document.queue,
-                None if found is None else ExistingTicket(found.id, found.state),
+                None if found is None else ExistingTicket(found.id, found.state, found.verdict),
             )
         )
     if problems:  # a repository the caller's token does not cover: the whole file is refused
@@ -317,6 +318,7 @@ class _Known:
     id: int
     state: ItemState
     project: str
+    verdict: str | None = None
 
 
 def _external_refs(document: storyfile.StoryFile) -> set[str]:
@@ -325,7 +327,7 @@ def _external_refs(document: storyfile.StoryFile) -> set[str]:
     for ticket in document.tickets:
         names.update(
             a.removeprefix(storyfile.EXTERNAL)
-            for a in ticket.after
+            for a in (*ticket.after, *ticket.after_pass)
             if isinstance(a, str) and a.startswith(storyfile.EXTERNAL)
         )
     return names
@@ -336,11 +338,14 @@ def _known_refs(db: sqlite3.Connection, names: set[str]) -> dict[str, _Known]:
     if not names:
         return {}
     rows = db.execute(
-        "SELECT id, state, project, external_ref FROM tickets WHERE external_ref IN"
+        "SELECT id, state, project, external_ref, verdict FROM tickets WHERE external_ref IN"
         " (SELECT value FROM json_each(?))",
         (json.dumps(sorted(names)),),
     )
-    return {r["external_ref"]: _Known(r["id"], ItemState(r["state"]), r["project"]) for r in rows}
+    return {
+        r["external_ref"]: _Known(r["id"], ItemState(r["state"]), r["project"], r["verdict"])
+        for r in rows
+    }
 
 
 def _elsewhere(document: storyfile.StoryFile, known: dict[str, _Known]) -> list[storyfile.Problem]:
@@ -478,7 +483,9 @@ def _preview_queue(plan: ImportPlan, ticket: PlannedTicket, goes_new: bool) -> s
 def _file_after(ticket: PlannedTicket) -> list[str]:
     """The refs of the file that a ticket waits for (not ``ref:<external_ref>`` ones)."""
     return [
-        a for a in ticket.story.after if isinstance(a, str) and not a.startswith(storyfile.EXTERNAL)
+        a
+        for a in (*ticket.story.after, *ticket.story.after_pass)
+        if isinstance(a, str) and not a.startswith(storyfile.EXTERNAL)
     ]
 
 
@@ -614,31 +621,37 @@ def _add_all(
     for ticket in _prerequisites_first(fresh, ids):
         story = ticket.story
         project = names.get(ticket.project, ticket.project)
-        row, created = plan.store.add_ticket(
-            db=db,
-            project=project,
-            title=ticket.title,
-            body=story.body,
-            labels=story.labels,
-            touches=story.touches,
-            base=story.base,
-            source=story.source,
-            group=story.group,
-            release=story.release,
-            priority=_priority(plan.config, ticket.project, story.priority, story.tracker_priority),
-            tracker_priority=story.tracker_priority,
-            follows_tracker=story.priority is None,
-            external_ref=story.external_ref,
-            start_ref=story.start_ref,
-            push_to=story.push_to,
-            delivers=story.delivers,
-            from_ref=story.from_ref,
-            after=[_prerequisite(a, ids) for a in story.after],
-            state=ItemState.READY if approve else ItemState.HELD,
-            overrides=_overrides(story),
-            created_by=created_by,
-            batch=batch,
-        )
+        try:
+            row, created = plan.store.add_ticket(
+                db=db,
+                project=project,
+                title=ticket.title,
+                body=story.body,
+                labels=story.labels,
+                touches=story.touches,
+                base=story.base,
+                source=story.source,
+                group=story.group,
+                release=story.release,
+                priority=_priority(
+                    plan.config, ticket.project, story.priority, story.tracker_priority
+                ),
+                tracker_priority=story.tracker_priority,
+                follows_tracker=story.priority is None,
+                external_ref=story.external_ref,
+                start_ref=story.start_ref,
+                push_to=story.push_to,
+                delivers=story.delivers,
+                from_ref=story.from_ref,
+                after=[_prerequisite(a, ids) for a in story.after],
+                after_pass=[_prerequisite(a, ids) for a in story.after_pass],
+                state=ItemState.READY if approve else ItemState.HELD,
+                overrides=_overrides(story),
+                created_by=created_by,
+                batch=batch,
+            )
+        except NotAReview as error:
+            raise TicketError(f"ticket {redact(ticket.ref)}: {error}") from None
         ids[ticket.ref] = row.id
         results[ticket.ref] = RefResult(id=row.id, created=created, state=row.state)
         if not created:

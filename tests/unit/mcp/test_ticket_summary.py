@@ -188,13 +188,13 @@ SLOT = {"full", "machines", "max_claims", "cap"}
 def test_next_matches_the_wait_code(store: Store, code: str) -> None:
     ticket_id = make(store, ItemState.READY)
     other = make(store, ItemState.READY)
-    args = {"tickets": [other]} if code == "after" else {}
+    args = {"tickets": [other]} if code.startswith("after") else {}
     if code == "overlap":
         args = {}  # no ticket named: it must not promise a slot
     store.replace_wait_reasons({ticket_id: (code, args, f"why-{code}")}, WHEN)
     answer = shown(ticket_id)
     joined = " ".join(answer["next"])
-    if code != "after":  # that one names the ticket it waits for instead
+    if not code.startswith("after"):  # that one names the ticket it waits for instead
         assert f"why-{code}" in joined
     assert ("slot is free" in joined) == (code in SLOT)
     if code in ("no_project", "no_machine", "other", "budget"):
@@ -202,7 +202,7 @@ def test_next_matches_the_wait_code(store: Store, code: str) -> None:
         assert "torca status" in joined
     if code == "quota":
         assert "quota window" in joined
-    if code in ("after", "overlap"):
+    if code in ("after", "after_pass", "overlap"):
         assert "slot is free" not in joined
 
 
