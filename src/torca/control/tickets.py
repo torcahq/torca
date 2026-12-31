@@ -26,7 +26,7 @@ from pydantic import (
     model_serializer,
 )
 
-from torca import prefect_io, queue_store, repo_store
+from torca import auto_queue, prefect_io, queue_store, repo_store
 from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
@@ -477,8 +477,10 @@ def _add(
     *,
     created_by: str | None = None,
     made: set[str] | None = None,
+    fresh: auto_queue.NewQueue | None = None,
 ) -> AddView:
-    """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
+    """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user. ``fresh``
+    is the one new queue of a call whose tickets say ``queue: new``."""
     address = None
     if ticket.repo not in ctx.config.projects:
         if not _is_address(ticket.repo):
@@ -519,7 +521,14 @@ def _add(
                 ctx.config.projects[name] = found
         row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
         used: list[QueueUse] = []
+        drawn: auto_queue.NewQueue | None = None
         if spec is not None and created:
+            if spec.is_new:
+                drawn = fresh if fresh is not None else auto_queue.NewQueue()
+                try:
+                    spec = drawn.resolve(db, spec, now)
+                except queue_store.QueueConflict as error:
+                    raise TicketError(str(error)) from None
             # The queue is made and the ticket assigned in the transaction of the ticket: when
             # either is refused, neither is left.
             hand = queue_store.hand_over_in(
@@ -542,6 +551,8 @@ def _add(
             queue_name = _queue_name(ctx, row)
         else:
             queue_name = None
+    if drawn is not None:
+        drawn.confirm()
     word = ticket.tracker_priority
     if created or word is None or word == row.tracker_priority:
         return AddView(id=row.id, created=created, queue=queue_name, queues=used)
@@ -620,6 +631,7 @@ def add_lines(
     """
     ctx = _open(config_path)
     made: set[str] = set()
+    fresh = auto_queue.NewQueue()  # the one new queue of lines that say `queue: new`
     used: dict[str, QueueUse] = {}
     failed: dict[str, int] = {}  # external_ref of a failed line -> its number
     added: set[str] = set()
@@ -640,7 +652,7 @@ def add_lines(
                 if isinstance(wanted, str) and wanted in failed:
                     raise TicketError(f"prerequisite line {failed[wanted]} failed")
             with _errors():
-                view = _add(ctx, ticket, made=made)
+                view = _add(ctx, ticket, made=made, fresh=fresh)
         except ValidationError as error:
             message = _problems(error)
         except (ControlError, TicketError, ValueError, RecursionError) as error:

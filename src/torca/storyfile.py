@@ -104,7 +104,8 @@ class StoryTicket(_Model):
     )
     queue: QueueRef = Field(
         default=None,
-        description="The queue the ticket is put in; this wins over the file's queue.",
+        description="The queue the ticket is put in; this wins over the file's queue. `new`: a "
+        "new queue with a generated name, shared by the tickets of the call that say it.",
     )
     external_ref: Filled | None = Field(
         default=None,
@@ -136,7 +137,8 @@ class StoryFile(_Model):
     queue: QueueRef = Field(
         default=None,
         description="The queue of every ticket that names none. Made with these details when "
-        "no queue has the name; an existing queue is never changed.",
+        "no queue has the name; an existing queue is never changed. `new`: a new queue with a "
+        "generated name.",
     )
     tickets: Annotated[list[StoryTicket], Field(min_length=1)]
 

@@ -104,8 +104,10 @@ def _text(view: GuideView) -> str:
         "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "source (optional) says where a ticket came from: system, id, key, type, parent, url, rev.",
         "queue (optional, on a ticket or once for the file) names the queue, or gives name, "
-        "priority, weight and max_running; a missing queue is made. Without it the default rules "
-        "choose.",
+        "priority, weight and max_running; a missing queue is made. queue: new makes a new queue "
+        "with a generated name, shared by all tickets of the call that say it. Without queue, a "
+        "file that adds two or more tickets gets one new queue for them (not for a repository a "
+        "person gave a queue); otherwise the default rules choose.",
         "external_ref (optional) is your own id: a ticket whose external_ref exists is not added "
         "and not changed, so a file can be added again safely; after may name it as "
         "ref:<external_ref>.",
