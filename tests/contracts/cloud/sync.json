@@ -91,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "6fe9d2b8339efcabc6f3c5409d897becdbfe25243cff323decbf380532e5d56f",
+      "rev": "7d19cfee62f83edc300d7f5e51e06239fafdc493b2bab868cdbdfcf95fdd4f2a",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -109,6 +109,10 @@
         "running": 1,
         "ready": 2,
         "held": 0,
+        "in_review": 0,
+        "blocked": 1,
+        "stuck": 1,
+        "needs_attention": true,
         "changed_at": "2026-12-16T09:58:00Z",
         "changed_by": "cloud:mem_3Fq9",
         "deleted_at": null,

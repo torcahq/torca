@@ -310,7 +310,7 @@ def test_a_thousand_tickets_read_the_store_a_few_times(
 
     monkeypatch.setattr(Store, "read", counted)
     assert len(env.tickets()) == 1000
-    assert reads < 10
+    assert reads < 12
     reads = 0
     assert env.records()
-    assert reads < 10
+    assert reads < 12

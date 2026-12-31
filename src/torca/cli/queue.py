@@ -207,11 +207,26 @@ def list_command(
         emit_json(view)
         return
     rows = [
-        ("NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "PROJECTS", "RUNNING", "READY", "HELD")
+        (
+            "NAME",
+            "PRIORITY",
+            "SHARE",
+            "LIMIT",
+            "MACHINES",
+            "PROJECTS",
+            "RUNNING",
+            "READY",
+            "HELD",
+            "BLOCKED",
+            "STUCK",
+        )
     ]
     rows += [
         (
-            q.name + (" (default)" if q.default else "") + (" (closed)" if q.closed_at else ""),
+            q.name
+            + (" (default)" if q.default else "")
+            + (" (closed)" if q.closed_at else "")
+            + ("  needs attention" if q.needs_attention else ""),
             q.priority,
             "-" if q.closed_at else f"{q.share_pct:g}%",
             _limit(q.max_running),
@@ -220,6 +235,8 @@ def list_command(
             str(q.running),
             str(q.ready),
             str(q.held),
+            str(q.blocked),
+            str(q.stuck),
         )
         for q in view.queues
     ]
@@ -249,7 +266,11 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("budget day", _budget_text(q, "day")),
         ("budget month", _budget_text(q, "month")),
         ("projects", _clean(", ".join(q.projects)) or "-"),
-        ("tickets", f"{q.running} running, {q.ready} ready, {q.held} held"),
+        (
+            "tickets",
+            f"{q.running} running, {q.ready} ready, {q.held} held, {q.in_review} in review, "
+            f"{q.blocked} blocked, {q.stuck} stuck",
+        ),
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
         ("changed", f"{q.changed_at.isoformat(timespec='seconds')} by {_clean(q.changed_by)}"),
     ]
@@ -259,8 +280,12 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         lines.append(("deleted", q.deleted_at.isoformat(timespec="seconds")))
     for name, until in view.aliases.items():
         lines.append(("old name", f"{name} (until {until.date()})"))
+    if q.needs_attention:
+        lines.insert(12, ("attention", "needs attention"))
     for label, value in lines:
         typer.echo(f"{label + ':':<13}{value}")
+    for h in view.holding_up:
+        typer.echo(f"  holds up {h.waiting}: ticket {h.id} ({h.state}): {h.command}")
     for e in view.events:
         typer.echo(
             f"  {e.ts.isoformat(timespec='seconds')} {e.what} by {_clean(e.actor)}: "

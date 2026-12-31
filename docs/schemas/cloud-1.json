@@ -4915,6 +4915,33 @@
           "title": "Held",
           "type": "integer"
         },
+        "in_review": {
+          "default": 0,
+          "description": "Tickets in review.",
+          "minimum": 0,
+          "title": "In Review",
+          "type": "integer"
+        },
+        "blocked": {
+          "default": 0,
+          "description": "Blocked tickets.",
+          "minimum": 0,
+          "title": "Blocked",
+          "type": "integer"
+        },
+        "stuck": {
+          "default": 0,
+          "description": "Ready tickets that wait, directly or through others, for a ticket that is blocked or cancelled, that does not exist, or in a cycle. Counts only.",
+          "minimum": 0,
+          "title": "Stuck",
+          "type": "integer"
+        },
+        "needs_attention": {
+          "default": false,
+          "description": "`blocked` or `stuck` is above 0.",
+          "title": "Needs Attention",
+          "type": "boolean"
+        },
         "changed_at": {
           "anyOf": [
             {
