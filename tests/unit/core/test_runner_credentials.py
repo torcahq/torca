@@ -1,5 +1,7 @@
 """RUNNER-KEY: a runner's `credentials` reaches the worker as a reference in the job spec."""
 
+# ruff: noqa: F811  (the imported pytest fixtures are used as arguments)
+
 import json
 import logging
 from pathlib import Path
