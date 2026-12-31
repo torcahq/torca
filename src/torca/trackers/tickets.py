@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC
 from typing import TYPE_CHECKING, Any, Literal
 
+from torca.model import Delivers
 from torca.plugins import (
     CheckResult,
     ClaimResult,
@@ -530,6 +531,8 @@ class TicketsTracker:
             state=t.state,
             start_ref=t.start_ref,
             push_to=t.push_to,
+            delivers=Delivers(t.delivers),
+            from_ref=t.from_ref,
             overrides=t.overrides,
             touches=list(t.touches),
             source=t.source,
