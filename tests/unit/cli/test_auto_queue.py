@@ -164,9 +164,10 @@ def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
     result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
     assert result.exit_code == 0, result.output
     out = [json.loads(x) for x in result.stdout.splitlines()]
-    # Lines that say `new` share one queue; a line that names none has its own.
-    assert out[0]["queue"] == out[1]["queue"] != out[2]["queue"]
-    assert len(made(store)) == 2
+    # One call makes one new queue, for lines that say `new` and lines that name none.
+    (queue,) = made(store)
+    assert [x.get("queue") for x in out[:3]] == [queue.name] * 3
+    assert out[3] == {"queues": [{"name": queue.name, "created": True}]}
     # Lines without queue in another call: one more queue for the call, not one per line.
     result = run(
         "ticket",
@@ -175,7 +176,7 @@ def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
         "-",
         stdin=json.dumps(line(4)) + "\n" + json.dumps(line(5)) + "\n",
     )
-    assert len(made(store)) == 3
+    assert len(made(store)) == 2
 
 
 def test_five_json_lines_without_a_queue_make_one_queue_and_named_lines_go_there(

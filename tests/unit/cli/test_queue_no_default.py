@@ -15,6 +15,7 @@ from torca import queues as rules
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
+from torca.control.find import find_tickets
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import ItemState
 from torca.store import Store
@@ -34,6 +35,10 @@ publisher = "github"
 repo = "https://example.org/example-org/web.git"
 publisher = "github"
 route = "gpu"
+
+[projects.docs]
+repo = "https://example.org/example-org/docs.git"
+publisher = "github"
 """
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -173,6 +178,8 @@ def test_rm_is_refused_with_an_unfinished_ticket_and_keeps_the_name_of_finished_
     assert run("queue", "rm", name).exit_code == 0
     shown = json.loads(run("--json", "ticket", "show", str(view["id"])).stdout)
     assert shown["queue"] == name
+    (row,) = find_tickets(None).tickets
+    assert row.queue == name
 
 
 def test_rm_keeps_the_queue_name_of_finished_tickets_that_reached_it_by_their_project(
@@ -198,7 +205,7 @@ def test_a_queue_with_only_a_retry_ticket_is_listed(store: Store) -> None:
     assert listed() == ["default"]
 
 
-def test_json_lines_unnamed_first_then_a_new_queue_with_details_each_get_their_own(
+def test_json_lines_details_after_an_unnamed_line_are_refused_and_come_first_otherwise(
     store: Store,
 ) -> None:
     items = [
@@ -210,24 +217,29 @@ def test_json_lines_unnamed_first_then_a_new_queue_with_details_each_get_their_o
             "queue": {"name": "new", "priority": "high"},
         },
     ]
-    result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
-    assert result.exit_code == 0, result.output
-    out = [json.loads(x) for x in result.stdout.splitlines()]
-    assert out[0]["queue"] != out[1]["queue"]
-    assert len(made(store)) == 2
+    late = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
+    assert late.exit_code != 0
+    assert "different details" in late.output
+    assert [t.title for t in store.list_tickets()] == ["a"]
+    items = [{**items[1], "external_ref": "u3"}, {**items[0], "external_ref": "u4"}]
+    first = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
+    assert first.exit_code == 0, first.output
+    out = [json.loads(x) for x in first.stdout.splitlines()]
+    assert out[0]["queue"] == out[1]["queue"]
+    assert len(made(store)) == 2  # one per call
 
 
 def test_an_old_store_plans_the_same_before_and_after_the_upgrade(store: Store) -> None:
     config = load_config(None)
     queue_store.ensure_route_queues(store, config)
     cli_queue("mine")
-    run("queue", "assign", "mine", "--project", "web")  # a repository's queue
+    run("queue", "assign", "mine", "--project", "docs")  # a repository's queue
     run("queue", "set", "mine", "--weight", "3")
-    for project in ("api", "web", "api"):  # the catch-all, the repository's, the catch-all
+    for project in ("api", "docs", "web", "api"):  # the catch-all, repository's, route's, catch-all
         store.add_ticket(project=project, title="old", created_by="me")
     lookup = queue_store.queue_map(store, config)
     where = [lookup.of(t).name for t in store.list_tickets()]
-    assert where == ["default", "mine", "default"]
+    assert where == ["default", "mine", "gpu", "default"]
     before = _starts(store, config)
     # What a restart of the Bridge does, and a call under the new rule:
     queue_store.ensure_route_queues(store, config)

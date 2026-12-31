@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from torca.model import ItemState
+from torca.queue_store import FINISHED_STATES
 from torca.store import TICKET_ORDER, Store
 
 #: The columns of a short row, in the order of the SELECT below.
@@ -53,10 +54,11 @@ def queue_expression(
 
     The same order as :func:`torca.queues.pick_queue`: the queue a person moved the ticket to, its
     project's stored queue, the oldest live queue made for its route, the default queue; a
-    deleted queue counts as absent. The route is the ticket's own, else its project's (from the
+    deleted queue counts as absent, except for its finished tickets, which stay in it. The route is the ticket's own, else its project's (from the
     configuration), else the default one.
     """
     live = "(SELECT id FROM queues WHERE deleted_at IS NULL)"
+    finished = ", ".join(f"'{state.value}'" for state in FINISHED_STATES)
     routes = list(project_routes.items())
     if routes:
         values = ", ".join("(?, ?)" for _ in routes)
@@ -67,7 +69,8 @@ def queue_expression(
         cte_params = []
     expression = (
         "COALESCE((SELECT q.queue_id FROM ticket_queues q WHERE q.ticket_id = t.id"  # noqa: S608
-        f" AND q.queue_id IN {live}),"
+        f" AND (q.queue_id IN {live} OR (t.state IN ({finished})"
+        " AND q.queue_id IN (SELECT id FROM queues)))),"
         " (SELECT q.queue_id FROM project_queues q WHERE q.project = t.project"
         f" AND q.queue_id IN {live}),"
         " (SELECT r.id FROM queues r WHERE r.deleted_at IS NULL AND r.route = COALESCE("
