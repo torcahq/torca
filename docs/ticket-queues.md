@@ -394,16 +394,18 @@ closed, so a list of dead queues does not hide the live ones.
   ticket named a queue that was missing, `person` for everything else: `torca queue add`, the web request, a queue
   made from a route, and every queue that existed when the Bridge was upgraded.
 - **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
-  none of its tickets is held, ready, claimed, running or in review. A ticket that is done, cancelled, blocked or
-  waiting for a retry does not keep it open. The default queue, a queue a person made, a queue made from a route and
+  every ticket in it is done or cancelled. A ticket in any other state keeps it open: held, ready, claimed, running,
+  in review, blocked or waiting for a retry (a ticket in `retry` can be cancelled with `ticket cancel`; a `blocked` one is put back with `ticket requeue`). A queue
+  without any ticket closes too. The default queue, a queue a person made, a queue made from a route and
   a queue with a project stored in it (`queue assign --project`) never close by themselves.
 - **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
   stay. A paused queue that closes keeps its pause. The queue's name stays taken.
 - **A closed queue** is left out of `torca queue list` and has no share: the share of the other queues is worked out
   without it. `queue list --all` shows it; `queue show` works.
 - **It opens again** when a ticket is added to it (a hand-over that names it says `created: false` and keeps its old
-  settings) or moved into it, and at a pass when a ticket of it is held, ready, claimed, running or in review (a
-  ticket of a project or route that points to it, or one that was unblocked). `torca queue reopen <q>` opens it by
+  settings) or moved into it, and at a pass when a ticket of it is in any state but done or cancelled (a
+  ticket of a project or route that points to it, or one that was unblocked). A queue that an older torca closed
+  with a blocked ticket in it opens at the first pass after the upgrade. `torca queue reopen <q>` opens it by
   hand. Each is one `reopen` event; opening an open queue writes nothing. A queue a hand-over made closes again
   when its work is done again, also after `reopen` by hand with no ticket in it.
 - **`torca queue close <q>`** closes any queue by hand but the default queue. It is refused while the queue has a
