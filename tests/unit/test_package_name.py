@@ -121,6 +121,7 @@ def test_no_plugin_is_installed_by_its_bare_name() -> None:
         hint = plugins.how_to_install(name)
         assert f"--with '{name} @ git+https://github.com/torcahq/torca@" in hint
         assert not bare.search(hint)
+        assert "keeping the extras and the other --with packages you use" in hint
     documents = [*_texts(), *(ROOT / "plugins").rglob("*.md")]
     found = [str(p.relative_to(ROOT)) for p in documents if bare.search(p.read_text("utf-8"))]
     assert not found

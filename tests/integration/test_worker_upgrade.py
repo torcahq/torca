@@ -1,6 +1,6 @@
 """``torca worker upgrade`` with real ``uv``: a local wheel index with a good and a bad build.
 
-The wheels are small stand-ins named ``torca``: their ``torca`` command answers ``--version`` and
+The wheels are small stand-ins named ``torca-cli``: their ``torca`` command answers ``--version`` and
 ``worker check`` (exit 0 for a good build, 4 for a bad one), so the installer, the check of the
 new executable and the rollback run for real without building torca itself. ``uv`` installs into
 a temporary tool folder, offline, from the local index only.
@@ -40,10 +40,10 @@ def main() -> None:
 
 
 def _wheel(folder: Path, version: str, *, healthy: bool) -> Path:
-    dist = f"torca-{version}.dist-info"
+    dist = f"torca_cli-{version}.dist-info"
     files = {
         "torca_stub/__init__.py": _MAIN.format(version=version, healthy=healthy),
-        f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: torca\nVersion: {version}\n",
+        f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: torca-cli\nVersion: {version}\n",
         f"{dist}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
         "Tag: py3-none-any\n",
         f"{dist}/entry_points.txt": "[console_scripts]\ntorca = torca_stub:main\n",
@@ -55,7 +55,7 @@ def _wheel(folder: Path, version: str, *, healthy: bool) -> Path:
         record.append(f"{name},sha256={b64},{len(text.encode())}")
     record.append(f"{dist}/RECORD,,")
     files[f"{dist}/RECORD"] = "\n".join(record) + "\n"
-    path = folder / f"torca-{version}-py3-none-any.whl"
+    path = folder / f"torca_cli-{version}-py3-none-any.whl"
     with zipfile.ZipFile(path, "w") as archive:
         for name, text in files.items():
             archive.writestr(name, text)
@@ -64,17 +64,17 @@ def _wheel(folder: Path, version: str, *, healthy: bool) -> Path:
 
 @pytest.fixture
 def uv_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A private uv tool folder with stand-in torca 1.0.0 installed; the index has 1.1.0 (good)
-    and 1.2.0 (its check fails)."""
+    """A private uv tool folder with stand-in torca-cli 1.10.0 installed; the index has 1.11.0 (good)
+    and 1.12.0 (its check fails)."""
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is not installed, so no wheel can be installed")
     index = tmp_path / "index"
     index.mkdir()
     try:
-        _wheel(index, "1.0.0", healthy=True)
-        _wheel(index, "1.1.0", healthy=True)
-        _wheel(index, "1.2.0", healthy=False)
+        _wheel(index, "1.10.0", healthy=True)
+        _wheel(index, "1.11.0", healthy=True)
+        _wheel(index, "1.12.0", healthy=False)
     except OSError as exc:
         pytest.skip(f"cannot build the test wheels: {exc}")
     for name, value in {
@@ -88,7 +88,7 @@ def uv_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("UV_OFFLINE", "1")
     monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
     first = subprocess.run(  # noqa: S603 - fixed command, no shell
-        [uv, "tool", "install", "--python", sys.executable, "torca==1.0.0"],
+        [uv, "tool", "install", "--python", sys.executable, "torca-cli==1.10.0"],
         capture_output=True,
         text=True,
         check=False,
@@ -131,19 +131,19 @@ def test_upgrade_with_uv_and_roll_back(uv_tools: Path) -> None:
     installer = UvInstaller.from_uv()
     host = Host(installer)
     good = upgrading.upgrade(
-        "1.1.0", installer=installer, host=host.steps(), state_dir=uv_tools / "state"
+        "1.11.0", installer=installer, host=host.steps(), state_dir=uv_tools / "state"
     )
     assert good.outcome == "upgraded", good.steps
-    assert installer.current_version() == "1.1.0"
+    assert installer.current_version() == "1.11.0"
     assert not host.drained
 
     installer = UvInstaller.from_uv()  # a new command run reads the new receipt
     host = Host(installer)
     bad = upgrading.upgrade(
-        "1.2.0", installer=installer, host=host.steps(), state_dir=uv_tools / "state"
+        "1.12.0", installer=installer, host=host.steps(), state_dir=uv_tools / "state"
     )
     assert bad.outcome == "rolled_back", bad.steps
-    assert [s.name for s in bad.steps if not s.ok] == ["check 1.2.0"]
-    assert installer.current_version() == "1.1.0"
+    assert [s.name for s in bad.steps if not s.ok] == ["check 1.12.0"]
+    assert installer.current_version() == "1.11.0"
     assert host.restarts == 1
     assert not host.drained

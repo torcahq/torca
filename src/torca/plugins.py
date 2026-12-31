@@ -759,7 +759,8 @@ def how_to_install(package: str) -> str:
     ref = f"v{__version__}" if re.fullmatch(r"\d+\.\d+\.\d+", __version__) else "<ref>"
     source = f"git+{REPOSITORY}@{ref}"
     return (
-        "install it together with torca-cli from the repository, with the extras you use: "
+        "install it together with torca-cli from the repository, keeping the extras and the other "
+        "--with packages you use (`uv tool list --show-extras --show-with` shows them): "
         f"`uv tool install --force 'torca-cli @ {source}' "
         f"--with '{package} @ {source}#subdirectory=plugins/{package}'`"
     )

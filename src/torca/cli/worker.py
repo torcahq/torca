@@ -414,6 +414,10 @@ def upgrade(
         raise typer.BadParameter(str(exc), param_hint="--timeout") from None
     system = service_system()
     kind = _service_present(system)
+    try:
+        upgrading.check_target(version)
+    except upgrading.UpgradeError as exc:
+        raise PolicyRefused(str(exc)) from None
     if kind is None:
         typer.echo("this host runs no worker service; upgrade it by hand:", err=True)
         for line in upgrading.manual_steps(version):
@@ -421,10 +425,6 @@ def upgrade(
         raise PolicyRefused(
             "no worker service on this host (install one with `torca worker service install`)"
         )
-    try:
-        upgrading.check_target(version)
-    except upgrading.UpgradeError as exc:
-        raise PolicyRefused(str(exc)) from None
     host = load_host_config(chosen.host_config)
     minimum = _bridge_minimum(host.bridge.api_url, control.host_token(host))
     if version is not None and upgrading.below_minimum(version, minimum):

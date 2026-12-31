@@ -432,6 +432,15 @@ def test_no_service_prints_manual_steps(machine: dict[str, object]) -> None:
     assert installer.installs == []
 
 
+def test_no_service_and_a_version_before_1_10_names_the_old_package(
+    machine: dict[str, object],
+) -> None:
+    result = _invoke("--version", "1.9.0")
+    assert result.exit_code == 5
+    assert "torca @ git+https://github.com/torcahq/torca@v1.9.0" in " ".join(result.output.split())
+    assert "torca-cli==1.9.0" not in result.output
+
+
 def test_credentials_in_step_details_are_removed(
     machine: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
