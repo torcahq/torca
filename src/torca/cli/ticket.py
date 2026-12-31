@@ -794,6 +794,7 @@ def show(
             else None,
         ),
         ("start ref", view.start_ref),
+        ("from ref", view.from_ref),
         ("push to", view.push_to),
         ("base", _base_line(view)),
         ("runs", view.runs),

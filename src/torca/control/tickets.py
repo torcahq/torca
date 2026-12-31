@@ -348,6 +348,7 @@ class TicketDetailView(TicketView):
     touches: list[str]
     infra_failures: int
     start_ref: str | None
+    from_ref: str | None = None
     push_to: str | None
     overrides: TicketOverrides
     created_by: str
@@ -1260,6 +1261,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             infra_failures=ticket.infra_failures,
             start_ref=ticket.start_ref,
             push_to=ticket.push_to,
+            from_ref=ticket.from_ref,
             overrides=ticket.overrides,
             created_by=ticket.created_by,
             summary=summaries[-1] if summaries else None,

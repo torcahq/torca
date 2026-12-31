@@ -55,6 +55,9 @@ def test_add_options_show_back(store: Store) -> None:
     assert (first.delivers, first.from_ref) == ("review", "v1")
     assert (second.delivers, second.from_ref) == ("change", None)
     assert shown(first.id)["delivers"] == "review"
+    assert shown(first.id)["from_ref"] == "v1"
+    assert "from ref" in run("show", str(first.id)).output
+    assert "from ref" not in run("show", str(second.id)).output
 
 
 def test_json_lines(store: Store) -> None:
