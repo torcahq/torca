@@ -541,6 +541,13 @@ def _since(value: str | None) -> datetime | None:
         ) from None
 
 
+def _state_text(ticket: control.TicketView) -> str:
+    """The state, with the verdict of a review in brackets once one is set: ``done (BLOCK)``."""
+    if ticket.verdict is None:
+        return ticket.state.value
+    return f"{ticket.state.value} ({ticket.verdict.upper()})"
+
+
 def _attention_line(ticket: control.TicketView) -> str:
     line = f"#{ticket.id}  {ticket.state.value}  {_clean(ticket.title)}"
     flags = "; ".join(_clean(flag) for flag in ticket.flags)
@@ -594,13 +601,13 @@ def list_command(
             typer.echo(_attention_line(ticket))
     elif view.tickets:
         typer.echo(
-            f"{'ID':>5}  {'STATE':<9}  {'PRI':>3}  {'PROJECT':<12}  {'QUEUE':<12}  "
+            f"{'ID':>5}  {'STATE':<12}  {'PRI':>3}  {'PROJECT':<12}  {'QUEUE':<12}  "
             f"{'PLACE':>5}  TITLE"
         )
         for t in view.tickets:
             place = "-" if t.queue_place is None else str(t.queue_place)
             typer.echo(
-                f"{t.id:>5}  {t.state.value:<9}  {t.priority:>3}  {_clean(t.project):<12}  "
+                f"{t.id:>5}  {_state_text(t):<12}  {t.priority:>3}  {_clean(t.project):<12}  "
                 f"{_clean(t.queue or '-'):<12}  {place:>5}  {_clean(t.title)}"
             )
 
@@ -729,6 +736,15 @@ def show(
     ignored = view.overrides.model_dump(exclude_none=True, include={"tier", "size"})
     rows: list[tuple[str, object]] = [
         ("state", view.state.value),
+        ("delivers", None if view.delivers == "change" else view.delivers),
+        ("verdict", None if view.verdict is None else view.verdict.upper()),
+        (
+            "read",
+            None
+            if view.report is None or view.report.commit is None
+            else f"{view.report.commit}"
+            + (f" (from {view.report.from_ref})" if view.report.from_ref else ""),
+        ),
         ("waiting", _waiting_text(view)),
         ("queue", view.queue),
         ("place in its queue's line", view.queue_place),
@@ -782,6 +798,10 @@ def show(
     for name, text in (("body", view.body), ("summary", view.summary)):
         if text:
             typer.echo(f"{name}:\n{_block(text)}")
+    if view.report is not None:
+        typer.echo(f"report:\n{_block(view.report.text)}")
+        if view.report.truncated:
+            typer.echo("(cut at 8 KB)")
 
 
 # ------------------------------------------------------------------------------------- approve

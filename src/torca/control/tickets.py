@@ -275,6 +275,10 @@ class TicketView(ViewModel):
     tracker_differs: bool | None = None
     #: The base branch the ticket names itself; ``None`` leaves it to its queue and project.
     base: str | None = None
+    #: What the ticket delivers (``change``, ``report`` or ``review``) and, once a review
+    #: decided, its verdict (``pass`` or ``block``).
+    delivers: str = "change"
+    verdict: str | None = None
 
 
 class TicketListView(ViewModel):
@@ -289,6 +293,19 @@ class PromotionView(ViewModel):
     mode: str
     branch: str | None
     pr_url: str | None
+
+
+class ReportView(ViewModel):
+    """The latest report of a ticket: what a report or review job answered."""
+
+    text: str
+    #: The commit that was read, and the ref it was read from.
+    commit: str | None
+    from_ref: str | None
+    #: The text was cut at 8 KB.
+    truncated: bool
+    run: int
+    at: datetime
 
 
 class TicketDetailView(TicketView):
@@ -338,6 +355,8 @@ class TicketDetailView(TicketView):
     #: Who last set the priority or place (``ticket set``, ``ticket move``), and when.
     priority_set_by: str | None
     priority_set_at: datetime | None
+    #: The latest report, ``None`` when there is none.
+    report: ReportView | None = None
 
 
 class CancelView(ViewModel):
@@ -952,6 +971,8 @@ def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, 
         "follows_tracker": ticket.following,
         "tracker_differs": _differs(config, ticket),
         "base": ticket.base,
+        "delivers": ticket.delivers,
+        "verdict": ticket.verdict,
     }
 
 
@@ -1100,6 +1121,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
         resolved = _resolved(ctx, ticket.id)
         events = ctx.store.ticket_events(ticket.id)
         changed = changed_files(ctx.store, ticket.id)
+        reports = ctx.store.reports(ticket.id)
         promotions = [
             PromotionView(
                 at=e.ts,
@@ -1194,6 +1216,18 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             band=band(ticket.priority, _urgent_priority(ctx.config)),
             priority_set_by=ticket.priority_set_by,
             priority_set_at=ticket.priority_set_at,
+            report=(
+                ReportView(
+                    text=reports[-1].text,
+                    commit=reports[-1].commit,
+                    from_ref=reports[-1].from_ref,
+                    truncated=reports[-1].truncated,
+                    run=reports[-1].run,
+                    at=reports[-1].at,
+                )
+                if reports
+                else None
+            ),
         )
     )
 

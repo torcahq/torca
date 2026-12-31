@@ -135,7 +135,7 @@ def test_a_row_has_the_same_fields_always() -> None:
     first, second = sorted(find()["tickets"], key=lambda t: t["id"])
     keys = {
         "id", "title", "state", "repo", "queue", "group", "external_ref", "priority",
-        "pr_url", "updated_at",
+        "pr_url", "updated_at", "delivers", "verdict",
     }  # fmt: skip
     assert set(first) == set(second) == keys
     assert first["external_ref"] == "EXT-1"
