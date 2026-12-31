@@ -961,8 +961,8 @@ def move_command(
 def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Cancel a ticket and stop its running job.
 
-    A ticket in review can be cancelled too: only the ticket changes, its pull request and branch
-    stay as they are.
+    A ticket in review or a blocked ticket can be cancelled too: only the ticket changes, its
+    pull request and branch stay as they are.
     """
     chosen = options(ctx)
     with _failures():

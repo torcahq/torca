@@ -1041,6 +1041,28 @@ def test_real_tracker_ticket_requeued_while_the_proof_is_read_is_left_alone(
     assert run.history() == before
 
 
+def test_real_tracker_blocked_ticket_cancelled_while_the_proof_is_read_stays_cancelled(
+    tmp_path: Path, repos: Repos
+) -> None:
+    """``torca ticket cancel`` now takes a blocked ticket: the proof does not undo it."""
+    _landed_base(repos)
+
+    class CancelledMeanwhile(MergedPulls):
+        def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+            run.real.cancel(run.ref, "cancelled by torca ticket cancel")
+
+    run = RealPass(tmp_path, repos, CancelledMeanwhile({}))
+    run.rebuild_ended_no_changes()
+
+    run.run()
+
+    assert run.item().state is ItemState.CANCELLED
+    assert not [c for k, c, _ in run.history() if k == "comment" and "is done" in c]
+    before = run.history()
+    run.run()
+    assert run.history() == before
+
+
 def test_real_tracker_set_state_never_takes_blocked_to_done(tmp_path: Path, repos: Repos) -> None:
     """What reconcile, ``torca review`` and the batch step call after an older look."""
     run = RealPass(tmp_path, repos, MergedPulls({}))
