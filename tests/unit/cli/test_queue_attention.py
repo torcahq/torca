@@ -172,3 +172,24 @@ def test_no_query_per_ticket(store: Store, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(Store, "read", counted)
     assert default().blocked == 5000
     assert reads < 15
+
+
+def test_a_blocked_ticket_with_nothing_waiting_is_listed(store: Store) -> None:
+    blocked = make(store, "api", ItemState.BLOCKED)
+    make(store, "web", ItemState.READY, make(store, "web", ItemState.CANCELLED))
+    shown = control.show_queue(None, default().name)
+    assert [(h.id, h.state, h.waiting, h.command) for h in shown.holding_up] == [
+        (blocked, "blocked", 0, f"torca ticket requeue {blocked}")
+    ]
+    text = CliRunner().invoke(app, ["queue", "show", default().name]).stdout
+    assert f"torca ticket requeue {blocked}" in text
+
+
+def test_the_waiter_of_a_cancelled_ticket_may_be_in_another_queue(store: Store) -> None:
+    gone = make(store, "api", ItemState.CANCELLED)
+    middle = make(store, "web", ItemState.READY, gone)
+    make(store, "api", ItemState.READY, middle)
+    shown = control.show_queue(None, default().name)
+    assert [(h.id, h.command) for h in shown.holding_up] == [
+        (gone, f"torca ticket edit {middle} --after ...")
+    ]

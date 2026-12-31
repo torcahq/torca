@@ -225,8 +225,8 @@ def _views(
 def _build(
     store: Store, config: TorcaConfig, queues: Sequence[queue_store.Queue]
 ) -> tuple[list[QueueView], HoldUp, dict[int, str]]:
-    """The views, what holds up the ready tickets and the queue id of each ready ticket. The
-    tickets (without their text) and the wait reasons are read once."""
+    """The views, what holds up the ready tickets and the queue id of each ready or blocked
+    ticket. The tickets (without their text) and the wait reasons are read once."""
     lookup = queue_store.queue_map(store, config)
     counts: Counter[tuple[str, str]] = Counter()
     tickets = store.list_tickets(bodies=False)
@@ -236,7 +236,7 @@ def _build(
         kind = "running" if ticket.state in _RUNNING else ticket.state.value
         queue_id = lookup.of(ticket).id
         counts[(queue_id, kind)] += 1
-        if ticket.state is ItemState.READY:
+        if ticket.state in (ItemState.READY, ItemState.BLOCKED):
             queue_of[ticket.id] = queue_id
     for ticket_id in held_up.stuck():
         counts[(queue_of[ticket_id], "stuck")] += 1
@@ -284,13 +284,15 @@ def _hold_ups(held_up: HoldUp, queue_of: Mapping[int, str], queue_id: str) -> li
     """The tickets that hold up the ready tickets of one queue, most waiting first."""
     among = {i for i, q in queue_of.items() if q == queue_id}
     out: list[QueueHoldUp] = []
-    for root in held_up.roots(among)[:HOLD_UPS_LISTED]:
+    roots = held_up.roots(among)
+    for root in roots[:HOLD_UPS_LISTED]:
         ticket = root.ticket
         if root.kind != "state":  # the ready ticket itself waits for something that is not there
             command = f"torca ticket edit {ticket.id} --after ..."
         elif ticket.state is ItemState.CANCELLED:
             waiter = min(
-                (i for i in held_up.stuck(among) if ticket.id in held_up.tickets[i].after),
+                (i for i in held_up.stuck() if ticket.id in held_up.tickets[i].after),
+                key=lambda i: (i not in among, i),
                 default=None,
             )
             command = (
@@ -301,6 +303,14 @@ def _hold_ups(held_up: HoldUp, queue_of: Mapping[int, str], queue_id: str) -> li
         else:
             command = f"torca ticket requeue {ticket.id}"
         out.append(QueueHoldUp(id=ticket.id, state=root.what, waiting=root.behind, command=command))
+    listed = {root.ticket.id for root in roots}
+    for ticket_id in sorted(among):  # blocked tickets of this queue with nothing waiting behind
+        if len(out) >= HOLD_UPS_LISTED:
+            break
+        ticket = held_up.tickets[ticket_id]
+        if ticket.state is ItemState.BLOCKED and ticket_id not in listed:
+            command = f"torca ticket requeue {ticket_id}"
+            out.append(QueueHoldUp(id=ticket_id, state="blocked", waiting=0, command=command))
     return out
 
 
