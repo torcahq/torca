@@ -22,3 +22,18 @@ from torca.core.report import parse_verdict
 )
 def test_parse_verdict(text: str, expected: str | None) -> None:
     assert parse_verdict(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("```\n```python\nVERDICT: PASS\n```\nVERDICT: BLOCK", "block"),
+        ("````\n```\nVERDICT: PASS\n```\n````\nVERDICT: BLOCK", "block"),
+        ("```x``` inline\nVERDICT: PASS", "pass"),
+        ("```\nVERDICT: PASS\n````\nVERDICT: BLOCK", "block"),
+        ("~~~\n```\nVERDICT: PASS\n~~~\nVERDICT: BLOCK", "block"),
+        ("```\nVERDICT: PASS\n```   \nVERDICT: BLOCK", "block"),
+    ],
+)
+def test_parse_verdict_commonmark_fences(text: str, expected: str | None) -> None:
+    assert parse_verdict(text) == expected
