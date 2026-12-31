@@ -91,7 +91,7 @@
     {
       "kind": "tqueue",
       "key": "q_7fk2mz",
-      "rev": "7d19cfee62f83edc300d7f5e51e06239fafdc493b2bab868cdbdfcf95fdd4f2a",
+      "rev": "6a2c32a14076938054152cc7d5c2e13a30d2043764e5b9e944b61918e6341198",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": "q_7fk2mz",
@@ -138,7 +138,8 @@
         "used_day_jobs": 7,
         "used_month_usd": 42.0,
         "used_month_jobs": 90,
-        "budget_resumes_at": null
+        "budget_resumes_at": null,
+        "tags": ["checkout", "q1"]
       }
     },
     {

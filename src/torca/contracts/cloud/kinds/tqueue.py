@@ -100,5 +100,13 @@ class TicketQueueData(KindData):
         "tickets again; `null` otherwise.",
     )
 
+    tags: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="What the queue is about: sorted labels, at most 10. Tags decide nothing: "
+        "the planner, the forecast, budgets and closing do not read them. A record without "
+        "the field has none.",
+    )
+
     def record_key(self) -> str:
         return self.id
