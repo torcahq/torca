@@ -53,6 +53,7 @@ __all__ = [
     "set_queue",
     "show_queue",
     "summarize_queues",
+    "tag_queue",
 ]
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
 #: A ready ticket is stuck behind these; a ``held`` one waits for an approval, not for a fix.
@@ -115,6 +116,9 @@ class QueueView(ViewModel):
     used_month_jobs: int = 0
     #: When the budget stops it from starting a ticket: the end of the window it is over.
     budget_resumes_at: datetime | None = None
+    #: What the queue is about, sorted (QUEUE-TAGS). Always a list. Tags decide nothing: the
+    #: planner, the forecast, budgets and closing do not read them.
+    tags: list[str] = Field(default_factory=list)
 
 
 class QueueHoldUp(ViewModel):
@@ -272,6 +276,7 @@ def _build(
             origin=q.origin,
             machines=None if q.machines is None else list(q.machines),
             base=q.base,
+            tags=list(q.tags),
             **{key: getattr(q, key) for key in rules.BUDGET_KEYS},
             **used.get(q.id, {}),
         )
@@ -349,11 +354,19 @@ def _change(
     )
 
 
-def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> QueueListView:
-    """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``)."""
+def list_queues(
+    config_path: str | None = None, *, all_queues: bool = False, tags: Sequence[str] = ()
+) -> QueueListView:
+    """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``).
+    ``tags``: only queues that have all of them."""
     config, store = _open(config_path)
     with _errors():
-        queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
+        wanted = set(rules.check_tags(tags)) if tags else set()
+        queues = [
+            q
+            for q in queue_store.list_queues(store)
+            if (all_queues or q.closed_at is None) and wanted <= set(q.tags)
+        ]
         return QueueListView(queues=_views(store, config, queues))
 
 
@@ -377,20 +390,28 @@ class QueueSummary(ViewModel):
     #: read.
     paused: bool | None
     closed: bool
+    #: What the queue is about (QUEUE-TAGS); decides nothing.
+    tags: list[str] = Field(default_factory=list)
 
 
 class QueueSummaryView(ViewModel):
     queues: list[QueueSummary]
 
 
-def summarize_queues(config_path: str | None = None) -> QueueSummaryView:
-    """Every queue, closed ones too, with whether it is paused."""
+def summarize_queues(config_path: str | None = None, tags: Sequence[str] = ()) -> QueueSummaryView:
+    """Every queue, closed ones too, with whether it is paused; ``tags``: only queues that have
+    all of them."""
     from torca.control import pauses
     from torca.redact import redact_model
 
     config, store = _open(config_path)
     with _errors():
-        views = _views(store, config, queue_store.list_queues(store))
+        wanted = set(rules.check_tags(tags)) if tags else set()
+        views = _views(
+            store,
+            config,
+            [q for q in queue_store.list_queues(store) if wanted <= set(q.tags)],
+        )
     scopes = pauses.active_scopes(config)
     return redact_model(
         QueueSummaryView(
@@ -409,6 +430,7 @@ def summarize_queues(config_path: str | None = None) -> QueueSummaryView:
                     needs_attention=v.needs_attention,
                     paused=None if scopes is None else bool({"all", f"queue:{v.id}"} & scopes),
                     closed=v.closed_at is not None,
+                    tags=v.tags,
                 )
                 for v in views
             ]
@@ -456,6 +478,7 @@ def add_queue(
     actor: str | None = None,
     machines: Sequence[str] | None = None,
     base: str | None = None,
+    tags: Sequence[str] = (),
 ) -> QueueChangeView:
     """Make a standing queue with a drawn name (torca names queues; tags describe them), and store
     ``projects`` in it in the same transaction (all or nothing).
@@ -479,11 +502,31 @@ def add_queue(
             config=config,
             machines=machines,
             base=base,
+            tags=tags,
         )
     if machines is not None:
         machines_control.publish(config, store)
     with _errors():
         return _change(store, config, "add", change)
+
+
+def tag_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    add: Sequence[str] = (),
+    remove: Sequence[str] = (),
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
+    """Add and remove tags of any queue (a closed one stays closed). The same tags again write
+    nothing. Tags never change what a queue does."""
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.tag_queue(
+            store, ref, add=add, remove=remove, actor=actor or _actor(), guard=guard
+        )
+        return _change(store, config, "tag", change)
 
 
 def set_queue(

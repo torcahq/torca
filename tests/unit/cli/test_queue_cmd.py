@@ -67,7 +67,8 @@ def test_list_after_first_start() -> None:
     assert "note" not in view
     text = ok("list").stdout
     assert text.splitlines()[0].split() == [
-        "NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "PROJECTS", "RUNNING", "READY", "HELD",
+        "NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "TAGS", "PROJECTS", "RUNNING", "READY",
+        "HELD",
         "BLOCKED", "STUCK",
     ]  # fmt: skip
 

@@ -38,6 +38,9 @@ class QueueSpec(BaseModel):
     max_running: int | Literal["none"] | None = None
     #: The base branch of the queue's tickets that name none (LEAN-TICKET-BASE).
     base: str | None = None
+    #: What the queue is about (QUEUE-TAGS): used when the queue is made, kept sorted. Tags decide
+    #: nothing. Of an existing queue they are not applied (``settings_kept``).
+    tags: tuple[str, ...] | None = None
 
     @field_validator("name")
     @classmethod
@@ -64,6 +67,18 @@ class QueueSpec(BaseModel):
     def _base(cls, value: str | None) -> str | None:
         return None if value is None else check_base(value)
 
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, list | tuple) or not all(isinstance(t, str) for t in value):
+            raise ValueError("tags must be a list of strings")
+        try:
+            return rules.check_tags(value)
+        except rules.QueueRuleError as error:
+            raise ValueError(str(error)) from None
+
     @field_validator("max_running")
     @classmethod
     def _max_running(cls, value: int | str | None) -> int | str | None:
@@ -76,11 +91,11 @@ class QueueSpec(BaseModel):
         """The spec asks for a new queue with a generated name."""
         return self.name == NEW
 
-    def details(self) -> dict[str, str | int | None]:
+    def details(self) -> dict[str, str | int | list[str] | None]:
         """The details the writer gave, as the queue stores them (``max_running`` ``None`` is no
         limit). A key that was left out is not here."""
         given = self.model_fields_set
-        out: dict[str, str | int | None] = {}
+        out: dict[str, str | int | list[str] | None] = {}
         if "priority" in given and self.priority is not None:
             out["priority"] = self.priority
         if "weight" in given and self.weight is not None:
@@ -89,6 +104,8 @@ class QueueSpec(BaseModel):
             out["max_running"] = None if self.max_running in (None, "none") else self.max_running
         if "base" in given and self.base is not None:
             out["base"] = self.base
+        if "tags" in given and self.tags is not None:
+            out["tags"] = list(self.tags)
         return out
 
 
@@ -110,6 +127,16 @@ _SCHEMA: dict[str, object] = {
                 "weight": {"type": "integer", "minimum": 1},
                 "max_running": {"anyOf": [{"type": "integer", "minimum": 0}, {"const": "none"}]},
                 "base": {"type": "string", "minLength": 1},
+                "tags": {
+                    "type": "array",
+                    "maxItems": rules.MAX_TAGS,
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                        "maxLength": 32,
+                    },
+                    "description": "What the queue is about; kept sorted. Tags decide nothing.",
+                },
             },
         },
         {"type": "null"},

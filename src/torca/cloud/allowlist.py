@@ -191,6 +191,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
             "used_month_usd",
             "used_month_jobs",
             "budget_resumes_at",
+            "tags",
         ),
         STATE,
     ),

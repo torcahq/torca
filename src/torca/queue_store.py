@@ -139,6 +139,9 @@ class Queue:
     budget_month_usd: float | None = None
     budget_month_jobs: int | None = None
     """The most dollars and finished jobs per day and per month; ``None`` is no cap."""
+    tags: tuple[str, ...] = ()
+    """What the queue is about (QUEUE-TAGS): sorted, without doubles, at most 10. Nothing reads
+    them to decide: the planner, the forecast, budgets and closing ignore them."""
 
     def settings(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -152,6 +155,8 @@ class Queue:
             out["machines"] = list(self.machines)
         if self.base is not None:
             out["base"] = self.base
+        if self.tags:
+            out["tags"] = list(self.tags)
         for key in rules.BUDGET_KEYS:
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
@@ -212,6 +217,7 @@ def _queue(row: sqlite3.Row) -> Queue:
         base=row["base"] if "base" in row.keys() else None,  # noqa: SIM118 - sqlite3.Row
         closed_at=_time(row["closed_at"]) if "closed_at" in row.keys() else None,  # noqa: SIM118
         origin=row["origin"] if "origin" in row.keys() else PERSON,  # noqa: SIM118 - sqlite3.Row
+        tags=tuple(json.loads(row["tags"])) if "tags" in row.keys() else (),  # noqa: SIM118
         **{k: row[k] for k in rules.BUDGET_KEYS if k in row.keys()},  # noqa: SIM118
     )
 
@@ -578,6 +584,7 @@ def _insert(
     now: datetime,
     actor: str,
     origin: str = PERSON,
+    tags: Sequence[str] = (),
 ) -> None:
     db.execute(
         "INSERT INTO queues (id, name, priority, weight, max_running, route, is_default,"
@@ -597,6 +604,8 @@ def _insert(
     )
     if origin != PERSON:  # a store of the version before has no such column
         db.execute("UPDATE queues SET origin = ? WHERE id = ?", (origin, queue_id))
+    if tags:
+        db.execute("UPDATE queues SET tags = ? WHERE id = ?", (json.dumps(list(tags)), queue_id))
 
 
 def _check_base(base: str) -> str:
@@ -628,6 +637,7 @@ def add_queue(
     config: TorcaConfig | None = None,
     machines: Sequence[str] | None = None,
     base: str | None = None,
+    tags: Sequence[str] = (),
 ) -> Change:
     """Make a queue; without ``name`` one is drawn (:func:`torca.queues.generate_name`).
     ``machines`` ``None`` lets it use any machine. ``base`` is the base branch of its tickets that
@@ -641,6 +651,7 @@ def add_queue(
     rules.check_max_running(max_running)
     if base is not None:
         base = _check_base(base)
+    tags = rules.check_tags(tags)
     if name is not None:
         rules.check_name(name, default=default)
     now = store.clock()
@@ -660,6 +671,7 @@ def add_queue(
             route=None,
             now=now,
             actor=actor,
+            tags=tags,
         )
         if machines is not None:
             db.execute(
@@ -757,6 +769,35 @@ def set_queue(
                 db.execute(f"UPDATE queues SET {key} = ? WHERE id = ?", (new[key], queue.id))  # noqa: S608
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
+        return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
+
+
+def tag_queue(
+    store: Store,
+    ref: str,
+    *,
+    add: Sequence[str] = (),
+    remove: Sequence[str] = (),
+    actor: str,
+    guard: Guard | None = None,
+) -> Change:
+    """Add and remove tags of a queue (a closed or deleted-looking one too: it stays as it is).
+    One ``tag`` event holds the tags before and after; the same tags again write nothing and
+    leave ``changed_at`` alone. Tags never change what a queue does."""
+    adding = rules.check_tags(add)
+    removing = rules.check_tags(remove)
+    now = store.clock()
+    with store.transaction() as db:
+        queue, alias = _find(db, ref, now)
+        if guard is not None:
+            guard(queue)
+        wanted = rules.check_tags([*(set(queue.tags) - set(removing)), *adding])
+        if wanted == queue.tags:
+            return Change(queue, False, alias)
+        db.execute("UPDATE queues SET tags = ? WHERE id = ?", (json.dumps(list(wanted)), queue.id))
+        _touch(db, queue.id, now, actor)
+        old, new = {"tags": list(queue.tags)}, {"tags": list(wanted)}
+        _event(db, queue.id, now, actor, "tag", old, new)
         return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
 
 
@@ -1041,6 +1082,7 @@ def _ensure_in(
     else:
         settings = queue.settings()
         settings.setdefault("base", None)
+        settings.setdefault("tags", [])
         kept = any(settings[key] != value for key, value in details.items())
         return HandOver(queue, False, kept)
     if not generated:
@@ -1057,6 +1099,7 @@ def _ensure_in(
         now=now,
         actor=actor,
         origin=HANDOVER,
+        tags=spec.tags or (),
     )
     if spec.base is not None:
         db.execute("UPDATE queues SET base = ? WHERE id = ?", (spec.base, queue_id))
