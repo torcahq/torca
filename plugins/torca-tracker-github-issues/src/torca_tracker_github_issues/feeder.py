@@ -635,7 +635,10 @@ def _mirror(store: Store, api: GithubIssuesApi, repo: str, number: int, ticket: 
         text = f"torca ticket {ticket.id} is blocked"
         comments.append((key, f"{text}: {reason}" if reason else f"{text}."))
     elif ticket.state is ItemState.DONE:
-        comments.append((key, f"torca ticket {ticket.id} is done."))
+        text = f"torca ticket {ticket.id} is done"
+        if ticket.delivers == "review" and ticket.verdict:
+            text += f"; the review says {ticket.verdict.upper()}"  # never the report text: public
+        comments.append((key, f"{text}."))
     if not comments:
         return
     posted = [c.body for c in api.list_comments(repo, number)]

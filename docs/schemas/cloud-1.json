@@ -4813,6 +4813,32 @@
           "description": "`priority` follows `tracker_priority` through the project's `tracker_priorities`; false once a person set it.",
           "title": "Follows Tracker",
           "type": "boolean"
+        },
+        "delivers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the ticket delivers: `change`, `report` or `review` (section `tickets`).",
+          "title": "Delivers"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The verdict of a review: `pass` or `block`; `null` for any other ticket (section `tickets`).",
+          "title": "Verdict"
         }
       },
       "required": [

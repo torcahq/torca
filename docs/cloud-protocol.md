@@ -140,6 +140,9 @@ word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tr
 word through the project's `tracker_priorities`; `false` once a person set it, and for every ticket of an older
 Bridge). `ticket` also carries `repo` (the same value as `project`) and `base_source` (where `base` came from:
 `ticket`, `queue:<name>` or `project`), and `run` carries `repo`; all are new optional `state` fields.
+`ticket` also carries `delivers` (`change`, `report` or `review`) and `verdict` (`pass` or `block` for a review, else
+`null`), both section `tickets`, both optional: a service that does not know them ignores them. The report text
+itself is `ticket_text.summary_md`.
 `project` carries `queue` and, in section `state`, the counts `running`, `ready` and `held`. Its `weight`,
 `max_running`, `set_by`, `set_at` and `digest` are always `null`, the values of "not set": the share and limit
 belong to the queue (`tqueue`, `queue.set`). An older Bridge sent them; a web app must treat `null` as "none".
