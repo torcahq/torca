@@ -182,6 +182,24 @@ def test_cloud_record_shares_system_and_type_only(store: Store) -> None:
     assert sent("state", "tickets") == {f"source_{k}": v for k, v in FULL.items()}
 
 
+def test_cloud_record_delivers_and_verdict_need_the_tickets_section(store: Store) -> None:
+    review, _ = store.add_ticket(project="api", title="r", created_by="x", delivers="review")
+    with store.transaction() as db:
+        store.set_verdict(db, review.id, "block")
+    change, _ = store.add_ticket(project="api", title="c", created_by="x")
+
+    def sent(ticket_id: int, *shared: str) -> tuple[str | None, str | None]:
+        ticket = store.get_ticket(ticket_id)
+        assert ticket is not None
+        record = restrict(ticket_data(ticket, b"k" * 32), shared)
+        return record.delivers, record.verdict
+
+    assert sent(review.id, "state", "tickets") == ("review", "block")
+    assert sent(change.id, "state", "tickets") == ("change", None)
+    assert sent(review.id, "state") == (None, None)
+    assert sent(change.id, "state") == (None, None)
+
+
 # ---------------------------------------------------------------------- pr_title and branch_slug
 
 

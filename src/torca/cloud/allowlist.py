@@ -129,6 +129,8 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         # A group is often the key of the source's parent, so it is shared no wider than that.
         "group": TICKETS,
         "release": TICKETS,
+        "delivers": TICKETS,
+        "verdict": TICKETS,
     },
     "ticket_text": dict.fromkeys(("ticket_id", "body", "summary_md", "digest"), TICKETS),
     "run": dict.fromkeys(
