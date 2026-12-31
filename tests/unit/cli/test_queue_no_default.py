@@ -15,6 +15,7 @@ from torca import queues as rules
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
+from torca.control import queues as control
 from torca.control.find import find_tickets
 from torca.core.intake import IntakeDeps, intake_pass
 from torca.model import ItemState
@@ -342,3 +343,14 @@ def test_the_catch_all_cannot_be_chosen_for_a_repository_or_a_waiting_ticket(sto
         assert result.exit_code != 0, arguments
         assert "no default queue to choose" in " ".join(result.output.split()), arguments
     assert add("three")["queue"] not in {"default", ticket["queue"]}
+
+
+def test_undoing_an_assign_does_not_give_a_repository_the_queue_of_its_route(store: Store) -> None:
+    cli_queue("fast")
+    default = next(q for q in queue_store.list_queues(store) if q.is_default)
+    old = control.assign(None, "fast", projects=["web"]).detail["old_projects"]
+    assert old == {"web": default.id}  # not the queue of the route gpu
+    control.assign(None, old["web"], projects=["web"], undo=True)
+    result = run("--json", "ticket", "add", "one", "--repo", "web")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["queue"] not in {"fast", "gpu", "default"}

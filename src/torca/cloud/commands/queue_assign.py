@@ -31,10 +31,11 @@ class AssignQueue(RequestHandler[AssignQueueArgs]):
                 tickets=args.ticket_ids,
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
-                undo=True,  # an undo is an assign too, and may go back to the catch-all
+                undo=True,
             )
         record(ctx, "cloud.queue_assigned", view.queue.id, view.changed)
-        # Undo: ``queue.assign`` of each project and ticket to its old queue.
+        # Undo: ``queue.assign`` of each project and ticket to its old queue. That may be the
+        # catch-all: a project assigned to it has no queue of its own again.
         return view_result(
             view,
             old_projects=view.detail.get("old_projects", {}),

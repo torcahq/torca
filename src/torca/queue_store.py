@@ -886,11 +886,12 @@ def delete_queue(
         ]
         # Finished tickets that reach this queue only through a project keep naming it.
         lookup = _queue_map(db, config)
-        for (ticket_id,) in db.execute("SELECT id FROM tickets").fetchall():
+        for (ticket_id,) in db.execute(
+            "SELECT id FROM tickets WHERE state IN (?, ?)", tuple(s.value for s in FINISHED_STATES)
+        ).fetchall():
             ticket = Store.find_ticket(db, ticket_id)
             if (
                 ticket is not None
-                and ticket.state in FINISHED_STATES
                 and ticket.id not in lookup.tickets
                 and ticket.id not in lookup.gone
                 and lookup.of(ticket).id == queue.id
@@ -1013,7 +1014,8 @@ def assign_queue(
 
     The caller checks that the projects exist; each ticket must exist and be held or ready. With
     ``config``, ``detail`` also holds ``old_projects`` and ``old_tickets``: the queue each one was
-    in before (by :meth:`QueueMap.of`, so also when no person had chosen it), for an undo.
+    in before, for an undo: a ticket's by :meth:`QueueMap.of`, a project's the one a person gave
+    it, else the catch-all.
     """
     now = store.clock()
     with store.transaction() as db:
@@ -1049,7 +1051,9 @@ def _assign_in(
     before: dict[str, dict[str, str]] = {}
     if config is not None and (project_list or found):
         lookup = _queue_map(db, config)
-        before["projects"] = {p: lookup.project_queue(p).id for p in project_list}
+        # A project no person gave a queue has the catch-all as its old one, also when its
+        # route has a queue: assigning it back there forgets the stored queue.
+        before["projects"] = {p: person_queue_in(db, p) or lookup.default.id for p in project_list}
         before["tickets"] = {str(t.id): lookup.of(t).id for t in found}
     old: dict[str, Any] = {}
     new: dict[str, Any] = {}
