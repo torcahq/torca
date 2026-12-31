@@ -11,10 +11,11 @@ from typing import Literal
 
 Verdict = Literal["pass", "block"]
 
-# The opener may be indented by any amount (a block inside a list item); the closer by at most
-# three more than its opener, so a run quoted inside the block does not end it.
+# A block opens at an indent of at most three, or deeper inside a list item; it closes at most
+# three deeper than it opened, so a run quoted inside the block does not end it.
 _OPEN = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*$")
+_ITEM = re.compile(r"^\s*([-*+]|\d{1,9}[.)])\s")
 _LINES: dict[str, Verdict] = {"VERDICT: PASS": "pass", "VERDICT: BLOCK": "block"}
 
 
@@ -26,29 +27,38 @@ def parse_verdict(text: str) -> Verdict | None:
     it is exactly ``VERDICT: PASS`` or ``VERDICT: BLOCK``, ignoring case and surrounding spaces.
     Matches that all agree give that verdict; none, or matches that disagree, give ``None``.
 
-    This is not a full Markdown parser, so it errs on the safe side: a ``VERDICT: BLOCK`` line
-    anywhere, also inside a code block, rules out ``pass``.
+    This is not a full Markdown parser, so it errs on the safe side: when a block is never closed
+    and holds a verdict line that disagrees with the ones outside, the answer is ``None``.
     """
     found: set[Verdict] = set()
-    block_line = False
+    hidden: set[Verdict] = set()  # verdict lines of the open block
     indent, fence = 0, None  # the indent and opening run of the open block
+    in_list = False
     for raw in text.splitlines():
         match = _LINES.get(raw.strip().upper())
-        block_line = block_line or match == "block"
         if fence is not None:
             closed = _CLOSE.match(raw)
             if closed is not None:
                 space, run = closed.groups()
                 if run[0] == fence[0] and len(run) >= len(fence) and len(space) <= indent + 3:
                     fence = None
+                    hidden.clear()
+                    continue
+            if match is not None:
+                hidden.add(match)
             continue
+        if _ITEM.match(raw):
+            in_list = True
+        elif raw.strip() and not raw[0].isspace():
+            in_list = False
         opened = _OPEN.match(raw)
         if opened is not None:
             space, run, info = opened.groups()
-            if run[0] != "`" or "`" not in info:
+            if (len(space) <= 3 or in_list) and (run[0] != "`" or "`" not in info):
                 indent, fence = len(space), run
                 continue
         if match is not None:
             found.add(match)
-    verdict = next(iter(found)) if len(found) == 1 else None
-    return None if verdict == "pass" and block_line else verdict
+    if len(found) != 1 or hidden - found:
+        return None
+    return next(iter(found))

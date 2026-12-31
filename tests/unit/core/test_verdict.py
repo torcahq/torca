@@ -12,7 +12,8 @@ from torca.core.report import parse_verdict
         ("a\nVERDICT: BLOCK\nb", "block"),
         ("a\nb\n  verdict: pass  ", "pass"),
         ("```\nVERDICT: PASS\n```\nno verdict", None),
-        ("```\nVERDICT: BLOCK\n```\nVERDICT: PASS", None),
+        ("```\nVERDICT: BLOCK\n```\nVERDICT: PASS", "pass"),
+        ("VERDICT: PASS\n```\nVERDICT: BLOCK", None),
         ("~~~\nVERDICT: PASS\n~~~\nVERDICT: BLOCK", "block"),
         ("VERDICT: PASS\ntext\nVERDICT: pass", "pass"),
         ("VERDICT: PASS\nVERDICT: BLOCK", None),
@@ -40,7 +41,7 @@ def test_parse_verdict(text: str, expected: str | None) -> None:
         ("```\n    ```\nVERDICT: PASS\n```\nVERDICT: BLOCK", "block"),
         # What looks like an opener cannot turn a BLOCK review into a PASS.
         ("VERDICT: PASS\n    ```\nVERDICT: BLOCK", None),
-        ("    ```\nVERDICT: BLOCK\n```\nVERDICT: PASS\n```", None),
+        ("    ```\nVERDICT: BLOCK\n```\nVERDICT: PASS\n```", "block"),
     ],
 )
 def test_parse_verdict_commonmark_fences(text: str, expected: str | None) -> None:
