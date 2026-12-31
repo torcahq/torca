@@ -34,16 +34,16 @@ installed torca. With the Bridge and the worker service stopped (or the host [dr
 
 ```sh
 # 1. Install the new package. Both packages own the command `torca`, so --force takes it over.
-uv tool install --force --python 3.12 'torca-cli[claude]' --with torca-runner-codex
+uv tool install --force --python 3.12 'torca-cli[claude]'
 # 2. Remove the old tool. This also removes the command `torca`.
 uv tool uninstall torca
 # 3. The same command as step 1 again: it puts the command `torca` back.
-uv tool install --force --python 3.12 'torca-cli[claude]' --with torca-runner-codex
+uv tool install --force --python 3.12 'torca-cli[claude]'
 torca --version
 ```
 
-Keep the extras and `--with` packages that the old installation had (`uv tool list --show-extras --show-with` shows them). To move
-from git, use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<ref>` of 1.10 or later. Run
+Keep the extras and `--with` packages that the old installation had (`uv tool list --show-extras --show-with` shows
+them); a package of `plugins/` comes from the repository ([runner-plugins.md](runner-plugins.md)). To move from git, use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<ref>` of 1.10 or later. Run
 step 3 before anything else: between steps 2 and 3 there is no `torca` command. If step 1 fails, nothing changed.
 
 After that, `torca worker upgrade` works as before. It cannot go back to a version before 1.10, which is the other

@@ -10,14 +10,8 @@ that you install when you want it:
 | `shell` | `torca-runner-shell` | [Any command](../plugins/torca-runner-shell/docs/runners-shell.md) |
 
 The package must be in the environment torca itself runs in. `uv tool install` gives torca an environment of its own, so a
-plain `pip install` elsewhere does not reach it; name the package with `--with` instead:
-
-```sh
-uv tool install --force --python 3.12 'torca-cli[claude]' --with torca-runner-codex
-```
-
-A release publishes the packages with the same version as torca, and each needs exactly that torca. To install from the
-repository, use the same `<ref>` for both:
+plain `pip install` elsewhere does not reach it; name the package with `--with` instead. The packages are not on PyPI yet,
+so install both from the repository, with the same `<ref>` (a release tag, such as `v1.10.0`):
 
 ```sh
 uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>' \
@@ -28,7 +22,8 @@ uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.co
 
 Install torca **with** the package once by hand, as above, before you use `torca worker upgrade`. A plain upgrade from a
 version that still had these runners brings no package: `torca worker check` then fails on the configuration and the
-upgrade rolls back, each time. Later upgrades with `torca worker upgrade` keep the `--with` packages. A
+upgrade rolls back, each time. `torca worker upgrade` keeps `--with` packages by name, from
+the package index: with one from the repository, upgrade by hand with the command above and the new `<ref>`. A
 `uv tool install --force` by hand drops every package that you do not name again.
 
 ## What stayed the same

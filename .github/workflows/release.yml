@@ -58,6 +58,11 @@ jobs:
         with:
           name: dist
           path: dist/
+      # The packages of plugins/ each need a PyPI publisher of their own; one without it would stop
+      # the upload partway. Until all have one, only torca-cli is published.
+      - name: Keep only torca-cli
+        if: vars.PYPI_PUBLISH_PLUGINS != 'true'
+        run: find dist -type f ! -name 'torca_cli-*' -delete
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: >-

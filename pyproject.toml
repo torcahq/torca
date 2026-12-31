@@ -272,7 +272,7 @@ markers = [
 ]
 
 [tool.towncrier]
-name = "torca-cli"
+name = "torca"
 directory = "changes"
 filename = "CHANGELOG.md"
 issue_format = "{issue}"

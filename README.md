@@ -54,8 +54,8 @@ kind.
 
 ## Agents and forges
 
-Runners other than Claude are packages: `pip install torca-runner-codex` (or `-gemini`, `-shell`), see
-[where the runners went](docs/runner-plugins.md).
+Runners other than Claude (Codex, Gemini, any command) are packages of this repository: see
+[how to install them](docs/runner-plugins.md).
 
 | Agent | Runner `type` | Notes |
 |---|---|---|

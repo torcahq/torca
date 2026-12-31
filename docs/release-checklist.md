@@ -64,7 +64,8 @@ Do these once, before the first tag that should be published:
 - [ ] Do the same for the runner packages `torca-runner-codex`, `torca-runner-gemini` and `torca-runner-shell`, the forge
       packages `torca-forge-gitea` and `torca-forge-gitlab`, `torca-tracker-github-issues`, and
       the test kits `torca-testing`: each is a PyPI project
-      with its own pending publisher. The `publish` job uploads `torca-cli` and these seven and fails if one has no publisher.
+      with its own pending publisher. Until all seven have one, the `publish` job uploads `torca-cli` only; then set the
+      repository variable `PYPI_PUBLISH_PLUGINS` to `true`, and change the install commands in the plug-in documents.
 - [ ] On TestPyPI (a separate account and project), add the same with environment `testpypi`.
 - [ ] In **Settings → Environments**, create `pypi` and `testpypi`. Protect `pypi` with required reviewers, and limit
       both to tags matching `v*` (**Deployment branches and tags**).

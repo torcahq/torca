@@ -11,14 +11,15 @@ stay in torca.
 | `github_issues` | `[trackers.<name>]` | `torca-tracker-github-issues` | [GitHub Issues](../plugins/torca-tracker-github-issues/docs/github-issues.md) |
 
 The package must be in the environment torca itself runs in. `uv tool install` gives torca an environment of its own, so a
-plain `pip install` elsewhere does not reach it; name the package with `--with` instead:
+plain `pip install` elsewhere does not reach it; name the package with `--with` instead. The packages are not on PyPI yet,
+so install both from the repository, with the same `<ref>` (a release tag, such as `v1.10.0`):
 
 ```sh
-uv tool install --force --python 3.12 'torca-cli[claude]' --with torca-forge-gitlab
+uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>' \
+  --with 'torca-forge-gitlab @ git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-forge-gitlab'
 ```
 
-A release publishes the packages with the same version as torca, and each needs exactly that torca. Installing from the
-repository, upgrading a machine and keeping the packages over `torca worker upgrade` work as for the runner packages: see
+Upgrading a machine works as for the runner packages: see
 [runner-plugins.md](runner-plugins.md).
 
 ## What stayed the same
