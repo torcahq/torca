@@ -119,7 +119,7 @@ It covers the shape only, not what depends on your configuration.
 A review that says BLOCK is finished work (`done`), so a plain `after` lets the tickets behind it start. A ticket that must start only after a PASS names the review in `after_pass` (a list like `after`; `torca ticket add --after-pass ID`, repeatable; `after_pass` in `--json -` lines and in `torca ticket edit --json -`). Every entry is also a prerequisite in `after`, and an edit of `after` cannot drop it.
 
 - Only a ticket that delivers a `review` can be named; a ticket of another kind, or a ref of the file that is not a review, is refused.
-- The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A person must change what waits: edit `after_pass`, or run the review again. `work_stuck` counts such a ticket as stuck behind the review.
+- The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A person must change what waits: a done review does not run again, so add a new review and name it in `after_pass`, or edit `after_pass` otherwise. An id removed from `after_pass` stays in `after`. `work_stuck` counts such a ticket as stuck behind the review.
 - A plain `after` of the same review starts on BLOCK too: use it for a ticket that fixes the findings.
 
 ## Where a ticket came from
