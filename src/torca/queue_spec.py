@@ -18,7 +18,10 @@ from pydantic import (
 from torca import queues as rules
 from torca.bases import check_base
 
-__all__ = ["QueueRef", "QueueSpec"]
+__all__ = ["NEW", "QueueRef", "QueueSpec"]
+
+#: The name that asks for a new queue with a generated name (reserved: no queue has it).
+NEW = "new"
 
 
 class QueueSpec(BaseModel):
@@ -38,8 +41,9 @@ class QueueSpec(BaseModel):
     @classmethod
     def _name(cls, value: str) -> str:
         # ``default`` may be named when it exists; only making a queue of that name is refused
-        # (:func:`torca.queue_store.hand_over_in`).
-        return rules.check_name(value, default=True)
+        # (:func:`torca.queue_store.hand_over_in`). ``new`` asks for a queue with a generated name
+        # (:mod:`torca.auto_queue`); no queue can have it.
+        return value if value == NEW else rules.check_name(value, default=True)
 
     @field_validator("priority")
     @classmethod
@@ -65,6 +69,11 @@ class QueueSpec(BaseModel):
             rules.check_max_running(value)
         return value
 
+    @property
+    def is_new(self) -> bool:
+        """The spec asks for a new queue with a generated name."""
+        return self.name == NEW
+
     def details(self) -> dict[str, str | int | None]:
         """The details the writer gave, as the queue stores them (``max_running`` ``None`` is no
         limit). A key that was left out is not here."""
@@ -86,7 +95,8 @@ def _spec(value: object) -> object:
 
 
 _SCHEMA: dict[str, object] = {
-    "description": "A queue name, or an object that also gives the details to make it with.",
+    "description": "A queue name (`new`: a new queue with a generated name), or an object that "
+    "also gives the details to make it with.",
     "anyOf": [
         {"type": "string"},
         {

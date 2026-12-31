@@ -174,12 +174,19 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
             for name, key in _RESOLVED_ROWS:
                 value = values[key]
                 lines.append(f"  {name}: {'-' if value is None else _clean(str(value))}")
+        if t.new_queue:
+            lines.append("  queue: a new queue (its name is drawn when the tickets are added)")
+        elif t.queue is not None:
+            lines.append(f"  queue: {_clean(t.queue)}")
         if not t.created:
             lines.append(f"  exists: ticket {t.id} ({t.state.value if t.state else '-'}); kept")
         waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
         lines.append(f"  waits on: {', '.join(waits) or '-'}")
         lines += [f"  would wait: {_clean(w.text)}" for w in t.would_wait_for]
         lines += [f"  note: {_clean(n)}" for n in t.wait_notes]
+    if view.new_queue:
+        refs = ", ".join(_clean(r) for r in view.new_queue)
+        lines.append(f"a new queue would be made for: {refs}")
     lines += [f"warning: ticket {_clean(w.ref)}: {_clean(w.message)}" for w in view.warnings]
     return lines
 

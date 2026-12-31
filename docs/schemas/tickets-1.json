@@ -266,7 +266,7 @@
             }
           ],
           "default": null,
-          "description": "The queue the ticket is put in; this wins over the file's queue."
+          "description": "The queue the ticket is put in; this wins over the file's queue. `new`: a new queue with a generated name, shared by the tickets of the call that say it."
         },
         "external_ref": {
           "anyOf": [
@@ -526,7 +526,7 @@
         }
       ],
       "default": null,
-      "description": "The queue of every ticket that names none. Made with these details when no queue has the name; an existing queue is never changed."
+      "description": "The queue of every ticket that names none. Made with these details when no queue has the name; an existing queue is never changed. `new`: a new queue with a generated name."
     },
     "tickets": {
       "items": {
