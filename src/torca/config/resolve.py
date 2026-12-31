@@ -14,6 +14,7 @@ from torca import plugins
 from torca.bases import BaseUnknown, item_base, project_base
 from torca.config.schema import ProjectConfig, RunnerConfig, TorcaConfig
 from torca.contracts.jobspec import (
+    PUBLISH_NONE,
     CleanupPolicy,
     ContextRepo,
     GitSpec,
@@ -25,7 +26,7 @@ from torca.contracts.jobspec import (
     VerifySpec,
 )
 from torca.contracts.parts import Limits
-from torca.model import Outcome, WorkItem, branch_name, job_key, ticket_title
+from torca.model import Delivers, Outcome, WorkItem, branch_name, job_key, ticket_title
 
 DEFAULT_TEMPLATE = """\
 You are working on ticket {item.id}: {item.title}
@@ -134,6 +135,51 @@ def render_prompt(
         raise ResolveError(f"unknown prompt field {unknown[0]}")
     rendered = _PLACEHOLDER.sub(fill, text)
     return f"{rendered.rstrip()}\n\n{append.strip()}\n" if append.strip() else rendered
+
+
+_REVIEW_SENTENCE = (
+    "Make its FIRST line exactly `VERDICT: PASS` or `VERDICT: BLOCK`, then the findings, most "
+    "severe first, each with file:line. BLOCK means the change must not go ahead as it is."
+)
+_DECIDE_SENTENCE = (
+    "Finish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; "
+    "write none if there is nothing."
+)
+
+
+def render_report_prompt(
+    item: JobItem,
+    repo: RepoRef,
+    review: bool,
+    from_ref: str | None,
+    *,
+    append: str = "",
+) -> str:
+    """The built-in prompt of a report or review ticket (used instead of any project template).
+
+    Built by joining text, never by filling a template, so ``from_ref`` and the ticket's text
+    stay plain text."""
+    head = repo.start_ref or f"the tip of {repo.base_branch}"
+    asks = "a review" if review else "a report"
+    parts = [
+        f"You are working on ticket {item.id}: {item.title}\n\n{item.body}",
+        f"This ticket asks for {asks}, not a change. The current directory is a clone of "
+        f"{repo.slug}; HEAD is {head}.",
+    ]
+    if from_ref:
+        parts.append(f"Read the changes `git log -p {from_ref}..HEAD`.")
+    parts.append(
+        "Do not edit, commit or push anything and do not open a pull request; torca publishes "
+        "nothing from this run."
+    )
+    final = (
+        "Your final message is the report: Markdown, complete on its own, under 8 KB "
+        "(longer text is cut)."
+    )
+    parts.append(f"{final} {_REVIEW_SENTENCE}" if review else final)
+    parts.append(_DECIDE_SENTENCE)
+    text = "\n\n".join(parts) + "\n"
+    return f"{text.rstrip()}\n\n{append.strip()}\n" if append.strip() else text
 
 
 # ------------------------------------------------------------------------------------ the job
@@ -307,7 +353,21 @@ def resolve_job(
     slug = ticket_title(proj.branch_slug, item.title, item.source)
     branch = branch_name(proj.branch_prefix, item.ref.id, slug, run)
     # ``job_item.body`` is already cut, so the renderer does not cut (or mark) it a second time.
-    prompt = render_prompt(proj.prompt.template, job_item, repo, branch, append=proj.prompt.append)
+    reads_only = item.delivers in (Delivers.REPORT, Delivers.REVIEW)
+    if reads_only:
+        prompt = render_report_prompt(
+            job_item,
+            repo,
+            item.delivers is Delivers.REVIEW,
+            item.from_ref,
+            append=proj.prompt.append,
+        )
+    else:
+        prompt = render_prompt(
+            proj.prompt.template, job_item, repo, branch, append=proj.prompt.append
+        )
+    publisher_cfg = cfg.publishers.get(proj.publisher)
+    publisher_type = publisher_cfg.type if publisher_cfg else None
     return JobSpec(
         installation=installation,
         job_key=job_key(installation, item.ref.tracker, item.ref.id, run),
@@ -321,15 +381,16 @@ def resolve_job(
         prompt=prompt,
         runner=runner,
         verify=VerifySpec(
-            commands=list(proj.verify.commands),
+            commands=[] if reads_only else list(proj.verify.commands),
             timeout_s=proj.verify.timeout_s,
             on_fail=proj.verify.on_fail,
         ),
         publish=PublishSpec(
             publisher=proj.publisher,
-            type=publisher.type if (publisher := cfg.publishers.get(proj.publisher)) else None,
+            type=PUBLISH_NONE if reads_only else publisher_type,
+            clone_type=publisher_type if reads_only else None,
             # A push onto an existing branch opens no new pull request.
-            open_pr=proj.open_pr and item.push_to is None,
+            open_pr=proj.open_pr and item.push_to is None and not reads_only,
             draft=proj.draft,
             pr_labels=list(proj.pr_labels),
             protected_branches=list(
@@ -340,11 +401,13 @@ def resolve_job(
                 if proj.pr_title == "{title}"
                 else ticket_title(proj.pr_title, item.title, item.source)
             ),
-            push_to=item.push_to,
+            push_to=None if reads_only else item.push_to,
             workflow_push=proj.workflow_push,
             credentials=(
                 "bridge"
-                if publisher is not None and publisher.type == "github" and publisher.auth == "app"
+                if publisher_cfg is not None
+                and publisher_cfg.type == "github"
+                and publisher_cfg.auth == "app"
                 else None
             ),
         ),
