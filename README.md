@@ -75,6 +75,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 - [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
 - [Configuration](docs/configuration.md): every key
 - [CLI reference](docs/cli.md): the options of `torca`, help and the version
+- [A queue is one piece of work](docs/feature-queues.md): queues and groups, with a feature over two repositories as the example
 - [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
 - [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
 - [The merge gate, the batch train and `torca review`: where they went](docs/removed-gate.md)
