@@ -24,6 +24,8 @@ TEXT_DOCS = [p for p in DOCS if p.suffix not in {".png", ".jpg", ".gif"}]
 
 #: Public sites the docs may link to. Reserved example names are allowed as well.
 PUBLIC_HOSTS = {
+    "torcahq.com",
+    "pypi.org",
     "astral.sh",
     "claude.ai",
     "docs.astral.sh",
