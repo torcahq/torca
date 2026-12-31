@@ -334,6 +334,15 @@ def test_stale_result_of_an_old_run_changes_no_state(tmp_path: Path) -> None:
     assert env.item().runs == 2
 
 
+def test_a_late_review_of_an_older_run_is_not_kept(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review")
+    env.report(_result(Outcome.INFRA_FAILURE))  # r1 → r2 claimed and submitted
+    env.report(_result(Outcome.SUCCESS, host="other", summary_md="VERDICT: BLOCK\nNo."))
+    assert env.store.reports(1) == []
+    assert not env.kinds(kind="flag")
+    assert env.item().state is ItemState.CLAIMED
+
+
 # ------------------------------------------------------------------------------- criterion 3
 
 

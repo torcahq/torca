@@ -106,10 +106,10 @@ __all__ = [
 ]
 
 FLAG_PREFIXES = ("DECIDE:", "GAP:")
+"""A summary line that starts with one of these is a flag for a person to judge (F16)."""
 
 BLOCK_FLAG = "VERDICT: BLOCK"
 """The flag line of a review that says BLOCK: the ticket shows in ``--attention``."""
-"""A summary line that starts with one of these is a flag for a person to judge (F16)."""
 
 MAX_FLAGS = 10
 """At most this many flags are taken from one result."""
@@ -585,8 +585,14 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             deps, ticket_id, EventKind.PAUSE_SET, result.job_key, PauseSet(scope=str(pause.scope))
         )
 
-    # 3b. What a report or review said, one row per job key.
-    if ticket_id is not None and item.delivers in (Delivers.REPORT, Delivers.REVIEW):
+    # 3b. What a report or review said, one row per job key. A late answer of an older run is
+    # not kept: a newer run has the ticket.
+    newer_run = item.runs > key.run
+    if (
+        ticket_id is not None
+        and not newer_run
+        and item.delivers in (Delivers.REPORT, Delivers.REVIEW)
+    ):
         _store_report(plan, result, item, ticket_id, deps)
 
     # 4. The ticket's state, while this run's claim still holds it.
@@ -597,7 +603,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
 
     # 6. Flag lines, after the state change so that the ticket shows as needing attention.
     flags = extract_flags(result.summary_md)
-    if plan.verdict == "block" and BLOCK_FLAG not in flags:
+    if plan.verdict == "block" and not newer_run and BLOCK_FLAG not in flags:
         flags.append(BLOCK_FLAG)
     if ticket_id is not None:
         for line in flags:
