@@ -1,5 +1,7 @@
 # Writing tickets as a story file
 
+> New to queues and groups? [A queue is one piece of work](feature-queues.md) explains them with one example.
+
 A story file holds many tickets at once, in YAML or JSON, in the format `torca.tickets/1`. A planning agent or a
 person writes it. torca describes and checks the format, and [adds the tickets of a file](#add-the-tickets) once you
 have read it.
