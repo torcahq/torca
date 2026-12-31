@@ -61,7 +61,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 
 | Agent | Runner `type` | Notes |
 |---|---|---|
-| Claude | `claude_agent` | the default; uses the account each machine is already signed in to |
+| Claude | `claude_agent` | the default; uses the account each machine is already signed in to (an API key set in `credentials` is not passed to jobs yet) |
 | [Codex CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
 | [Gemini CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
 | [Any command](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
@@ -146,8 +146,8 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 
 ## Built with the agents it runs
 
-Each step of Release 1 is one pull request written by a Claude agent running headless on the maintainer's machines
-and reviewed before it is merged. Once Release 1 runs real tickets, the rest of torca is built with torca.
+Release 1 was built step by step, one reviewed pull request each, by Claude agents running headless on the maintainer's
+machines. Since then torca's own tickets run on torca.
 
 torca runs its jobs on [Prefect 3](https://www.prefect.io/), and Claude through the
 [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
