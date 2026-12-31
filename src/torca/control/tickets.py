@@ -503,54 +503,59 @@ def _add(
         priority = 50
     spec = ticket.queue
     now = ctx.store.clock()
-    with ctx.store.transaction() as db:
-        if address is not None:
-            # A ticket is enough: an unknown address is registered in this transaction, so the
-            # ticket and the repository are made together or not at all.
-            name, _made = repo_store.register_in(
-                db,
-                ctx.config,
-                address,
-                actor=created_by or _creator(),
-                at=now,
-                publisher=ticket.publisher,
-            )
-            ticket = ticket.model_copy(update={"repo": name})
-            found = repo_store.profile(db, name)
-            if found is not None:
-                ctx.config.projects[name] = found
-        row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
-        used: list[QueueUse] = []
-        drawn: auto_queue.NewQueue | None = None
-        if spec is not None and created:
-            if spec.is_new:
-                drawn = fresh if fresh is not None else auto_queue.NewQueue()
-                try:
-                    spec = drawn.resolve(db, spec, now)
-                except queue_store.QueueConflict as error:
-                    raise TicketError(str(error)) from None
-            # The queue is made and the ticket assigned in the transaction of the ticket: when
-            # either is refused, neither is left.
-            hand = queue_store.hand_over_in(
-                db,
-                row.id,
-                spec,
-                now=now,
-                actor=created_by or _creator(),
-                made=made if made is not None else (),
-            )
-            used = [
-                QueueUse(
-                    name=hand.queue.name, created=hand.created, settings_kept=hand.settings_kept
+    drawn: auto_queue.NewQueue | None = None
+    try:
+        with ctx.store.transaction() as db:
+            if address is not None:
+                # A ticket is enough: an unknown address is registered in this transaction, so the
+                # ticket and the repository are made together or not at all.
+                name, _made = repo_store.register_in(
+                    db,
+                    ctx.config,
+                    address,
+                    actor=created_by or _creator(),
+                    at=now,
+                    publisher=ticket.publisher,
                 )
-            ]
-            queue_name: str | None = hand.queue.name
-            if hand.created and made is not None:
-                made.add(hand.queue.id)
-        elif spec is not None:
-            queue_name = _queue_name(ctx, row)
-        else:
-            queue_name = None
+                ticket = ticket.model_copy(update={"repo": name})
+                found = repo_store.profile(db, name)
+                if found is not None:
+                    ctx.config.projects[name] = found
+            row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
+            used: list[QueueUse] = []
+            if spec is not None and created:
+                if spec.is_new:
+                    drawn = fresh if fresh is not None else auto_queue.NewQueue()
+                    try:
+                        spec = drawn.resolve(db, spec, now)
+                    except queue_store.QueueConflict as error:
+                        raise TicketError(str(error)) from None
+                # The queue is made and the ticket assigned in the transaction of the ticket: when
+                # either is refused, neither is left.
+                hand = queue_store.hand_over_in(
+                    db,
+                    row.id,
+                    spec,
+                    now=now,
+                    actor=created_by or _creator(),
+                    made=made if made is not None else (),
+                )
+                used = [
+                    QueueUse(
+                        name=hand.queue.name, created=hand.created, settings_kept=hand.settings_kept
+                    )
+                ]
+                queue_name: str | None = hand.queue.name
+                if hand.created and made is not None:
+                    made.add(hand.queue.id)
+            elif spec is not None:
+                queue_name = _queue_name(ctx, row)
+            else:
+                queue_name = None
+    except BaseException:
+        if drawn is not None:
+            drawn.forget()
+        raise
     if drawn is not None:
         drawn.confirm()
     word = ticket.tracker_priority

@@ -8,12 +8,13 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
-from torca import queue_store
+from torca import auto_queue, queue_store
 from torca import queues as rules
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.control import storyimport
 from torca.mcp.tools import tickets as mcp_tickets
+from torca.queue_spec import QueueSpec
 from torca.store import Store
 
 CONFIG = """
@@ -154,16 +155,13 @@ def test_queue_new_on_lines_of_one_call_shares_one_queue(store: Store) -> None:
     def line(n: int, **keys: Any) -> dict[str, Any]:
         return {"title": f"t{n}", "repo": "api", "external_ref": f"x{n}", **keys}
 
-    items = [line(1, queue="new"), line(2, queue={"name": "new", "priority": "high"}), line(3)]
+    items = [line(1, queue="new"), line(2, queue={"name": "new"}), line(3)]
     result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
     assert result.exit_code == 0, result.output
     out = [json.loads(x) for x in result.stdout.splitlines()]
     (queue,) = made(store)
-    assert [x.get("queue") for x in out[:3]] == [queue.name, queue.name, None]
+    assert [x.get("queue") for x in out[:3:2]] == [queue.name, None]
     assert out[3] == {"queues": [{"name": queue.name, "created": True}]}
-    assert (
-        queue.priority == "normal"
-    )  # the queue exists by the second line: details given later are not applied
     # JSON lines without queue: no new queue, as before.
     result = run(
         "ticket",
@@ -249,3 +247,30 @@ def test_the_mcp_tool_gives_the_same_result(store: Store) -> None:
     (queue,) = made(store)
     assert added["ticket_queues"] == {"a": queue.name, "b": queue.name, "c": queue.name}
     assert added["queues"] == [{"name": queue.name, "created": True}]
+
+
+def test_details_of_a_later_line_that_the_made_queue_lacks_are_an_error(store: Store) -> None:
+    lines = [
+        {"title": "t1", "repo": "api", "queue": "new"},
+        {"title": "t2", "repo": "api", "queue": {"name": "new", "priority": "high"}},
+        {"title": "t3", "repo": "api", "queue": "new"},
+    ]
+    result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in lines))
+    out = [json.loads(x) for x in result.stdout.splitlines()]
+    (queue,) = made(store)
+    assert out[0]["queue"] == queue.name
+    assert "different details" in out[1]["error"]
+    assert out[2]["queue"] == queue.name
+    assert queue.priority == "normal"
+
+
+def test_a_failed_line_forgets_its_drawn_name(store: Store) -> None:
+    drawn = auto_queue.NewQueue(random.Random(1))  # noqa: S311
+    with store.transaction() as db:
+        first = drawn.resolve(db, QueueSpec(name="new"), store.clock())
+    drawn.forget()  # line 1 rolled back
+    # Somebody makes a queue with that name meanwhile; line 2 must not join it.
+    run("queue", "add", first.name)
+    with store.transaction() as db:
+        second = drawn.resolve(db, QueueSpec(name="new"), store.clock())
+    assert second.name != first.name

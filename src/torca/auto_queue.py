@@ -60,6 +60,7 @@ class NewQueue:
         self._model: QueueSpec | None = None
         self._name: str | None = None
         self._pending: str | None = None
+        self._before: tuple[QueueSpec | None] | None = None  # the model before an open attempt
         for spec in specs:
             if spec.is_new:
                 self._offer(spec)
@@ -80,10 +81,18 @@ class NewQueue:
         """``spec`` (``new``) as a spec with a name no queue holds, for
         :func:`torca.queue_store.hand_over_in`. Raises :class:`~torca.queue_store.QueueConflict`
         when its details differ from those of the first ticket that gave any."""
+        if self._before is None:
+            self._before = (self._model,)
         self._offer(spec)
         assert self._model is not None  # noqa: S101 - just offered
         if (why := specs_problem([self._model, spec])) is not None:
             raise queue_store.QueueConflict(why)
+        if self._name is not None and (given := spec.details()) != self._model.details() and given:
+            # The queue of the call is made already: details given now cannot be applied.
+            raise queue_store.QueueConflict(
+                "queue new: the tickets of one call share one new queue, but give different "
+                "details for it; give them once, or the same each time"
+            )
         name = self._name or self._pending
         if name is None:
             name = self._pending = rules.generate_name(queue_store._taken(db, now), self._rng)
@@ -93,6 +102,16 @@ class NewQueue:
         """The transaction that used the drawn name committed."""
         if self._pending is not None:
             self._name, self._pending = self._pending, None
+        self._before = None
+
+    def forget(self) -> None:
+        """The transaction that used the drawn name rolled back: forget the name (the next ticket
+        draws again, and checks the new name against the queues that exist then) and the details
+        that came from the failed ticket."""
+        self._pending = None
+        if self._before is not None and self._name is None:
+            (self._model,) = self._before
+        self._before = None
 
 
 @dataclass(frozen=True, slots=True)

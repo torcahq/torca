@@ -286,6 +286,8 @@ torca ticket add "Add CSV export" --repo api --queue new
   for a story file, for one of its tickets, for a line of `ticket add --json -` and for `ticket add --queue new`. All
   tickets of one call that say `new` share **one** queue. In the object form the details of the first ticket that gives
   any count; different details in the same call are an error of the file (story file) or of that line (JSON lines).
+  For JSON lines that includes a later line that gives details when the queue was made by an earlier line without
+  them: that line fails and its ticket is not added.
   A drawn name that is taken is never used.
 - **A story file without a queue** (`ticket add --from`, and the MCP tool `tickets_add`) that adds two or more tickets
   that name no queue gives those tickets one new queue, as if they had said `new`. The exception is a ticket whose
