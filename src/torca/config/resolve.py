@@ -233,6 +233,7 @@ def _runner_spec(proj: ProjectConfig, cfg: TorcaConfig, chosen: _Choice) -> Runn
         },
         provider=runner_provider(runner_cfg.type),
         account=runner_cfg.account,
+        credentials=runner_cfg.credentials,
     )
 
 

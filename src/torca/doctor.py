@@ -15,8 +15,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from packaging.version import InvalidVersion, Version
 
-from torca import paths, prefect_io, repo_store
+from torca import compat, paths, prefect_io, repo_store
 from torca.backup import last_backup_at
 from torca.config.load import ConfigError, load_config, settings_notices
 from torca.config.schema import ProjectConfig, PublisherConfig, TorcaConfig
@@ -240,6 +241,33 @@ def check_hosts(route: str, reports: list[HostReport], now: datetime) -> CheckRe
     return CheckResult(ok=True, detail=f"served by {', '.join(serving)}")
 
 
+def check_runner_credentials(config: TorcaConfig, reports: list[HostReport]) -> CheckResult | None:
+    """With a runner whose ``credentials`` is a secret reference: the workers that are too old to
+    know it. ``bridge apply`` holds them (``min_worker_version``), so they get no job; this says
+    why. ``None`` when no runner sets ``credentials``."""
+    if "runner_credentials" not in compat.features_in_use(config):
+        return None
+    need = Version(compat.FEATURE_MIN_VERSION["runner_credentials"])
+    old = []
+    for r in sorted(reports, key=lambda r: r.host):
+        try:
+            too_old = Version(r.version) < need
+        except InvalidVersion:
+            too_old = True
+        if too_old:
+            old.append(f"{r.host} ({r.version or 'unknown version'})")
+    if not old:
+        return CheckResult(ok=True, detail="every worker knows runner `credentials`")
+    return CheckResult(
+        ok=False,
+        detail=(
+            f"{', '.join(old)} runs a torca older than {need}, which would run jobs with the"
+            f" machine's login instead of the runner's `credentials`; it gets no such job until"
+            f" it is upgraded ({compat.UPGRADE_COMMAND})"
+        ),
+    )
+
+
 def check_projects(config: TorcaConfig) -> CheckResult:
     """Every project's route and publisher exist."""
     problems = []
@@ -359,9 +387,12 @@ def _host_rows(
         unread = CheckResult(ok=False, detail=f"cannot read host reports: {exc}")
         return [_row(f"hosts:{route}", unread, hard=False) for route in routes]
     now = clock()
-    return [
+    rows = [
         _row(f"hosts:{route}", check_hosts(route, reports, now), hard=False) for route in routes
     ]
+    if (creds := check_runner_credentials(config, reports)) is not None:
+        rows.append(_row("runner_credentials", creds, hard=False))
+    return rows
 
 
 def diagnose(
