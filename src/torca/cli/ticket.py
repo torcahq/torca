@@ -327,6 +327,14 @@ def add(
         str | None,
         typer.Option(metavar="NAME", help="Put it in this queue: `new`, or one that exists."),
     ] = None,
+    tag: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--tag",
+            metavar="TAG",
+            help="With --queue new: what the new queue is about (repeatable). Tags decide nothing.",
+        ),
+    ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
     ] = False,
@@ -373,9 +381,11 @@ def add(
         "source": _source(source or []),
         "group": group,
         "release": release,
-        "queue": queue,
+        "queue": {"name": queue, "tags": tag} if tag and queue is not None else queue,
         "held": held or None,
     }
+    if tag and queue is None:
+        raise typer.BadParameter("--tag goes with --queue: use --queue new --tag TAG")
     many = json_source is not None or from_file is not None
     default_repo = _default_repo(repo, True, no_origin) if many else None
     if from_file is not None:

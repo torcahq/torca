@@ -29,10 +29,11 @@ def repos_list(config_path: str | None) -> dict[str, Any]:
     return view.model_dump(mode="json")
 
 
-def queues_list(config_path: str | None) -> dict[str, Any]:
-    """Every queue with priority, weight, limit, counts, pause and whether it is closed."""
+def queues_list(config_path: str | None, tag: list[str] | None = None) -> dict[str, Any]:
+    """Every queue with priority, weight, limit, counts, pause, whether it is closed and its tags;
+    ``tag``: only queues that have all of these tags."""
     with tool_errors():
-        view = queues_control.summarize_queues(config_path)
+        view = queues_control.summarize_queues(config_path, tags=tag or ())
     return view.model_dump(mode="json")
 
 
@@ -74,9 +75,11 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         return repos_list(config_path)
 
     @server.tool(name="queues_list", annotations=read_only())
-    def queues_list_tool() -> dict[str, Any]:
-        """Queues: priority, weight, limit, running, ready and held counts, paused, closed."""
-        return queues_list(config_path)
+    def queues_list_tool(tag: list[str] | None = None) -> dict[str, Any]:
+        """Queues: priority, weight, limit, running, ready and held counts, paused, closed, tags.
+
+        `tag` (optional list): only queues that have all of these tags. Tags decide nothing."""
+        return queues_list(config_path, tag)
 
     @server.tool(name="plan_show", annotations=read_only())
     def plan_show_tool(

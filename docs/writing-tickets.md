@@ -254,7 +254,9 @@ torca ticket add "Add CSV export" --repo api --queue white-snow
 - **Adding tickets later** works with the name the first answer gave; a closed queue opens again. A file that is added
   again and whose tickets all exist is not refused because of its queue.
 - **An existing queue is never changed.** Details that differ from its own are not applied; the answer says
-  `settings_kept`, and the text form says so too.
+  `settings_kept`, and the text form says so too. This holds for `tags` too (`queue: {tags: [checkout, q1]}`, or
+  `ticket add --queue new --tag checkout`): they say what the queue is about and decide nothing; see
+  [Tags](ticket-queues.md#tags).
 - The ticket is put in the queue as `torca queue assign <q> --ticket <id>` does it (same table, same event). A ticket
   that already exists (same `external_ref`) is left where it is and makes no queue; see
   [Adding a file again](#adding-a-file-again-and-fix-tickets).

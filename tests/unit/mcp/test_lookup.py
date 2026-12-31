@@ -248,8 +248,20 @@ def test_queues_list_counts_pauses_and_closes() -> None:
     assert rows["slow"]["weight"] == 2
     assert set(rows["fast"]) == {
         "name", "priority", "weight", "limit", "running", "ready", "held", "in_review", "blocked",
-        "stuck", "needs_attention", "paused", "closed"
+        "stuck", "needs_attention", "paused", "closed", "tags"
     }  # fmt: skip
+
+
+def test_queues_list_has_tags_and_finds_by_them() -> None:
+    world()
+    queues_control.tag_queue(None, "fast", add=["q1", "checkout"])
+    queues_control.tag_queue(None, "slow", add=["q1"])
+    rows = {q["name"]: q for q in call("queues_list")["queues"]}
+    assert rows["fast"]["tags"] == ["checkout", "q1"]
+    assert rows["default"]["tags"] == []
+    both = call("queues_list", {"tag": ["q1", "checkout"]})["queues"]
+    assert [q["name"] for q in both] == ["fast"]
+    assert {q["name"] for q in call("queues_list", {"tag": ["q1"]})["queues"]} == {"fast", "slow"}
 
 
 def test_plan_show_names_what_starts_and_what_is_held_back() -> None:

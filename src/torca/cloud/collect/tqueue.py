@@ -102,6 +102,7 @@ def tqueue_data(
         used_month_usd=view.used_month_usd,
         used_month_jobs=view.used_month_jobs,
         budget_resumes_at=view.budget_resumes_at,
+        tags=view.tags,
     )
 
 

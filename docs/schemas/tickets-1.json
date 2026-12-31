@@ -254,6 +254,16 @@
                 "base": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "tags": {
+                  "description": "What the queue is about; kept sorted. Tags decide nothing.",
+                  "items": {
+                    "maxLength": 32,
+                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                    "type": "string"
+                  },
+                  "maxItems": 10,
+                  "type": "array"
                 }
               },
               "type": "object"
@@ -511,6 +521,16 @@
             "base": {
               "minLength": 1,
               "type": "string"
+            },
+            "tags": {
+              "description": "What the queue is about; kept sorted. Tags decide nothing.",
+              "items": {
+                "maxLength": 32,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              "maxItems": 10,
+              "type": "array"
             }
           },
           "type": "object"

@@ -32,7 +32,7 @@ MIN_TICKETS = 2
 def specs_problem(specs: Sequence[QueueSpec]) -> str | None:
     """Why the ``new`` specs of one call cannot share a queue (they give different details), or
     ``None``. The details of the first spec that gives any count."""
-    first: dict[str, str | int | None] | None = None
+    first: dict[str, str | int | list[str] | None] | None = None
     for spec in specs:
         if not spec.is_new or not (details := spec.details()):
             continue

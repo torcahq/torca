@@ -11,15 +11,18 @@ from __future__ import annotations
 import random
 import re
 import string
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from typing import Literal, get_args
+
+from torca.machines import MachinesError, check_label
 
 __all__ = [
     "ADJECTIVES",
     "ALIAS_KEEP",
     "DEFAULT_NAME",
     "MAX_NAME",
+    "MAX_TAGS",
     "NAME_TRIES",
     "NOUNS",
     "PRIORITIES",
@@ -29,6 +32,7 @@ __all__ = [
     "QueueRuleError",
     "check_max_running",
     "check_name",
+    "check_tags",
     "check_weight",
     "generate_name",
     "name_from_route",
@@ -110,6 +114,26 @@ def check_name(name: str, *, default: bool = False) -> str:
     if name == DEFAULT_NAME and not default:
         raise QueueRuleError(f"queue name {DEFAULT_NAME!r} is for the default queue only")
     return name
+
+
+MAX_TAGS = 10
+"""Most tags a queue has. Tags say what a queue is about; they decide nothing."""
+
+
+def check_tags(tags: Iterable[str]) -> tuple[str, ...]:
+    """``tags`` sorted and without doubles. Each is a label as :func:`torca.machines.check_label`
+    defines it (lower-case letters, digits and single hyphens, at most 32 characters); at most
+    :data:`MAX_TAGS` remain."""
+    out: list[str] = []
+    for tag in tags:
+        try:
+            out.append(check_label(tag))
+        except MachinesError as error:
+            raise QueueRuleError(str(error).replace("label", "tag")) from None
+    result = tuple(sorted(set(out)))
+    if len(result) > MAX_TAGS:
+        raise QueueRuleError(f"a queue has at most {MAX_TAGS} tags, not {len(result)}")
+    return result
 
 
 def check_weight(weight: int) -> int:

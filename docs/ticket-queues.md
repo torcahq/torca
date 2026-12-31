@@ -21,6 +21,7 @@ A **route** says what a machine must have; a **queue** says in which order and h
 | max running | a number, or `none` for no limit | `none` |
 | machines | `any`, or a list of `host:<name>` and `label:<label>` (see [Which machines a queue may use](#which-machines-a-queue-may-use)) | `any` |
 | base | a branch name, or `none`: the base branch of its tickets that name none (see [The base branch](#the-base-branch)) | `none` |
+| tags | up to 10 labels (lower-case letters, digits and single hyphens, at most 32 characters each, the rule of host labels); kept sorted, without doubles (see [Tags](#tags)) | none |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
@@ -317,6 +318,10 @@ torca queue list --all
 torca queue show gpu
 torca queue add
 torca queue add --priority low --weight 2 --max-running 1
+torca queue add --tag checkout --tag q1
+torca queue tag add overnight design
+torca queue tag rm overnight design
+torca queue list --tag checkout --tag q1
 torca queue set nightly --max-running none
 torca queue set nightly --default
 torca queue set nightly --base release/2
@@ -333,6 +338,8 @@ Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca -
 
 - `list` shows each open queue's name, priority, share, limit, projects, and its running, ready and held tickets.
   `--all` also shows the [closed](#closing-a-queue) queues, marked `(closed)`.
+- `list --tag T` shows only the queues that have the tag; repeat it and a queue needs all of them. A closed queue is
+  found with `--all` only.
 - `show` adds the queue's id, route, how it was made, old names and its history; it works for a closed queue.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
@@ -480,10 +487,30 @@ it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priori
 ([protocol](cloud-protocol.md)). `queue.add` and `queue.set` take `base`; the record `tqueue` carries `base`, and
 the record `ticket` the `base` its job uses.
 
+## Tags
+
+The name of a queue is two random words, so it does not say what the work is. Tags do: `checkout`, `q1`, `design`.
+
+- A queue has at most 10 tags, each lower-case letters, digits and single hyphens, at most 32 characters. They are kept
+  sorted and without doubles.
+- Set them with `torca queue add --tag T` (repeatable), `torca queue tag add <queue> TAG...` and `torca queue tag rm
+  <queue> TAG...` (any queue; a closed queue can be tagged and stays closed), or with a hand-over that makes the queue:
+  `queue: {tags: [checkout, q1]}` in a story file or a `ticket add --json -` line, or `ticket add --queue new --tag
+  checkout`. For a queue that exists the tags of a hand-over are not applied, and the answer says `settings_kept`, as
+  for the other details. An invalid tag, an 11th tag or a tag of more than 32 characters is refused, and a refused
+  hand-over leaves no queue.
+- Each change is one `tag` queue event with who, when, the old tags and the new ones. The same tags again write nothing.
+- They show as a column of `queue list`, a line of `queue show`, `tags` (always a list) in `--json`, in the MCP tool
+  `queues_list` (which also takes `tag`, a list: all must match), and in the cloud record `tqueue` (`tags`, optional,
+  empty by default).
+- **Tags never decide anything.** The planner, the forecast, budgets and closing do not read them; two queues that
+  differ only in their tags behave the same.
+
 ## Backups
 
 `torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
 `torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
 `host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`; schema 25 adds
-`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`). A ticket
+`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`; the migration of the
+tags adds `queues.tags`, empty for every queue that exists then). A ticket
 that was claimed before the upgrade keeps resolving to its project's base.

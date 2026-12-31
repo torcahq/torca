@@ -5156,6 +5156,15 @@
           "default": null,
           "description": "While the queue is over a budget window: when the window ends and it starts tickets again; `null` otherwise.",
           "title": "Budget Resumes At"
+        },
+        "tags": {
+          "description": "What the queue is about: sorted labels, at most 10. Tags decide nothing: the planner, the forecast, budgets and closing do not read them. A record without the field has none.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Tags",
+          "type": "array"
         }
       },
       "required": [

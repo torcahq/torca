@@ -117,6 +117,20 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
 # tqueue -----------------------------------------------------------------------------------------
 
 
+def test_the_record_has_the_tags_and_one_without_them_is_valid(env: Env) -> None:
+    from torca.contracts.cloud.kinds.tqueue import TicketQueueData
+
+    queue_id = control_queue("fast").queue.id
+    assert env.records()[queue_id]["tags"] == []
+    control.tag_queue(None, queue_id, add=["q1", "checkout"])
+    sent = env.sync()[queue_id]
+    assert sent is not None
+    assert sent["tags"] == ["checkout", "q1"]
+    old = {k: v for k, v in sent.items() if k != "tags"}
+    assert TicketQueueData.model_validate(old).tags == []
+    assert "tags" in allowlist.KIND_FIELDS["tqueue"]
+
+
 def test_a_record_after_each_kind_of_change(env: Env) -> None:
     first = env.sync()
     assert {d["name"] for d in first.values() if d} == {"default", "gpu"}
