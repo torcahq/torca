@@ -31,7 +31,7 @@ the package index: with one from the repository, upgrade by hand with the comman
 The settings did not change. A `[runners.<name>]` with one of these types works as before once the package is
 installed, on the Bridge and on every worker that runs it. Without the package, `torca config validate` and every
 command that reads the file stop with an error that names it, for example
-`runner type "codex_cli" is not installed: add --with torca-runner-codex to the uv tool install of torca-cli, …`.
+`runner type "codex_cli" is not installed: install it together with torca-cli from the repository, …`.
 
 `claude_agent` and `merge` stay in `torca-cli` (`pip install "torca-cli[claude]"`). So does the base class of the runners that
 start a child process, `torca.runners.stream.StreamRunner` ([runners-stream.md](runners-stream.md)), because

@@ -146,10 +146,10 @@ def test_a_moved_type_that_is_not_installed_names_the_package(
     with pytest.raises(ConfigError) as caught:
         load_config(path)
 
-    assert any(f"pip install {package}" in text for _, text in caught.value.problems), (
+    assert any(f"#subdirectory=plugins/{package}" in text for _, text in caught.value.problems), (
         caught.value.problems
     )
-    with pytest.raises(plugins.UnknownPluginError, match=f"pip install {package}"):
+    with pytest.raises(plugins.UnknownPluginError, match=f"#subdirectory=plugins/{package}"):
         plugins.load("runner", type_)
 
 

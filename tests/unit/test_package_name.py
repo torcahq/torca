@@ -14,6 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 import torca
+from torca import plugins
 from torca.cli.main import app
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,6 +111,27 @@ def test_the_check_notices_the_old_name() -> None:
         "add `--with torca-runner-codex` to the `uv tool install` of torca-cli",
     ):
         assert not _old_name(line), line
+
+
+def test_no_plugin_is_installed_by_its_bare_name() -> None:
+    """The plug-in names are not on PyPI: a hint with a bare name could install foreign code."""
+    names = sorted(p.parent.name for p in (ROOT / "plugins").glob("*/pyproject.toml"))
+    bare = re.compile(rf"(?:--with|pip install)[ =][`'\"]?(?:{'|'.join(names)})(?! @ git\+)\b")
+    for name in names:
+        hint = plugins.how_to_install(name)
+        assert f"--with '{name} @ git+https://github.com/torcahq/torca@" in hint
+        assert not bare.search(hint)
+    documents = [*_texts(), *(ROOT / "plugins").rglob("*.md")]
+    found = [str(p.relative_to(ROOT)) for p in documents if bare.search(p.read_text("utf-8"))]
+    assert not found
+
+
+@pytest.mark.parametrize(("version", "ref"), [("1.10.0", "v1.10.0"), ("1.10.1.dev3", "<ref>")])
+def test_the_hint_names_the_tag_of_a_release(
+    monkeypatch: pytest.MonkeyPatch, version: str, ref: str
+) -> None:
+    monkeypatch.setattr(torca, "__version__", version)
+    assert plugins.how_to_install("torca-runner-codex").count(f"torca@{ref}") == 2
 
 
 def test_the_readme_says_what_the_package_is_called() -> None:

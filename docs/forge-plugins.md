@@ -27,7 +27,7 @@ Upgrading a machine works as for the runner packages: see
 The settings did not change. A `[publishers.<name>]` or `[trackers.<name>]` of one of these types works as before once the
 package is installed, on the Bridge and on every worker that reads the file. Without the package, `torca config validate`
 and every command that reads the file stop with an error that names it, for example
-`tracker type "github_issues" is not installed: add --with torca-tracker-github-issues to the uv tool install of torca-cli, …`.
+`tracker type "github_issues" is not installed: install it together with torca-cli from the repository, …`.
 `promote_via` may still name a `gitea` or `gitlab` publisher.
 
 When a `github_issues` tracker is configured and its package is installed, `torca bridge run` serves the `github_issues`

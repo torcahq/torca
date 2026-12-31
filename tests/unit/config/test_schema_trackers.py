@@ -48,4 +48,4 @@ def test_a_type_of_a_package_that_is_not_installed_names_the_package(
     with pytest.raises(ValidationError) as error:
         make(other={"type": "github_issues", "repos": ["example-org/app"], "token": "env:T"})
     assert 'tracker type "github_issues" is not installed' in str(error.value)
-    assert "pip install torca-tracker-github-issues" in str(error.value)
+    assert "#subdirectory=plugins/torca-tracker-github-issues" in str(error.value)
