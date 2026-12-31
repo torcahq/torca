@@ -1,24 +1,26 @@
-<p align="center"><img src="docs/assets/banner.png" alt="torca: tickets in, pull requests out. Tickets go to torca, free workers pull them and run Claude, and each result comes back as a pull request waiting for your review." width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/torcahq/torca/main/docs/assets/banner.png" alt="torca: tickets in, pull requests out. Tickets go to torca, free workers pull them and run Claude, and each result comes back as a pull request waiting for your review." width="100%"></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
+  <a href="https://github.com/torcahq/torca/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
   <a href="https://github.com/torcahq/torca/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/torcahq/torca/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.12 and 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-06222e">
-  <img alt="Status: v1.0" src="https://img.shields.io/badge/status-v1.0-ff2e7e">
+  <a href="https://pypi.org/project/torca-cli/"><img alt="Version on PyPI" src="https://img.shields.io/pypi/v/torca-cli?color=ff2e7e"></a>
 </p>
 
 # torca
 
-**torca turns tickets into pull requests by running a coding agent on a pool of your own machines.**
+**Put your computers on the night shift.** torca gives your tickets to AI coding agents on machines you already own, and
+brings back pull requests for you to review.
 
-torca (Ticket ORChestrAtor) is for one person or a small team that wants agents to work through a queue of tickets on
-machines they already have: you write what you want, a free machine runs the agent in a fresh checkout, your tests run,
-and the result waits for your review as a pull request. It handles the queue, dependencies, quota pauses, budgets and
-a fair share between ticket queues, and it can merge for you when CI is green. Built on [Prefect 3](https://www.prefect.io/);
-Claude runs through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
+**Free and open source, forever:** download it, host it yourself, use it for anything. No account, no seat limit, no
+ticket limit. torca even builds itself: its own tickets run on torca.
 
-> **Status: v1.0.** The agent runs without a sandbox unless you [turn one on](docs/sandbox.md): read the
-> [security limits](docs/operations.md#security-limits) first.
+torca runs Claude Code on your own machines, using the account each machine is already signed in to. You write what you want as a ticket. A free machine runs the agent in a fresh checkout, your tests run, and the result
+waits for your review as a pull request. torca handles the queue, tickets that wait for each other, usage limits,
+budgets and a fair share between pieces of work.
+
+> **Before you start:** the agent runs without a sandbox unless you [turn one on](https://github.com/torcahq/torca/blob/main/docs/sandbox.md): read the
+> [security limits](https://github.com/torcahq/torca/blob/main/docs/operations.md#security-limits) first.
 
 ## Install
 
@@ -43,46 +45,46 @@ uv tool install --offline --find-links <folder> 'torca-cli[claude]'
 ```
 
 uv and that Python must already be installed. The tarballs hold the `claude` extra only; for the `gateway` or `mcp`
-extra, or for macOS, [build a wheelhouse](docs/release-checklist.md#publishing) on a connected machine of the same
+extra, or for macOS, [build a wheelhouse](https://github.com/torcahq/torca/blob/main/docs/release-checklist.md#publishing) on a connected machine of the same
 kind.
 
 ## Quickstart
 
-- [One machine](docs/operations.md#one-command-start): `torca up` starts everything locally.
-- [A team](docs/quickstart-team.md): several hosts, two projects, two agents, pull requests and
-  budgets. The configuration is in [`examples/team`](examples/team).
+- [One machine](https://github.com/torcahq/torca/blob/main/docs/operations.md#one-command-start): `torca up` starts everything locally.
+- [A team](https://github.com/torcahq/torca/blob/main/docs/quickstart-team.md): several hosts, two projects, two agents, pull requests and
+  budgets. The configuration is in [`examples/team`](https://github.com/torcahq/torca/blob/main/examples/team).
 
 ## Agents and forges
 
 Runners other than Claude (Codex, Gemini, any command) are packages of this repository: see
-[how to install them](docs/runner-plugins.md).
+[how to install them](https://github.com/torcahq/torca/blob/main/docs/runner-plugins.md).
 
 | Agent | Runner `type` | Notes |
 |---|---|---|
-| Claude | `claude_agent` | the default; uses the worker's own Claude login or an API key |
-| [Codex CLI](plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
-| [Gemini CLI](plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
-| [Any command](plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
+| Claude | `claude_agent` | the default; uses the account each machine is already signed in to (an API key set in `credentials` is not passed to jobs yet) |
+| [Codex CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
+| [Gemini CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
+| [Any command](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |
 
 | Forge | Publisher `type` | Notes |
 |---|---|---|
-| [GitHub](docs/connect-github.md) | `github` | pull requests from a worker |
-| [GitLab](plugins/torca-forge-gitlab/docs/forge-gitlab.md) | `gitlab` | read-only forge for `promote_via` (merge requests) |
-| [Gitea and Forgejo](plugins/torca-forge-gitea/docs/forge-gitea.md) | `gitea` | read-only forge for `promote_via` |
+| [GitHub](https://github.com/torcahq/torca/blob/main/docs/connect-github.md) | `github` | pull requests from a worker |
+| [GitLab](https://github.com/torcahq/torca/blob/main/plugins/torca-forge-gitlab/docs/forge-gitlab.md) | `gitlab` | read-only forge for `promote_via` (merge requests) |
+| [Gitea and Forgejo](https://github.com/torcahq/torca/blob/main/plugins/torca-forge-gitea/docs/forge-gitea.md) | `gitea` | read-only forge for `promote_via` |
 
 ## Documentation
 
-- [Operations](docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
-- [Configuration](docs/configuration.md): every key
-- [CLI reference](docs/cli.md): the options of `torca`, help and the version
-- [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
-- [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
-- [The merge gate, the batch train and `torca review`: where they went](docs/removed-gate.md)
-- [Release checklist](docs/release-checklist.md)
+- [Operations](https://github.com/torcahq/torca/blob/main/docs/operations.md): set up the Bridge, a Linux worker and a WSL2 worker; runbook and upgrades
+- [Configuration](https://github.com/torcahq/torca/blob/main/docs/configuration.md): every key
+- [CLI reference](https://github.com/torcahq/torca/blob/main/docs/cli.md): the options of `torca`, help and the version
+- [Ticket queues](https://github.com/torcahq/torca/blob/main/docs/ticket-queues.md): named lines of ready tickets that people make, name and change
+- [Upgrading](https://github.com/torcahq/torca/blob/main/docs/upgrade.md), with where removed features went: [torca repos](https://github.com/torcahq/torca/blob/main/docs/removed-repos.md),
+  [the merge gate](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)
+- [Release checklist](https://github.com/torcahq/torca/blob/main/docs/release-checklist.md)
 
 ## How it works
 
-![One ticket's journey: you write a ticket, torca queues it, a free machine pulls it and runs Claude with your tests, and you review the pull request.](docs/assets/how-it-works.png)
+![One ticket's journey: you write a ticket, torca queues it, a free machine pulls it and runs Claude with your tests, and you review the pull request.](https://raw.githubusercontent.com/torcahq/torca/main/docs/assets/how-it-works.png)
 
 - **Machines pull work; nobody pushes it.** Each machine runs a torca worker that asks for a job when it has room.
   You never name a host, a switched-off machine never blocks anything, and a job lost with a machine is retried on
@@ -92,14 +94,14 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 - **Quota is a pause, not a failure.** When a usage limit is hit, torca stops handing out work and resumes after the
   reset. Quota never marks a ticket as failed.
 - **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
-  and ends as a pull request. torca never merges or pushes to your base branch ([where the merge gate went](docs/removed-gate.md)).
-- **No stored AI credentials.** Each machine uses the Claude login already on it. The agent's environment holds no
-  forge or tracker tokens, but with no sandbox it can read files of the user it runs as
-  ([security limits](docs/operations.md#security-limits)).
+  and ends as a pull request. torca never merges or pushes to your base branch ([where the merge gate went](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)).
+- **No stored AI credentials.** Each machine uses the account already signed in on it.
+  The agent's environment holds no forge or tracker tokens, but with no sandbox it can read files of the user it runs as
+  ([security limits](https://github.com/torcahq/torca/blob/main/docs/operations.md#security-limits)).
 
 ## A first look
 
-After the [set-up](docs/operations.md), on a private network without the gateway:
+After the [set-up](https://github.com/torcahq/torca/blob/main/docs/operations.md), on a private network without the gateway:
 
 ```bash
 # On the always-on machine (the torca Bridge), next to its own Prefect server
@@ -129,7 +131,7 @@ torca in step with GitHub, Linear, Jira or your own tracker.
 | **torca bridge** | The controller: the always-on machine that holds the queue and decides what runs next |
 | **torca worker** | The program each worker machine runs; it asks the bridge for work |
 | **torca tickets** | The built-in tracker (SQLite) and the run queue |
-| **Watchkeeper** | The health checker on each worker (memory, disk, Claude login); it stops the machine taking work when something is wrong |
+| **Watchkeeper** | The health checker on each worker (memory, disk, the agent's access); it stops the machine taking work when something is wrong |
 
 Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner, gateway.
 
@@ -144,14 +146,17 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 
 ## Built with the agents it runs
 
-Each step of Release 1 is one pull request written by a Claude agent running headless on the maintainer's machines
-and reviewed before it is merged. Once Release 1 runs real tickets, the rest of torca is built with torca.
+Release 1 was built step by step, one reviewed pull request each, by Claude agents running headless on the maintainer's
+machines. Since then torca's own tickets run on torca.
+
+torca runs its jobs on [Prefect 3](https://www.prefect.io/), and Claude through the
+[Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Security reports:
-[SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](https://github.com/torcahq/torca/blob/main/CONTRIBUTING.md) and the [Code of Conduct](https://github.com/torcahq/torca/blob/main/CODE_OF_CONDUCT.md). Security reports:
+[SECURITY.md](https://github.com/torcahq/torca/blob/main/SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](https://github.com/torcahq/torca/blob/main/LICENSE): free to use, change and host yourself, forever.
