@@ -191,12 +191,36 @@ class Ticket:
     #: that came from (``ticket`` or ``queue:<name>``); it keeps it for good.
     base_pin: str | None = None
     base_pin_from: str | None = None
+    #: What the ticket delivers: ``change``, ``report`` or ``review``.
+    delivers: str = "change"
+    #: The ref a report or review looks at; ``None`` leaves it to the base.
+    from_ref: str | None = None
+    #: ``pass`` or ``block`` once a review decided; ``None`` before.
+    verdict: str | None = None
+    #: Prerequisites that must pass, not only be done; each is in ``after`` too.
+    after_pass: tuple[int, ...] = ()
 
     @property
     def following(self) -> bool:
         """The priority follows a word the tracker gave. What people and the web app are told: a
         ticket whose tracker gave none has nothing to follow, though a first word would count."""
         return self.follows_tracker and self.tracker_priority is not None
+
+
+@dataclass(frozen=True, slots=True)
+class TicketReport:
+    """One row of ``ticket_reports``: what one job of a ticket reported."""
+
+    id: int
+    ticket_id: int
+    job_key: str
+    run: int
+    at: datetime
+    commit: str | None
+    from_ref: str | None
+    verdict: str | None
+    truncated: bool
+    text: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +388,7 @@ def _ticket(row: sqlite3.Row) -> Ticket:
     values["group"] = values.pop("grp")
     values["labels"] = tuple(json.loads(values.pop("labels_json")))
     values["after"] = tuple(json.loads(values.pop("after_json")))
+    values["after_pass"] = tuple(json.loads(values.pop("after_pass_json", "[]")))
     values["overrides"] = TicketOverrides.model_validate_json(values.pop("overrides_json"))
     values["touches"] = tuple(json.loads(values.pop("touches_json") or "[]"))
     values["state"] = ItemState(values["state"])
@@ -639,6 +664,9 @@ class Store:
         tracker_priority: str | None = None,
         follows_tracker: bool = False,
         base: str | None = None,
+        delivers: str = "change",
+        from_ref: str | None = None,
+        after_pass: Sequence[int] = (),
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -665,6 +693,10 @@ class Store:
         ``base`` is the branch the ticket's job clones from and its pull request targets; ``None``
         leaves it to the ticket's queue, then the project.
 
+        ``delivers`` is ``change``, ``report`` or ``review``; ``from_ref`` is the ref a report or
+        review looks at. ``after_pass`` lists prerequisite ids that must pass; each is also added to
+        ``after``, so readers that know only ``after`` wait for ``done``.
+
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
         """
@@ -677,6 +709,13 @@ class Store:
             raise ValueError(f"priority must be between 0 and 100, got {priority}")
         if isinstance(after, str):
             raise ValueError("after must be a list of prerequisites, not one string")
+        if delivers not in ("change", "report", "review"):
+            raise ValueError(f"delivers must be change, report or review, got {delivers!r}")
+        if isinstance(after_pass, str):
+            raise ValueError("after_pass must be a list of ticket ids, not one string")
+        if any(isinstance(n, bool) or not isinstance(n, int) for n in after_pass):
+            raise ValueError("after_pass must list ticket ids")
+        after = [*after, *(n for n in after_pass if n not in after)]
         own = _overrides(overrides)
         if isinstance(touches, str):
             raise ValueError("touches must be a list of paths, not one string")
@@ -732,6 +771,18 @@ class Store:
                     int(follows_tracker),
                 ),
             )
+            if delivers != "change" or from_ref is not None or after_pass:
+                # Only then: a store of the version before has none of these columns
+                db.execute(
+                    "UPDATE tickets SET delivers = ?, from_ref = ?, after_pass_json = ?"
+                    " WHERE id = ?",
+                    (
+                        delivers,
+                        from_ref,
+                        json.dumps(list(dict.fromkeys(after_pass))),
+                        cursor.lastrowid,
+                    ),
+                )
             if base is not None:  # a store of the version before has no such column
                 db.execute("UPDATE tickets SET base = ? WHERE id = ?", (base, cursor.lastrowid))
             if state is ItemState.HELD:
@@ -1086,6 +1137,67 @@ class Store:
         """
         with self.transaction() as db:
             return self.record(db, ticket_id, kind, body=body, dedup_key=dedup_key, data=data)
+
+    def add_report(
+        self,
+        ticket_id: int,
+        *,
+        job_key: str,
+        run: int,
+        commit: str | None,
+        from_ref: str | None,
+        verdict: str | None,
+        truncated: bool,
+        text: str,
+    ) -> bool:
+        """Store what a job reported. ``False`` when ``job_key`` was used: nothing changes."""
+        with self.transaction() as db:
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO ticket_reports (ticket_id, job_key, run, at, commit_sha,"
+                " from_ref, verdict, truncated, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ticket_id,
+                    job_key,
+                    run,
+                    _stamp(self.clock()),
+                    commit,
+                    from_ref,
+                    verdict,
+                    int(truncated),
+                    text,
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def reports(self, ticket_id: int) -> list[TicketReport]:
+        """The reports of one ticket, oldest first."""
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT * FROM ticket_reports WHERE ticket_id = ? ORDER BY id", (ticket_id,)
+            ).fetchall()
+        return [
+            TicketReport(
+                id=r["id"],
+                ticket_id=r["ticket_id"],
+                job_key=r["job_key"],
+                run=r["run"],
+                at=datetime.fromisoformat(r["at"]),
+                commit=r["commit_sha"],
+                from_ref=r["from_ref"],
+                verdict=r["verdict"],
+                truncated=bool(r["truncated"]),
+                text=r["text"],
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def set_verdict(db: sqlite3.Connection, ticket_id: int, verdict: str | None) -> None:
+        """Set the verdict of a ticket (``pass``, ``block`` or ``None``) inside the open
+        transaction ``db``."""
+        if verdict not in (None, "pass", "block"):
+            raise ValueError(f"verdict must be pass or block, got {verdict!r}")
+        db.execute("UPDATE tickets SET verdict = ? WHERE id = ?", (verdict, ticket_id))
 
     def ticket_events(self, ticket_id: int) -> list[TicketEvent]:
         """The history of one ticket, oldest first."""

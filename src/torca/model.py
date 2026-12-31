@@ -92,6 +92,14 @@ OUTCOME_COUNTED: Mapping[Outcome, Counted] = MappingProxyType(
 # ------------------------------------------------------------------------------- states and phases
 
 
+class Delivers(StrEnum):
+    """What a ticket delivers."""
+
+    CHANGE = "change"
+    REPORT = "report"
+    REVIEW = "review"
+
+
 class ItemState(StrEnum):
     """torca's view of a work item (SPEC §4.6).
 
@@ -405,6 +413,9 @@ class WorkItem(BaseModel):
     base_source: str | None = None
     #: ``base`` was resolved when the ticket was first claimed and stays.
     base_kept: bool = False
+    #: What the ticket delivers, and the ref a report or review looks at (``None``: the default).
+    delivers: Delivers = Delivers.CHANGE
+    from_ref: str | None = None
     overrides: TicketOverrides = Field(default_factory=TicketOverrides)
     #: A hint of what the ticket changes, not a limit on what the agent may edit.
     touches: Touches = Field(default_factory=list)

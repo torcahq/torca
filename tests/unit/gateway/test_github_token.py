@@ -131,6 +131,22 @@ def test_project_repo_gets_contents_and_pull_requests_write(store: Store) -> Non
     assert PROJECT_PERMISSIONS["contents"] == PROJECT_PERMISSIONS["pull_requests"] == "write"
 
 
+def test_a_job_that_publishes_nothing_gets_read_for_the_project_repo(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    run = RunInfo(
+        id=RUN_ID,
+        name="web:42:r1",
+        state=StateInfo(type=StateType.RUNNING, name="Running"),
+        idempotency_key=JOB,
+        parameters={"spec": {"publish": {"type": "none", "publisher": "gh"}}},
+    )
+    lend, app = lender(store, run=run)
+    assert lend.lend("worker-1", JOB, REPO).access == "read"
+    assert app.lent == [("example-org", "web", dict(CONTEXT_PERMISSIONS))]
+    assert lend.lend("worker-1", JOB, REPO).note == "publish none"
+
+
 @pytest.mark.parametrize("url", [CONTEXT, "https://github.com/Example-Org/Docs.git"])
 def test_context_repo_gets_contents_read_only(store: Store, url: str) -> None:
     lend, app = lender(store)
