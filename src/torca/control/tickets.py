@@ -895,10 +895,6 @@ def edit(
             new_from = ticket.from_ref
             if edit.from_ref is not None:
                 new_from = None if edit.from_ref == "none" else edit.from_ref
-            try:
-                check_delivery(new_delivers, new_from, ticket.push_to, ticket.touches)
-            except ValueError as error:
-                raise TicketError(str(error)) from None
             if new_delivers != ticket.delivers:
                 changes["delivers"] = {"old": ticket.delivers, "new": new_delivers}
                 write["delivers"] = new_delivers
@@ -906,6 +902,18 @@ def edit(
                 changes["from_ref"] = {"old": ticket.from_ref, "new": new_from}
                 write["from_ref"] = new_from
                 write["clear_from_ref"] = new_from is None
+        if edit.touches is not None or edit.delivers is not None or edit.from_ref is not None:
+            # As the ticket will be after this edit: a report or review changes no file.
+            from_ref = write.get("from_ref", ticket.from_ref)
+            try:
+                check_delivery(
+                    write.get("delivers", ticket.delivers),
+                    from_ref,
+                    ticket.push_to,
+                    write.get("touches", ticket.touches),
+                )
+            except ValueError as error:
+                raise TicketError(str(error)) from None
         if edit.model is not None and edit.model != ticket.overrides.model:
             changes["model"] = {"old": ticket.overrides.model, "new": edit.model}
             write["overrides"] = ticket.overrides.model_copy(update={"model": edit.model})

@@ -144,3 +144,19 @@ def test_edit_refusals(store: Store) -> None:
     after = store.get_ticket(plain.id)
     assert after is not None
     assert after.delivers == "change"
+
+
+def test_edit_keeps_a_report_without_touches(store: Store) -> None:
+    report, _ = store.add_ticket(
+        project="api", title="r", created_by="t", body="x", delivers="report"
+    )
+    result = edit(report.id, "--touches", "a.py")
+    assert result.exit_code != 0
+    assert "changes nothing" in result.output
+    plain, _ = store.add_ticket(
+        project="api", title="c", created_by="t", body="x", touches=["a.py"]
+    )
+    assert edit(plain.id, "--delivers", "report", "--touches", "none").exit_code == 0
+    stored = store.get_ticket(plain.id)
+    assert stored is not None
+    assert (stored.delivers, stored.touches) == ("report", ())
