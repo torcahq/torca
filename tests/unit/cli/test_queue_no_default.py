@@ -318,7 +318,8 @@ def test_a_repository_stored_in_the_catch_all_gets_a_queue_per_call(
     one = add("one")
     path = tmp_path / "story.yaml"
     path.write_text(
-        "schema: torca.tickets/1\ntickets:\n  - ref: a\n    title: A\n    project: api\n    body: b\n"
+        "schema: torca.tickets/1\ntickets:\n"
+        "  - ref: a\n    title: A\n    project: api\n    body: b\n"
     )
     result = run("--json", "ticket", "add", "--from", str(path))
     assert result.exit_code == 0, result.output
