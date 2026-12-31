@@ -298,8 +298,8 @@ accept = ["tickets"]
 queue_actions = true    # default false
 ```
 
-It can then make, change, rename, delete, restore and assign queues and pause and resume them, the
-same as `torca queue add | set | rename | rm | restore | assign` and `torca pause | resume
+It can then make, change, delete, restore and assign queues (a rename is refused) and pause and resume them, the
+same as `torca queue add | set | rm | restore | assign` and `torca pause | resume
 queue:<q>`. Nothing else. (`project.set` of older web apps is refused: the share, limit and queue are settings of the queue.)
 
 **Only administrators may change queues, and the Bridge cannot check that.** It cannot see a

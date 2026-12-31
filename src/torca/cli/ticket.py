@@ -325,7 +325,7 @@ def add(
     ] = None,
     queue: Annotated[
         str | None,
-        typer.Option(metavar="NAME", help="Put it in this queue; made with defaults if missing."),
+        typer.Option(metavar="NAME", help="Put it in this queue: `new`, or one that exists."),
     ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")

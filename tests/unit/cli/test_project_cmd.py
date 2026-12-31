@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
+from tests.support.queues import cli_queue
 from torca.cli.main import app
 
 CONFIG = """
@@ -88,7 +89,7 @@ def test_show_names_the_queue_and_no_share() -> None:
 
 
 def test_queue_is_queue_assign() -> None:
-    CliRunner().invoke(app, ["queue", "add", "fast"])
+    cli_queue("fast")
     ok("set", "web", "--queue", "fast")
     assert shown("web")["queue_name"] == "fast"
     queue = json.loads(CliRunner().invoke(app, ["queue", "show", "fast", "--json"]).output)

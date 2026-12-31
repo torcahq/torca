@@ -447,7 +447,6 @@ def show_queue(config_path: str | None, ref: str) -> QueueShowView:
 
 def add_queue(
     config_path: str | None,
-    name: str | None = None,
     *,
     priority: str = "normal",
     weight: int = 1,
@@ -458,7 +457,8 @@ def add_queue(
     machines: Sequence[str] | None = None,
     base: str | None = None,
 ) -> QueueChangeView:
-    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing).
+    """Make a standing queue with a drawn name (torca names queues; tags describe them), and store
+    ``projects`` in it in the same transaction (all or nothing).
     ``machines`` binds it (refused while an old worker would not keep the binding)."""
     config, store = _open(config_path)
     _check_projects(config, projects)
@@ -469,7 +469,7 @@ def add_queue(
     with _errors():
         change = queue_store.add_queue(
             store,
-            name,
+            None,
             priority=priority,
             weight=weight,
             max_running=max_running,
@@ -537,6 +537,12 @@ def _check_workers(config: TorcaConfig, route: str | None) -> None:
     machines_control.check_workers(config, route)
 
 
+RENAME_REFUSED = (
+    "torca names queues and does not rename them: tags describe a queue. "
+    "The names from earlier renames keep working for their 30 days"
+)
+
+
 def rename_queue(
     config_path: str | None,
     ref: str,
@@ -545,12 +551,9 @@ def rename_queue(
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
-    config, store = _open(config_path)
-    with _errors():
-        change = queue_store.rename_queue(
-            store, ref, new_name, actor=actor or _actor(), guard=guard
-        )
-        return _change(store, config, "rename", change)
+    """Refused for every queue (QUEUE-WORDS); the queue is not read, so a missing one is refused
+    the same way."""
+    raise QueueError(RENAME_REFUSED)
 
 
 def delete_queue(

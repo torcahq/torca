@@ -11,6 +11,7 @@ from torca_testing.fake_prefect_io import FakePrefectIO
 from typer.testing import CliRunner, Result
 
 import torca.store as store_module
+from tests.support.queues import cli_queue, handover_queue
 from torca import queue_store
 from torca.cli.main import app
 from torca.config.load import load_config
@@ -54,6 +55,7 @@ def js(*arguments: str) -> Any:
 
 def hand(queue: str, n: int = 1) -> list[int]:
     ids = []
+    handover_queue(Store.in_data_dir(), queue)
     for i in range(n):
         result = run("--json", "ticket", "add", f"t{i}", "--repo", "api", "--queue", queue)
         assert result.exit_code == 0, result.output
@@ -136,10 +138,10 @@ def test_the_step_does_the_same_when_run_twice_in_fresh_processes(store: Store) 
 
 
 def test_person_made_queues_and_the_default_never_close_by_themselves(store: Store) -> None:
-    assert run("queue", "add", "mine").exit_code == 0
+    assert cli_queue("mine").exit_code == 0
     (a,) = hand("mine")
     state(store, a, ItemState.DONE)
-    run("queue", "add", "empty")
+    cli_queue("empty")
     sweep(store)
     assert shown("mine")["closed_at"] is None
     assert shown("empty")["closed_at"] is None
@@ -191,7 +193,7 @@ def test_reopen_by_hand_writes_one_event_and_a_second_writes_none(store: Store) 
 
 
 def test_close_by_hand(store: Store) -> None:
-    run("queue", "add", "mine")
+    cli_queue("mine")
     (a,) = hand("mine")
     refused = run("queue", "close", "mine")
     assert refused.exit_code == 1
@@ -205,8 +207,8 @@ def test_close_by_hand(store: Store) -> None:
     assert run("queue", "show", "mine").exit_code == 0
     # Its name stays taken.
     taken = run("queue", "add", "mine")
-    assert taken.exit_code == 1
-    assert "exists" in taken.output
+    assert taken.exit_code == 2
+    assert "takes no name" in taken.output
     # A person-made queue opens again by hand; a ticket put in it opens it too.
     assert run("queue", "reopen", "mine").exit_code == 0
     assert "mine" in listed()
@@ -220,7 +222,7 @@ def test_the_default_queue_cannot_be_closed(store: Store) -> None:
 
 
 def test_a_blocked_ticket_stops_a_close_by_hand_and_the_step(store: Store) -> None:
-    run("queue", "add", "mine")
+    cli_queue("mine")
     (a,) = hand("mine")
     state(store, a, ItemState.BLOCKED)
     assert run("queue", "close", "mine").exit_code == 1
@@ -301,7 +303,7 @@ def test_a_paused_queue_that_closes_keeps_its_pause(store: Store) -> None:
 
 
 def test_the_share_of_the_other_queues_does_not_change(store: Store) -> None:
-    run("queue", "add", "fast", "--weight", "2")
+    cli_queue("fast", "--weight", "2")
     (a,) = hand("job")
     run("queue", "set", "job", "--weight", "1")
     before = {q["name"]: q["share_pct"] for q in js("queue", "list")["queues"]}
@@ -317,8 +319,8 @@ def test_the_share_of_the_other_queues_does_not_change(store: Store) -> None:
 
 
 def test_closing_an_empty_queue_leaves_the_others_as_they_were(store: Store) -> None:
-    run("queue", "add", "fast", "--weight", "2")
-    run("queue", "add", "empty", "--priority", "low")  # another priority: no share together
+    cli_queue("fast", "--weight", "2")
+    cli_queue("empty", "--priority", "low")  # another priority: no share together
     before = {q["name"]: q["share_pct"] for q in js("queue", "list")["queues"]}
     assert run("queue", "close", "empty").exit_code == 0
     after = {q["name"]: q["share_pct"] for q in js("queue", "list")["queues"]}

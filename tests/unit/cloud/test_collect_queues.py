@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from torca_testing.fake_prefect_io import FakePrefectIO
 
+from tests.support.queues import control_queue
 from torca import queue_store
 from torca.cloud import allowlist
 from torca.cloud.collect.project import ProjectCollector
@@ -121,7 +122,7 @@ def test_a_record_after_each_kind_of_change(env: Env) -> None:
     assert {d["name"] for d in first.values() if d} == {"default", "gpu"}
     assert env.sync() == {}  # nothing changed: nothing is sent
 
-    queue_id = control.add_queue(None, "fast", weight=2).queue.id
+    queue_id = control_queue("fast", weight=2).queue.id
     created = env.sync()
     # The other queues of its priority have a smaller share now, so they are sent too.
     assert set(created) == {*first, queue_id}
@@ -129,7 +130,7 @@ def test_a_record_after_each_kind_of_change(env: Env) -> None:
     assert made is not None
     assert made["name"] == "fast"
 
-    control.rename_queue(None, queue_id, "quick")
+    queue_store.rename_queue(control._open(None)[1], queue_id, "quick", actor="test")
     renamed = env.sync()[queue_id]
     assert renamed is not None
     assert renamed["name"] == "quick"
@@ -170,8 +171,8 @@ def test_a_record_after_each_kind_of_change(env: Env) -> None:
 
 
 def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
-    fast = control.add_queue(None, "fast", weight=3).queue.id
-    control.add_queue(None, "top", priority="high", weight=5)
+    fast = control_queue("fast", weight=3).queue.id
+    control_queue("top", priority="high", weight=5)
     control.assign(None, fast, projects=["web"])
     env.ticket("web", state=ItemState.READY)
     env.ticket("web", state=ItemState.HELD)
@@ -188,8 +189,8 @@ def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
 
 
 def test_an_unchanged_queue_with_a_float_share_sends_nothing(env: Env) -> None:
-    control.add_queue(None, "third", weight=1)
-    control.add_queue(None, "fourth", weight=4)
+    control_queue("third", weight=1)
+    control_queue("fourth", weight=4)
     env.sync()
     shares = [r["share_pct"] for r in env.records().values()]
     assert any(s != int(s) for s in shares)  # 100/7 and the like
@@ -234,8 +235,8 @@ def test_prefect_down_keeps_the_last_queue_records(env: Env) -> None:
 
 
 def test_the_queue_of_a_ticket_for_each_of_the_four_ways(env: Env) -> None:
-    fast = control.add_queue(None, "fast").queue.id
-    slow = control.add_queue(None, "slow").queue.id
+    fast = control_queue("fast").queue.id
+    slow = control_queue("slow").queue.id
     control.assign(None, slow, projects=["web"])
     moved = env.ticket("api")
     control.assign(None, fast, tickets=[moved])

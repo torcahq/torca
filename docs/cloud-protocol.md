@@ -404,9 +404,9 @@ letters and digits), never by its name: a name, an old name, or anything else th
 
 | `name` | `args` | Same as |
 |---|---|---|
-| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; `name` null makes one up; up to 50 projects | `torca queue add`, `assign --project` |
+| `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; torca draws the name: a `name` from an older web app is accepted and not used, and the answer gives the drawn name; up to 50 projects | `torca queue add`, `assign --project` |
 | `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set` |
-| `queue.rename` | `{"queue", "name"}` | `torca queue rename` |
+| `queue.rename` | `{"queue", "name"}` | `torca queue rename`; refused for every queue (tags describe a queue) |
 | `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
 | `queue.pause` | `{"queue", "until": null}`; `until` null: until resumed | `torca pause queue:<q>`; a queue that is paused already keeps its pause |
