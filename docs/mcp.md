@@ -167,6 +167,8 @@ ones. `torca ticket show N --short` prints the same facts as text, or `--json` a
 Change: the default answer no longer holds the body and the other fields of the old long answer (`project`,
 `resolved`, `promotions` …); ask for the body with `include`, or use `torca ticket show --json` on the Bridge.
 
+`include: ["report"]` adds the report of a report or review ticket ([details](reports.md#reading-the-report-back)).
+
 ### Untrusted text
 
 Ticket bodies, summaries, logs, history and failure texts come from other people and other agents. Results give them as a fenced block after

@@ -10,13 +10,13 @@
 # torca
 
 **Put your computers on the night shift.** torca gives your tickets to AI coding agents on machines you already own, and
-brings back pull requests for you to review.
+brings back pull requests, reports and reviews for you to read.
 
 **Free and open source, forever:** download it, host it yourself, use it for anything. No account, no seat limit, no
 ticket limit. torca even builds itself: its own tickets run on torca.
 
 torca runs Claude Code on your own machines, using the account each machine is already signed in to. You write what you want as a ticket. A free machine runs the agent in a fresh checkout, your tests run, and the result
-waits for your review as a pull request. torca handles the queue, tickets that wait for each other, usage limits,
+waits for your review as a pull request (or a written report). torca handles the queue, tickets that wait for each other, usage limits,
 budgets and a fair share between pieces of work.
 
 > **Before you start:** the agent runs without a sandbox unless you [turn one on](https://github.com/torcahq/torca/blob/main/docs/sandbox.md): read the
@@ -79,6 +79,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 - [CLI reference](https://github.com/torcahq/torca/blob/main/docs/cli.md): the options of `torca`, help and the version
 - [A queue is one piece of work](https://github.com/torcahq/torca/blob/main/docs/feature-queues.md): queues and groups, with a feature over two repositories as the example
 - [Ticket queues](https://github.com/torcahq/torca/blob/main/docs/ticket-queues.md): named lines of ready tickets that people make, name and change
+- [Report and review tickets](https://github.com/torcahq/torca/blob/main/docs/reports.md): tickets that deliver a written answer, and what "pushes nothing" means
 - [Upgrading](https://github.com/torcahq/torca/blob/main/docs/upgrade.md), with where removed features went: [torca repos](https://github.com/torcahq/torca/blob/main/docs/removed-repos.md),
   [the merge gate](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)
 - [Release checklist](https://github.com/torcahq/torca/blob/main/docs/release-checklist.md)
@@ -95,7 +96,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 - **Quota is a pause, not a failure.** When a usage limit is hit, torca stops handing out work and resumes after the
   reset. Quota never marks a ticket as failed.
 - **You stay the reviewer.** Every job runs in a fresh checkout with time and turn limits, then your tests and lint,
-  and ends as a pull request. torca never merges or pushes to your base branch ([where the merge gate went](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)).
+  and ends as a pull request (a [report or review ticket](https://github.com/torcahq/torca/blob/main/docs/reports.md) ends as a written answer and pushes nothing). torca never merges or pushes to your base branch ([where the merge gate went](https://github.com/torcahq/torca/blob/main/docs/removed-gate.md)).
 - **No stored AI credentials.** Each machine uses the account already signed in on it.
   The agent's environment holds no forge or tracker tokens, but with no sandbox it can read files of the user it runs as
   ([security limits](https://github.com/torcahq/torca/blob/main/docs/operations.md#security-limits)).
