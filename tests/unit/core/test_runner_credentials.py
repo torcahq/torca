@@ -20,11 +20,12 @@ from tests.unit.core.test_job import (  # noqa: F401  (fixtures)
     state,
 )
 from torca.config.resolve import _runner_spec
-from torca.config.schema import TorcaConfig
+from torca.config.schema import HostConfig, TorcaConfig
 from torca.contracts.cause import Cause
-from torca.contracts.jobspec import RunnerSpec
+from torca.contracts.jobspec import JobSpec, RunnerSpec
 from torca.contracts.parts import Limits
 from torca.core.job import RunnerSetup, default_runner_factory
+from torca.flows import job as job_flow
 from torca.model import Outcome
 from torca.plugins import RunContext, RunnerRequest, RunnerResult
 
@@ -180,3 +181,30 @@ def test_the_key_is_redacted_in_output(
     assert KEY not in result.to_json()
     assert KEY not in caplog.text
     assert "[REDACTED]" in result.detail
+
+
+def test_the_sign_in_guard_does_not_decline_for_an_unresolvable_reference(
+    remote: str, tmp_path: Path
+) -> None:
+    """The job must fail once and name the reference: a declined job would be offered again."""
+    data = make_spec(remote).model_dump(by_alias=True)
+    for ref, probed, key in (
+        ("env:NO_SUCH_KEY", False, None),
+        ("env:GOOD_KEY", True, "claude|env:GOOD_KEY"),
+        ("host_login", True, None),
+    ):
+        data["runner"]["credentials"] = ref
+        data["runner"]["name"] = "claude"
+        ports = job_flow.PrefectJobPorts(
+            HostConfig.model_validate({"name": "test-host", "limit": 1}),
+            spec=JobSpec.model_validate(data),
+            state_dir=tmp_path / "state",
+            scratch=tmp_path / "scratch",
+            run_id="00000000-0000-0000-0000-000000000001",
+            environ={"GOOD_KEY": KEY},
+        )
+        assert bool(ports._probes()) is probed, ref
+        if key is not None:
+            assert ports._probe_keys() == {"claude": key}
+        if ref == "host_login":
+            assert ports._probe_keys() == {}

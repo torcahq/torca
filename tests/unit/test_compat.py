@@ -97,3 +97,12 @@ def test_a_runner_api_key_needs_a_worker_that_sends_it_to_the_agent() -> None:
             },
             own_version="1.10.0",
         )
+    # 1.10.1 is released without the field: it is held too.
+    with pytest.raises(PolicyRefused, match="version skew"):
+        check_compatibility(
+            {
+                "contract_major": CONTRACT_MAJOR,
+                "min_worker_version": required_worker_version(keyed),
+            },
+            own_version="1.10.1",
+        )

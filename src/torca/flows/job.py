@@ -213,7 +213,9 @@ class PrefectJobPorts:
 
     def _probes(self) -> dict[str, Callable[[], RunnerProbe]]:
         spec = self._spec
-        if spec is None:
+        if spec is None or not self._reference_resolves(spec.runner.credentials):
+            # A reference this worker cannot resolve is not a sign-in problem of the machine: no
+            # probe, so no decline; the job itself fails and names the reference.
             return {}
         setup = RunnerSetup(
             name=spec.runner.name,
@@ -225,6 +227,23 @@ class PrefectJobPorts:
         )
         factory = self._runner_factory
         return {spec.runner.name: lambda: factory(setup).probe()}
+
+    def _reference_resolves(self, ref: str) -> bool:
+        if ref == "host_login":
+            return True
+        try:
+            SecretResolver(environ=self._environ).resolve(ref)
+        except SecretError:
+            return False
+        return True
+
+    def _probe_keys(self) -> dict[str, str]:
+        """A runner with a key reference has a probe answer of its own, apart from the machine's
+        login (which the health checks read)."""
+        spec = self._spec
+        if spec is None or spec.runner.credentials == "host_login":
+            return {}
+        return {spec.runner.name: f"{spec.runner.name}|{spec.runner.credentials}"}
 
     def _pauses(self) -> list[Pause]:
         try:
@@ -243,7 +262,7 @@ class PrefectJobPorts:
             job=self._spec,
             pauses=self._pauses(),
         )
-        return run_guards(ctx, default_guards(self._state_dir, self._probes()))
+        return run_guards(ctx, default_guards(self._state_dir, self._probes(), self._probe_keys()))
 
     def decline(self, reason: str) -> None:
         """Try to put the run back (V4); in Release 1 that is refused and the flow ends the run

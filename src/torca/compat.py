@@ -45,8 +45,8 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     "queue_machines": "1.5.12.dev0",
     # ``[runners.<name>] credentials`` as a secret reference reaches the worker in the job spec
     # (RUNNER-KEY): an older worker ignores the field and would run the job with the machine's
-    # login. Released after 1.10.0.
-    "runner_credentials": "1.10.1.dev0",
+    # login. 1.10.1 is released without it, so the first version that has it is 1.11.0.
+    "runner_credentials": "1.11.0.dev0",
 }
 """Feature → the first torca version that understands it."""
 
