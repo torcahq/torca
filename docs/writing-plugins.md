@@ -25,7 +25,7 @@ repository, and `plugins/torca-runner-codex` is the example to copy:
 
 ```
 plugins/torca-runner-codex/
-  pyproject.toml            its own build, depends on `torca`
+  pyproject.toml            its own build, depends on `torca-cli`
   src/torca_runner_codex/   the runner (runner.py); __init__.py exports the class
   tests/                    its tests, fixtures and a RunnerConformance class
   docs/runner-codex.md      its document

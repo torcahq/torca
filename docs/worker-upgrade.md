@@ -10,7 +10,9 @@ torca --json worker upgrade --version 0.3.0
 ```
 
 It needs the worker service of [`torca worker service install`](worker-service.md). Without one it changes nothing
-and prints the steps to do by hand. It also refuses a `--version` lower than the Bridge's `min_worker_version`
+and prints the steps to do by hand. It installs the package `torca-cli`, which starts at 1.10: a `--version` before 1.10 is refused with the commands to do it
+by hand, and a host that still has the old package `torca` gets the commands to move it
+([Moving to 1.10](upgrade.md#moving-to-110)). It also refuses a `--version` lower than the Bridge's `min_worker_version`
 (set by `torca bridge apply`), so the Bridge must be reachable.
 
 ## Steps

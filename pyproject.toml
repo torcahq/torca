@@ -1,5 +1,5 @@
 [project]
-name = "torca"
+name = "torca-cli"
 dynamic = ["version"]
 description = "Ticket orchestration for AI coding agents, built on Prefect."
 readme = "README.md"
@@ -31,6 +31,7 @@ gateway = ["starlette>=0.40", "uvicorn>=0.30", "websockets>=15"]
 torca = "torca.cli.main:app"
 
 [project.urls]
+Homepage = "https://torcahq.com"
 Repository = "https://github.com/torcahq/torca"
 Issues = "https://github.com/torcahq/torca/issues"
 

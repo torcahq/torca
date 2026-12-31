@@ -7,7 +7,7 @@ Three schemes are supported:
   file must be a regular file owned by the current user with no group or other permission bits (mode
   0600 or 0400).
 * ``keyring:SERVICE/NAME``: the password stored in the OS keyring under ``SERVICE`` and ``NAME``
-  (needs the ``torca[keyring]`` extra and a keyring backend).
+  (needs the ``torca-cli[keyring]`` extra and a keyring backend).
 
 Every resolved value is registered with the process-wide redactor
 (:func:`torca.redact.get_redactor`), so it is replaced in every log and report that leaves the
@@ -47,13 +47,13 @@ class SecretError(ValueError):
 def import_keyring() -> ModuleType:
     """The optional ``keyring`` package, imported on first use.
 
-    Raises :class:`SecretError` naming the ``torca[keyring]`` extra when it is not installed.
+    Raises :class:`SecretError` naming the ``torca-cli[keyring]`` extra when it is not installed.
     """
     try:
         import keyring
     except ImportError:
         raise SecretError(
-            "the 'keyring' package is not installed; install the torca[keyring] extra"
+            "the 'keyring' package is not installed; install the torca-cli[keyring] extra"
         ) from None
     return keyring
 

@@ -414,6 +414,10 @@ def upgrade(
         raise typer.BadParameter(str(exc), param_hint="--timeout") from None
     system = service_system()
     kind = _service_present(system)
+    try:
+        upgrading.check_target(version)
+    except upgrading.UpgradeError as exc:
+        raise PolicyRefused(str(exc)) from None
     if kind is None:
         typer.echo("this host runs no worker service; upgrade it by hand:", err=True)
         for line in upgrading.manual_steps(version):

@@ -69,7 +69,7 @@ token = "keyring:torca/gh"
 - **Use `file:`** (the default) on headless servers and for services started without a desktop session: they usually
   have no keyring, or cannot unlock it.
 
-`--keyring` needs the `keyring` extra (`torca[keyring]`). Without a usable keyring backend it writes nothing, exits 4
+`--keyring` needs the `keyring` extra (`torca-cli[keyring]`). Without a usable keyring backend it writes nothing, exits 4
 and says to use the file storage. The process that reads the token must be able to open the same keyring, as the same
 user. `torca backup` does not include keyring entries: after a restore on another machine, connect again. With
 `--keyring`, `secret_path` in the `--json` output holds the reference.
