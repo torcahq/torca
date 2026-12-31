@@ -61,7 +61,7 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 
 | Agent | Runner `type` | Notes |
 |---|---|---|
-| Claude | `claude_agent` | the default; uses the account each machine is already signed in to (an API key set in `credentials` is not passed to jobs yet) |
+| Claude | `claude_agent` | the default; uses the account each machine is already signed in to, or an API key if you set one in `credentials` |
 | [Codex CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-codex/docs/runner-codex.md) | `codex_cli` | not yet verified against a real run |
 | [Gemini CLI](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-gemini/docs/runner-gemini.md) | `gemini_cli` | not yet run against the real binary; needs a paid or Code Assist login |
 | [Any command](https://github.com/torcahq/torca/blob/main/plugins/torca-runner-shell/docs/runners-shell.md) | `shell` | your own script, or a tool such as Aider or OpenHands started by a command |

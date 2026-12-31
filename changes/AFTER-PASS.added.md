@@ -1,1 +1,0 @@
-A ticket can wait for a review to say PASS: `after_pass` (in a story file, `ticket add --after-pass`, `--json` and `ticket edit`) keeps the ticket waiting after a BLOCK, while a plain `after` starts on any finished review. Only a `review` ticket can be named, and `ticket show` and `work_stuck` say what the review said.

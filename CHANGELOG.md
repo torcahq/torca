@@ -6,6 +6,31 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.11.0 (2026-12-31)
+
+## Before you upgrade
+
+- Upgrade the Bridge first, then the workers ([Upgrading](docs/upgrade.md)). The Bridge's store gains a few columns and one table; `torca bridge upgrade` backs it up first.
+- Upgrade every worker before you add a `report` or `review` ticket.
+- If a runner sets `credentials` to a secret reference, workers older than 1.11.0 are held until they are upgraded.
+
+## Added
+
+- A ticket can wait for a review to say PASS: `after_pass` (in a story file, `ticket add --after-pass`, `--json` and `ticket edit`) keeps the ticket waiting after a BLOCK, while a plain `after` starts on any finished review. Only a `review` ticket can be named, and `ticket show` and `work_stuck` say what the review said. (AFTER-PASS)
+- A new page, [A queue is one piece of work](docs/feature-queues.md), says what a queue and a group are with a feature over two repositories as the example; it is linked from the README, `ticket-queues.md` and `writing-tickets.md`. `ticket-queues.md` now describes `blocked`, `stuck` and `needs attention`, says that a blocked ticket can be cancelled, and no longer says that a failed verify pauses a repository. (QUEUE-DOCS)
+- Report and review tickets have a page: `docs/reports.md` covers `delivers`, `from_ref`, the verdict, the 8 KB limit, reading the report back, and exactly what "pushes nothing" promises. The README no longer says every ticket becomes a pull request. (REPORT-DOCS)
+- A ticket can say what it delivers (`delivers`: change, report or review) and, for a report or review, the base of the range it reads (`from_ref`): in a story file, `ticket add --delivers/--from-ref`, `--json -` lines and `ticket edit` (before its first run). Files without them give `change` tickets as before. (REPORT-INPUT)
+- A report or review ticket runs as a job that publishes nothing: no push, no pull request, no verify, and a read-only token for its repository. (REPORT-JOB)
+- A finished report or review makes its ticket `done` and keeps the answer; a review also records PASS or BLOCK, and BLOCK flags the ticket for attention. (REPORT-RESULT)
+- A ticket's report and verdict can be read: `torca ticket show` prints them, `ticket list` and `tickets_list` carry `delivers` and `verdict`, and `ticket_show` takes `include: ["report"]`. (REPORT-SHOW)
+- Tickets can record what they deliver (a change, a report or a review) and keep their reports and verdict. (REPORT-STORE)
+- The cloud `ticket` record carries `delivers` and `verdict` (section `tickets`), and the GitHub issue comment of a finished review says "the review says PASS" or "BLOCK" (never the report text). (REPORT-SYNC)
+
+## Changed
+
+- A runner's `credentials` setting (an API-key secret reference) now reaches the worker, which resolves it with its own secrets and runs the agent with that key; a worker too old to know it is held by the Bridge and `torca doctor` says why, and a reference a worker cannot resolve fails the job at once, naming it. The worker's periodic health check and its sticky auth flag know the runner's reference too, so a host with the key and no login takes jobs, and a bad key does not block host-login jobs of that runner, nor the reverse. (RUNNER-KEY)
+
+
 # torca 1.10.1 (2026-12-31)
 
 ## Added
