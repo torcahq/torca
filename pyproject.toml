@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "Ticket orchestration for AI coding agents, built on Prefect."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=42",
