@@ -219,7 +219,7 @@ def test_the_default_queue_cannot_be_closed(store: Store) -> None:
     assert shown("default")["closed_at"] is None
 
 
-def test_a_blocked_ticket_stops_a_close_by_hand_but_not_the_step(store: Store) -> None:
+def test_a_blocked_ticket_stops_a_close_by_hand_and_the_step(store: Store) -> None:
     run("queue", "add", "mine")
     (a,) = hand("mine")
     state(store, a, ItemState.BLOCKED)
@@ -227,10 +227,63 @@ def test_a_blocked_ticket_stops_a_close_by_hand_but_not_the_step(store: Store) -
     (b,) = hand("job")
     state(store, b, ItemState.BLOCKED)
     sweep(store)
-    assert shown("job")["closed_at"] is not None
-    state(store, b, ItemState.READY)  # unblocked: a ticket is back in the closed queue
+    assert shown("job")["closed_at"] is None
+
+
+@pytest.mark.parametrize("stuck", [ItemState.BLOCKED, ItemState.RETRY])
+def test_a_queue_with_a_blocked_or_retry_ticket_stays_open_until_it_is_cancelled(
+    store: Store, stuck: ItemState
+) -> None:
+    a, b = hand("job", 2)
+    state(store, a, ItemState.DONE)
+    state(store, b, stuck)
+    sweep(store)
     sweep(store)
     assert shown("job")["closed_at"] is None
+    assert events("job").count("close") == 0
+    if stuck is ItemState.RETRY:
+        result = run("ticket", "cancel", str(b))
+        assert result.exit_code == 0, result.output
+    else:
+        # `ticket cancel` has no transition from blocked yet (model.py, GAP in the pull request).
+        state(store, b, ItemState.CANCELLED)
+    sweep(store)
+    assert shown("job")["closed_at"] is not None
+    assert events("job").count("close") == 1
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        (ItemState.DONE, ItemState.DONE),
+        (ItemState.CANCELLED, ItemState.CANCELLED),
+        (ItemState.DONE, ItemState.CANCELLED),
+    ],
+)
+def test_done_and_cancelled_tickets_close_the_queue_with_one_event(
+    store: Store, ends: tuple[ItemState, ItemState]
+) -> None:
+    ids = hand("job", 2)
+    for ticket_id, end in zip(ids, ends, strict=True):
+        state(store, ticket_id, end)
+    sweep(store)
+    sweep(store)
+    assert shown("job")["closed_at"] is not None
+    assert events("job").count("close") == 1
+
+
+def test_a_queue_closed_with_a_blocked_ticket_opens_once(store: Store) -> None:
+    a, b = hand("job", 2)
+    state(store, a, ItemState.DONE)
+    state(store, b, ItemState.DONE)
+    sweep(store)
+    assert shown("job")["closed_at"] is not None  # as an older torca left it
+    state(store, b, ItemState.BLOCKED)
+    sweep(store)
+    assert shown("job")["closed_at"] is None
+    assert events("job")[-1] == "reopen"
+    sweep(store)
+    assert events("job").count("reopen") == 1
     assert events("job")[-1] == "reopen"
 
 
