@@ -1,7 +1,7 @@
 """``torca worker upgrade`` with real ``uv``: a local wheel index with a good and a bad build.
 
-The wheels are small stand-ins named ``torca-cli``: their ``torca`` command answers ``--version`` and
-``worker check`` (exit 0 for a good build, 4 for a bad one), so the installer, the check of the
+The wheels are small stand-ins named ``torca-cli``: their ``torca`` command answers ``--version``
+and ``worker check`` (exit 0 for a good build, 4 for a bad one), so the installer, the check of the
 new executable and the rollback run for real without building torca itself. ``uv`` installs into
 a temporary tool folder, offline, from the local index only.
 """
@@ -64,8 +64,8 @@ def _wheel(folder: Path, version: str, *, healthy: bool) -> Path:
 
 @pytest.fixture
 def uv_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A private uv tool folder with stand-in torca-cli 1.10.0 installed; the index has 1.11.0 (good)
-    and 1.12.0 (its check fails)."""
+    """A private uv tool folder with stand-in torca-cli 1.10.0 installed; the index has 1.11.0
+    (good) and 1.12.0 (its check fails)."""
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is not installed, so no wheel can be installed")
