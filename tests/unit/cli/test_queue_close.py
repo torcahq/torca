@@ -241,12 +241,8 @@ def test_a_queue_with_a_blocked_or_retry_ticket_stays_open_until_it_is_cancelled
     sweep(store)
     assert shown("job")["closed_at"] is None
     assert events("job").count("close") == 0
-    if stuck is ItemState.RETRY:
-        result = run("ticket", "cancel", str(b))
-        assert result.exit_code == 0, result.output
-    else:
-        # `ticket cancel` has no transition from blocked yet (model.py, GAP in the pull request).
-        state(store, b, ItemState.CANCELLED)
+    result = run("ticket", "cancel", str(b))
+    assert result.exit_code == 0, result.output
     sweep(store)
     assert shown("job")["closed_at"] is not None
     assert events("job").count("close") == 1

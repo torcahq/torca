@@ -348,6 +348,11 @@ def test_requeue_and_cancel_refuse_wrong_states(store: Store) -> None:
     assert result.exit_code == 1
     assert "cannot requeue" in result.stderr
     tracker.release(ref_of(1), "c", "blocked", "no", "attempt")
+    tracker.requeue(ref_of(1))
+    tracker.set_state(ref_of(1), ItemState.CANCELLED)
+    assert run("cancel", "1").exit_code == 0  # cancelling again changes nothing
+    with store.transaction() as db:
+        db.execute("UPDATE tickets SET state = 'done' WHERE id = 1")
     assert run("cancel", "1").exit_code == 1
 
 
@@ -635,3 +640,49 @@ def test_cancel_in_review_leaves_the_pull_request(store: Store) -> None:
     ticket = store.get_ticket(1)
     assert ticket is not None
     assert ticket.state is ItemState.CANCELLED
+
+
+def _blocked_ticket(store: Store, pr_url: str | None = None) -> None:
+    add()
+    tracker = TicketsTracker(store=store)
+    item = tracker.get(ref_of(1))
+    assert item is not None
+    assert tracker.claim(item, "c", 1).ok
+    tracker.set_state(ref_of(1), ItemState.RUNNING)
+    if pr_url:
+        tracker.link_pr(ref_of(1), pr_url)
+    tracker.set_state(ref_of(1), ItemState.BLOCKED)
+
+
+def test_cancel_blocked_is_one_state_event_and_starts_no_run(
+    store: Store, prefect: FakePrefectIO
+) -> None:
+    _blocked_ticket(store)
+    before = len(store.ticket_events(1))
+
+    out = ok("cancel", "1")
+
+    assert "ticket 1 is cancelled" in out
+    assert "left as they are" not in out
+    ticket = store.get_ticket(1)
+    assert ticket is not None
+    assert ticket.state is ItemState.CANCELLED
+    events = store.ticket_events(1)[before:]
+    assert [(e.kind, e.data) for e in events] == [("state", {"from": "blocked", "to": "cancelled"})]
+    assert ticket.runs == 1
+
+
+def test_cancel_blocked_leaves_the_pull_request_and_requeue_keeps_the_counts(
+    store: Store,
+) -> None:
+    _blocked_ticket(store, "https://example.com/example-org/api/pull/7")
+    failures = store.get_ticket(1)
+    assert failures is not None
+
+    out = ok("cancel", "1")
+
+    assert "https://example.com/example-org/api/pull/7 and its branch are left as they are" in out
+    assert json.loads(ok("requeue", "1", "--json")) == {"id": 1, "state": "ready"}
+    again = store.get_ticket(1)
+    assert again is not None
+    assert (again.attempts, again.infra_failures) == (failures.attempts, failures.infra_failures)
