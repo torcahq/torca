@@ -551,20 +551,28 @@ def share_pct(queue: Queue, queues: Iterable[Queue]) -> float:
 # ---------------------------------------------------------------------------------- changes
 
 
-def _make_default(db: sqlite3.Connection, queue_id: str, now: datetime, actor: str) -> str | None:
-    """Move the default flag to ``queue_id``; the id of the queue that had it."""
+def _make_default(
+    db: sqlite3.Connection,
+    queue_id: str,
+    now: datetime,
+    actor: str,
+    rng: random.Random | None = None,
+) -> tuple[str | None, str | None]:
+    """Move the default flag to ``queue_id``; the id of the queue that had it, and the name it was
+    given when it was called ``default`` (only the default queue may have that name, and a queue
+    cannot be renamed by hand, so it gets a drawn name; ``default`` is not kept as an alias)."""
     before = _default(db)
-    if before is not None and before.name == rules.DEFAULT_NAME:
-        raise QueueConflict(
-            f"queue {rules.DEFAULT_NAME!r} would no longer be the default queue, and only the "
-            f"default queue may have that name: rename it first (queue rename "
-            f"{rules.DEFAULT_NAME} <new>)"
-        )
+    drawn: str | None = None
     if before is not None:
         db.execute("UPDATE queues SET is_default = 0 WHERE id = ?", (before.id,))
+        if before.name == rules.DEFAULT_NAME:
+            drawn = rules.generate_name(_taken(db, now), rng or random.SystemRandom())
+            db.execute("DELETE FROM queue_aliases WHERE name = ?", (drawn,))
+            db.execute("UPDATE queues SET name = ? WHERE id = ?", (drawn, before.id))
+            _event(db, before.id, now, actor, "rename", {"name": before.name}, {"name": drawn})
         _touch(db, before.id, now, actor)
     db.execute("UPDATE queues SET is_default = 1 WHERE id = ?", (queue_id,))
-    return None if before is None else before.id
+    return (None if before is None else before.id), drawn
 
 
 def _insert(
@@ -670,13 +678,16 @@ def add_queue(
         if base is not None:
             db.execute("UPDATE queues SET base = ? WHERE id = ?", (base, queue_id))
         old: dict[str, Any] = {}
+        renamed_to: str | None = None
         if default:
-            old["default_was"] = _make_default(db, queue_id, now, actor)
+            old["default_was"], renamed_to = _make_default(db, queue_id, now, actor, rng)
         queue = _get(db, queue_id)
         _event(db, queue_id, now, actor, "add", old, queue.settings())
         detail: dict[str, Any] = {}
         if old.get("default_was") is not None:
             detail["default_was"] = old["default_was"]
+        if renamed_to is not None:
+            detail["default_renamed_to"] = renamed_to
         if projects:
             assigned = _assign_in(db, queue, None, projects, (), now, actor, config)
             detail.update(assigned.detail)
@@ -696,6 +707,7 @@ def set_queue(
     budget: Mapping[str, float | None] | None = None,
     actor: str,
     guard: Guard | None = None,
+    rng: random.Random | None = None,
 ) -> Change:
     """Change a queue's settings; ``budget`` maps some of :data:`torca.queues.BUDGET_KEYS` to a
     cap or ``None`` (no cap); ``default`` moves the default flag to it. ``machines``
@@ -738,9 +750,10 @@ def set_queue(
             have.setdefault(key, None)
         new = {k: v for k, v in wanted.items() if have[k] != v}
         old = {k: have[k] for k in new}
+        renamed_to: str | None = None
         if default and not queue.is_default:
             old["default"], new["default"] = False, True
-            old["default_was"] = _make_default(db, queue.id, now, actor)
+            old["default_was"], renamed_to = _make_default(db, queue.id, now, actor, rng)
         if not new:
             return Change(queue, False, alias)
         columns = {k: v for k, v in new.items() if k in ("priority", "weight", "max_running")}
@@ -758,7 +771,10 @@ def set_queue(
                 db.execute(f"UPDATE queues SET {key} = ? WHERE id = ?", (new[key], queue.id))  # noqa: S608
         _touch(db, queue.id, now, actor)
         _event(db, queue.id, now, actor, "set", old, new)
-        return Change(_get(db, queue.id), True, alias, detail={"old": old, "new": new})
+        detail: dict[str, Any] = {"old": old, "new": new}
+        if renamed_to is not None:
+            detail["default_renamed_to"] = renamed_to
+        return Change(_get(db, queue.id), True, alias, detail=detail)
 
 
 def rename_queue(
@@ -1352,7 +1368,7 @@ def _ensure_routes(
                 actor=CONFIG_ACTOR,
             )
             if make_default:
-                _make_default(db, queue_id, now, CONFIG_ACTOR)
+                _make_default(db, queue_id, now, CONFIG_ACTOR, rng)
                 has_default = True
             queue = _get(db, queue_id)
             _event(db, queue_id, now, CONFIG_ACTOR, "add", {}, {**queue.settings(), "route": route})
@@ -1375,7 +1391,7 @@ def _ensure_routes(
                 now=now,
                 actor=CONFIG_ACTOR,
             )
-            _make_default(db, queue_id, now, CONFIG_ACTOR)
+            _make_default(db, queue_id, now, CONFIG_ACTOR, rng)
             queue = _get(db, queue_id)
             _event(db, queue_id, now, CONFIG_ACTOR, "add", {}, queue.settings())
             made.append(queue)

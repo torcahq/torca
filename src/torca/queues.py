@@ -49,7 +49,7 @@ RESERVED = frozenset({"new", "all", "any", "none", "queue", "held"})
 ALIAS_KEEP = timedelta(days=30)
 #: How long a deleted queue can be restored; its name stays reserved in that time.
 RESTORE_KEEP = timedelta(days=7)
-#: Drawn names tried before ``queue-<n>``.
+#: Drawn names tried before a number is added to a drawn pair.
 NAME_TRIES = 40
 ID_PREFIX = "q_"
 ID_LENGTH = 6

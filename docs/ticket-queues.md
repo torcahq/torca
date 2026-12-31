@@ -379,9 +379,10 @@ other queue can take it in that time.
 
 ## The default queue
 
-There is always exactly one default queue. It can be renamed and changed, but not deleted.
-`torca queue set <q> --default` makes another queue the default. A queue named `default` must be renamed before
-another queue becomes the default, since only the default queue may have that name.
+There is always exactly one default queue. It can be changed, but not deleted.
+`torca queue set <q> --default` makes another queue the default. Only the default queue may be named `default`, so
+when the old default has that name, torca gives it a drawn two-word name (the answer says which, as
+`default_renamed_to`; `default` is not kept as an alias).
 
 ## Closing a queue
 
