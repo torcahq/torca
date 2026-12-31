@@ -48,7 +48,7 @@ from torca.model import (
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
-from torca.queue_spec import QueueRef
+from torca.queue_spec import NEW, QueueRef, QueueSpec
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
 from torca.tracker_priority import tracker_value
@@ -480,7 +480,7 @@ def _add(
     fresh: auto_queue.NewQueue | None = None,
 ) -> AddView:
     """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user. ``fresh``
-    is the one new queue of a call whose tickets say ``queue: new``."""
+    is the one new queue of a call, for tickets that say ``queue: new`` or name none."""
     address = None
     if ticket.repo not in ctx.config.projects:
         if not _is_address(ticket.repo):
@@ -523,10 +523,14 @@ def _add(
                     ctx.config.projects[name] = found
             row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
             used: list[QueueUse] = []
+            if spec is None and created and queue_store.person_queue_in(db, ticket.repo) is None:
+                # No queue named: the call gets one new queue (QUEUE-NO-DEFAULT); a repository
+                # a person gave a queue keeps its tickets there.
+                spec = QueueSpec(name=NEW)
             if spec is not None and created:
                 generated = spec.is_new
                 if spec.is_new:
-                    drawn = fresh if fresh is not None else auto_queue.NewQueue()
+                    drawn = fresh or auto_queue.NewQueue()
                     try:
                         spec = drawn.resolve(db, spec, now)
                     except queue_store.QueueConflict as error:
@@ -550,10 +554,11 @@ def _add(
                 queue_name: str | None = hand.queue.name
                 if hand.created and made is not None:
                     made.add(hand.queue.id)
-            elif spec is not None:
-                queue_name = _queue_name(ctx, row)
             else:
-                queue_name = None
+                # The ticket exists, or its repository has a queue a person gave it.
+                queue_name = _queue_name(ctx, row)
+                if created and queue_name is not None:
+                    used = [QueueUse(name=queue_name, created=False)]
     except BaseException:
         if drawn is not None:
             drawn.forget()
@@ -638,7 +643,7 @@ def add_lines(
     """
     ctx = _open(config_path)
     made: set[str] = set()
-    fresh = auto_queue.NewQueue()  # the one new queue of lines that say `queue: new`
+    fresh = auto_queue.NewQueue()  # the one new queue of the call
     used: dict[str, QueueUse] = {}
     failed: dict[str, int] = {}  # external_ref of a failed line -> its number
     added: set[str] = set()
@@ -842,6 +847,8 @@ def edit(
                     f'no queue "{edit.queue}"; use a queue that exists (torca queue list)'
                 ) from None
             if queue.name != old_queue:
+                if queue.is_default:
+                    raise TicketError(queue_store.DEFAULT_REFUSED)
                 changes["queue"] = {"old": old_queue, "new": queue.name}
                 move_to = queue.id
         if not changes:

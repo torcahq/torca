@@ -56,6 +56,7 @@ __all__ = [
     "line_in_store",
     "line_places",
     "list_queues",
+    "person_queue_in",
     "project_queue_in",
     "queue_events",
     "queue_id_of_item",
@@ -72,6 +73,12 @@ __all__ = [
     "unassign_project_in",
 ]
 
+#: Why the catch-all queue cannot be chosen.
+DEFAULT_REFUSED = (
+    "there is no default queue to choose: every call that adds tickets makes a queue of its own "
+    "(add more tickets with `torca ticket add ... --queue NAME`), and `torca queue assign NAME "
+    "--project REPO` gives a repository a queue"
+)
 #: Who made the queues of the configured routes.
 CONFIG_ACTOR = "torca:config"
 #: Who makes the queues of projects at the upgrade to one rule.
@@ -384,6 +391,8 @@ class QueueMap:
     projects: dict[str, str]
     tickets: dict[int, str]
     config: TorcaConfig
+    #: Deleted queues that finished tickets still point at, by ticket id.
+    gone: dict[int, Queue] = field(default_factory=dict)
 
     def route_of(self, ticket: Ticket) -> str:
         project = self.config.projects.get(ticket.project)
@@ -408,7 +417,10 @@ class QueueMap:
         return self.queues[chosen]
 
     def of(self, ticket: Ticket) -> Queue:
-        """The queue of ``ticket``: see :func:`torca.queues.pick_queue`."""
+        """The queue of ``ticket``: see :func:`torca.queues.pick_queue`. A finished ticket of a
+        deleted queue stays in it."""
+        if ticket.id in self.gone and ticket.state in FINISHED_STATES:
+            return self.gone[ticket.id]
         chosen = rules.pick_queue(
             self.tickets.get(ticket.id),
             self.projects.get(ticket.project),
@@ -452,7 +464,18 @@ def _queue_map(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
         for r in db.execute("SELECT * FROM ticket_queues")
         if r["queue_id"] in live
     }
-    return QueueMap(live, default, by_route, projects, tickets, config)
+    gone: dict[int, Queue] = {}
+    deleted = {
+        q.id: q
+        for q in map(_queue, db.execute("SELECT * FROM queues WHERE deleted_at IS NOT NULL"))
+    }
+    if deleted:
+        gone = {
+            r["ticket_id"]: deleted[r["queue_id"]]
+            for r in db.execute("SELECT * FROM ticket_queues")
+            if r["queue_id"] in deleted
+        }
+    return QueueMap(live, default, by_route, projects, tickets, config, gone)
 
 
 def queue_map_in(db: sqlite3.Connection, config: TorcaConfig) -> QueueMap:
@@ -827,8 +850,17 @@ def rename_queue(
         return Change(_get(db, queue.id), True, alias, detail={"old_name": queue.name})
 
 
-def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = None) -> Change:
-    """Delete a queue (softly): its projects and moved tickets go to the default queue."""
+def delete_queue(
+    store: Store,
+    ref: str,
+    *,
+    actor: str,
+    config: TorcaConfig,
+    guard: Guard | None = None,
+) -> Change:
+    """Delete a queue (softly). Refused while it has a ticket that is not done or cancelled, and
+    the catch-all queue. The projects stored in it go back to their route; finished tickets keep
+    pointing at the deleted queue, so its record stays true."""
     now = store.clock()
     with store.transaction() as db:
         queue, alias = _find(db, ref, now)
@@ -836,11 +868,15 @@ def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = No
             guard(queue)
         if queue.is_default:
             raise QueueConflict(
-                f"queue {queue.name!r} is the default queue and cannot be deleted; "
-                "make another queue the default first (queue set <q> --default)"
+                f"queue {queue.name!r} holds the tickets that have no queue of their own and "
+                "cannot be deleted"
             )
-        default = _default(db)
-        assert default is not None  # noqa: S101 - the queue above is live and not the default
+        if busy := _tickets_by_queue(db, config, OPEN_STATES).get(queue.id):
+            raise QueueConflict(
+                f"queue {queue.name!r} has {busy} ticket(s) that are not done or cancelled: "
+                "move them with `torca queue assign <queue> --ticket <id>` or stop them with "
+                "`torca ticket cancel <id>`, then delete the queue"
+            )
         projects = [
             r[0]
             for r in db.execute(
@@ -848,24 +884,29 @@ def delete_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = No
                 (queue.id,),
             )
         ]
-        tickets = [
-            r[0]
-            for r in db.execute(
-                "SELECT ticket_id FROM ticket_queues WHERE queue_id = ? ORDER BY ticket_id",
-                (queue.id,),
-            )
-        ]
-        for table in ("project_queues", "ticket_queues"):
-            db.execute(
-                f"UPDATE {table} SET queue_id = ? WHERE queue_id = ?",  # noqa: S608 - constants
-                (default.id, queue.id),
-            )
+        # Finished tickets that reach this queue only through a project keep naming it.
+        lookup = _queue_map(db, config)
+        for (ticket_id,) in db.execute(
+            "SELECT id FROM tickets WHERE state IN (?, ?)", tuple(s.value for s in FINISHED_STATES)
+        ).fetchall():
+            ticket = Store.find_ticket(db, ticket_id)
+            if (
+                ticket is not None
+                and ticket.id not in lookup.tickets
+                and ticket.id not in lookup.gone
+                and lookup.of(ticket).id == queue.id
+            ):
+                db.execute(
+                    "INSERT INTO ticket_queues (ticket_id, queue_id) VALUES (?, ?)",
+                    (ticket.id, queue.id),
+                )
+        db.execute("DELETE FROM project_queues WHERE queue_id = ?", (queue.id,))
         db.execute(
             "UPDATE queues SET deleted_at = ?, deleted_by = ? WHERE id = ?",
             (_stamp(now), actor, queue.id),
         )
         _touch(db, queue.id, now, actor)
-        moved = {"projects": projects, "tickets": tickets, "moved_to": default.id}
+        moved = {"projects": projects, "tickets": [], "moved_to": None}
         _event(db, queue.id, now, actor, "delete", moved, {"deleted": True})
         return Change(_get(db, queue.id), True, alias, detail=moved)
 
@@ -898,10 +939,17 @@ def restore_queue(store: Store, ref: str, *, actor: str, guard: Guard | None = N
         projects = [
             p
             for p in moved.get("projects", [])
-            if db.execute(
-                "UPDATE project_queues SET queue_id = ? WHERE project = ? AND queue_id = ?",
-                (queue.id, p, moved_to),
-            ).rowcount
+            if (
+                db.execute(
+                    "INSERT OR IGNORE INTO project_queues (project, queue_id) VALUES (?, ?)",
+                    (p, queue.id),
+                ).rowcount
+                if moved_to is None
+                else db.execute(
+                    "UPDATE project_queues SET queue_id = ? WHERE project = ? AND queue_id = ?",
+                    (queue.id, p, moved_to),
+                ).rowcount
+            )
         ]
         waiting = tuple(s.value for s in MOVABLE_STATES)
         tickets = [
@@ -961,9 +1009,13 @@ def assign_queue(
 ) -> Change:
     """Store ``projects`` in the queue ``ref`` and move ``tickets`` to it, in one transaction.
 
+    The catch-all queue is never the queue a person gave a project: ``projects`` assigned to it
+    forget their stored queue instead (the undo of an assign sends that).
+
     The caller checks that the projects exist; each ticket must exist and be held or ready. With
     ``config``, ``detail`` also holds ``old_projects`` and ``old_tickets``: the queue each one was
-    in before (by :meth:`QueueMap.of`, so also when no person had chosen it), for an undo.
+    in before, for an undo: a ticket's by :meth:`QueueMap.of`, a project's the one a person gave
+    it, else the catch-all.
     """
     now = store.clock()
     with store.transaction() as db:
@@ -999,11 +1051,22 @@ def _assign_in(
     before: dict[str, dict[str, str]] = {}
     if config is not None and (project_list or found):
         lookup = _queue_map(db, config)
-        before["projects"] = {p: lookup.project_queue(p).id for p in project_list}
+        # A project no person gave a queue has the catch-all as its old one, also when its
+        # route has a queue: assigning it back there forgets the stored queue.
+        before["projects"] = {p: person_queue_in(db, p) or lookup.default.id for p in project_list}
         before["tickets"] = {str(t.id): lookup.of(t).id for t in found}
     old: dict[str, Any] = {}
     new: dict[str, Any] = {}
     detail: dict[str, Any] = {}
+    if queue.is_default:
+        gone = [
+            p for p in project_list if unassign_project_in(db, p, now=now, actor=actor) is not None
+        ]
+        if gone:
+            detail["projects"] = sorted(gone)
+            if before:
+                detail["old_projects"] = {p: before["projects"][p] for p in sorted(gone)}
+        project_list = []
     moved = _assign(db, "project_queues", "project", project_list, queue, now, actor)
     if moved:
         old["projects"], new["projects"] = moved, dict.fromkeys(moved, queue.id)
@@ -1017,7 +1080,7 @@ def _assign_in(
         if before:
             detail["old_tickets"] = {t: before["tickets"][t] for t in sorted(moved, key=int)}
     if not new:
-        return Change(queue, False, alias)
+        return Change(queue, bool(detail), alias, detail=detail)
     _event(db, queue.id, now, actor, "assign", old, new)
     if "tickets" in new and queue.closed_at is not None:
         _reopen_in(db, queue, now, actor)
@@ -1052,15 +1115,15 @@ def _unknown(db: sqlite3.Connection, name: str, now: datetime) -> str:
 
 
 def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -> str | None:
-    """Why a hand-over naming ``spec`` would be refused (no queue has the name), or ``None``.
-    Writes nothing."""
+    """Why a hand-over naming ``spec`` would be refused (no queue has the name, or it is the
+    catch-all), or ``None``. Writes nothing."""
     if spec.is_new:
         return None
     try:
-        _find(db, spec.name, now)
+        queue, _ = _find(db, spec.name, now)
     except QueueNotFound:
         return _unknown(db, spec.name, now)
-    return None
+    return DEFAULT_REFUSED if queue.is_default else None
 
 
 def _ensure_in(
@@ -1080,6 +1143,8 @@ def _ensure_in(
     except QueueNotFound:
         pass
     else:
+        if queue.is_default:
+            raise QueueConflict(DEFAULT_REFUSED)
         settings = queue.settings()
         settings.setdefault("base", None)
         settings.setdefault("tags", [])
@@ -1174,6 +1239,8 @@ def assign_project_in(
     """:func:`assign_queue` of one project inside a transaction the caller holds (``torca project
     set --queue``: the same change as ``torca queue assign <q> --project <p>``)."""
     queue, alias = _find(db, ref, now)
+    if queue.is_default:
+        raise QueueConflict(DEFAULT_REFUSED)
     return _assign_in(db, queue, alias, [project], (), now, actor, config)
 
 
@@ -1189,6 +1256,17 @@ def project_queue_in(db: sqlite3.Connection, config: TorcaConfig, project: str) 
 def stored_project_queue_in(db: sqlite3.Connection, project: str) -> str | None:
     """The queue id a person stored for ``project``, or ``None``."""
     row = db.execute("SELECT queue_id FROM project_queues WHERE project = ?", (project,)).fetchone()
+    return None if row is None else str(row["queue_id"])
+
+
+def person_queue_in(db: sqlite3.Connection, project: str) -> str | None:
+    """The queue a person gave ``project``, where its new tickets go, or ``None``. A stored
+    catch-all queue does not count: deleting a queue used to move its projects there."""
+    row = db.execute(
+        "SELECT p.queue_id FROM project_queues p JOIN queues q ON q.id = p.queue_id"
+        " WHERE p.project = ? AND q.is_default = 0",
+        (project,),
+    ).fetchone()
     return None if row is None else str(row["queue_id"])
 
 
@@ -1254,7 +1332,7 @@ def close_queue(
     actor: str,
     guard: Guard | None = None,
 ) -> Change:
-    """Close any queue by hand but the default queue; refused while it has a ticket that is not
+    """Close any queue by hand but the catch-all queue; refused while it has a ticket that is not
     done or cancelled. Nothing is deleted. A queue that is closed already is left as it is."""
     now = store.clock()
     with store.transaction() as db:
@@ -1262,7 +1340,7 @@ def close_queue(
         if guard is not None:
             guard(queue)
         if queue.is_default:
-            raise QueueConflict(f"queue {queue.name!r} is the default queue and cannot be closed")
+            raise QueueConflict(f"queue {queue.name!r} is the catch-all queue and cannot be closed")
         if queue.closed_at is not None:
             return Change(queue, False, alias)
         if (n := _tickets_by_queue(db, config, OPEN_STATES).get(queue.id, 0)) > 0:

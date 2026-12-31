@@ -150,10 +150,12 @@ def _add_lines(config_path: str | None, default_repo: str | None = None) -> None
 
 
 def _queue_lines(queues: list[control.QueueUse]) -> None:
-    """One line per queue the call made, and one for each whose given details were not applied."""
+    """One line per queue the call used (made or not) with how to put more tickets in it, and one
+    for each whose given details were not applied."""
     for use in queues:
-        if use.created:
-            typer.echo(redact(f"made queue {_clean(use.name)}"))
+        name = _clean(use.name)
+        typer.echo(redact(f"{'made queue' if use.created else 'queue'} {name}"))
+        typer.echo(redact(f"  more tickets in it: torca ticket add ... --queue {name}"))
         if use.settings_kept:
             typer.echo(
                 redact(

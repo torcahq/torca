@@ -217,7 +217,7 @@ def test_close_by_hand(store: Store) -> None:
 def test_the_default_queue_cannot_be_closed(store: Store) -> None:
     result = run("queue", "close", "default")
     assert result.exit_code == 1
-    assert "default queue" in result.output
+    assert "catch-all queue" in result.output
     assert shown("default")["closed_at"] is None
 
 

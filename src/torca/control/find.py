@@ -132,7 +132,7 @@ def find_tickets(
             limit=limit,
             offset=offset,
         )
-        queue_names = {q.id: q.name for q in queue_store.list_queues(ctx.store)}
+        queue_names = {q.id: q.name for q in queue_store.list_queues(ctx.store, deleted=True)}
     rows = [
         TicketRow(
             id=r.id,

@@ -433,7 +433,7 @@ errors.
 | `queue.rename` | `changed`, `changed_at`, `old_name` | `queue.rename` to `old_name` |
 | `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (how many moved), `moved_to`, `restore_until` | `queue.restore` |
 | `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
-| `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue |
+| `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue. The old queue of a project no person gave a queue is the catch-all: a project assigned to it has no queue of its own again, so its new tickets get a queue per call |
 | `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until`, `changed_at` (the mark of the pause in force) | `queue.resume` with `expect.pause_changed_at` = `changed_at` when `changed`, else nothing |
 | `queue.resume` | `paused: false`, `changed` (false: it was not paused), `until` of the lifted pause | `queue.pause` with that `until` when `changed`, else nothing; the pause is then set by who undid it |
 

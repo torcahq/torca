@@ -33,7 +33,7 @@ MaxRunningOpt = Annotated[
     str | None,
     typer.Option("--max-running", metavar="N|none", help="Most tickets running at once."),
 ]
-DefaultOpt = Annotated[bool, typer.Option("--default", help="Make it the default queue.")]
+DefaultOpt = Annotated[bool, typer.Option("--default", hidden=True, help="Refused.")]
 MachinesOpt = Annotated[
     str | None,
     typer.Option(
@@ -236,7 +236,7 @@ def list_command(
     rows += [
         (
             q.name
-            + (" (default)" if q.default else "")
+            + (" (catch-all)" if q.default else "")
             + (" (closed)" if q.closed_at else "")
             + ("  needs attention" if q.needs_attention else ""),
             q.priority,
@@ -268,7 +268,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
     q = view.queue
     lines = [
         ("id", q.id),
-        ("name", q.name + (" (default)" if q.default else "")),
+        ("name", q.name + (" (catch-all)" if q.default else "")),
         ("priority", q.priority),
         ("weight", f"{q.weight} ({q.share_pct:g}% share)"),
         ("max running", _limit(q.max_running)),
@@ -376,7 +376,7 @@ def set_command(
         and not caps
     ):
         raise typer.BadParameter(
-            "give --priority, --weight, --max-running, --default, --machines, --base or a "
+            "give --priority, --weight, --max-running, --machines, --base or a "
             "--budget-day-usd, --budget-day-jobs, --budget-month-usd or --budget-month-jobs"
         )
     limit = _max_running(max_running)
@@ -436,7 +436,7 @@ def rename_command(
     _report(chosen, json_output, view)
 
 
-@app.command("rm", help="Delete a queue; its projects and moved tickets go to the default queue.")
+@app.command("rm", help="Delete a queue that has no unfinished ticket.")
 def rm_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():
@@ -444,9 +444,7 @@ def rm_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fals
     _report(chosen, json_output, view)
 
 
-@app.command(
-    "close", help="Close a queue (not the default queue; none of its tickets may be unfinished)."
-)
+@app.command("close", help="Close a queue (none of its tickets may be unfinished).")
 def close_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():

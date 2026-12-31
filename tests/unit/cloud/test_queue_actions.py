@@ -126,7 +126,7 @@ class Env:
     # Queues ----------------------------------------------------------------------------------
 
     def queues(self) -> dict[str, control.QueueView]:
-        return {q.id: q for q in control.list_queues().queues}
+        return {q.id: q for q in control.list_queues(all_queues=True).queues}
 
     def get(self, queue_id: str) -> control.QueueView:
         return control.show_queue(None, queue_id).queue
@@ -283,13 +283,14 @@ def test_set_max_running_left_out_null_and_a_number(
     assert env.actors(queue_id)[-1] == MEMBER
 
 
-def test_set_default_moves_the_flag(env: Env) -> None:
-    old_default = env.default_id()
+def test_set_default_is_refused(env: Env) -> None:
     queue_id = env.make()
-    result = done(env.do("queue.set", {"queue": queue_id, "default": True}))
+    before = env.default_id()
+    result = env.do("queue.set", {"queue": queue_id, "default": True})
 
-    assert env.default_id() == queue_id
-    assert result["old"] == {"default": False, "default_was": old_default}
+    assert result["state"] == "refused"
+    assert "no default queue to choose" in result["refusal"]["reason"]
+    assert env.default_id() == before
 
 
 def test_set_with_nothing_to_set_is_not_run(env: Env) -> None:
@@ -312,14 +313,22 @@ def test_delete_and_restore(env: Env) -> None:
     ticket_id = env.ticket()
     control.assign(None, queue_id, projects=["web"], tickets=[ticket_id])
 
+    refused = env.do("queue.delete", {"queue": queue_id})  # the ticket is not finished
+    assert refused["state"] == "refused"
+    assert "ticket cancel" in refused["refusal"]["reason"]
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET state = ? WHERE id = ?", (ItemState.CANCELLED.value, ticket_id)
+        )
+
     deleted = done(env.do("queue.delete", {"queue": queue_id}))
-    assert (deleted["moved_projects"], deleted["moved_tickets"]) == (1, 1)
-    assert deleted["moved_to"] == env.default_id()
+    assert (deleted["moved_projects"], deleted["moved_tickets"]) == (1, 0)
     assert queue_id not in env.queues()
-    assert env.project_queue("web") == env.default_id()
+    assert env.project_queue("web") != queue_id
+    assert env.ticket_queue(ticket_id) == queue_id  # the finished ticket still names it
 
     restored = done(env.do("queue.restore", {"queue": queue_id}))
-    assert (restored["restored_projects"], restored["restored_tickets"]) == (1, 1)
+    assert restored["restored_projects"] == 1
     assert env.project_queue("web") == queue_id
     assert env.ticket_queue(ticket_id) == queue_id
     assert env.actors(queue_id)[-2:] == [MEMBER, MEMBER]
@@ -329,7 +338,7 @@ def test_delete_and_restore(env: Env) -> None:
 def test_the_default_queue_cannot_be_deleted(env: Env) -> None:
     result = env.do("queue.delete", {"queue": env.default_id()})
     assert result["state"] == "refused"
-    assert "is the default queue and cannot be deleted" in result["refusal"]["reason"]
+    assert "have no queue of their own and cannot be deleted" in result["refusal"]["reason"]
 
 
 def test_assign_returns_the_old_queue_of_each(env: Env) -> None:
@@ -347,6 +356,18 @@ def test_assign_returns_the_old_queue_of_each(env: Env) -> None:
     assert result["old_tickets"] == {str(moved): other, str(plain): env.default_id()}
     assert env.ticket_queue(moved) == env.ticket_queue(plain) == queue_id
     assert env.actors(queue_id)[-1] == MEMBER
+
+
+def test_an_assign_can_be_undone_back_to_the_catch_all(env: Env) -> None:
+    queue_id, ticket_id = env.make("fast"), env.ticket()
+    args = {"projects": ["web"], "ticket_ids": [ticket_id]}
+    done(env.do("queue.assign", {"queue": queue_id, **args}))
+    undone = done(env.do("queue.assign", {"queue": env.default_id(), **args}))
+    assert undone["changed"] is True
+    assert undone["old_projects"] == {"web": queue_id}
+    assert env.ticket_queue(ticket_id) == env.default_id()
+    with env.store.read() as db:  # the repository has no queue of its own again
+        assert queue_store.stored_project_queue_in(db, "web") is None
 
 
 def test_assign_of_a_running_ticket_is_refused(env: Env) -> None:
@@ -624,7 +645,6 @@ def _undo(env: Env, name: str, result: dict[str, Any]) -> None:
     [
         ("queue.add", {"name": "brand", "projects": ["api"]}),
         ("queue.set", {"priority": "low", "weight": 5, "max_running": None}),
-        ("queue.set", {"default": True}),
         ("queue.delete", {}),
         ("queue.assign", {"projects": ["api", "web"], "ticket_ids": ["moved", "plain"]}),
         ("queue.pause", {}),
