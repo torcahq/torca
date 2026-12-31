@@ -120,9 +120,10 @@ REASON_CODES: tuple[str, ...] = (
     "no_project",
     "other",
     "after",
+    "after_pass",
 )
-"""The codes of :class:`Reason` (``docs/queues.md``); ``after`` is set by the intake pass for a
-ticket that waits for a prerequisite, which the planner never sees."""
+"""The codes of :class:`Reason` (``docs/queues.md``); ``after`` and ``after_pass`` are set by the
+intake pass for a ticket that waits for a prerequisite, which the planner never sees."""
 
 
 @dataclass(frozen=True, slots=True)
