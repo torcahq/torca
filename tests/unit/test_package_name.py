@@ -25,7 +25,7 @@ def test_the_project_is_torca_cli_and_the_command_is_torca() -> None:
     project = PYPROJECT["project"]
     assert project["name"] == "torca-cli"
     assert project["scripts"] == {"torca": "torca.cli.main:app"}
-    assert project["urls"]["Homepage"] == "https://torcahq.com"
+    assert "Homepage" not in project["urls"]  # until the website is up
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == ["src/torca"]
 
 
@@ -185,7 +185,7 @@ def test_build_release_builds_torca_cli_and_the_plugins(tmp_path: Path) -> None:
     assert "torca/__init__.py" in files
     assert b"torca = torca.cli.main:app" in entry_points
     assert b"Name: torca-cli\n" in metadata
-    assert b"Project-URL: Homepage, https://torcahq.com" in metadata
+    assert b"Project-URL: Repository, https://github.com/torcahq/torca" in metadata
     for wheel_path in wheels:
         if wheel_path in main:
             continue
