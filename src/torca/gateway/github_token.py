@@ -46,6 +46,7 @@ from starlette.responses import JSONResponse, Response
 
 from torca import prefect_io, repo_store
 from torca.config.schema import PublisherConfig, TorcaConfig
+from torca.contracts.jobspec import PUBLISH_NONE
 from torca.plugins import PublisherError
 from torca.prefect_io import RunInfo, StateType
 from torca.publishers.github_app import (
@@ -99,6 +100,8 @@ class Lend:
     expires_at: float
     repo: str
     access: Access
+    note: str = ""
+    """Why the access is what it is, when it is not the usual one (for the log only)."""
 
 
 def repo_id(url: str) -> tuple[str, str, str] | None:
@@ -180,6 +183,13 @@ def observe_claim(
 # ------------------------------------------------------------------------------------ lender
 
 
+def _publishes_nothing(run: RunInfo) -> bool:
+    """Whether the submitted job spec of ``run`` has ``publish.type == "none"``."""
+    spec = run.parameters.get("spec")
+    publish = spec.get("publish") if isinstance(spec, Mapping) else None
+    return isinstance(publish, Mapping) and publish.get("type") == PUBLISH_NONE
+
+
 def _default_app(publisher: PublisherConfig) -> GithubApp:
     return shared_app(
         publisher.app_id or 0,  # the schema requires it with auth = "app"
@@ -250,9 +260,12 @@ class Lender:
         if holder != host:
             raise Refused("taken by another host" if holder else "no host was seen taking it")
         _, owner, repo = wanted
+        note = ""
+        if access == "write" and _publishes_nothing(run):
+            access, note = "read", "publish none"
         permissions = PROJECT_PERMISSIONS if access == "write" else CONTEXT_PERMISSIONS
         token, expires_at = self._app_for(publisher).lend(owner, repo, permissions)
-        return Lend(token.get_secret_value(), expires_at, f"{owner}/{repo}", access)
+        return Lend(token.get_secret_value(), expires_at, f"{owner}/{repo}", access, note)
 
 
 # ---------------------------------------------------------------------------------- endpoint
@@ -337,8 +350,8 @@ def endpoint(
             log.warning("github-token %s: %s", where, exc)
             return _error(502, "github_unavailable")
         log.info(
-            "github-token lent job=%s host=%s repo=%s access=%s", job_key, host, lent.repo,
-            lent.access,
+            "github-token lent job=%s host=%s repo=%s access=%s%s", job_key, host, lent.repo,
+            lent.access, f" ({lent.note})" if lent.note else "",
         )  # fmt: skip
         expires = datetime.fromtimestamp(lent.expires_at, UTC).isoformat()
         return JSONResponse(
