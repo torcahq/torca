@@ -311,7 +311,8 @@ The checks are those of [host actions](#host-actions); the three settings are in
 
 - Queues are named by id only; a name, or a queue that is deleted or unknown, is refused.
 - A change whose `expect.changed_at` is not the queue's `changed_at` now is refused and changes
-  nothing; so are deleting a queue that has a ticket not done or cancelled, renaming a queue and
+  nothing; so are deleting a queue that has a ticket not done or cancelled, or the one that
+  holds tickets without a queue of their own, renaming a queue and
   choosing a default queue, with the command's sentence.
 - The queue's history names who asked (`cloud:<member>`), and each request writes one Bridge event
   (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request

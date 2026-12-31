@@ -422,7 +422,7 @@ limit. `queue.add` with projects is one transaction: an unknown project leaves n
 inside the transaction of the change (for `queue.pause` and `queue.resume`, just before it). No
 match: `refused`, code `changed`, nothing changed. `queue.resume` also checks
 `expect.pause_changed_at` ([Undo of a pause](#undo-of-a-pause)). A rename, a `default`,
-deleting a queue with unfinished tickets, an unknown or deleted queue, an unknown project, a ticket that has
+deleting a queue with unfinished tickets or the one that holds tickets without a queue of their own, an unknown or deleted queue, an unknown project, a ticket that has
 started and an `until` that has passed are `refused` with code `changed` and the command's sentence. `failed` is kept for real
 errors.
 
@@ -431,7 +431,7 @@ errors.
 | Request | `result` | Undo |
 |---|---|---|
 | `queue.add` | `changed`, `changed_at`, `projects`, `old_projects` (project → queue id before) | `queue.assign` each project to its old queue, then `queue.delete` |
-| `queue.set` | `changed`, `changed_at`, `old`, `new` (the settings that changed; `default_was` is the queue that was the default) | `queue.set` with `old`; `default: true` on `default_was` |
+| `queue.set` | `changed`, `changed_at`, `old`, `new` (the settings that changed) | `queue.set` with `old`. A Bridge before 1.10 may also give `default_was`; since 1.10 `default` is refused |
 | `queue.rename` | `changed`, `changed_at`, `old_name` | `queue.rename` to `old_name` |
 | `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (always 0 since 1.10), `moved_to` (always null since 1.10), `restore_until` | `queue.restore` |
 | `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
