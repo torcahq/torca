@@ -1,4 +1,4 @@
-"""Pause a project when the same verify failure hits several tickets on one base commit (G23)."""
+"""One notice, and no pause, when the same verify failure hits several tickets (G23)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ from torca_testing.fake_prefect_io import FakePrefectIO
 
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
+from torca.contracts.hostreport import HostReport, RunnerStatus, SlotInfo
 from torca.contracts.jobresult import JobResult, VerifyResult
 from torca.contracts.parts import ItemRef
 from torca.core import verify_pause
+from torca.core.intake import IntakeDeps, intake_pass
 from torca.core.report import INTAKE_DEPLOYMENT, ReportDeps, report_pass
 from torca.model import ItemState, Outcome, Pause, PauseReason, PauseScope, job_key
 from torca.store import DB_NAME, Store
@@ -98,7 +100,6 @@ class Env:
             "api",
             base,
             sig,
-            pauses=self.io,
             notify_cfg=self.config.notify,
             now=NOW,
             notifiers={"fake": self.notifier},
@@ -111,43 +112,46 @@ class Env:
         return [n.body_md for n in self.notifier.sent() if n.kind == "verify_pause"]
 
 
-def test_a_broken_other_base_does_not_pause_the_project(tmp_path: Path) -> None:
+def test_a_broken_other_base_sends_nothing(tmp_path: Path) -> None:
     env = Env(tmp_path)
-    other = [env.ticket(base="release/2") for _ in range(3)]
-    for ticket in other:
+    for ticket in [env.ticket(base="release/2") for _ in range(3)]:
         env.fail_verify(ticket)
-    assert env.pauses() == []  # one other branch is broken, not the project
+    assert env.pauses() == []
     assert env.notices() == []
 
     own = [env.ticket() for _ in range(3)]
     for ticket in own:
         env.fail_verify(ticket, base="b" * 40)
-    [pause] = env.pauses()
-    assert str(pause.scope) == "repo:api"
-    assert "main at " + "b" * 40 in (pause.note or "")
+    assert env.pauses() == []
+    [body] = env.notices()
+    assert "b" * 40 in body
 
 
-def test_three_same_failures_pause_once(tmp_path: Path) -> None:
+def test_three_same_failures_send_one_notice_and_no_pause(tmp_path: Path) -> None:
     env = Env(tmp_path)
     tickets = [env.ticket() for _ in range(4)]
     for ticket in tickets[:2]:
         env.fail_verify(ticket)
-    assert env.pauses() == []
+    assert env.notices() == []
 
     env.fail_verify(tickets[2])
-    [pause] = env.pauses()
-    assert str(pause.scope) == "repo:api"
-    assert (pause.until, pause.auto_resume, pause.set_by) == (None, False, "verify_pause")
-    [body] = env.notices()
+    assert env.pauses() == []
+    [sent] = [n for n in env.notifier.sent() if n.kind == "verify_pause"]
+    assert sent.severity == "warning"
+    assert "paused" not in sent.title
+    body = sent.body_md
     assert "uv run pytest" in body
     assert BASE in body
-    assert "torca resume repo:api" in body
     assert ", ".join(str(t) for t in tickets[:3]) in body
+    assert "Nothing was paused" in body
+    assert "clean copy of the base commit" in body
+    assert "torca pause repo:api" in body
+    assert "is broken" not in body.replace("Either the base branch is broken", "")
 
-    # A fourth failure and a replay neither add a pause nor send another notice.
+    # A fourth failure and a replay send no second notice.
     env.fail_verify(tickets[3])
     env.fail_verify(tickets[2])
-    assert len(env.pauses()) == 1
+    assert env.pauses() == []
     assert len(env.notices()) == 1
 
     # The tickets themselves are handled as before: verify failed means a draft for review.
@@ -157,7 +161,41 @@ def test_three_same_failures_pause_once(tmp_path: Path) -> None:
         assert item.state is ItemState.IN_REVIEW
 
 
-def test_two_failures_no_pause(tmp_path: Path) -> None:
+def test_a_ready_ticket_still_starts_after_the_notice(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    for ticket in [env.ticket() for _ in range(3)]:
+        env.fail_verify(ticket)
+    assert len(env.notices()) == 1
+    env.io.publish_host_report(
+        HostReport(
+            host="worker-1",
+            ts=NOW - timedelta(seconds=5),
+            accepting=True,
+            routes=["default"],
+            slots=SlotInfo(limit=10, used=0),
+            runners={
+                "claude": RunnerStatus(type="claude_agent", available=True, authenticated=True)
+            },
+        )
+    )
+    waiting, _ = env.store.add_ticket(project="api", title="Next", created_by="cli:tester")
+    intake_pass(
+        IntakeDeps(
+            config=env.config,
+            tracker=env.tracker,
+            prefect=env.io,
+            store=env.store,
+            clock=lambda: NOW,
+            notifiers={"fake": env.notifier},
+        )
+    )
+    item = env.tracker.get(ItemRef(tracker="tickets", id=str(waiting.id)))
+    assert item is not None
+    assert item.state is not ItemState.READY
+    assert env.pauses() == []
+
+
+def test_two_failures_send_nothing(tmp_path: Path) -> None:
     env = Env(tmp_path)
     for ticket in (env.ticket(), env.ticket()):
         env.fail_verify(ticket)
@@ -171,7 +209,7 @@ def test_two_failures_no_pause(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("status", ["verify timed out after 1200 s", "exit 137"])
-def test_overloaded_host_does_not_pause(tmp_path: Path, status: str) -> None:
+def test_overloaded_host_sends_nothing(tmp_path: Path, status: str) -> None:
     env = Env(tmp_path)
     for ticket in [env.ticket() for _ in range(4)]:
         env.fail_verify(ticket, tail=f"$ uv sync\n$ uv run pytest\n[torca] {status}")
@@ -205,38 +243,40 @@ def test_different_command_not_counted(tmp_path: Path) -> None:
     assert env.pauses() == []
 
 
-def test_existing_pause_not_duplicated(tmp_path: Path) -> None:
+@pytest.mark.parametrize("set_by", ["cli", "verify_pause"])
+def test_existing_pause_is_left_as_it_is(tmp_path: Path, set_by: str) -> None:
+    """A pause of a person or of an earlier version stays; the notice is sent once."""
     env = Env(tmp_path)
-    manual = Pause(
+    old = Pause(
         scope=PauseScope("repo", "api"),
         reason=PauseReason.MANUAL,
         since=NOW - timedelta(hours=1),
-        until=NOW + timedelta(hours=1),
-        set_by="cli",
-        auto_resume=True,
+        until=None,
+        set_by=set_by,
+        auto_resume=False,
     )
-    env.io.update_pauses(lambda e: e.model_copy(update={"pauses": [manual]}))
+    env.io.update_pauses(lambda e: e.model_copy(update={"pauses": [old]}))
     for ticket in (1, 2, 3):
         env.finished(ticket, base_commit=BASE, verify_signature=SIG)
 
+    assert env.check()
     assert not env.check()
-    assert env.pauses() == [manual]
-    assert env.notices() == []
+    assert env.pauses() == [old]
+    assert len(env.notices()) == 1
 
 
-def test_existing_own_pause_still_notifies_once(tmp_path: Path) -> None:
-    """A pass that stopped between the pause and the notice sends the notice on replay."""
+def test_a_failed_send_is_retried_on_replay(tmp_path: Path) -> None:
     env = Env(tmp_path)
     for ticket in (1, 2, 3):
         env.finished(ticket, base_commit=BASE, verify_signature=SIG)
     env.notifier.set_failing()
-    assert env.check()
+    assert not env.check()
     assert env.notices() == []
     env.notifier.set_failing(False)
+    assert env.check()
     assert not env.check()
-    assert not env.check()
-    assert len(env.pauses()) == 1
     assert len(env.notices()) == 1
+    assert env.pauses() == []
 
 
 def test_signature_parsing() -> None:
@@ -288,7 +328,7 @@ def test_signature_from_fields_skips_host_trouble(status: str) -> None:
     assert verify_pause.signature(verify) is None
 
 
-def test_mixed_old_and_new_worker_results_pause_together(tmp_path: Path) -> None:
+def test_mixed_old_and_new_worker_results_notify_together(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.fail_verify(env.ticket())  # an older worker: the tail only
     for _ in range(2):
@@ -304,7 +344,7 @@ def test_mixed_old_and_new_worker_results_pause_together(tmp_path: Path) -> None
             ),
         )
         report_pass(result, env.deps)
-    assert len(env.pauses()) == 1
+    assert len(env.notices()) == 1
 
 
 def test_a_broken_newest_row_does_not_count_nor_lets_an_older_one_count(tmp_path: Path) -> None:

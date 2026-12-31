@@ -1,13 +1,16 @@
-"""Pause a project whose base commit is broken (learning G23).
+"""Tell people when several tickets fail the same verify check on one base commit (learning G23).
 
-When the project's base branch is broken, every ticket fails verify the same way. If
-:data:`VERIFY_PAUSE_THRESHOLD` different tickets of one project fail verify with the same failing
-command on the same base commit, the base is the problem: :func:`check` pauses the project until
-a person runs ``torca resume project:<name>`` and sends one ``verify_pause`` notice.
+The module keeps its name from the time it paused the repository; it **no longer pauses
+anything**. A failed check belongs to its ticket, and torca cannot know from the failures alone
+whether the base is broken or each ticket has errors of its own. If
+:data:`VERIFY_PAUSE_THRESHOLD` different tickets of one repository fail verify with the same
+failing command and status on the same base commit, :func:`check` sends one ``verify_pause``
+notice that says what is known and what to try. A ``repo:<name>`` pause made by an earlier
+version stays until a person resumes it, like any manual pause.
 
 The report pass stores :func:`signature` and the result's ``base_commit`` in each
 ``job.finished`` event and calls :func:`check` after storing it. The tickets themselves are
-handled as before; this only adds the pause.
+handled as before.
 
 A verify step that timed out or was killed says more about the host (too many jobs at once, out of
 memory) than about the base, so it has no signature and never counts.
@@ -16,39 +19,26 @@ memory) than about the base, so it has no signature and never counts.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Protocol
 
 from torca.config.schema import NotifyConfig
 from torca.contracts.jobresult import VerifyResult
-from torca.contracts.pauses import PausesEnvelope
 from torca.events import EventKind, JobFinished, payload
-from torca.model import Pause, PauseReason, PauseScope
 from torca.notify import notify
-from torca.pauses import add_pause
 from torca.plugins import Notification, Notifier
 from torca.store import Store
 
-__all__ = ["SET_BY", "VERIFY_PAUSE_THRESHOLD", "PausesPort", "check", "signature"]
+__all__ = ["VERIFY_PAUSE_THRESHOLD", "check", "signature"]
 
 VERIFY_PAUSE_THRESHOLD = 3
-"""Distinct tickets with the same verify failure on the same base commit that pause the project."""
-
-SET_BY = "verify_pause"
-"""``Pause.set_by`` of the pauses made here."""
+"""Distinct tickets with the same verify failure on one base commit that make :func:`check` send."""
 
 _STATUS_PREFIXES = ("[torca] exit ", "[torca] signal ", "[torca] verify timed out")
 _HOST_STATUSES = frozenset(
     # SIGKILL and SIGTERM, as the shell reports them for a child and as the shell's own end.
     ("[torca] exit 137", "[torca] exit 143", "[torca] signal 9", "[torca] signal 15")
 )
-
-
-class PausesPort(Protocol):
-    """The pause write of :mod:`torca.prefect_io` (or its double)."""
-
-    def update_pauses(self, fn: Callable[[PausesEnvelope], PausesEnvelope]) -> PausesEnvelope: ...
 
 
 def signature(verify: VerifyResult) -> str | None:
@@ -135,24 +125,20 @@ def check(
     base_commit: str | None,
     signature: str | None,
     *,
-    pauses: PausesPort,
     notify_cfg: NotifyConfig,
     now: datetime,
     notifiers: Mapping[str, Notifier] | None = None,
     base: str | None = None,
     project_base: str | None = None,
 ) -> bool:
-    """Pause ``project`` if enough tickets fail verify the same way on ``base_commit``.
+    """Send the notice if enough tickets fail verify the same way on ``base_commit``.
 
-    ``base`` is the base branch the failing job used and ``project_base`` the project's own
-    ``base_branch`` (LEAN-TICKET-BASE). The pause stays one per project, so a broken base that is
-    not the project's own pauses nothing: a project is never stopped because one other branch is
-    broken (its tickets fail and are handled as before). The note of a pause names the branch.
+    ``base`` is the base branch the failing job used and ``project_base`` the repository's own
+    ``base_branch`` (LEAN-TICKET-BASE): a failure on another branch sends nothing. Nothing is
+    paused, and an existing pause is not touched.
 
-    Returns True if this call added the ``project:<name>`` pause. An existing pause of that scope
-    (whoever set it) is left as it is. The notice is sent once per project, base commit and
-    signature; it is also sent when the pause exists from an earlier check whose notice was not
-    sent (a crash in between), so a replay finishes the job.
+    Returns True if this call sent the notice. It is sent once per repository, base commit and
+    signature; a replay after a failed send sends it again, a replay after a sent one does not.
     """
     if not project or not base_commit or not signature:
         return False
@@ -161,49 +147,34 @@ def check(
     tickets = _matching_tickets(store, project, base_commit, signature)
     if len(tickets) < VERIFY_PAUSE_THRESHOLD:
         return False
-    scope = PauseScope("repo", project)
     command = signature.splitlines()[0].removeprefix("$ ")
-    new = Pause(
-        scope=scope,
-        reason=PauseReason.MANUAL,
-        since=now,
-        until=None,
-        set_by=SET_BY,
-        auto_resume=False,
-        note=f"verify `{command}` fails on base {base + ' at ' if base else ''}{base_commit}"
-        " for tickets " + ", ".join(str(t) for t in tickets),
+    status = signature.splitlines()[-1].removeprefix("[torca] ")
+    listed = ", ".join(str(t) for t in tickets)
+    where = f"base commit `{base_commit}`{f' of {base}' if base else ''}"
+    n = Notification(
+        kind="verify_pause",
+        severity="warning",
+        title=f"{project}: {len(tickets)} tickets fail the same check on {base_commit[:12]}",
+        body_md=(
+            f"{len(tickets)} tickets ({listed}) failed verify with the same command and the "
+            f"same status ({status}) on {where}:\n\n```\n{signature}\n```\n\n"
+            "Either the base branch is broken, or each ticket has errors of its own: torca has "
+            "not run the command on the base commit, so it does not know which.\n\n"
+            "Nothing was paused; other tickets of the repository go on.\n\n"
+            f"To find out, run `{command}` on a clean copy of the base commit, after the "
+            "repository's own setup or generate steps (without them a healthy base can fail "
+            "too). If it fails there, fix the base branch; meanwhile you can pause the "
+            f"repository with `torca pause repo:{project}`."
+        ),
+        dedup_key=f"verify_pause:{project}:{base_commit}:{_digest(signature)}",
+        facts={
+            "project": project,
+            "base_commit": base_commit,
+            "command": command,
+            "tickets": listed,
+        },
     )
-    added = False
-    ours = False
-
-    def _add(env: PausesEnvelope) -> PausesEnvelope:
-        nonlocal added, ours
-        existing = next((p for p in env.pauses if p.scope == scope), None)
-        if existing is not None:
-            ours = existing.set_by == SET_BY
-            return env
-        added = ours = True
-        return env.model_copy(update={"pauses": add_pause(env.pauses, new)})
-
-    pauses.update_pauses(_add)
-    if ours:
-        listed = ", ".join(str(t) for t in tickets)
-        n = Notification(
-            kind="verify_pause",
-            severity="error",
-            title=f"project {project} paused: verify fails on base {base_commit[:12]}",
-            body_md=(
-                f"{len(tickets)} tickets ({listed}) failed verify the same way on base commit "
-                f"`{base_commit}`{f' of {base}' if base else ''}:\n\n```\n{signature}\n```\n\n"
-                f"Fix the base branch, then run `torca resume {scope}`."
-            ),
-            dedup_key=f"verify_pause:{project}:{base_commit}:{_digest(signature)}",
-            facts={
-                "project": project,
-                "base_commit": base_commit,
-                "command": command,
-                "tickets": listed,
-            },
-        )
+    before = store.should_notify(n.dedup_key, timedelta.max, now)
+    if before:
         notify(n, notify_cfg, _Once(store), now, notifiers=notifiers)
-    return added
+    return before and not store.should_notify(n.dedup_key, timedelta.max, now)
