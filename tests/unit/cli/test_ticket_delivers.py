@@ -249,3 +249,32 @@ def test_story_after_pass_of_an_existing_change_is_refused(store: Store, tmp_pat
     preview = run("add", "--from", str(path), "--dry-run")
     assert preview.exit_code == 0, preview.output
     assert f"waits for ticket {review.id} (ready) to pass" in preview.output
+
+
+def test_one_edit_clears_after_and_after_pass(store: Store) -> None:
+    review, _ = store.add_ticket(
+        project="api", title="r", created_by="t", body="x", delivers="review"
+    )
+    waiting, _ = store.add_ticket(
+        project="api", title="w", created_by="t", body="x", after_pass=[review.id]
+    )
+    line = json.dumps({"id": waiting.id, "after": "none", "after_pass": "none"})
+    assert run("edit", "--json", "-", stdin=line).exit_code == 0
+    cleared = store.get_ticket(waiting.id)
+    assert cleared is not None
+    assert (cleared.after, cleared.after_pass) == ((), ())
+
+
+def test_a_review_that_is_waited_for_stays_a_review(store: Store) -> None:
+    review, _ = store.add_ticket(
+        project="api", title="r", created_by="t", body="x", delivers="review"
+    )
+    waiting, _ = store.add_ticket(
+        project="api", title="w", created_by="t", body="x", after_pass=[review.id]
+    )
+    refused = run("edit", str(review.id), "--delivers", "change")
+    assert refused.exit_code != 0
+    assert f"ticket(s) {waiting.id} wait for it" in refused.output
+    kept = store.get_ticket(review.id)
+    assert kept is not None
+    assert kept.delivers == "review"

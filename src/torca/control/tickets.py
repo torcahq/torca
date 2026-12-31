@@ -888,16 +888,6 @@ def edit(
             if tuple(touches) != ticket.touches:
                 changes["touches"] = {"old": list(ticket.touches), "new": touches}
                 write["touches"] = touches
-        if edit.after is not None:
-            try:
-                wanted = ctx.store.edit_prerequisites(
-                    db, ticket_id, [] if edit.after == "none" else edit.after
-                )
-            except ValueError as error:  # unknown prerequisite, cycle
-                raise TicketError(str(error)) from error
-            if tuple(wanted) != ticket.after:
-                changes["after"] = {"old": list(ticket.after), "new": wanted}
-                write["after"] = wanted
         if edit.after_pass is not None:
             try:
                 reviews = edit.after_pass
@@ -909,6 +899,19 @@ def edit(
             if tuple(passing) != ticket.after_pass:
                 changes["after_pass"] = {"old": list(ticket.after_pass), "new": passing}
                 write["after_pass"] = passing
+        if edit.after is not None:
+            try:
+                wanted = ctx.store.edit_prerequisites(
+                    db,
+                    ticket_id,
+                    [] if edit.after == "none" else edit.after,
+                    keep=write.get("after_pass", ticket.after_pass),
+                )
+            except ValueError as error:  # unknown prerequisite, cycle
+                raise TicketError(str(error)) from error
+            if tuple(wanted) != ticket.after:
+                changes["after"] = {"old": list(ticket.after), "new": wanted}
+                write["after"] = wanted
         if "after_pass" in write or "after" in write:
             # What must pass stays a prerequisite.
             now_pass = write.get("after_pass", ticket.after_pass)
@@ -931,6 +934,14 @@ def edit(
             if edit.from_ref is not None:
                 new_from = None if edit.from_ref == "none" else edit.from_ref
             if new_delivers != ticket.delivers:
+                if ticket.delivers == "review":
+                    waiting = ctx.store.waiting_for_pass(db, ticket_id)
+                    if waiting:
+                        names = ", ".join(str(n) for n in waiting)
+                        raise TicketError(
+                            f"ticket {ticket_id} stays a review: ticket(s) {names} wait for it "
+                            "to pass"
+                        )
                 changes["delivers"] = {"old": ticket.delivers, "new": new_delivers}
                 write["delivers"] = new_delivers
             if new_from != ticket.from_ref:

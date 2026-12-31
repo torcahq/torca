@@ -832,20 +832,26 @@ class Store:
 
     @staticmethod
     def edit_prerequisites(
-        db: sqlite3.Connection, ticket_id: int, after: Sequence[int | str]
+        db: sqlite3.Connection,
+        ticket_id: int,
+        after: Sequence[int | str],
+        keep: Sequence[int] | None = None,
     ) -> list[int]:
         """The ids ``after`` names for the existing ticket ``ticket_id``, in order.
 
         Raises :class:`UnknownPrerequisite`, or :class:`DependencyCycle` when the ticket would
         wait for itself, directly or through the prerequisites of its prerequisites.
+
+        ``keep`` is the ticket's ``after_pass`` as it will be; ``None`` reads the stored one.
         """
         ids = _prerequisites(db, after, None)
-        row = db.execute(
-            "SELECT after_pass_json FROM tickets WHERE id = ?", (ticket_id,)
-        ).fetchone()
+        if keep is None:
+            row = db.execute(
+                "SELECT after_pass_json FROM tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            keep = json.loads(row["after_pass_json"]) if row is not None else []
         # What must pass stays a prerequisite: dropping it from `after` would lose the rule.
-        kept = json.loads(row["after_pass_json"]) if row is not None else []
-        ids += [n for n in kept if n not in ids]
+        ids += [n for n in keep if n not in ids]
         if ticket_id in ids:
             raise DependencyCycle(f"ticket {ticket_id} cannot come after itself")
         seen: set[int] = set()
@@ -881,6 +887,16 @@ class Store:
         # The cycle check of the whole list, as the ticket will have it.
         Store.edit_prerequisites(db, ticket_id, [*current, *ids])
         return ids
+
+    @staticmethod
+    def waiting_for_pass(db: sqlite3.Connection, ticket_id: int) -> list[int]:
+        """The tickets that start only after ``ticket_id`` says PASS."""
+        rows = db.execute(
+            "SELECT t.id FROM tickets t, json_each(t.after_pass_json) w"
+            " WHERE w.value = ? ORDER BY t.id",
+            (ticket_id,),
+        ).fetchall()
+        return [row["id"] for row in rows]
 
     @staticmethod
     def edit_ticket(
