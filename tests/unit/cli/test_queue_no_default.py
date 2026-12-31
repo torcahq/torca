@@ -208,7 +208,7 @@ def test_a_queue_with_only_a_retry_ticket_is_listed(store: Store) -> None:
 def test_json_lines_details_after_an_unnamed_line_are_refused_and_come_first_otherwise(
     store: Store,
 ) -> None:
-    items = [
+    items: list[dict[str, Any]] = [
         {"title": "a", "repo": "api", "external_ref": "u1"},
         {
             "title": "b",

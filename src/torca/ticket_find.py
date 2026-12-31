@@ -54,7 +54,8 @@ def queue_expression(
 
     The same order as :func:`torca.queues.pick_queue`: the queue a person moved the ticket to, its
     project's stored queue, the oldest live queue made for its route, the default queue; a
-    deleted queue counts as absent, except for its finished tickets, which stay in it. The route is the ticket's own, else its project's (from the
+    deleted queue counts as absent, except for its finished tickets, which stay in it.
+    The route is the ticket's own, else its project's (from the
     configuration), else the default one.
     """
     live = "(SELECT id FROM queues WHERE deleted_at IS NULL)"
