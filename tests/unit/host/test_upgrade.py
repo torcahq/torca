@@ -543,12 +543,37 @@ def test_an_old_torca_tool_alone_names_the_commands(tmp_path: Path) -> None:
         UvInstaller.from_uv(run=_uv_dir(tools))  # type: ignore[arg-type]
     message = str(err.value)
     install = (
-        "uv tool install --force --python 3.12 --with torca-runner-codex 'torca-cli[claude,mcp]'"
+        "uv tool install --force --python 3.12 --with 'torca-runner-codex @ "
+        "git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-runner-codex' "
+        "'torca-cli[claude,mcp] @ git+https://github.com/torcahq/torca@<ref>'"
     )
     assert message.count(install) == 2
     assert "uv tool uninstall torca\n" in message
     assert message.index(install) < message.index("uv tool uninstall torca")
     assert "docs/upgrade.md" in message
+
+
+def test_with_packages_keep_their_source() -> None:
+    repo = "https://github.com/example-org/torca"
+    plugin = "torca-runner-codex"
+    receipt = _receipt({"name": "torca-cli", "git": f"{repo}?rev=v1.11.0"})
+    receipt["tool"]["requirements"] += [  # type: ignore[index]
+        {"name": plugin, "git": f"{repo}?subdirectory=plugins%2F{plugin}&rev=v1.11.0"},
+        {"name": "other", "git": "https://example.org/other?rev=abc"},
+        {"name": "wheel", "url": "https://example.org/wheel-1-py3-none-any.whl"},
+    ]
+    run = Recorder("1.11.0")
+    installer = UvInstaller(receipt, run=run)
+    installer.current_version()
+    installer.install("1.12.0")
+    installer.install("1.11.0")  # the rollback: the old sources
+    for call, ref in zip(run.calls[1:], ("v1.12.0", "v1.11.0"), strict=True):
+        assert [call[i + 1] for i, word in enumerate(call) if word == "--with"] == [
+            "keyring>=25",
+            f"{plugin} @ git+{repo}@{ref}#subdirectory=plugins/{plugin}",
+            "other @ git+https://example.org/other@abc",
+            "wheel @ https://example.org/wheel-1-py3-none-any.whl",
+        ]
 
 
 def test_an_old_torca_tool_from_git_keeps_a_ref_placeholder(tmp_path: Path) -> None:
@@ -574,7 +599,9 @@ def test_a_version_before_1_10_is_refused_with_the_commands(version: str) -> Non
     installer = UvInstaller(_receipt({"name": "torca-cli"}), run=Recorder("1.11.0"))
     with pytest.raises(UpgradeError) as err:
         installer.requirement(version)
-    assert f"uv tool install --force 'torca=={version}'" in str(err.value)
+    source = f"'torca @ git+https://github.com/torcahq/torca@v{version}'"
+    assert str(err.value).count(f"uv tool install --force {source}") == 2
+    assert "torca==" not in str(err.value)
     assert "uv tool uninstall torca-cli" in str(err.value)
     installer.requirement("1.10.0")
     installer.requirement("1.10.0rc1")

@@ -48,7 +48,8 @@ use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<
 before anything else: between steps 2 and 3 there is no `torca` command. If step 1 fails, nothing changed.
 
 After that, `torca worker upgrade` works as before. It cannot go back to a version before 1.10, which is the other
-package: replace it by hand, in the same three steps with `'torca==<version>'` and `uv tool uninstall torca-cli`.
+package: replace it by hand, in the same three steps with
+`'torca @ git+https://github.com/torcahq/torca@v<version>'` (never `torca` alone, which is somebody else's on PyPI) and `uv tool uninstall torca-cli`.
 
 ## Version compatibility
 

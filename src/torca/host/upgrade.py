@@ -32,6 +32,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from torca.host.service import LAUNCHD_LABEL, UNIT_NAME, System
+from torca.plugins import PLUGIN_PACKAGES, REPOSITORY
 from torca.redact import redact
 
 __all__ = [
@@ -64,6 +65,9 @@ OLD_PACKAGE = "torca"
 
 FIRST_VERSION = Version("1.10")
 """The first version published as :data:`PACKAGE`; earlier ones are :data:`OLD_PACKAGE`."""
+
+_PLUGINS = frozenset(name for kind in PLUGIN_PACKAGES.values() for name in kind.values())
+"""The packages of ``plugins/``: each needs the torca-cli of its own version."""
 
 VERSIONS_FILE = "versions.json"
 """In the state folder: the version before the last upgrade, its target and how it ended."""
@@ -167,13 +171,14 @@ def check_target(version: str | None) -> None:
     parsed = _version(version) if version else None
     if parsed is None or parsed.release >= FIRST_VERSION.release:
         return
+    old = f"'{OLD_PACKAGE} @ git+{REPOSITORY}@v{version}'"  # never the bare name: not ours on PyPI
     raise UpgradeError(
         f"torca {version} is the package `{OLD_PACKAGE}`, and `torca worker upgrade` only installs "
         f"`{PACKAGE}` (1.10 and newer). To go back by hand, replace the package, keeping the "
-        "source, extras, --with and --python you used (the command stays `torca`):\n"
-        f"  uv tool install --force '{OLD_PACKAGE}=={version}'\n"
+        "extras, --with and --python you used (the command stays `torca`):\n"
+        f"  uv tool install --force {old}\n"
         f"  uv tool uninstall {PACKAGE}\n"
-        f"  uv tool install --force '{OLD_PACKAGE}=={version}'\n"
+        f"  uv tool install --force {old}\n"
         "(`uv tool uninstall` removes the command `torca`; the last step puts it back)"
     )
 
@@ -468,14 +473,17 @@ class UvInstaller:
         ``uv tool uninstall torca`` removes the command ``torca``, which ``torca-cli`` owns too,
         so the new package is installed first (``--force`` takes the command over) and again after
         the uninstall, which puts the command back. A git source keeps the placeholder ``<ref>``:
-        its old tags hold the old package.
+        its old tags hold the old package. The packages of ``plugins/`` come from the repository,
+        and torca-cli then too, since both must have the same source.
         """
         requirement = self._name()
         if self._entry.git is not None:
             base, _ref, subdirectory = _git_source(self._entry.git)
             requirement += f" @ git+{base}@<ref>"
             requirement += f"#subdirectory={subdirectory}" if subdirectory else ""
-        install = shlex.join(self._command(requirement))
+        elif any(extra.name in _PLUGINS for extra in self._with):
+            requirement += f" @ git+{REPOSITORY}@<ref>"
+        install = shlex.join(self._command(requirement, plugin_ref="<ref>"))
         return [install, f"{shlex.quote(self._uv)} tool uninstall {OLD_PACKAGE}", install]
 
     def move_message(self) -> str:
@@ -531,12 +539,33 @@ class UvInstaller:
         # An index, a wheel file or a wheel URL: the new version comes from the package index.
         return f"{name}=={version}" if version else name
 
-    def _command(self, requirement: str, *, editable: bool = False) -> list[str]:
+    def _with_requirement(self, extra: UvRequirement, plugin_ref: str | None) -> str:
+        """A ``--with`` package with the source it came from. ``plugin_ref`` is the ref for the
+        packages of ``plugins/``, which must be of the same version as torca-cli."""
+        name = f"{extra.name}[{','.join(extra.extras)}]" if extra.extras else extra.name
+        plugin = extra.name in _PLUGINS
+        if extra.git is not None:
+            base, ref, subdirectory = _git_source(extra.git)
+            ref = plugin_ref if plugin and plugin_ref else ref
+            source = f"git+{base}" + (f"@{ref}" if ref else "")
+            return f"{name} @ {source}" + (f"#subdirectory={subdirectory}" if subdirectory else "")
+        if plugin and plugin_ref == "<ref>":
+            return f"{name} @ git+{REPOSITORY}@<ref>#subdirectory=plugins/{extra.name}"
+        if extra.url is not None:
+            return f"{name} @ {extra.url}"
+        for folder in (extra.path, extra.folder):
+            if folder is not None:
+                return f"{name} @ {Path(folder).absolute().as_uri()}"
+        return f"{name}{extra.specifier}"
+
+    def _command(
+        self, requirement: str, *, editable: bool = False, plugin_ref: str | None = None
+    ) -> list[str]:
         argv = [self._uv, "tool", "install", "--force"]
         if self._python:
             argv += ["--python", self._python]
         for extra in self._with:
-            argv += ["--with", f"{extra.name}{extra.specifier}"]
+            argv += ["--with", self._with_requirement(extra, plugin_ref)]
         if self._entry.index is not None and self._entry.git is None:
             argv += ["--index", self._entry.index]
         if editable:
@@ -561,7 +590,7 @@ class UvInstaller:
         if self._original is not None and spec == self._original:
             argv = self._command(self._same_source(), editable=bool(self._entry.editable))
         else:
-            argv = self._command(self.requirement(spec))
+            argv = self._command(self.requirement(spec), plugin_ref=f"v{spec}" if spec else None)
             if not spec:
                 argv.insert(4, "--upgrade")
         result = self._run(argv)

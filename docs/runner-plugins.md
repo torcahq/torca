@@ -22,8 +22,8 @@ uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.co
 
 Install torca **with** the package once by hand, as above, before you use `torca worker upgrade`. A plain upgrade from a
 version that still had these runners brings no package: `torca worker check` then fails on the configuration and the
-upgrade rolls back, each time. `torca worker upgrade` keeps `--with` packages by name, from
-the package index: with one from the repository, upgrade by hand with the command above and the new `<ref>`. A
+upgrade rolls back, each time. `torca worker upgrade --version <version>` keeps the
+`--with` packages with their source, and takes these packages from the tag of the new version. A
 `uv tool install --force` by hand drops every package that you do not name again.
 
 ## What stayed the same
