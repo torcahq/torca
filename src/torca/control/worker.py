@@ -53,7 +53,7 @@ from torca.control.up import WATCHKEEPER_LOCK, lock_held
 from torca.host import capabilities, service
 from torca.host.checks import HostCheck, accepting, forge_tokens, host_checks
 from torca.host.watchkeeper import DRAIN_FILE, clear_auth_flag, read_jobs
-from torca.plugins import CheckResult, RunnerProbe
+from torca.plugins import CheckResult, RunnerProbe, auth_key
 from torca.plugins import load as load_plugin
 from torca.redact import get_redactor, redact
 
@@ -343,6 +343,23 @@ def version_check(io: Any) -> HostCheck | None:  # noqa: ANN401 - a PrefectIO
     return HostCheck(name="version", ok=True, detail=f"torca {__version__}{needs}")
 
 
+def _with_published_credentials(
+    runners: dict[str, RunnerConfig], pool: str
+) -> dict[str, RunnerConfig]:
+    """``runners`` with the ``credentials`` reference the Bridge published in the route queues
+    (the Watchkeeper's view), so that the check judges a runner with an API key by that key and not
+    by the machine's login. Unreadable queues leave the local config."""
+    try:
+        routes = prefect_io.read_routes(pool)
+    except prefect_io.PrefectError:
+        return runners
+    refs = {n: r for info in routes.values() for n, r in info.credentials.items() if n in runners}
+    return {
+        n: c.model_copy(update={"credentials": refs[n]}) if n in refs else c
+        for n, c in runners.items()
+    }
+
+
 def _checks(
     host: HostConfig,
     runners: dict[str, RunnerConfig],
@@ -369,6 +386,7 @@ def _checks(
         host,
         prefect_ping=ping,
         probe={n: probe_of(n, c) for n, c in runners.items()},
+        probe_keys={n: k for n, c in runners.items() if (k := auth_key(n, c.credentials)) != n},
         state_dir=state_dir,
     )
     return results
@@ -530,17 +548,18 @@ def check(
     even when a check failed; the caller prints it and then raises :func:`failed`'s error.
     """
     host = load_host_config(host_config_path)
-    runners = load_config(config_path).runners
+    config = load_config(config_path)
     state_dir = paths.state_dir()
     token = host_token(host)
     io = connect(host.bridge.api_url, token) if token else connect(host.bridge.api_url)
+    runners = _with_published_credentials(config.runners, config.prefect.pool)
 
     probes: list[ProbeRow] = []
     if probe:
         for name, cfg in runners.items():
             result = _deep_probe(name, cfg, state_dir)
             passed = bool(result.available and result.authenticated)
-            cleared = clear_auth_flag(state_dir, name) if passed else False
+            cleared = clear_auth_flag(state_dir, name, cfg.credentials) if passed else False
             probes.append(
                 ProbeRow(runner=name, ok=passed, cleared=cleared, detail=redact(result.detail))
             )

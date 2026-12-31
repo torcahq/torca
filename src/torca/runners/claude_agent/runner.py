@@ -42,6 +42,7 @@ from torca.plugins import (
     RunnerResult,
     SecretResolver,
     SecretValue,
+    auth_flag_name,
 )
 from torca.redact import get_redactor
 from torca.runners.claude_agent.child import (
@@ -97,7 +98,8 @@ _DEEP_PROBE_MODEL = "haiku"
 class ClaudeAgentRunner(StreamRunner[ClaudeEvidence]):
     """Runs one Claude Agent SDK session per job (SPEC §5.2, R31).
 
-    ``name`` is the runner's config name (the sticky auth flag is kept per name); ``config`` is its
+    ``name`` is the runner's config name (the sticky auth flag is kept per name and, with an API key
+    reference, per reference); ``config`` is its
     ``[runners.<name>]`` table (a mapping or a model). ``state_dir`` holds the sticky auth flag
     (default: ``$XDG_STATE_HOME/torca``). ``environ`` is the environment the agent's is scrubbed
     from (default ``os.environ``), and ``pass_env`` names variables of it to keep (``host.toml``
@@ -157,7 +159,7 @@ class ClaudeAgentRunner(StreamRunner[ClaudeEvidence]):
             xdg = self._environ.get("XDG_STATE_HOME", "")
             root = Path(xdg) if os.path.isabs(xdg) else Path.home() / ".local" / "state"
             base = root / "torca"
-        return base / AUTH_FLAG_DIR / self.name
+        return base / AUTH_FLAG_DIR / auth_flag_name(self.name, self.config.credentials)
 
     def credentials(self) -> CredentialPlan:
         """``host_login``: the real ``HOME``, no key (an inherited ``ANTHROPIC_API_KEY`` is removed

@@ -35,6 +35,9 @@ class Cause(StrEnum):
     BASE_MISSING = "base_missing"
     """The job's base branch does not exist on the remote; ``cause_paths`` names it. The ticket is
     blocked at once and not retried (LEAN-TICKET-BASE)."""
+    RUNNER_CREDENTIALS = "runner_credentials"
+    """The runner's `credentials` reference cannot be resolved on the worker; the detail names
+    it. The ticket is blocked at once and not retried (RUNNER-KEY)."""
 
     @classmethod
     def read(cls, raw: object) -> Cause | None:
@@ -67,6 +70,9 @@ HOST_LOST_DETAIL = "host lost:"
 BASE_MISSING_DETAIL = "base_missing:"
 """Prefix of ``JobResult.detail`` with :attr:`Cause.BASE_MISSING`, then the branch."""
 
+RUNNER_CREDENTIALS_DETAIL = "runner_credentials:"
+"""Prefix of ``JobResult.detail`` with :attr:`Cause.RUNNER_CREDENTIALS`."""
+
 CONFLICT_PREFIX = "merge_conflict: "
 """Prefix of the detail of a merge run with :attr:`Cause.MERGE_CONFLICT`, then the files."""
 
@@ -89,6 +95,8 @@ def legacy_cause(detail: str, decline_reason: str | None = None) -> tuple[Cause 
         return Cause.WORKFLOW_PUSH_REFUSED, _listed(detail, WORKFLOW_PUSH_DETAIL)
     if detail.startswith(BASE_MISSING_DETAIL):
         return Cause.BASE_MISSING, _listed(detail, BASE_MISSING_DETAIL)[:1]
+    if detail.startswith(RUNNER_CREDENTIALS_DETAIL):
+        return Cause.RUNNER_CREDENTIALS, []
     if detail.startswith(CONFLICT_PREFIX):
         return Cause.MERGE_CONFLICT, _listed(detail, CONFLICT_PREFIX)
     if detail.startswith(BUDGET_STOP_DETAIL):

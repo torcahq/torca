@@ -23,6 +23,7 @@ __all__ = [
     "UPGRADE_COMMAND",
     "features_in_use",
     "required_worker_version",
+    "worker_version_reasons",
 ]
 
 UPGRADE_COMMAND = "torca worker upgrade"
@@ -42,6 +43,10 @@ FEATURE_MIN_VERSION: dict[str, str] = {
     # config): ``torca queue set --machines`` refuses while such a worker serves the route.
     # 1.5.11 is released without it, so the first version that can have it is 1.5.12.
     "queue_machines": "1.5.12.dev0",
+    # ``[runners.<name>] credentials`` as a secret reference reaches the worker in the job spec
+    # (RUNNER-KEY): an older worker ignores the field and would run the job with the machine's
+    # login. 1.10.1 is released without it, so the first version that has it is 1.11.0.
+    "runner_credentials": "1.11.0.dev0",
 }
 """Feature → the first torca version that understands it."""
 
@@ -51,7 +56,23 @@ def features_in_use(cfg: TorcaConfig) -> set[str]:
     used: set[str] = {"runner_queues"}  # every installation submits to runner queues
     if cfg.runners:
         used.add("account_scope")
+    if any(r.credentials != "host_login" for r in cfg.runners.values()):
+        used.add("runner_credentials")
     return used
+
+
+def worker_version_reasons(cfg: TorcaConfig) -> dict[str, str]:
+    """Why each feature in use needs the version it does: ``feature → "<version> (<why>)"``, for
+    ``torca doctor`` and the ticket to say why a worker is held."""
+    why = {
+        "runner_credentials": (
+            "a runner sets `credentials` to a secret reference; an older worker would run its jobs"
+            " with the machine's login"
+        ),
+    }
+    return {
+        f: f"{FEATURE_MIN_VERSION[f]} ({why[f]})" for f in sorted(features_in_use(cfg)) if f in why
+    }
 
 
 def required_worker_version(cfg: TorcaConfig) -> str:
