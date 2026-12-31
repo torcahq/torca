@@ -186,7 +186,7 @@ def test_kill_agent_needs_only_the_pgid(tmp_path: Path, monkeypatch: pytest.Monk
 def _receipt(**tool: object) -> dict[str, object]:
     return {
         "tool": {
-            "requirements": [{"name": "torca", "specifier": ">=0.1", "new_key": 1}],
+            "requirements": [{"name": "torca-cli", "specifier": ">=0.1", "new_key": 1}],
             "entrypoints": [{"name": "torca", "install-path": "/opt/bin/torca"}],
             **tool,
         },
@@ -204,7 +204,7 @@ def test_a_receipt_with_unknown_keys_loads() -> None:
     "receipt",
     [
         _receipt(entrypoints=[{"name": "torca", "path": SECRET}]),  # no install-path
-        _receipt(requirements={"torca": SECRET}),
+        _receipt(requirements={"torca-cli": SECRET}),
         {"tool": [SECRET]},
         _receipt(requirements=[{"version": SECRET}]),
     ],
@@ -217,9 +217,9 @@ def test_an_unknown_receipt_layout_says_upgrade_by_hand(receipt: dict[str, objec
 
 def test_an_editable_install_names_its_folder() -> None:
     """What uv 0.13 writes for ``uv tool install -e <folder>``: a path, not ``true``."""
-    receipt = _receipt(requirements=[{"name": "torca", "editable": "/src/torca"}])
+    receipt = _receipt(requirements=[{"name": "torca-cli", "editable": "/src/torca"}])
     with pytest.raises(UpgradeError, match="from the folder /src/torca; upgrade it by hand"):
-        UvInstaller(receipt).requirement("1.0.0")
+        UvInstaller(receipt).requirement("1.10.0")
 
 
 # --------------------------------------------------------------------------- child env settings

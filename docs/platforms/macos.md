@@ -23,7 +23,7 @@ account for the worker.
 Log in to the Mac as the worker's user. Install [uv](https://docs.astral.sh/uv/) and git, then torca:
 
 ```sh
-uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
 ```
 
 **Agent logins are per user.** Log in as the worker's user, for each agent it runs:

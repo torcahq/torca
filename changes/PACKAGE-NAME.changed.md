@@ -1,0 +1,1 @@
+The PyPI package is now called `torca-cli`; the command, the import package and the plug-in packages keep their names. An installation of the old package `torca` moves once by hand ([Moving to 1.10](docs/upgrade.md#moving-to-110)), and `torca worker upgrade` refuses versions before 1.10 with the commands to do that.

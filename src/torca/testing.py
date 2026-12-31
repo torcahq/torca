@@ -24,7 +24,8 @@ def _real(name: str) -> ModuleType:
         if exc.name == _REAL:
             raise ImportError(
                 f"torca.testing moved to the package {_PACKAGE!r} (import name {_REAL!r}); "
-                f"install it, for example `pip install {_PACKAGE}`, and import {_REAL} instead"
+                "install it from plugins/torca-testing of the torca repository "
+                f"(docs/writing-plugins.md), and import {_REAL} instead"
             ) from exc
         raise
 

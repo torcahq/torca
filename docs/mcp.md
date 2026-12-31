@@ -12,13 +12,13 @@ gateway with an agent token ([MCP over HTTP](#over-http)).
 | | SSH (`torca mcp`) | HTTP (`/mcp` of the gateway) |
 |---|---|---|
 | Use when | the agent's machine has an SSH login on the Bridge | the agent is anywhere on the network and should have no login |
-| Needs | `torca[mcp]` on the Bridge | `[gateway] mcp = true`, `torca[gateway,mcp]`, an agent token, TLS in front |
+| Needs | `torca-cli[mcp]` on the Bridge | `[gateway] mcp = true`, `torca-cli[gateway,mcp]`, an agent token, TLS in front |
 | Who adds | the Bridge account (`mcp:<user>@<host>`) | the token (`mcp:<token name>`) |
 | Limits | those of the account | the token's repositories, for adding only |
 
 ## Set-up from a workstation
 
-1. Install torca on the Bridge with the `mcp` extra, for example `uv tool install 'torca[mcp]'`. Without it,
+1. Install torca on the Bridge with the `mcp` extra, for example `uv tool install 'torca-cli[mcp]'`. Without it,
    `torca mcp` exits with an error that names the extra.
 2. Check that the workstation can log in to the Bridge without a prompt and find `torca` there, as for the
    [remote CLI](remote-cli.md): `ssh -o BatchMode=yes bridge torca --help`.
@@ -211,7 +211,7 @@ The gateway (`torca gateway run`, [gateway](gateway.md)) can serve the same tool
 HTTP transport, stateless: every request stands alone. The tools come from the same `build` as on stdio; none is
 registered twice.
 
-1. Install torca with both extras on the Bridge, for example `uv tool install 'torca[gateway,mcp]'`. Without the `mcp`
+1. Install torca with both extras on the Bridge, for example `uv tool install 'torca-cli[gateway,mcp]'`. Without the `mcp`
    extra the gateway prints a warning at start and does not serve `/mcp`; its other paths work.
 2. Switch it on in `torca.toml`; it is **off by default**:
 
