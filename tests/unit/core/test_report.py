@@ -954,6 +954,20 @@ def test_review_without_verdict_is_blocked(tmp_path: Path) -> None:
     env = _env(tmp_path, delivers="review")
     out = env.report(_result(Outcome.NO_CHANGES, summary_md="Fine."))
     assert out.state is ItemState.BLOCKED
+    reports = env.store.reports(1)
+    assert [(r.verdict, r.text) for r in reports] == [(None, "Fine.")]
+
+
+def test_review_with_empty_answer_stores_nothing(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review")
+    out = env.report(_result(Outcome.NO_CHANGES, summary_md="  \n"))
+    assert out.state is ItemState.BLOCKED
+    assert env.store.reports(1) == []
+
+
+def test_failed_review_stores_nothing(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review")
+    env.report(_result(Outcome.INFRA_FAILURE, summary_md="Half an answer."))
     assert env.store.reports(1) == []
 
 

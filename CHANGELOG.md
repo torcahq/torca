@@ -6,6 +6,13 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.11.1 (2026-12-31)
+
+## Fixed
+
+- Review verdicts are read by the CommonMark fence rules (a quoted verdict line no longer counts and the real one is no longer hidden), and a review that ends blocked for lack of a single verdict keeps its answer for `torca ticket show`. The docs list every story-file key and say where a verdict line may be. (VERDICT-FIX)
+
+
 # torca 1.11.0 (2026-12-31)
 
 ## Before you upgrade

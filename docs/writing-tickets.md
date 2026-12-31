@@ -38,7 +38,8 @@ torca ticket approve --batch <batch>                  # lists the held tickets a
 A file with any problem adds nothing: every problem is printed and the exit code is 2. Otherwise all tickets are added
 at once, `held`, and share a batch id, which is printed with the ticket id of each `ref`. Nothing runs before a person
 approves them, by batch or by id (see [Held tickets](operations.md#held-tickets)). Adding the same file again adds the
-tickets again.
+tickets again, except those that have an `external_ref` already in the store: they are left as they are
+([details](#adding-a-file-again-and-fix-tickets)).
 
 `--approve` adds them `ready` instead. It asks first; give `--yes` when not on a terminal, which includes reading the
 file from stdin with `--from -`. For JSON output, put the option before the command: `torca --json ticket add --from
@@ -107,6 +108,15 @@ tickets:
 | `source` | where the ticket came from ([fields](#where-a-ticket-came-from)) |
 | `group`, `release` | the named sets the ticket belongs to ([use](#groups-and-releases)) |
 | `base` | the branch the job clones from and the pull request targets; else its queue's, else the project's `base_branch` ([rules](ticket-queues.md#the-base-branch)) |
+| `queue` | the queue the ticket is put in (`new` for a new, generated one); wins over the file's `queue` ([rules](#handing-tickets-over-with-their-queue)) |
+| `tracker_priority` | the tracker's own priority word, such as `P1`; without `priority`, torca's follows it through the project's `tracker_priorities` |
+| `external_ref` | your own id for the ticket, unique in the store; a ticket whose `external_ref` exists is not added again ([rules](#adding-a-file-again-and-fix-tickets)) |
+| `push_to` | an existing branch the job pushes onto (fast-forward only), for a fix ticket; with `touches` it gives a warning ([rules](#adding-a-file-again-and-fix-tickets)) |
+| `delivers`, `from_ref` | `change` (default), `report` or `review`, and the base of the range a report or review reads ([keys](reports.md#delivers-start_ref-and-from_ref)) |
+| `start_ref` | the branch, tag or revision the job starts from ([reports](reports.md#delivers-start_ref-and-from_ref)) |
+| `model` | the model of the job; else the project's, else the one in `[defaults]` |
+| `timeout_s`, `max_turns` | the job's time limit in seconds and its limit of turns |
+| `publisher` | the publisher of a repository this ticket registers, when more than one could serve it; ignored when the repository is known |
 
 Other keys are errors. A file is taken whole or not at all, and every problem is listed with its ticket and key.
 Problems of shape (an unknown key, a wrong type) are listed first; the others once the shape is right.
