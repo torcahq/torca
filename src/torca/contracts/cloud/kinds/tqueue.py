@@ -38,6 +38,15 @@ class TicketQueueData(KindData):
     running: int = Field(default=0, ge=0)
     ready: int = Field(default=0, ge=0)
     held: int = Field(default=0, ge=0)
+    in_review: int = Field(default=0, ge=0, description="Tickets in review.")
+    blocked: int = Field(default=0, ge=0, description="Blocked tickets.")
+    stuck: int = Field(
+        default=0,
+        ge=0,
+        description="Ready tickets that wait, directly or through others, for a ticket that is "
+        "blocked or cancelled, that does not exist, or in a cycle. Counts only.",
+    )
+    needs_attention: bool = Field(default=False, description="`blocked` or `stuck` is above 0.")
     changed_at: datetime | None = None
     changed_by: str | None = None
     deleted_at: datetime | None = None
@@ -89,6 +98,14 @@ class TicketQueueData(KindData):
         default=None,
         description="While the queue is over a budget window: when the window ends and it starts "
         "tickets again; `null` otherwise.",
+    )
+
+    tags: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="What the queue is about: sorted labels, at most 10. Tags decide nothing: "
+        "the planner, the forecast, budgets and closing do not read them. A record without "
+        "the field has none.",
     )
 
     def record_key(self) -> str:

@@ -277,8 +277,9 @@ def notice_for(
         f"No job runs and a host is free, but every ready ticket ({waiting}) waits, directly or "
         f"through others, for a ticket that needs a person. {total} hold them up:\n\n"
         + "\n".join(lines)
-        + "\n\nRequeue a blocked or cancelled ticket (`torca ticket requeue <id>`), approve a held "
-        "one, review and merge the pull request of one in review, or change what waits for it. "
+        + "\n\nRequeue a blocked or cancelled ticket (`torca ticket requeue <id>`) or cancel a "
+        "blocked one (`torca ticket cancel <id>`), approve a held one, review and merge the pull "
+        "request of one in review, or change what waits for it. "
         '`torca status` lists them too; see docs/operations.md, "Nothing starts at all".'
     )
     return Notification(

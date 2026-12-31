@@ -24,6 +24,7 @@ from torca.config.load import load_config
 from torca.config.schema import TorcaConfig
 from torca.control import NotFound, ViewModel
 from torca.control import machines as machines_control
+from torca.core.work_stuck import HoldUp, hold_up
 from torca.machines import MachinesError, check_selectors
 from torca.model import ItemState
 from torca.store import Store, StoreError
@@ -32,6 +33,7 @@ __all__ = [
     "QueueChangeView",
     "QueueError",
     "QueueEventView",
+    "QueueHoldUp",
     "QueueListView",
     "QueueShowView",
     "QueueSummary",
@@ -51,8 +53,13 @@ __all__ = [
     "set_queue",
     "show_queue",
     "summarize_queues",
+    "tag_queue",
 ]
 _RUNNING = (ItemState.CLAIMED, ItemState.RUNNING)
+#: A ready ticket is stuck behind these; a ``held`` one waits for an approval, not for a fix.
+_STUCK_ROOTS = (ItemState.BLOCKED, ItemState.CANCELLED)
+#: Most tickets ``queue show`` names as holding a queue up.
+HOLD_UPS_LISTED = 10
 
 
 class QueueError(Exception):
@@ -74,6 +81,16 @@ class QueueView(ViewModel):
     running: int
     ready: int
     held: int
+    #: Tickets in review, and blocked ones.
+    in_review: int = 0
+    blocked: int = 0
+    #: Tickets that wait for another try.
+    retry: int = 0
+    #: Ready tickets that wait, directly or through others, for a ticket that is blocked or
+    #: cancelled, that does not exist, or in a cycle. A ticket behind a held one is not stuck.
+    stuck: int = 0
+    #: ``blocked`` or ``stuck`` is above 0.
+    needs_attention: bool = False
     created_at: datetime
     created_by: str
     changed_at: datetime
@@ -101,6 +118,21 @@ class QueueView(ViewModel):
     used_month_jobs: int = 0
     #: When the budget stops it from starting a ticket: the end of the window it is over.
     budget_resumes_at: datetime | None = None
+    #: What the queue is about, sorted (QUEUE-TAGS). Always a list. Tags decide nothing: the
+    #: planner, the forecast, budgets and closing do not read them.
+    tags: list[str] = Field(default_factory=list)
+
+
+class QueueHoldUp(ViewModel):
+    """A ticket that holds up the ready tickets of a queue, with what helps."""
+
+    id: int
+    #: Its state, or ``waits for missing ticket N`` / ``in a cycle of waits``.
+    state: str
+    #: How many ready tickets of the queue wait behind it.
+    waiting: int
+    #: The command that helps.
+    command: str
 
 
 class QueueListView(ViewModel):
@@ -122,6 +154,8 @@ class QueueShowView(ViewModel):
     events: list[QueueEventView]
     #: The old name given on the command line, if one was.
     old_name: str | None = None
+    #: At most :data:`HOLD_UPS_LISTED` tickets that hold the queue up, most waiting first.
+    holding_up: list[QueueHoldUp] = Field(default_factory=list)
 
 
 class QueueChangeView(ViewModel):
@@ -167,7 +201,11 @@ def read_queues(
     that still work with the time each one ends, by queue id. Only reads (the cloud connector);
     :class:`~torca.control.NotFound` while the store has no queue yet."""
     with _errors():
-        views = _views(store, config, queue_store.list_queues(store, deleted=True))
+        views = [
+            v
+            for v in _views(store, config, queue_store.list_queues(store, deleted=True))
+            if not _catch_all_hidden(v, routes=False)
+        ]
         now = store.clock()
         names: dict[str, dict[str, datetime]] = {}
         with store.read() as db:
@@ -176,6 +214,23 @@ def read_queues(
                 if until > now:
                     names.setdefault(r["queue_id"], {})[r["name"]] = until
     return views, names
+
+
+DEFAULT_REFUSED = queue_store.DEFAULT_REFUSED
+
+
+def _unfinished(view: QueueView) -> int:
+    return view.running + view.ready + view.held + view.in_review + view.blocked + view.retry
+
+
+def _catch_all_hidden(view: QueueView, *, routes: bool) -> bool:
+    """The queue every ticket without a queue of its own falls into (and, with ``routes``, the
+    queue made from a route) is an internal detail: left out while it has no unfinished ticket."""
+    return (
+        view.deleted_at is None
+        and (view.default or (routes and view.route is not None))
+        and not _unfinished(view)
+    )
 
 
 def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
@@ -191,18 +246,33 @@ def _open(config_path: str | None) -> tuple[TorcaConfig, Store]:
 def _views(
     store: Store, config: TorcaConfig, queues: Sequence[queue_store.Queue]
 ) -> list[QueueView]:
+    return _build(store, config, queues)[0]
+
+
+def _build(
+    store: Store, config: TorcaConfig, queues: Sequence[queue_store.Queue]
+) -> tuple[list[QueueView], HoldUp, dict[int, str]]:
+    """The views, what holds up the ready tickets and the queue id of each ready or blocked
+    ticket. The tickets (without their text) and the wait reasons are read once."""
     lookup = queue_store.queue_map(store, config)
     counts: Counter[tuple[str, str]] = Counter()
-    states = [ItemState.HELD, ItemState.READY, *_RUNNING]
-    for ticket in store.list_tickets(states):
+    tickets = store.list_tickets(bodies=False)
+    held_up = hold_up(tickets, store.wait_reasons(), _STUCK_ROOTS)
+    queue_of: dict[int, str] = {}
+    for ticket in tickets:
         kind = "running" if ticket.state in _RUNNING else ticket.state.value
-        counts[(lookup.of(ticket).id, kind)] += 1
+        queue_id = lookup.of(ticket).id
+        counts[(queue_id, kind)] += 1
+        if ticket.state in (ItemState.READY, ItemState.BLOCKED):
+            queue_of[ticket.id] = queue_id
+    for ticket_id in held_up.stuck():
+        counts[(queue_of[ticket_id], "stuck")] += 1
     projects: dict[str, set[str]] = {}
     for project in {*config.projects, *lookup.projects}:
         projects.setdefault(lookup.project_queue(project).id, set()).add(project)
     live = [q for q in lookup.queues.values() if q.closed_at is None]
     used = _budget_used(store, config, queues)
-    return [
+    views = [
         QueueView(
             id=q.id,
             name=q.name,
@@ -216,6 +286,11 @@ def _views(
             running=counts[(q.id, "running")],
             ready=counts[(q.id, "ready")],
             held=counts[(q.id, "held")],
+            in_review=counts[(q.id, "in_review")],
+            blocked=counts[(q.id, "blocked")],
+            retry=counts[(q.id, "retry")],
+            stuck=counts[(q.id, "stuck")],
+            needs_attention=bool(counts[(q.id, "blocked")] or counts[(q.id, "stuck")]),
             created_at=q.created_at,
             created_by=q.created_by,
             changed_at=q.changed_at,
@@ -225,11 +300,47 @@ def _views(
             origin=q.origin,
             machines=None if q.machines is None else list(q.machines),
             base=q.base,
+            tags=list(q.tags),
             **{key: getattr(q, key) for key in rules.BUDGET_KEYS},
             **used.get(q.id, {}),
         )
         for q in queues
     ]
+    return views, held_up, queue_of
+
+
+def _hold_ups(held_up: HoldUp, queue_of: Mapping[int, str], queue_id: str) -> list[QueueHoldUp]:
+    """The tickets that hold up the ready tickets of one queue, most waiting first."""
+    among = {i for i, q in queue_of.items() if q == queue_id}
+    out: list[QueueHoldUp] = []
+    roots = held_up.roots(among)
+    for root in roots[:HOLD_UPS_LISTED]:
+        ticket = root.ticket
+        if root.kind != "state":  # the ready ticket itself waits for something that is not there
+            command = f"torca ticket edit {ticket.id} --after ..."
+        elif ticket.state is ItemState.CANCELLED:
+            waiter = min(
+                (i for i in held_up.stuck() if ticket.id in held_up.tickets[i].after),
+                key=lambda i: (i not in among, i),
+                default=None,
+            )
+            command = (
+                f"torca ticket edit {waiter} --after ..."
+                if waiter is not None
+                else f"torca ticket requeue {ticket.id}"
+            )
+        else:
+            command = f"torca ticket requeue {ticket.id}"
+        out.append(QueueHoldUp(id=ticket.id, state=root.what, waiting=root.behind, command=command))
+    listed = {root.ticket.id for root in roots}
+    for ticket_id in sorted(among):  # blocked tickets of this queue with nothing waiting behind
+        if len(out) >= HOLD_UPS_LISTED:
+            break
+        ticket = held_up.tickets[ticket_id]
+        if ticket.state is ItemState.BLOCKED and ticket_id not in listed:
+            command = f"torca ticket requeue {ticket_id}"
+            out.append(QueueHoldUp(id=ticket_id, state="blocked", waiting=0, command=command))
+    return out
 
 
 def _budget_used(
@@ -267,12 +378,23 @@ def _change(
     )
 
 
-def list_queues(config_path: str | None = None, *, all_queues: bool = False) -> QueueListView:
-    """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``)."""
+def list_queues(
+    config_path: str | None = None, *, all_queues: bool = False, tags: Sequence[str] = ()
+) -> QueueListView:
+    """Every open queue, by name; ``all_queues`` also the closed ones (marked by ``closed_at``).
+    ``tags``: only queues that have all of them."""
     config, store = _open(config_path)
     with _errors():
-        queues = [q for q in queue_store.list_queues(store) if all_queues or q.closed_at is None]
-        return QueueListView(queues=_views(store, config, queues))
+        wanted = set(rules.check_tags(tags)) if tags else set()
+        queues = [
+            q
+            for q in queue_store.list_queues(store)
+            if (all_queues or q.closed_at is None) and wanted <= set(q.tags)
+        ]
+        views = _views(store, config, queues)
+        if not all_queues:
+            views = [v for v in views if not _catch_all_hidden(v, routes=True)]
+        return QueueListView(queues=views)
 
 
 class QueueSummary(ViewModel):
@@ -287,24 +409,40 @@ class QueueSummary(ViewModel):
     running: int
     ready: int
     held: int
+    in_review: int
+    blocked: int
+    stuck: int
+    needs_attention: bool
     #: A pause of the queue, or of everything, is in force; ``None``: the pauses could not be
     #: read.
     paused: bool | None
     closed: bool
+    #: What the queue is about (QUEUE-TAGS); decides nothing.
+    tags: list[str] = Field(default_factory=list)
 
 
 class QueueSummaryView(ViewModel):
     queues: list[QueueSummary]
 
 
-def summarize_queues(config_path: str | None = None) -> QueueSummaryView:
-    """Every queue, closed ones too, with whether it is paused."""
+def summarize_queues(config_path: str | None = None, tags: Sequence[str] = ()) -> QueueSummaryView:
+    """Every queue, closed ones too, with whether it is paused; ``tags``: only queues that have
+    all of them."""
     from torca.control import pauses
     from torca.redact import redact_model
 
     config, store = _open(config_path)
     with _errors():
-        views = _views(store, config, queue_store.list_queues(store))
+        wanted = set(rules.check_tags(tags)) if tags else set()
+        views = [
+            v
+            for v in _views(
+                store,
+                config,
+                [q for q in queue_store.list_queues(store) if wanted <= set(q.tags)],
+            )
+            if not _catch_all_hidden(v, routes=True)
+        ]
     scopes = pauses.active_scopes(config)
     return redact_model(
         QueueSummaryView(
@@ -317,8 +455,13 @@ def summarize_queues(config_path: str | None = None) -> QueueSummaryView:
                     running=v.running,
                     ready=v.ready,
                     held=v.held,
+                    in_review=v.in_review,
+                    blocked=v.blocked,
+                    stuck=v.stuck,
+                    needs_attention=v.needs_attention,
                     paused=None if scopes is None else bool({"all", f"queue:{v.id}"} & scopes),
                     closed=v.closed_at is not None,
+                    tags=v.tags,
                 )
                 for v in views
             ]
@@ -345,17 +488,18 @@ def show_queue(config_path: str | None, ref: str) -> QueueShowView:
             QueueEventView(ts=e.ts, actor=e.actor, what=e.what, old=e.old, new=e.new)
             for e in queue_store.queue_events(store, queue.id)
         ]
+        views, held_up, queue_of = _build(store, config, [queue])
         return QueueShowView(
-            queue=_views(store, config, [queue])[0],
+            queue=views[0],
             aliases=aliases,
             events=events,
             old_name=alias,
+            holding_up=_hold_ups(held_up, queue_of, queue.id) if views[0].needs_attention else [],
         )
 
 
 def add_queue(
     config_path: str | None,
-    name: str | None = None,
     *,
     priority: str = "normal",
     weight: int = 1,
@@ -365,9 +509,13 @@ def add_queue(
     actor: str | None = None,
     machines: Sequence[str] | None = None,
     base: str | None = None,
+    tags: Sequence[str] = (),
 ) -> QueueChangeView:
-    """Make a queue, and store ``projects`` in it in the same transaction (all or nothing).
+    """Make a standing queue with a drawn name (torca names queues; tags describe them), and store
+    ``projects`` in it in the same transaction (all or nothing).
     ``machines`` binds it (refused while an old worker would not keep the binding)."""
+    if default:
+        raise QueueError(DEFAULT_REFUSED)
     config, store = _open(config_path)
     _check_projects(config, projects)
     if machines is not None:
@@ -377,7 +525,7 @@ def add_queue(
     with _errors():
         change = queue_store.add_queue(
             store,
-            name,
+            None,
             priority=priority,
             weight=weight,
             max_running=max_running,
@@ -387,11 +535,31 @@ def add_queue(
             config=config,
             machines=machines,
             base=base,
+            tags=tags,
         )
     if machines is not None:
         machines_control.publish(config, store)
     with _errors():
         return _change(store, config, "add", change)
+
+
+def tag_queue(
+    config_path: str | None,
+    ref: str,
+    *,
+    add: Sequence[str] = (),
+    remove: Sequence[str] = (),
+    actor: str | None = None,
+    guard: queue_store.Guard | None = None,
+) -> QueueChangeView:
+    """Add and remove tags of any queue (a closed one stays closed). The same tags again write
+    nothing. Tags never change what a queue does."""
+    config, store = _open(config_path)
+    with _errors():
+        change = queue_store.tag_queue(
+            store, ref, add=add, remove=remove, actor=actor or _actor(), guard=guard
+        )
+        return _change(store, config, "tag", change)
 
 
 def set_queue(
@@ -412,6 +580,8 @@ def set_queue(
     (refused while a worker of the queue's route with a fresh report runs an older torca).
     ``budget`` maps some of :data:`torca.queues.BUDGET_KEYS` to a cap, or ``None`` for no cap;
     the same value again writes nothing."""
+    if default:
+        raise QueueError(DEFAULT_REFUSED)
     config, store = _open(config_path)
     if machines != "keep" and machines is not None:
         with _errors():
@@ -445,6 +615,12 @@ def _check_workers(config: TorcaConfig, route: str | None) -> None:
     machines_control.check_workers(config, route)
 
 
+RENAME_REFUSED = (
+    "torca names queues and does not rename them: tags describe a queue. "
+    "The names from earlier renames keep working for their 30 days"
+)
+
+
 def rename_queue(
     config_path: str | None,
     ref: str,
@@ -453,12 +629,9 @@ def rename_queue(
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
 ) -> QueueChangeView:
-    config, store = _open(config_path)
-    with _errors():
-        change = queue_store.rename_queue(
-            store, ref, new_name, actor=actor or _actor(), guard=guard
-        )
-        return _change(store, config, "rename", change)
+    """Refused for every queue (QUEUE-WORDS); the queue is not read, so a missing one is refused
+    the same way."""
+    raise QueueError(RENAME_REFUSED)
 
 
 def delete_queue(
@@ -470,7 +643,9 @@ def delete_queue(
 ) -> QueueChangeView:
     config, store = _open(config_path)
     with _errors():
-        change = queue_store.delete_queue(store, ref, actor=actor or _actor(), guard=guard)
+        change = queue_store.delete_queue(
+            store, ref, actor=actor or _actor(), config=config, guard=guard
+        )
         return _change(store, config, "rm", change)
 
 
@@ -526,13 +701,22 @@ def assign(
     tickets: Sequence[int] = (),
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
+    undo: bool = False,
 ) -> QueueChangeView:
     """Store projects in the queue and move tickets (held or ready) to it. ``detail`` holds the
-    queue each one was in before (``old_projects``, ``old_tickets``)."""
+    queue each one was in before (``old_projects``, ``old_tickets``). The catch-all queue is
+    refused, but for ``undo``: a ticket may have been in it before an assign."""
     if not projects and not tickets:
         raise QueueError("name at least one --project or --ticket")
     config, store = _open(config_path)
     _check_projects(config, projects)
+
+    def check(queue: queue_store.Queue) -> None:
+        if queue.is_default and not undo:
+            raise queue_store.QueueConflict(DEFAULT_REFUSED)
+        if guard is not None:
+            guard(queue)
+
     with _errors():
         change = queue_store.assign_queue(
             store,
@@ -540,7 +724,7 @@ def assign(
             projects=projects,
             tickets=tickets,
             actor=actor or _actor(),
-            guard=guard,
+            guard=check,
             config=config,
         )
         return _change(store, config, "assign", change)

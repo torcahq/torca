@@ -26,7 +26,7 @@ from pydantic import (
     model_serializer,
 )
 
-from torca import prefect_io, queue_store, repo_store
+from torca import auto_queue, prefect_io, queue_store, repo_store
 from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
@@ -48,7 +48,7 @@ from torca.model import (
 from torca.paths import data_dir, installation_id, state_dir
 from torca.plugins import ItemRef, TrackerError, TrackerUnavailable
 from torca.promote import PROMOTED_EVENT
-from torca.queue_spec import QueueRef
+from torca.queue_spec import NEW, QueueRef, QueueSpec
 from torca.redact import redact, redact_model
 from torca.store import Store, StoreError, Ticket, TicketEvent, WaitReasonRow
 from torca.tracker_priority import tracker_value
@@ -477,8 +477,10 @@ def _add(
     *,
     created_by: str | None = None,
     made: set[str] | None = None,
+    fresh: auto_queue.NewQueue | None = None,
 ) -> AddView:
-    """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user."""
+    """Add one ticket; all of it or nothing. ``created_by`` unset means the CLI user. ``fresh``
+    is the one new queue of a call, for tickets that say ``queue: new`` or name none."""
     address = None
     if ticket.repo not in ctx.config.projects:
         if not _is_address(ticket.repo):
@@ -501,47 +503,68 @@ def _add(
         priority = 50
     spec = ticket.queue
     now = ctx.store.clock()
-    with ctx.store.transaction() as db:
-        if address is not None:
-            # A ticket is enough: an unknown address is registered in this transaction, so the
-            # ticket and the repository are made together or not at all.
-            name, _made = repo_store.register_in(
-                db,
-                ctx.config,
-                address,
-                actor=created_by or _creator(),
-                at=now,
-                publisher=ticket.publisher,
-            )
-            ticket = ticket.model_copy(update={"repo": name})
-            found = repo_store.profile(db, name)
-            if found is not None:
-                ctx.config.projects[name] = found
-        row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
-        used: list[QueueUse] = []
-        if spec is not None and created:
-            # The queue is made and the ticket assigned in the transaction of the ticket: when
-            # either is refused, neither is left.
-            hand = queue_store.hand_over_in(
-                db,
-                row.id,
-                spec,
-                now=now,
-                actor=created_by or _creator(),
-                made=made if made is not None else (),
-            )
-            used = [
-                QueueUse(
-                    name=hand.queue.name, created=hand.created, settings_kept=hand.settings_kept
+    drawn: auto_queue.NewQueue | None = None
+    try:
+        with ctx.store.transaction() as db:
+            if address is not None:
+                # A ticket is enough: an unknown address is registered in this transaction, so the
+                # ticket and the repository are made together or not at all.
+                name, _made = repo_store.register_in(
+                    db,
+                    ctx.config,
+                    address,
+                    actor=created_by or _creator(),
+                    at=now,
+                    publisher=ticket.publisher,
                 )
-            ]
-            queue_name: str | None = hand.queue.name
-            if hand.created and made is not None:
-                made.add(hand.queue.id)
-        elif spec is not None:
-            queue_name = _queue_name(ctx, row)
-        else:
-            queue_name = None
+                ticket = ticket.model_copy(update={"repo": name})
+                found = repo_store.profile(db, name)
+                if found is not None:
+                    ctx.config.projects[name] = found
+            row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
+            used: list[QueueUse] = []
+            if spec is None and created and queue_store.person_queue_in(db, ticket.repo) is None:
+                # No queue named: the call gets one new queue (QUEUE-NO-DEFAULT); a repository
+                # a person gave a queue keeps its tickets there.
+                spec = QueueSpec(name=NEW)
+            if spec is not None and created:
+                generated = spec.is_new
+                if spec.is_new:
+                    drawn = fresh or auto_queue.NewQueue()
+                    try:
+                        spec = drawn.resolve(db, spec, now)
+                    except queue_store.QueueConflict as error:
+                        raise TicketError(str(error)) from None
+                # The queue is made and the ticket assigned in the transaction of the ticket: when
+                # either is refused, neither is left.
+                hand = queue_store.hand_over_in(
+                    db,
+                    row.id,
+                    spec,
+                    now=now,
+                    actor=created_by or _creator(),
+                    made=made if made is not None else (),
+                    generated=generated,
+                )
+                used = [
+                    QueueUse(
+                        name=hand.queue.name, created=hand.created, settings_kept=hand.settings_kept
+                    )
+                ]
+                queue_name: str | None = hand.queue.name
+                if hand.created and made is not None:
+                    made.add(hand.queue.id)
+            else:
+                # The ticket exists, or its repository has a queue a person gave it.
+                queue_name = _queue_name(ctx, row)
+                if created and queue_name is not None:
+                    used = [QueueUse(name=queue_name, created=False)]
+    except BaseException:
+        if drawn is not None:
+            drawn.forget()
+        raise
+    if drawn is not None:
+        drawn.confirm()
     word = ticket.tracker_priority
     if created or word is None or word == row.tracker_priority:
         return AddView(id=row.id, created=created, queue=queue_name, queues=used)
@@ -615,11 +638,12 @@ def add_lines(
     A line that names a failed earlier line in ``after`` fails too, so a partial chain is never
     queued.
 
-    When any line named a queue, the last result is a :class:`LinesQueues`: the queues the call
-    used, once each.
+    When the call added a ticket or named a queue, the last result is a :class:`LinesQueues`: the
+    queues the call used, once each.
     """
     ctx = _open(config_path)
     made: set[str] = set()
+    fresh = auto_queue.NewQueue()  # the one new queue of the call
     used: dict[str, QueueUse] = {}
     failed: dict[str, int] = {}  # external_ref of a failed line -> its number
     added: set[str] = set()
@@ -640,7 +664,7 @@ def add_lines(
                 if isinstance(wanted, str) and wanted in failed:
                     raise TicketError(f"prerequisite line {failed[wanted]} failed")
             with _errors():
-                view = _add(ctx, ticket, made=made)
+                view = _add(ctx, ticket, made=made, fresh=fresh)
         except ValidationError as error:
             message = _problems(error)
         except (ControlError, TicketError, ValueError, RecursionError) as error:
@@ -820,9 +844,11 @@ def edit(
                 queue, _alias = queue_store._find(db, edit.queue, ctx.store.clock())
             except queue_store.QueueNotFound:
                 raise TicketError(
-                    f'no queue "{edit.queue}"; make it first with torca queue add'
+                    f'no queue "{edit.queue}"; use a queue that exists (torca queue list)'
                 ) from None
             if queue.name != old_queue:
+                if queue.is_default:
+                    raise TicketError(queue_store.DEFAULT_REFUSED)
                 changes["queue"] = {"old": old_queue, "new": queue.name}
                 move_to = queue.id
         if not changes:

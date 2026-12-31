@@ -29,7 +29,7 @@ On a single machine, `torca up` replaces the steps below: it starts a Prefect se
 a worker, each as a background process, and it is safe to run again.
 
 ```sh
-uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
 torca up                          # the server listens on 127.0.0.1:4210
 torca down                        # stops what `torca up` started
 ```
@@ -91,7 +91,7 @@ loginctl enable-linger "$USER"     # keeps the services running when you are log
 ### Install torca and configure it
 
 ```sh
-uv tool install --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
 ```
 
 Write `~/.config/torca/torca.toml`. A minimal one:
@@ -281,7 +281,7 @@ Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the C
 The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
 
 ```sh
-uv tool install --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
@@ -649,15 +649,20 @@ declined as paused: it counts nowhere either, and the next run is submitted afte
 (default 90 s, ± 30 %), so it never loops fast and never becomes an `infra_failure`. Runs declined by a worker of an
 earlier version still count as ordinary declines.
 
-**Broken base branch** (`verify_pause` notice and a `repo:<name>` pause that never lifts itself). When 3 different
-tickets of one project fail verify with the same failing command on the same base commit, torca pauses the project.
-Fix the base branch, `torca resume repo:<name>`, then requeue the affected tickets. A verify step that timed out or
-was killed (out of memory) never counts: that points to an overloaded host, so look at its `limit` and `timeout_s`.
-The failing command and its status come from the verify result (`failed_command`, `failed_status`); for a result of
-an older worker without them they are read from the end of its verify log. The pause is one per project, so it is made
-only when the failing base is the project's own `base_branch`: tickets that fail verify on another
-[base](ticket-queues.md#the-base-branch) never pause the project. The note of the pause names the branch. Once made,
-the pause holds the whole project, tickets on other bases too.
+**Same verify failure in several tickets** (a `verify_pause` notice of severity `warning`; nothing is paused). When 3
+different tickets of one repository fail verify with the same failing command and the same exit status on the same
+base commit, torca sends one notice per repository, base commit and failure. It names the tickets, the command and
+the commit. It does not say the base is broken, because torca never ran the command on the base commit: either the
+base is broken or each ticket has errors of its own. Other tickets go on and the tickets themselves are handled as
+before. To find out, run the command on a clean copy of the base commit, after the repository's own setup or generate
+steps (without them a healthy base can fail too). If it fails there, fix the base branch; to hold new work meanwhile,
+`torca pause repo:<name>`, then `torca resume repo:<name>` when it is fixed. Only the newest result of each ticket
+counts, a verify step that timed out or was killed (out of memory) never counts (that points to an overloaded host, so
+look at its `limit` and `timeout_s`), nor does a failure on a branch other than the repository's own `base_branch`
+(see [the base](ticket-queues.md#the-base-branch)). The failing command and its status come from the verify result
+(`failed_command`, `failed_status`); for a result of an older worker without them they are read from the end of its
+verify log. An earlier version paused the repository here: such a `repo:<name>` pause stays until a person runs
+`torca resume repo:<name>`, like any manual pause.
 
 **A report that cannot replay its decision** (a `GAP: report … cannot replay the stored decision` flag on the
 ticket). The `job.finished` event of the run holds a value this version does not know (a newer Bridge wrote it) or is
@@ -779,7 +784,7 @@ lines if you run none), and keep the Prefect server running:
 
 ```sh
 systemctl --user stop torca-bridge.service torca-gateway.service
-uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
 torca bridge upgrade --dry-run
 torca bridge upgrade
 systemctl --user start torca-bridge.service torca-gateway.service
@@ -806,7 +811,7 @@ It drains, installs, checks and restarts, and **rolls back by itself** if the ne
 
 ```sh
 torca worker drain --wait
-uv tool install --force --python 3.12 'torca[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
 torca worker check
 pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
 torca worker drain --undrain

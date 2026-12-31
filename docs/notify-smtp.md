@@ -25,7 +25,7 @@ to = ["<recipient>@example.com"]
 | `timeout_s` | `10` | how long to wait for each network step |
 
 The password itself is refused in `torca.toml`. It is read when a message is sent, on the machine that sends it, so
-that machine needs the variable, file or keyring entry. `keyring:` needs the `torca[keyring]` extra.
+that machine needs the variable, file or keyring entry. `keyring:` needs the `torca-cli[keyring]` extra.
 
 ## Encryption
 

@@ -56,14 +56,16 @@ Python version (3.12, 3.13) to the GitHub release. Any other `v*` tag fails in t
 
 Do these once, before the first tag that should be published:
 
-- [ ] Create the PyPI project `torca`. A "pending publisher" (**Your account → Publishing**) creates it on the first
+- [ ] Create the PyPI project `torca-cli` (the command it installs is `torca`; the PyPI project `torca` is somebody
+      else's). A "pending publisher" (**Your account → Publishing**) creates it on the first
       upload; it does not reserve the name until then.
 - [ ] On PyPI, add a trusted publisher: owner `torcahq`, repository `torca`, workflow `release.yml`, environment
-      `pypi`.
+      `pypi`, PyPI project name `torca-cli`.
 - [ ] Do the same for the runner packages `torca-runner-codex`, `torca-runner-gemini` and `torca-runner-shell`, the forge
       packages `torca-forge-gitea` and `torca-forge-gitlab`, `torca-tracker-github-issues`, and
       the test kits `torca-testing`: each is a PyPI project
-      with its own pending publisher. The `publish` job uploads all eight and fails if one has no publisher.
+      with its own pending publisher. Until all seven have one, the `publish` job uploads `torca-cli` only; then set the
+      repository variable `PYPI_PUBLISH_PLUGINS` to `true`, and change the install commands in the plug-in documents.
 - [ ] On TestPyPI (a separate account and project), add the same with environment `testpypi`.
 - [ ] In **Settings → Environments**, create `pypi` and `testpypi`. Protect `pypi` with required reviewers, and limit
       both to tags matching `v*` (**Deployment branches and tags**).
@@ -77,12 +79,12 @@ For each release, after pushing the tag:
 - [ ] Check that the four `wheelhouse` jobs passed and that the GitHub release has four tarballs.
 
 To install offline, unpack the tarball that matches the machine into an empty folder and run
-`uv tool install --offline --find-links <folder> torca` (or `"torca[claude]"`). uv and that Python version must
+`uv tool install --offline --find-links <folder> torca-cli` (or `"torca-cli[claude]"`). uv and that Python version must
 already be installed.
 
-The torca wheel is pure Python, so `--find-links` installs work on macOS too. The published wheelhouses do not: some
+The `torca-cli` wheel is pure Python, so `--find-links` installs work on macOS too. The published wheelhouses do not: some
 dependencies have compiled code, and the tarballs hold their Linux builds. For macOS, run
-`python -m pip wheel --wheel-dir <folder> "torca[claude]"` on a connected Mac with the same architecture and Python
+`python -m pip wheel --wheel-dir <folder> "torca-cli[claude]"` on a connected Mac with the same architecture and Python
 version, copy the folder over and install from it with the command above.
 
 # Release checklist: `v1.0.0` (record)

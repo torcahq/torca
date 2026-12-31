@@ -79,7 +79,7 @@
   "$defs": {
     "AddQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one\ntransaction. ``name`` null makes one up.",
+      "description": "``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one\ntransaction. torca draws the name: ``name`` is accepted from an older web app and not used.",
       "properties": {
         "name": {
           "anyOf": [
@@ -94,6 +94,7 @@
             }
           ],
           "default": null,
+          "description": "Not used: torca draws the name; the answer gives it.",
           "title": "Name"
         },
         "priority": {
@@ -4915,6 +4916,33 @@
           "title": "Held",
           "type": "integer"
         },
+        "in_review": {
+          "default": 0,
+          "description": "Tickets in review.",
+          "minimum": 0,
+          "title": "In Review",
+          "type": "integer"
+        },
+        "blocked": {
+          "default": 0,
+          "description": "Blocked tickets.",
+          "minimum": 0,
+          "title": "Blocked",
+          "type": "integer"
+        },
+        "stuck": {
+          "default": 0,
+          "description": "Ready tickets that wait, directly or through others, for a ticket that is blocked or cancelled, that does not exist, or in a cycle. Counts only.",
+          "minimum": 0,
+          "title": "Stuck",
+          "type": "integer"
+        },
+        "needs_attention": {
+          "default": false,
+          "description": "`blocked` or `stuck` is above 0.",
+          "title": "Needs Attention",
+          "type": "boolean"
+        },
         "changed_at": {
           "anyOf": [
             {
@@ -5128,6 +5156,15 @@
           "default": null,
           "description": "While the queue is over a budget window: when the window ends and it starts tickets again; `null` otherwise.",
           "title": "Budget Resumes At"
+        },
+        "tags": {
+          "description": "What the queue is about: sorted labels, at most 10. Tags decide nothing: the planner, the forecast, budgets and closing do not read them. A record without the field has none.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Tags",
+          "type": "array"
         }
       },
       "required": [

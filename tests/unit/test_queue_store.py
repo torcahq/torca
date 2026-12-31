@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import random
+import re
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
@@ -133,12 +134,27 @@ TICKET_NOUNS = (
 )
 
 
-def test_word_lists_as_given() -> None:
-    assert tuple(TICKET_ADJECTIVES.split()) == rules.ADJECTIVES
-    assert tuple(TICKET_NOUNS.split()) == rules.NOUNS
+def test_word_lists_keep_todays_words_and_have_200_each() -> None:
+    assert rules.ADJECTIVES[: len(TICKET_ADJECTIVES.split())] == tuple(TICKET_ADJECTIVES.split())
+    assert rules.NOUNS[: len(TICKET_NOUNS.split())] == tuple(TICKET_NOUNS.split())
+    assert len(rules.ADJECTIVES) >= 200
+    assert len(rules.NOUNS) >= 200
+
+
+def test_words_are_short_plain_and_each_in_one_list_once() -> None:
+    for words in (rules.ADJECTIVES, rules.NOUNS):
+        assert len(set(words)) == len(words)
+        for word in words:
+            assert re.fullmatch(r"[a-z]{3,9}", word), word
+    assert not set(rules.ADJECTIVES) & set(rules.NOUNS)
+
+
+def test_every_drawn_name_is_valid_and_within_the_limit() -> None:
     for a in rules.ADJECTIVES:
         for n in rules.NOUNS:
             rules.check_name(f"{a}-{n}")
+    longest = f"{max(rules.ADJECTIVES, key=len)}-{max(rules.NOUNS, key=len)}"
+    rules.check_name(f"{longest}-99999")  # a number may follow: still within the limit
 
 
 def test_generated_name_drawn_again_when_taken() -> None:
@@ -152,14 +168,25 @@ def test_generated_name_drawn_again_when_taken() -> None:
 def test_generated_name_when_nearly_all_are_taken() -> None:
     free = "zesty-wren"
     taken = {f"{a}-{n}" for a in rules.ADJECTIVES for n in rules.NOUNS} - {free}
-    taken |= {"queue-1", "queue-2"}
-    drawn = rules.generate_name(taken.__contains__, random.Random(42))
-    assert drawn == "queue-3"  # 40 draws miss the one free pair
-    # One seed that does find it within 40 draws:
+    # 40 draws miss the one free pair for most seeds; one that finds it within 40 draws:
     seed = next(
         s for s in range(5000) if rules.generate_name(taken.__contains__, random.Random(s)) == free
     )
     assert rules.generate_name(taken.__contains__, random.Random(seed)) == free
+
+
+def test_all_names_of_a_small_word_set_taken_gives_a_pair_with_a_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rules, "ADJECTIVES", ("misty", "calm"))
+    monkeypatch.setattr(rules, "NOUNS", ("otter", "reef"))
+    taken = {f"{a}-{n}" for a in rules.ADJECTIVES for n in rules.NOUNS}
+    first = rules.generate_name(taken.__contains__, random.Random(1))
+    assert re.fullmatch(r"(misty|calm)-(otter|reef)-2", first)
+    taken.add(first)
+    second = rules.generate_name(taken.__contains__, random.Random(1))
+    assert second == first.removesuffix("-2") + "-3"
+    rules.check_name(second)
 
 
 @pytest.mark.parametrize(
@@ -231,7 +258,7 @@ def test_setup_keeps_what_a_person_renamed_or_deleted(store: Store) -> None:
     queue_store.rename_queue(store, "default", "main", actor=ME)
     queue_store.add_queue(store, "spare", actor=ME)
     queue_store.set_queue(store, "spare", default=True, actor=ME)
-    queue_store.delete_queue(store, "main", actor=ME)
+    queue_store.delete_queue(store, "main", actor=ME, config=_config())
     count = all_events(store)
     assert queue_store.ensure_route_queues(store, _config()) == []
     assert names(store) == ["cuda", "spare"]
@@ -371,12 +398,12 @@ def test_default_queue_can_be_renamed_but_not_to_a_reserved_name(store: Store) -
 
 
 def test_default_cannot_be_deleted(store: Store) -> None:
-    with pytest.raises(QueueConflict, match="default queue"):
-        queue_store.delete_queue(store, "default", actor=ME)
+    with pytest.raises(QueueConflict, match="no queue of their own"):
+        queue_store.delete_queue(store, "default", actor=ME, config=_config())
 
 
 def test_moving_the_default_flag(store: Store) -> None:
-    with pytest.raises(QueueConflict, match="rename it first"):
+    with pytest.raises(QueueConflict, match="stays the default queue"):
         queue_store.set_queue(store, "gpu", default=True, actor=ME)
     queue_store.rename_queue(store, "default", "main", actor=ME)
     change = queue_store.set_queue(store, "gpu", default=True, actor=ME)
@@ -433,30 +460,37 @@ def test_delete_and_restore(store: Store, clock: Clock) -> None:
     queue_store.assign_queue(
         store, "fast", projects=["api", "web"], tickets=[started, waiting], actor=ME
     )
-    default, _ = queue_store.find_queue(store, "default")
+    gpu, _ = queue_store.find_queue(store, "gpu")
 
-    gone = queue_store.delete_queue(store, "fast", actor=ME)
+    with pytest.raises(QueueConflict, match=r"queue assign.*ticket cancel"):
+        queue_store.delete_queue(store, "fast", actor=ME, config=_config())
+    assert names(store) == ["default", "fast", "gpu"]  # nothing changed
+    _state(store, started, ItemState.DONE)
+    _state(store, waiting, ItemState.CANCELLED)
+
+    gone = queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     assert gone.changed
     assert gone.queue.deleted_at == START
-    assert gone.detail == {
-        "projects": ["api", "web"],
-        "tickets": [started, waiting],
-        "moved_to": default.id,
-    }
+    assert gone.detail == {"projects": ["api", "web"], "tickets": [], "moved_to": None}
     assert names(store) == ["default", "gpu"]
     lookup = queue_store.queue_map(store, _config())
-    assert lookup.projects == {"api": default.id, "web": default.id}
+    assert lookup.projects == {}
+    # The finished tickets still name the deleted queue.
+    for ticket_id in (started, waiting):
+        ticket = store.get_ticket(ticket_id)
+        assert ticket is not None
+        assert lookup.of(ticket).id == q.id
+    assert gpu.id
     with pytest.raises(QueueNotFound):
         queue_store.set_queue(store, "fast", weight=1, actor=ME)
     with pytest.raises(QueueConflict, match="deleted queue"):
         queue_store.add_queue(store, "fast", actor=ME)
 
-    _state(store, started, ItemState.RUNNING)
     queue_store.assign_queue(store, "gpu", projects=["web"], actor=ME)
     clock.advance(timedelta(days=6))
     back = queue_store.restore_queue(store, "fast", actor=ME)
     assert back.changed
-    assert back.detail == {"projects": ["api"], "tickets": [waiting]}
+    assert back.detail == {"projects": ["api"], "tickets": []}
     r = back.queue
     assert (r.id, r.name, r.weight, r.priority, r.deleted_at) == (q.id, "fast", 4, "high", None)
     assert events(store, q.id) == ["add", "assign", "delete", "restore"]
@@ -468,7 +502,7 @@ def test_delete_and_restore(store: Store, clock: Clock) -> None:
 
 def test_restore_too_late_and_name_free_again(store: Store, clock: Clock) -> None:
     q = queue_store.add_queue(store, "fast", actor=ME).queue
-    queue_store.delete_queue(store, "fast", actor=ME)
+    queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     clock.advance(rules.RESTORE_KEEP + timedelta(seconds=1))
     with pytest.raises(QueueConflict, match="cannot be restored"):
         queue_store.restore_queue(store, q.id, actor=ME)
@@ -518,8 +552,14 @@ def test_queue_of_a_ticket_each_step(store: Store) -> None:
 
     override = _ticket(store, "api", overrides={"route": "gpu"})
     assert of(override) == gpu.id  # 3. the route of the ticket itself
-    queue_store.delete_queue(store, "gpu", actor=ME)
-    assert of(override) == default.id  # 4. the default queue
+    # The queue is deleted only when nothing in it is unfinished; a finished ticket stays in it.
+    queue_store.assign_queue(store, "gpu", tickets=[override], actor=ME)
+    _state(store, override, ItemState.CANCELLED)
+    _state(store, on_route, ItemState.CANCELLED)
+    queue_store.delete_queue(store, "gpu", actor=ME, config=_config())
+    assert of(override) == gpu.id
+    fresh = _ticket(store, "api", overrides={"route": "gpu"})
+    assert of(fresh) == default.id  # 4. the catch-all queue
 
 
 # ---------------------------------------------------------------------- backup and restore
@@ -531,7 +571,7 @@ def test_backup_and_restore_keep_queues(store: Store, tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     folder, _ = backup.create_backup(data, config_dir, target=tmp_path / "backups")
-    queue_store.delete_queue(store, "fast", actor=ME)
+    queue_store.delete_queue(store, "fast", actor=ME, config=_config())
     plan = restore_module.check(folder, data)
     restore_module.restore(plan)
     restored = Store(store.path, clock=store.clock)

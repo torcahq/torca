@@ -12,7 +12,7 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "torca",
+    "torca-cli",
     "torca-forge-gitea",
     "torca-forge-gitlab",
     "torca-runner-codex",
@@ -2909,7 +2909,7 @@ wheels = [
 ]
 
 [[package]]
-name = "torca"
+name = "torca-cli"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
@@ -3025,7 +3025,7 @@ dev = [
 name = "torca-forge-gitea"
 source = { editable = "plugins/torca-forge-gitea" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3034,7 +3034,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
@@ -3043,7 +3043,7 @@ dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 name = "torca-forge-gitlab"
 source = { editable = "plugins/torca-forge-gitlab" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3052,7 +3052,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
@@ -3061,7 +3061,7 @@ dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 name = "torca-runner-codex"
 source = { editable = "plugins/torca-runner-codex" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3070,7 +3070,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
@@ -3079,7 +3079,7 @@ dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 name = "torca-runner-gemini"
 source = { editable = "plugins/torca-runner-gemini" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3088,7 +3088,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
@@ -3097,7 +3097,7 @@ dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 name = "torca-runner-shell"
 source = { editable = "plugins/torca-runner-shell" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3106,7 +3106,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
@@ -3115,17 +3115,17 @@ dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]
 name = "torca-testing"
 source = { editable = "plugins/torca-testing" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [[package]]
 name = "torca-tracker-github-issues"
 source = { editable = "plugins/torca-tracker-github-issues" }
 dependencies = [
-    { name = "torca" },
+    { name = "torca-cli" },
 ]
 
 [package.dev-dependencies]
@@ -3134,7 +3134,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "torca", editable = "." }]
+requires-dist = [{ name = "torca-cli", editable = "." }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "torca-testing", editable = "plugins/torca-testing" }]

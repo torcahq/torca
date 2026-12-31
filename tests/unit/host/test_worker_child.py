@@ -74,6 +74,7 @@ class Harness:
 
         monkeypatch.setattr(BaseWorker, "_get_scheduled_flow_runs", scheduled)
         monkeypatch.setattr(worker_child, "_shared_snapshot", snapshot)
+        monkeypatch.setattr(worker_child, "_read_machines", lambda: None)
         monkeypatch.setattr(worker_child, "_monotonic", lambda: self.clock)
         monkeypatch.setattr(worker_child, "_draining", lambda: self.draining)
         monkeypatch.setattr(worker_child, "PREFECT_WORKER_QUERY_SECONDS", _Setting(10))

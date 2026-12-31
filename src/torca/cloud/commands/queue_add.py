@@ -17,10 +17,10 @@ class AddQueue(RequestHandler[AddQueueArgs]):
     Args = AddQueueArgs
 
     def run(self, ctx: RequestContext, args: AddQueueArgs, expect: Expect) -> dict[str, object]:
+        # ``args.name`` may come from an older web app: accepted, not used (torca draws the name).
         with queue_refusals(), writable_store():
             view = control.add_queue(
                 ctx.config_path,
-                args.name,
                 priority=args.priority,
                 weight=args.weight,
                 max_running=args.max_running,

@@ -150,10 +150,12 @@ def _add_lines(config_path: str | None, default_repo: str | None = None) -> None
 
 
 def _queue_lines(queues: list[control.QueueUse]) -> None:
-    """One line per queue the call made, and one for each whose given details were not applied."""
+    """One line per queue the call used (made or not) with how to put more tickets in it, and one
+    for each whose given details were not applied."""
     for use in queues:
-        if use.created:
-            typer.echo(redact(f"made queue {_clean(use.name)}"))
+        name = _clean(use.name)
+        typer.echo(redact(f"{'made queue' if use.created else 'queue'} {name}"))
+        typer.echo(redact(f"  more tickets in it: torca ticket add ... --queue {name}"))
         if use.settings_kept:
             typer.echo(
                 redact(
@@ -174,12 +176,19 @@ def _preview_lines(view: storyimport.PreviewView) -> list[str]:
             for name, key in _RESOLVED_ROWS:
                 value = values[key]
                 lines.append(f"  {name}: {'-' if value is None else _clean(str(value))}")
+        if t.new_queue:
+            lines.append("  queue: a new queue (its name is drawn when the tickets are added)")
+        elif t.queue is not None:
+            lines.append(f"  queue: {_clean(t.queue)}")
         if not t.created:
             lines.append(f"  exists: ticket {t.id} ({t.state.value if t.state else '-'}); kept")
         waits = [f"#{w}" if isinstance(w, int) else _clean(w) for w in t.after]
         lines.append(f"  waits on: {', '.join(waits) or '-'}")
         lines += [f"  would wait: {_clean(w.text)}" for w in t.would_wait_for]
         lines += [f"  note: {_clean(n)}" for n in t.wait_notes]
+    if view.new_queue:
+        refs = ", ".join(_clean(r) for r in view.new_queue)
+        lines.append(f"a new queue would be made for: {refs}")
     lines += [f"warning: ticket {_clean(w.ref)}: {_clean(w.message)}" for w in view.warnings]
     return lines
 
@@ -318,7 +327,15 @@ def add(
     ] = None,
     queue: Annotated[
         str | None,
-        typer.Option(metavar="NAME", help="Put it in this queue; made with defaults if missing."),
+        typer.Option(metavar="NAME", help="Put it in this queue: `new`, or one that exists."),
+    ] = None,
+    tag: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--tag",
+            metavar="TAG",
+            help="With --queue new: what the new queue is about (repeatable). Tags decide nothing.",
+        ),
     ] = None,
     held: Annotated[
         bool, typer.Option("--held", help="Do not run it until 'ticket approve'.")
@@ -366,9 +383,11 @@ def add(
         "source": _source(source or []),
         "group": group,
         "release": release,
-        "queue": queue,
+        "queue": {"name": queue, "tags": tag} if tag and queue is not None else queue,
         "held": held or None,
     }
+    if tag and queue is None:
+        raise typer.BadParameter("--tag goes with --queue: use --queue new --tag TAG")
     many = json_source is not None or from_file is not None
     default_repo = _default_repo(repo, True, no_origin) if many else None
     if from_file is not None:
@@ -961,8 +980,8 @@ def move_command(
 def cancel(ctx: typer.Context, ticket_id: TicketId, json_output: JsonFlag = False) -> None:
     """Cancel a ticket and stop its running job.
 
-    A ticket in review can be cancelled too: only the ticket changes, its pull request and branch
-    stay as they are.
+    A ticket in review or a blocked ticket can be cancelled too: only the ticket changes, its
+    pull request and branch stay as they are.
     """
     chosen = options(ctx)
     with _failures():

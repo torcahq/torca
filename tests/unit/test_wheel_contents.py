@@ -25,7 +25,7 @@ def wheel_names(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
         check=True,
         capture_output=True,
     )
-    (wheel,) = out.glob("torca-*.whl")
+    (wheel,) = out.glob("torca_cli-*.whl")
     return zipfile.ZipFile(wheel).namelist()
 
 

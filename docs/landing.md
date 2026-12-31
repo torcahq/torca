@@ -309,6 +309,12 @@ A merged superseded pull request still makes the ticket `done`.
 pull request and its branch stay as they are, and the command says so. A later merge or close of
 that pull request leaves the cancelled ticket as it is.
 
+A `blocked` ticket can be cancelled the same way (T13), so a queue with a blocked ticket that
+nobody wants to finish can close (a queue closes only when all its tickets are done or cancelled).
+The pull request, if there is one, and its branch stay, and the command says so. Cancelling does
+not start a run. A cancelled ticket still counts as not done for the tickets that wait for it.
+`torca ticket requeue` makes it `ready` again, with its failure counts as they were.
+
 ```toml
 [runners.merge]
 type = "merge"

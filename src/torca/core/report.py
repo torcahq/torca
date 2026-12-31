@@ -529,14 +529,13 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
                 except StoredPlanError as exc:
                     return _unreplayable(exc, result, item, ticket_id, deps)
 
-    # 1b. A broken base: the same verify failure on the same base commit in enough tickets
-    # pauses the project (idempotent, so a replay runs it again to finish a crashed pass).
+    # 1b. The same verify failure on the same base commit in enough tickets sends one notice and
+    # pauses nothing (idempotent, so a replay runs it again to finish a crashed pass).
     verify_pause.check(
         deps.store,
         plan.project,
         result.base_commit,
         verify_pause.signature(result.verify),
-        pauses=deps.prefect,
         notify_cfg=cfg.notify,
         now=deps.clock(),
         notifiers=deps.notifiers,

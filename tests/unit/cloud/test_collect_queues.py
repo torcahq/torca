@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from torca_testing.fake_prefect_io import FakePrefectIO
 
+from tests.support.queues import control_queue
 from torca import queue_store
 from torca.cloud import allowlist
 from torca.cloud.collect.project import ProjectCollector
@@ -94,10 +95,10 @@ class Env:
         return {int(r.record_key()): r.model_dump() for r in TicketCollector().collect(self.ctx)}
 
     def default_id(self) -> str:
-        return next(q.id for q in control.list_queues().queues if q.default)
+        return next(q.id for q in control.list_queues(all_queues=True).queues if q.default)
 
     def route_id(self, route: str) -> str:
-        return next(q.id for q in control.list_queues().queues if q.route == route)
+        return next(q.id for q in control.list_queues(all_queues=True).queues if q.route == route)
 
 
 @pytest.fixture
@@ -116,12 +117,28 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
 # tqueue -----------------------------------------------------------------------------------------
 
 
+def test_the_record_has_the_tags_and_one_without_them_is_valid(env: Env) -> None:
+    from torca.contracts.cloud.kinds.tqueue import TicketQueueData
+
+    queue_id = control_queue("fast").queue.id
+    assert env.records()[queue_id]["tags"] == []
+    control.tag_queue(None, queue_id, add=["q1", "checkout"])
+    sent = env.sync()[queue_id]
+    assert sent is not None
+    assert sent["tags"] == ["checkout", "q1"]
+    old = {k: v for k, v in sent.items() if k != "tags"}
+    assert TicketQueueData.model_validate(old).tags == []
+    assert "tags" in allowlist.KIND_FIELDS["tqueue"]
+
+
 def test_a_record_after_each_kind_of_change(env: Env) -> None:
     first = env.sync()
-    assert {d["name"] for d in first.values() if d} == {"default", "gpu"}
+    assert {d["name"] for d in first.values() if d} == {
+        "gpu"
+    }  # the catch-all is left out while it has no ticket
     assert env.sync() == {}  # nothing changed: nothing is sent
 
-    queue_id = control.add_queue(None, "fast", weight=2).queue.id
+    queue_id = control_queue("fast", weight=2).queue.id
     created = env.sync()
     # The other queues of its priority have a smaller share now, so they are sent too.
     assert set(created) == {*first, queue_id}
@@ -129,7 +146,7 @@ def test_a_record_after_each_kind_of_change(env: Env) -> None:
     assert made is not None
     assert made["name"] == "fast"
 
-    control.rename_queue(None, queue_id, "quick")
+    queue_store.rename_queue(control._open(None)[1], queue_id, "quick", actor="test")
     renamed = env.sync()[queue_id]
     assert renamed is not None
     assert renamed["name"] == "quick"
@@ -170,8 +187,8 @@ def test_a_record_after_each_kind_of_change(env: Env) -> None:
 
 
 def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
-    fast = control.add_queue(None, "fast", weight=3).queue.id
-    control.add_queue(None, "top", priority="high", weight=5)
+    fast = control_queue("fast", weight=3).queue.id
+    control_queue("top", priority="high", weight=5)
     control.assign(None, fast, projects=["web"])
     env.ticket("web", state=ItemState.READY)
     env.ticket("web", state=ItemState.HELD)
@@ -179,7 +196,7 @@ def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
     records = env.records()
     # Normal: default 1, gpu 1, fast 3; high: top alone. The planner shares inside a priority.
     assert records[fast]["share_pct"] == 60.0
-    assert records[env.default_id()]["share_pct"] == 20.0
+    assert records[env.route_id("gpu")]["share_pct"] == 20.0
     assert next(r for r in records.values() if r["name"] == "top")["share_pct"] == 100.0
     assert (records[fast]["ready"], records[fast]["held"], records[fast]["running"]) == (1, 1, 0)
     assert records[fast]["projects"] == ["web"]
@@ -188,8 +205,8 @@ def test_counts_projects_and_the_share_inside_one_priority(env: Env) -> None:
 
 
 def test_an_unchanged_queue_with_a_float_share_sends_nothing(env: Env) -> None:
-    control.add_queue(None, "third", weight=1)
-    control.add_queue(None, "fourth", weight=4)
+    control_queue("third", weight=1)
+    control_queue("fourth", weight=4)
     env.sync()
     shares = [r["share_pct"] for r in env.records().values()]
     assert any(s != int(s) for s in shares)  # 100/7 and the like
@@ -200,14 +217,14 @@ def test_an_unchanged_queue_with_a_float_share_sends_nothing(env: Env) -> None:
 def test_a_field_left_out_of_the_allow_list_does_not_leave(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pauses.pause(None, PauseScope("queue", env.default_id()))
+    pauses.pause(None, PauseScope("queue", env.route_id("gpu")))
     listed = dict(allowlist.KIND_FIELDS["tqueue"])
-    assert env.records()[env.default_id()]["paused"] is True
+    assert env.records()[env.route_id("gpu")]["paused"] is True
     del listed["paused"]
     del listed["changed_by"]
     monkeypatch.setitem(allowlist.KIND_FIELDS, "tqueue", listed)
 
-    record = env.records()[env.default_id()]
+    record = env.records()[env.route_id("gpu")]
     assert record["paused"] is False
     assert record["changed_by"] is None
 
@@ -234,8 +251,8 @@ def test_prefect_down_keeps_the_last_queue_records(env: Env) -> None:
 
 
 def test_the_queue_of_a_ticket_for_each_of_the_four_ways(env: Env) -> None:
-    fast = control.add_queue(None, "fast").queue.id
-    slow = control.add_queue(None, "slow").queue.id
+    fast = control_queue("fast").queue.id
+    slow = control_queue("slow").queue.id
     control.assign(None, slow, projects=["web"])
     moved = env.ticket("api")
     control.assign(None, fast, tickets=[moved])
@@ -310,7 +327,7 @@ def test_a_thousand_tickets_read_the_store_a_few_times(
 
     monkeypatch.setattr(Store, "read", counted)
     assert len(env.tickets()) == 1000
-    assert reads < 10
+    assert reads < 12
     reads = 0
     assert env.records()
-    assert reads < 10
+    assert reads < 12

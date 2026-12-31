@@ -56,7 +56,7 @@ def run(
         from torca.gateway.metrics_route import metrics_text
         from torca.gateway.proxy import MAX_BODY_BYTES
     except ImportError as error:
-        typer.echo(f"error: {error.name} is missing; install torca[gateway]", err=True)
+        typer.echo(f"error: {error.name} is missing; install torca-cli[gateway]", err=True)
         raise typer.Exit(1) from None
 
     log_settings_notices(chosen.config, chosen.host_config)
@@ -77,8 +77,8 @@ def run(
         else:
             typer.echo(
                 "warning: [gateway] mcp is on, but the MCP SDK is not installed, so /mcp is not "
-                "served; install torca with the `mcp` extra, for example "
-                "`uv tool install 'torca[gateway,mcp]'`",
+                "served; install torca-cli with the `mcp` extra, for example "
+                "`uv tool install 'torca-cli[gateway,mcp]'`",
                 err=True,
             )
     if not chosen.quiet and chosen.verbose == 0:

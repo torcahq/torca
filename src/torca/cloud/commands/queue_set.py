@@ -60,7 +60,7 @@ class SetQueue(RequestHandler[SetQueueArgs]):
                 guard=changed_guard(expect),
             )
         record(ctx, "cloud.queue_set", view.queue.id, view.changed)
-        # Undo: ``queue.set`` with ``old`` (and ``default`` true on ``default_was``).
+        # Undo: ``queue.set`` with ``old``.
         return view_result(
             view,
             old=_settings(view.detail.get("old")),

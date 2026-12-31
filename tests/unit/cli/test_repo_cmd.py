@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from tests.support.queues import cli_queue
 from torca.cli.main import app
 from torca.config.load import load_config
 from torca.config.resolve import resolve_job
@@ -46,7 +47,7 @@ publisher = "github"
 def bridge(config_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Store:
     (config_folder / "torca.toml").write_text(CONFIG)
     monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
-    ok("queue", "add", "next")  # also starts the store
+    cli_queue("next")  # also starts the store
     return Store(tmp_path / "data" / "torca.db")
 
 

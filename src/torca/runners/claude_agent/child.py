@@ -545,7 +545,7 @@ def run_child(raw: str) -> int:
             import claude_agent_sdk  # noqa: F401
         except ImportError:
             rec.on_exception(
-                ImportError("claude-agent-sdk is not installed; install torca[claude]"),
+                ImportError("claude-agent-sdk is not installed; install torca-cli[claude]"),
                 expected=False,
             )
             return EXIT_NO_SDK

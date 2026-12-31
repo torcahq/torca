@@ -326,7 +326,8 @@ def set_project(
             )
         undo = {k: v for k, v in old.items() if v != FILE}
         unset = [k for k, v in old.items() if v == FILE]
-        stored_queue = queue_store.stored_project_queue_in(db, project)
+        # A stored catch-all queue is no choice: the undo of a change forgets the queue.
+        had_queue = queue_store.person_queue_in(db, project)
         alias = None
         if queue is not None:
             change = queue_store.assign_project_in(
@@ -334,14 +335,17 @@ def set_project(
             )
             alias = change.alias
             if change.changed:
-                if stored_queue is None:
+                if had_queue is None:
                     unset.append("queue")
                 else:
-                    undo["queue"] = stored_queue
+                    undo["queue"] = had_queue
         elif "queue" in names and (
             queue_store.unassign_project_in(db, project, now=now, actor=actor) is not None
         ):
-            undo["queue"] = stored_queue
+            if had_queue is None:
+                unset.append("queue")
+            else:
+                undo["queue"] = had_queue
         after = stored_in(db, project).get(project, {})
         values = values_in_effect(config, {project: after})[project]
         return ProjectChange(
