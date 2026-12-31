@@ -1,1 +1,0 @@
-A queue has tags that say what it is about: `torca queue tag add|rm`, `queue add --tag`, `queue list --tag`, `ticket add --tag`, and `tags` in `queue: {tags: [...]}` of a hand-over, in `queue show`, `--json`, the MCP tool `queues_list` and the cloud record `tqueue`. Tags never decide anything.
