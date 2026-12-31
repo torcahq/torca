@@ -888,3 +888,73 @@ def test_changed_files_of_a_broken_latest_run_are_not_those_of_an_older_one(tmp_
         FINISHED_EVENT, ticket_id=1, job_key=_key(9), data={"changed_files": "not a list"}
     )
     assert changed_files(env.store, 1) == []
+
+
+# ---------------------------------------------------------------------- report and review tickets
+
+
+def test_review_pass_stores_one_report_verdict_and_flag_once(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review", from_ref="main")
+    text = "Two problems.\nVERDICT: BLOCK\n"
+    result = _result(Outcome.NO_CHANGES, summary_md=text, base_commit="abc123")
+
+    first = env.report(result)
+    env.clock[0] = NOW + timedelta(minutes=5)
+    second = env.report(result)
+
+    assert (first.replayed, second.replayed) == (False, True)
+    assert env.item().state is ItemState.DONE
+    reports = env.store.reports(1)
+    assert len(reports) == 1
+    assert (reports[0].verdict, reports[0].commit, reports[0].from_ref) == (
+        "block",
+        "abc123",
+        "main",
+    )
+    assert reports[0].text == text
+    assert not reports[0].truncated
+    assert _verdict(env) == "block"
+    flags = env.kinds(kind="flag")
+    assert len(flags) == 1
+    assert [t.id for t in env.store.tickets_needing_attention()] == [1]
+    comment = next(e for e in env.store.ticket_events(1) if e.kind == "comment").body
+    assert comment.startswith("Run r1: the review says BLOCK.")
+
+
+def test_report_ticket_is_done_without_verdict(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="report")
+    out = env.report(_result(Outcome.SUCCESS, summary_md="All is well."))
+    assert out.state is ItemState.DONE
+    assert _verdict(env) is None
+    assert len(env.store.reports(1)) == 1
+    assert env.store.tickets_needing_attention() == []
+    comments = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+    assert comments[0].startswith("Run r1 reported.")
+    assert "The agent made commits; nothing was pushed" in comments[0]
+
+
+def test_review_pass_is_done_and_not_flagged(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review")
+    env.report(_result(Outcome.NO_CHANGES, summary_md="Fine.\nVERDICT: PASS"))
+    assert _verdict(env) == "pass"
+    assert env.kinds(kind="flag") == []
+    assert env.store.tickets_needing_attention() == []
+
+
+def test_review_without_verdict_is_blocked(tmp_path: Path) -> None:
+    env = _env(tmp_path, delivers="review")
+    out = env.report(_result(Outcome.NO_CHANGES, summary_md="Fine."))
+    assert out.state is ItemState.BLOCKED
+    assert env.store.reports(1) == []
+
+
+def test_change_ticket_no_changes_stays_blocked(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    out = env.report(_result(Outcome.NO_CHANGES, summary_md="Nothing to change."))
+    assert out.state is ItemState.BLOCKED
+
+
+def _verdict(env: Env) -> str | None:
+    ticket = env.store.get_ticket(1)
+    assert ticket is not None
+    return ticket.verdict

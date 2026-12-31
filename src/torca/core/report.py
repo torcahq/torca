@@ -37,11 +37,14 @@ from pydantic import ValidationError
 from torca.bases import known_base, shown_base
 from torca.config.resolve import ResolveError, project_for, resolve_job
 from torca.config.schema import TorcaConfig
+from torca.contracts.base import TRUNCATION_MARKER
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.pauses import PausesEnvelope
 from torca.control import machines as machines_control
 from torca.core import verify_pause
+from torca.core.verdict import Verdict
+from torca.core.verdict import parse_verdict as parse_verdict
 from torca.events import (
     EventDataError,
     EventKind,
@@ -61,6 +64,7 @@ from torca.model import (
     ITEM_TRANSITIONS,
     LANDED_TRANSITION,
     Counted,
+    Delivers,
     ItemState,
     Outcome,
     Pause,
@@ -83,6 +87,7 @@ from torca.prefect_io import INTAKE_DEPLOYMENT, PrefectError, RunInfo, key_tag
 from torca.queue_store import queue_id_of_item
 from torca.redact import redact
 from torca.store import Event, Store
+from torca.trackers.tickets import TicketsTracker
 
 __all__ = [
     "FLAG_PREFIXES",
@@ -101,6 +106,9 @@ __all__ = [
 ]
 
 FLAG_PREFIXES = ("DECIDE:", "GAP:")
+
+BLOCK_FLAG = "VERDICT: BLOCK"
+"""The flag line of a review that says BLOCK: the ticket shows in ``--attention``."""
 """A summary line that starts with one of these is a flag for a person to judge (F16)."""
 
 MAX_FLAGS = 10
@@ -299,6 +307,8 @@ class _Plan:
     project: str
     account: str = ""
     """The runner's quota account key (``<provider>/<label>``); empty in a spec without one."""
+    verdict: Verdict | None = None
+    """The verdict of a finished review."""
 
     def to_data(self, result: JobResult) -> JobFinished:
         return JobFinished(
@@ -333,6 +343,7 @@ class _Plan:
             changed_files=result.changed_files,
             verify_signature=verify_pause.signature(result.verify),
             summary_md=result.summary_md,
+            verdict=self.verdict,
         )
 
     @classmethod
@@ -358,6 +369,7 @@ class _Plan:
             runner=data.runner or "",
             project=data.project or "",
             account=data.account or "",
+            verdict=data.verdict,
         )
 
 
@@ -512,6 +524,7 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             runner=spec.runner.name,
             project=spec.project,
             account=spec.runner.account_key or "",
+            verdict=decision.verdict,
         )
         if ticket_id is not None and not append(
             deps.store,
@@ -572,6 +585,10 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
             deps, ticket_id, EventKind.PAUSE_SET, result.job_key, PauseSet(scope=str(pause.scope))
         )
 
+    # 3b. What a report or review said, one row per job key.
+    if ticket_id is not None and item.delivers in (Delivers.REPORT, Delivers.REVIEW):
+        _store_report(plan, result, item, ticket_id, deps)
+
     # 4. The ticket's state, while this run's claim still holds it.
     _apply_transition(plan, result, key, deps)
 
@@ -580,6 +597,8 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
 
     # 6. Flag lines, after the state change so that the ticket shows as needing attention.
     flags = extract_flags(result.summary_md)
+    if plan.verdict == "block" and BLOCK_FLAG not in flags:
+        flags.append(BLOCK_FLAG)
     if ticket_id is not None:
         for line in flags:
             deps.store.add_ticket_event(
@@ -612,6 +631,24 @@ def report_pass(result: JobResult, deps: ReportDeps) -> ReportOutcome:
         flags=tuple(flags),
         replayed=replayed,
         notices=tuple(sent),
+    )
+
+
+def _store_report(
+    plan: _Plan, result: JobResult, item: WorkItem, ticket_id: int, deps: ReportDeps
+) -> None:
+    """Keep the answer of a report or review (idempotent: one row per job key)."""
+    if plan.target is not ItemState.DONE or not result.summary_md.strip():
+        return
+    deps.store.add_report(
+        ticket_id,
+        job_key=result.job_key,
+        run=parse_job_key(result.job_key).run,
+        commit=result.base_commit,
+        from_ref=item.from_ref,
+        verdict=plan.verdict,
+        truncated=result.summary_md.endswith(TRUNCATION_MARKER),
+        text=result.summary_md,
     )
 
 
@@ -675,7 +712,13 @@ def _apply_transition(plan: _Plan, result: JobResult, key: JobKey, deps: ReportD
     match target:
         case ItemState.IN_REVIEW | ItemState.DONE:
             if item.state in (ItemState.CLAIMED, ItemState.RUNNING):
-                tracker.set_state(ref, target, note)
+                if isinstance(tracker, TicketsTracker) and target is ItemState.DONE:
+                    # The verdict is set in the same transaction as the move.
+                    tracker.set_state(ref, target, note, verdict=plan.verdict)
+                else:
+                    tracker.set_state(ref, target, note)
+            if target is ItemState.DONE and plan.verdict is not None and ticket_id is not None:
+                _keep_verdict(deps.store, ticket_id, plan.verdict)
             # The state is settled, so the release only ends the claim and counts the run.
             tracker.release(ref, claim, "ready", note, counted)
             kind = EventKind.ITEM_DONE if target is ItemState.DONE else EventKind.ITEM_IN_REVIEW
@@ -691,6 +734,12 @@ def _apply_transition(plan: _Plan, result: JobResult, key: JobKey, deps: ReportD
         case _:  # pragma: no cover - the policy never asks for another state
             raise AssertionError(f"unexpected target {target}")
     _event(deps, ticket_id, kind, result.job_key, ItemChange(to=target.value, counted=counted))
+
+
+def _keep_verdict(store: Store, ticket_id: int, verdict: Verdict) -> None:
+    """Set the ticket's verdict if a crashed pass left it unset (a replay)."""
+    with store.transaction() as db:
+        store.set_verdict(db, ticket_id, verdict)
 
 
 def _requeue(
@@ -775,6 +824,20 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
             head = f"Run {run} finished, but verify failed: the pull request is a draft."
         case "no_changes":
             head = f"Run {run} finished without changes."
+        case "reported":
+            head = f"Run {run} reported."
+        case "reviewed":
+            says = "PASS" if plan.verdict == "pass" else "BLOCK"
+            head = f"Run {run}: the review says {says}."
+        case "no_answer":
+            head = (
+                f"Run {run} ended with {outcome}: the agent gave no answer. The ticket is blocked."
+            )
+        case "no_verdict":
+            head = (
+                f"Run {run} ended with {outcome}: the review has no VERDICT line. "
+                "The ticket is blocked."
+            )
         case "retry":
             head = f"Run {run} ended with {outcome}; torca retries it as run {nxt}{later}."
         case "blocked" if is_base_missing(result):
@@ -837,6 +900,13 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
         case None:
             head = f"Run {run} ended with {outcome}."
     parts = [head]
+    if result.outcome is Outcome.SUCCESS and plan.comment_kind in (
+        "reported",
+        "reviewed",
+        "no_answer",
+        "no_verdict",
+    ):
+        parts.append("The agent made commits; nothing was pushed and the workspace is deleted.")
     if result.pr_url:
         parts.append(f"Pull request: {result.pr_url}")
     elif result.branch and plan.outcome is Outcome.SUCCESS:
