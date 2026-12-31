@@ -106,7 +106,7 @@ def test_the_order_of_every_queue_is_the_same_after_the_migration(tmp_path: Path
 
     store = Store(tmp_path / DB_NAME, clock=lambda: NOW)  # the migration to the newest schema runs
     with store.read() as db:
-        assert [r["name"] for r in db.execute("PRAGMA table_info(queues)")][-4:] == list(
+        assert [r["name"] for r in db.execute("PRAGMA table_info(queues)")][-5:-1] == list(
             rules.BUDGET_KEYS
         )
         assert db.execute("SELECT budget_done_at FROM queue_upgrade").fetchone()[0] is None

@@ -34,7 +34,7 @@ jobs:
           # No cache: nothing from an earlier run goes into a release.
           enable-cache: false
       # The version is the pushed tag, also when the same commit carries a candidate tag.
-      # torca and the runner packages of plugins/, which name exactly this torca.
+      # torca-cli and the runner packages of plugins/, which name exactly this torca-cli.
       - run: scripts/build_release.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -58,6 +58,11 @@ jobs:
         with:
           name: dist
           path: dist/
+      # The packages of plugins/ each need a PyPI publisher of their own; one without it would stop
+      # the upload partway. Until all have one, only torca-cli is published.
+      - name: Keep only torca-cli
+        if: vars.PYPI_PUBLISH_PLUGINS != 'true'
+        run: find dist -type f ! -name 'torca_cli-*' -delete
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: >-
@@ -81,7 +86,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The same torca wheel that `publish` uploads.
+      # The same torca-cli wheel that `publish` uploads.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
@@ -90,8 +95,8 @@ jobs:
       # newer glibc.
       - name: Build the wheelhouse
         run: |
-          wheel=$(basename dist/torca-*.whl)
-          version=${wheel#torca-}
+          wheel=$(basename dist/torca_cli-*.whl)
+          version=${wheel#torca_cli-}
           version=${version%%-*}
           mkdir wheelhouse
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \

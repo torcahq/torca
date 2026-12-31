@@ -34,6 +34,7 @@ import importlib
 import importlib.metadata
 import importlib.util
 import inspect
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -743,11 +744,25 @@ RUNNER_ENTRY_POINTS = ENTRY_POINT_GROUPS["runner"]
 TRACKER_FLOW_ENTRY_POINTS = "torca.tracker_flows"
 
 
+#: Where torca and the packages of ``plugins/`` are installed from.
+REPOSITORY = "https://github.com/torcahq/torca"
+
+
 def how_to_install(package: str) -> str:
-    """How a plug-in package gets into the environment torca itself runs in."""
+    """How a plug-in package gets into the environment torca itself runs in.
+
+    The packages of ``plugins/`` are not on PyPI, where anybody could take such a name: the hint
+    installs them from the repository, never by their bare name.
+    """
+    from torca import __version__
+
+    ref = f"v{__version__}" if re.fullmatch(r"\d+\.\d+\.\d+", __version__) else "<ref>"
+    source = f"git+{REPOSITORY}@{ref}"
     return (
-        f"add `--with {package}` to the `uv tool install` of torca, "
-        f"or run `pip install {package}` in torca's own environment"
+        "install it together with torca-cli from the repository, keeping the extras and the other "
+        "--with packages you use (`uv tool list --show-extras --show-with` shows them): "
+        f"`uv tool install --force 'torca-cli @ {source}' "
+        f"--with '{package} @ {source}#subdirectory=plugins/{package}'`"
     )
 
 

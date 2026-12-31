@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = ""
 requires-python = ">=3.12"
 license = "Apache-2.0"
-dependencies = ["torca"]
+dependencies = ["torca-cli"]
 
 # torca finds the forge by this entry point (docs/writing-plugins.md); the name is the `type` of
 # `[publishers.<name>]`.
@@ -31,6 +31,6 @@ packages = ["src/torca_forge_gitea"]
 include = ["/src", "/tests", "/docs"]
 
 [tool.uv.sources]
-# torca from this repository (a workspace member); a released package depends on a released torca.
-torca = { workspace = true }
+# torca-cli from this repository (a workspace member); a released package depends on a released torca-cli.
+torca-cli = { workspace = true }
 torca-testing = { workspace = true }

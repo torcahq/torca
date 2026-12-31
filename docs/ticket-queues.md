@@ -21,18 +21,19 @@ A **route** says what a machine must have; a **queue** says in which order and h
 | max running | a number, or `none` for no limit | `none` |
 | machines | `any`, or a list of `host:<name>` and `label:<label>` (see [Which machines a queue may use](#which-machines-a-queue-may-use)) | `any` |
 | base | a branch name, or `none`: the base branch of its tickets that name none (see [The base branch](#the-base-branch)) | `none` |
+| tags | up to 10 labels (lower-case letters, digits and single hyphens, at most 32 characters each, the rule of host labels); kept sorted, without doubles (see [Tags](#tags)) | none |
 
 Every queue also has an id such as `q_k3x9ab`. It never changes and is never used again. Every command takes a
 queue's name, an old name (see [Renaming](#renaming)) or its id.
 
-The names `new`, `all`, `any`, `none`, `queue` and `held` are reserved. `default` is allowed for the default queue only.
+The names `new`, `all`, `any`, `none`, `queue` and `held` are reserved. `default` is allowed for the catch-all queue only.
 
 ## Queues from the routes
 
 When the Bridge reads its config, each route in it gets one queue of the same name, with priority `normal`, weight 1
-and no limit. The queue of the route `default` (or, if there is none, of `[defaults] route`) is the **default
-queue**. A route added later gets its queue the same way. A route name that is not a valid queue name is turned
-into one (`Big_Mem` becomes `big-mem`). A queue that a person renamed or deleted is never brought back.
+and no limit. The queue of the route `default` (or, if there is none, of `[defaults] route`) is the internal
+[catch-all queue](#the-catch-all-queue). A route added later gets its queue the same way. A route name that is not a
+valid queue name is turned into one (`Big_Mem` becomes `big-mem`). A queue that a person renamed or deleted is never brought back.
 
 ## How tickets start
 
@@ -51,8 +52,8 @@ a ticket that cannot start does not stop the ones behind it
 - A tie between queues that are equally far behind goes to the queue with the larger weight, then to the one whose
   head ticket comes first.
 - A repository (the "project" of this page) needs no entry in `torca.toml`: a ticket that names an unknown address
-  registers it in the store and joins the queue it names, or the default one (`torca repo list`, `torca repo add`,
-  [configuration.md](configuration.md#torcatoml-reposname)).
+  registers it in the store and joins the queue it names, or the new queue of its call (`torca repo list`,
+  `torca repo add`, [configuration.md](configuration.md#torcatoml-reposname)).
 - A project has no weight and no limit of its own: its queue has them. To give a project its own share, give it a
   queue (`torca project set <project> --queue <queue>`). A queue that holds several projects is one line.
 - `[intake] max_running_total` (all queues together) and a runner's `max_concurrent` stay.
@@ -65,10 +66,10 @@ Two workers with 4 slots each. The queue `product` (priority normal, weight 2) h
 queue `internal` (priority low) holds `tools`. Ready are 10 tickets of `api`, 3 of `web` and 5 of `tools`.
 
 ```
-torca queue add product --priority normal --weight 2
-torca queue add internal --priority low
-torca queue assign product --project api --project web
-torca queue assign internal --project tools
+torca queue add --priority normal --weight 2     # torca draws the name, for example `white-snow`
+torca queue add --priority low
+torca queue assign white-snow --project api --project web
+torca queue assign misty-otter --project tools
 ```
 
 All eight slots go to the tickets of `product`, in the one line of `api` and `web`; `tools` waits
@@ -97,7 +98,7 @@ store once; it changes no order:
   planned. A ticket of such a project that a person had moved to another queue is in the project's queue again, or
   the order would change, unless that queue has other machines, another base or other pauses: then the ticket stays
   where the person put it. A ticket that its own `route` put in such a queue stays there too. A queue that then holds no project and no ticket is **closed**, never deleted; the
-  default queue stays the default. Each of these is a queue event of the actor `torca:upgrade`.
+  catch-all queue stays the catch-all. Each of these is a queue event of the actor `torca:upgrade`.
 - **The queue rule was in use**: the queues stay as they are. The level of projects inside a queue goes: **a queue
   that holds several projects is now one line**, where its projects used to share it by their weights.
 
@@ -205,7 +206,7 @@ torca hosts label add worker-2 gpu big
 torca hosts label rm worker-2 big
 torca hosts label list
 torca queue set gpu-work --machines host:worker-1,label:gpu
-torca queue add nightly --machines label:big
+torca queue add --machines label:big
 torca queue set gpu-work --machines any
 ```
 
@@ -304,10 +305,16 @@ ticket's present queue.
 ## Which queue a ticket is in
 
 1. the queue a person moved the ticket to (`torca queue assign <q> --ticket <id>`), or that the ticket named when it
-   was added (`"queue"`, `--queue`; it is the same record), else
+   was added (`"queue"`, `--queue`; it is the same record), or the new queue that its call made for it (every call
+   that adds tickets without a queue makes one, see [writing tickets](writing-tickets.md#a-queue-with-a-generated-name)),
+   else
 2. its project's queue (`torca queue assign <q> --project <p>`), else
 3. the queue made from its route, else
-4. the default queue.
+4. the catch-all queue.
+
+A new ticket is always in 1, or in 2 when a person gave its repository a queue. Steps 3 and 4 only decide for
+tickets that exist without a queue of their own (made before this rule) and tickets that reach the store another way.
+After an upgrade the waiting tickets stay in the queue they are in, so the order does not change.
 
 ## Commands
 
@@ -316,16 +323,18 @@ torca queue list
 torca queue list --all
 torca queue show gpu
 torca queue add
-torca queue add nightly --priority low --weight 2 --max-running 1
+torca queue add --priority low --weight 2 --max-running 1
+torca queue add --tag checkout --tag q1
+torca queue tag add overnight design
+torca queue tag rm overnight design
+torca queue list --tag checkout --tag q1
 torca queue set nightly --max-running none
-torca queue set nightly --default
 torca queue set nightly --base release/2
 torca queue set nightly --base none
-torca queue rename nightly overnight
-torca queue assign overnight --project api --project web
+torca queue assign nightly --project api --project web
 torca queue assign overnight --ticket 42
-torca queue rm overnight
-torca queue restore overnight
+torca queue rm nightly
+torca queue restore nightly
 torca queue close overnight
 torca queue reopen overnight
 ```
@@ -334,6 +343,8 @@ Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca -
 
 - `list` shows each open queue's name, priority, share, limit, projects, and its running, ready and held tickets.
   `--all` also shows the [closed](#closing-a-queue) queues, marked `(closed)`.
+- `list --tag T` shows only the queues that have the tag; repeat it and a queue needs all of them. A closed queue is
+  found with `--all` only.
 - `show` adds the queue's id, route, how it was made, old names and its history; it works for a closed queue.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
@@ -375,14 +386,17 @@ Each takes `--json` and works through the [remote CLI](remote-cli.md).
 
 ## Renaming
 
-The id stays. The old name keeps working for 30 days: every command accepts it and prints `now called <new>`, and no
-other queue can take it in that time.
+torca names queues, so `torca queue rename` is refused for every queue; tags describe a queue. A name from an earlier
+rename keeps working for its 30 days, in every command and in a hand-over.
 
-## The default queue
+## The catch-all queue
 
-There is always exactly one default queue. It can be renamed and changed, but not deleted.
-`torca queue set <q> --default` makes another queue the default. A queue named `default` must be renamed before
-another queue becomes the default, since only the default queue may have that name.
+There is no default queue to see or choose. Inside, the store keeps one catch-all queue for the tickets that have no
+queue of their own, and it cannot be deleted. `queue list` and the cloud record leave it out while it has no ticket
+that is not done or cancelled; so does `queue list` for the queue made from a route (`queue list --all` shows
+them). `queue add --default` and `queue set --default` are refused, and so is naming it for a new ticket, a waiting one
+or a repository. Every new ticket is in a queue made for its call, or in one its sender named, or in the queue a person
+gave its repository.
 
 ## Closing a queue
 
@@ -394,29 +408,33 @@ closed, so a list of dead queues does not hide the live ones.
   ticket named a queue that was missing, `person` for everything else: `torca queue add`, the web request, a queue
   made from a route, and every queue that existed when the Bridge was upgraded.
 - **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
-  none of its tickets is held, ready, claimed, running or in review. A ticket that is done, cancelled, blocked or
-  waiting for a retry does not keep it open. The default queue, a queue a person made, a queue made from a route and
+  every ticket in it is done or cancelled. A ticket in any other state keeps it open: held, ready, claimed, running,
+  in review, blocked or waiting for a retry (a ticket in `retry` can be cancelled with `ticket cancel`; a `blocked` one is put back with `ticket requeue`). A queue
+  without any ticket closes too. The catch-all queue, a queue a person made, a queue made from a route and
   a queue with a project stored in it (`queue assign --project`) never close by themselves.
 - **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
   stay. A paused queue that closes keeps its pause. The queue's name stays taken.
 - **A closed queue** is left out of `torca queue list` and has no share: the share of the other queues is worked out
   without it. `queue list --all` shows it; `queue show` works.
 - **It opens again** when a ticket is added to it (a hand-over that names it says `created: false` and keeps its old
-  settings) or moved into it, and at a pass when a ticket of it is held, ready, claimed, running or in review (a
-  ticket of a project or route that points to it, or one that was unblocked). `torca queue reopen <q>` opens it by
+  settings) or moved into it, and at a pass when a ticket of it is in any state but done or cancelled (a
+  ticket of a project or route that points to it, or one that was unblocked). A queue that an older torca closed
+  with a blocked ticket in it opens at the first pass after the upgrade. `torca queue reopen <q>` opens it by
   hand. Each is one `reopen` event; opening an open queue writes nothing. A queue a hand-over made closes again
   when its work is done again, also after `reopen` by hand with no ticket in it.
-- **`torca queue close <q>`** closes any queue by hand but the default queue. It is refused while the queue has a
+- **`torca queue close <q>`** closes any queue by hand but the catch-all queue. It is refused while the queue has a
   ticket that is not done or cancelled, and writes nothing for a queue that is closed already. A person-made queue
   closed this way stays closed until a ticket comes to it or `queue reopen`.
 
 ## Deleting and restoring
 
-`torca queue rm <q>` deletes a queue. Its projects and the tickets moved into it go to the default queue. Running jobs
-are not touched.
+`torca queue rm <q>` deletes a queue. It is refused while the queue has a ticket that is not done or cancelled; the
+message names `torca queue assign <q> --ticket <id>` and `torca ticket cancel <id>`, and nothing changes. The projects
+stored in the queue go back to their route. Finished tickets keep pointing at the deleted queue, so `ticket show`
+still names it and its record stays true. Running jobs are not touched.
 
-`torca queue restore <q>` within 7 days brings back the queue's id, name and settings, the projects that are still in
-the default queue, and the moved tickets that have not started. The name stays reserved in that time.
+`torca queue restore <q>` within 7 days brings back the queue's id, name and settings and the projects that were in
+it. The name stays reserved in that time.
 
 ## The tracker's priority
 
@@ -479,10 +497,30 @@ it: see [cloud](cloud.md#queue-actions). A ticket record carries `tracker_priori
 ([protocol](cloud-protocol.md)). `queue.add` and `queue.set` take `base`; the record `tqueue` carries `base`, and
 the record `ticket` the `base` its job uses.
 
+## Tags
+
+The name of a queue is two random words, so it does not say what the work is. Tags do: `checkout`, `q1`, `design`.
+
+- A queue has at most 10 tags, each lower-case letters, digits and single hyphens, at most 32 characters. They are kept
+  sorted and without doubles.
+- Set them with `torca queue add --tag T` (repeatable), `torca queue tag add <queue> TAG...` and `torca queue tag rm
+  <queue> TAG...` (any queue; a closed queue can be tagged and stays closed), or with a hand-over that makes the queue:
+  `queue: {tags: [checkout, q1]}` in a story file or a `ticket add --json -` line, or `ticket add --queue new --tag
+  checkout`. For a queue that exists the tags of a hand-over are not applied, and the answer says `settings_kept`, as
+  for the other details. An invalid tag, an 11th tag or a tag of more than 32 characters is refused, and a refused
+  hand-over leaves no queue.
+- Each change is one `tag` queue event with who, when, the old tags and the new ones. The same tags again write nothing.
+- They show as a column of `queue list`, a line of `queue show`, `tags` (always a list) in `--json`, in the MCP tool
+  `queues_list` (which also takes `tag`, a list: all must match), and in the cloud record `tqueue` (`tags`, optional,
+  empty by default).
+- **Tags never decide anything.** The planner, the forecast, budgets and closing do not read them; two queues that
+  differ only in their tags behave the same.
+
 ## Backups
 
 `torca backup` and `torca restore` keep the queues, their machines, the host labels and the values set with
 `torca project set`: they are part of the store (store schema 22 adds `queues.machines`, `host_labels` and
 `host_events`; schema 24 adds `tickets.base`, `tickets.base_pin`, `tickets.base_pin_from` and `queues.base`; schema 25 adds
-`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`). A ticket
+`queues.origin`, which is `person` for every queue that exists then, and `queues.closed_at`; the migration of the
+tags adds `queues.tags`, empty for every queue that exists then). A ticket
 that was claimed before the upgrade keeps resolving to its project's base.

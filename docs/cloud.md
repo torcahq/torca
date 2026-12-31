@@ -298,8 +298,8 @@ accept = ["tickets"]
 queue_actions = true    # default false
 ```
 
-It can then make, change, rename, delete, restore and assign queues and pause and resume them, the
-same as `torca queue add | set | rename | rm | restore | assign` and `torca pause | resume
+It can then make, change, delete, restore and assign queues (a rename is refused) and pause and resume them, the
+same as `torca queue add | set | rm | restore | assign` and `torca pause | resume
 queue:<q>`. Nothing else. (`project.set` of older web apps is refused: the share, limit and queue are settings of the queue.)
 
 **Only administrators may change queues, and the Bridge cannot check that.** It cannot see a
@@ -311,8 +311,9 @@ The checks are those of [host actions](#host-actions); the three settings are in
 
 - Queues are named by id only; a name, or a queue that is deleted or unknown, is refused.
 - A change whose `expect.changed_at` is not the queue's `changed_at` now is refused and changes
-  nothing; so is a name that is taken, reserved or not valid, and deleting the default queue, with
-  the command's sentence.
+  nothing; so are deleting a queue that has a ticket not done or cancelled, or the one that
+  holds tickets without a queue of their own, renaming a queue and
+  choosing a default queue, with the command's sentence.
 - The queue's history names who asked (`cloud:<member>`), and each request writes one Bridge event
   (`cloud.queue_added`, `cloud.queue_set`, … `cloud.queue_resumed`) with the queue id, the request
   id and who asked. The result carries what the web app needs to undo the change.

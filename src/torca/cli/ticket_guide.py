@@ -103,9 +103,13 @@ def _text(view: GuideView) -> str:
         "after lists refs of tickets in the file, or ids of existing tickets.",
         "touches (optional) lists the files, folders/ or globs the ticket will change.",
         "source (optional) says where a ticket came from: system, id, key, type, parent, url, rev.",
-        "queue (optional, on a ticket or once for the file) names the queue, or gives name, "
-        "priority, weight and max_running; a missing queue is made. Without it the default rules "
-        "choose.",
+        "queue (optional, on a ticket or once for the file) is new, or the name of a queue that "
+        "exists; a name no queue has is refused, because torca names queues. queue: new (or an "
+        "object with priority, weight and max_running, without name) makes a new queue with two "
+        "drawn words, shared by all tickets of the call that say it. Without queue, "
+        "every call gets one new queue for all its tickets (not for a repository a person gave a "
+        "queue); a program that sends tickets in many calls names the queue of the first answer "
+        "in the later calls, else it makes a queue per call.",
         "external_ref (optional) is your own id: a ticket whose external_ref exists is not added "
         "and not changed, so a file can be added again safely; after may name it as "
         "ref:<external_ref>.",

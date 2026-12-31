@@ -25,21 +25,21 @@ Claude runs through the [Claude Agent SDK](https://github.com/anthropics/claude-
 You need [uv](https://docs.astral.sh/uv/), Python 3.12 or 3.13 and git. The Bridge runs on Linux (or WSL2); workers
 run on Linux, WSL2 or macOS.
 
-**From PyPI:**
+**From PyPI:** the package is `torca-cli` and the command is `torca`.
 
 ```sh
 # On the Bridge (add the extras you use: gateway, mcp)
-uv tool install --python 3.12 'torca[gateway,mcp]'
+uv tool install --python 3.12 'torca-cli[gateway,mcp]'
 
 # On each worker
-uv tool install --python 3.12 'torca[claude]'
+uv tool install --python 3.12 'torca-cli[claude]'
 ```
 
 **Offline, from a wheelhouse:** each GitHub release has a tarball per Linux architecture (x86_64, aarch64) and Python
 version (3.12, 3.13). Unpack the one that matches the machine into an empty folder, then:
 
 ```sh
-uv tool install --offline --find-links <folder> 'torca[claude]'
+uv tool install --offline --find-links <folder> 'torca-cli[claude]'
 ```
 
 uv and that Python must already be installed. The tarballs hold the `claude` extra only; for the `gateway` or `mcp`
@@ -54,8 +54,8 @@ kind.
 
 ## Agents and forges
 
-Runners other than Claude are packages: `pip install torca-runner-codex` (or `-gemini`, `-shell`), see
-[where the runners went](docs/runner-plugins.md).
+Runners other than Claude (Codex, Gemini, any command) are packages of this repository: see
+[how to install them](docs/runner-plugins.md).
 
 | Agent | Runner `type` | Notes |
 |---|---|---|

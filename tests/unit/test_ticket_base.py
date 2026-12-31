@@ -161,7 +161,9 @@ def test_the_queue_of_a_hand_over_takes_a_base(env: Env) -> None:
     spec = QueueSpec.model_validate({"name": "ml", "base": "release/2"})
     ticket, _ = env.store.add_ticket(project="api", title="t", created_by=ME)
     with env.store.transaction() as db:
-        hand = queue_store.hand_over_in(db, ticket.id, spec, now=env.store.clock(), actor=ME)
+        hand = queue_store.hand_over_in(
+            db, ticket.id, spec, now=env.store.clock(), actor=ME, generated=True
+        )
     assert hand.created
     assert hand.queue.base == "release/2"
     with pytest.raises(ValueError, match="branch name"):

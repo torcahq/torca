@@ -1,5 +1,6 @@
-"""The ``queue`` of a new ticket (LEAN-TICKET-QUEUE): a name, or a name with the details of
-``torca queue add``. Used by ``ticket add --json -``, story files and ``ticket add --queue``.
+"""The ``queue`` of a new ticket (LEAN-TICKET-QUEUE): ``new``, the name of a queue that exists, or
+either with the details of ``torca queue add``. Used by ``ticket add --json -``, story files and
+``ticket add --queue``.
 
 Only the shape is checked here, with the rules of :mod:`torca.queues`; whether the queue exists,
 or its name is held by another queue, is read from the store (:mod:`torca.queue_store`).
@@ -18,7 +19,10 @@ from pydantic import (
 from torca import queues as rules
 from torca.bases import check_base
 
-__all__ = ["QueueRef", "QueueSpec"]
+__all__ = ["NEW", "QueueRef", "QueueSpec"]
+
+#: The name that asks for a new queue with a generated name (reserved: no queue has it).
+NEW = "new"
 
 
 class QueueSpec(BaseModel):
@@ -26,20 +30,25 @@ class QueueSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, frozen=True)
 
-    name: str
+    #: Left out: the same as ``new``.
+    name: str = NEW
     priority: str | None = None
     weight: int | None = None
     #: A number, or ``"none"`` / ``null`` for no limit.
     max_running: int | Literal["none"] | None = None
     #: The base branch of the queue's tickets that name none (LEAN-TICKET-BASE).
     base: str | None = None
+    #: What the queue is about (QUEUE-TAGS): used when the queue is made, kept sorted. Tags decide
+    #: nothing. Of an existing queue they are not applied (``settings_kept``).
+    tags: tuple[str, ...] | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
         # ``default`` may be named when it exists; only making a queue of that name is refused
-        # (:func:`torca.queue_store.hand_over_in`).
-        return rules.check_name(value, default=True)
+        # (:func:`torca.queue_store.hand_over_in`). ``new`` asks for a queue with a generated name
+        # (:mod:`torca.auto_queue`); no queue can have it.
+        return value if value == NEW else rules.check_name(value, default=True)
 
     @field_validator("priority")
     @classmethod
@@ -58,6 +67,18 @@ class QueueSpec(BaseModel):
     def _base(cls, value: str | None) -> str | None:
         return None if value is None else check_base(value)
 
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, list | tuple) or not all(isinstance(t, str) for t in value):
+            raise ValueError("tags must be a list of strings")
+        try:
+            return rules.check_tags(value)
+        except rules.QueueRuleError as error:
+            raise ValueError(str(error)) from None
+
     @field_validator("max_running")
     @classmethod
     def _max_running(cls, value: int | str | None) -> int | str | None:
@@ -65,11 +86,16 @@ class QueueSpec(BaseModel):
             rules.check_max_running(value)
         return value
 
-    def details(self) -> dict[str, str | int | None]:
+    @property
+    def is_new(self) -> bool:
+        """The spec asks for a new queue with a generated name."""
+        return self.name == NEW
+
+    def details(self) -> dict[str, str | int | list[str] | None]:
         """The details the writer gave, as the queue stores them (``max_running`` ``None`` is no
         limit). A key that was left out is not here."""
         given = self.model_fields_set
-        out: dict[str, str | int | None] = {}
+        out: dict[str, str | int | list[str] | None] = {}
         if "priority" in given and self.priority is not None:
             out["priority"] = self.priority
         if "weight" in given and self.weight is not None:
@@ -78,6 +104,8 @@ class QueueSpec(BaseModel):
             out["max_running"] = None if self.max_running in (None, "none") else self.max_running
         if "base" in given and self.base is not None:
             out["base"] = self.base
+        if "tags" in given and self.tags is not None:
+            out["tags"] = list(self.tags)
         return out
 
 
@@ -86,19 +114,29 @@ def _spec(value: object) -> object:
 
 
 _SCHEMA: dict[str, object] = {
-    "description": "A queue name, or an object that also gives the details to make it with.",
+    "description": "`new` (a new queue with two drawn words) or the name of a queue that exists, "
+    "or an object that also gives details for a new queue; `name` left out means `new`.",
     "anyOf": [
         {"type": "string"},
         {
             "type": "object",
             "additionalProperties": False,
-            "required": ["name"],
             "properties": {
                 "name": {"type": "string"},
                 "priority": {"enum": list(rules.PRIORITIES)},
                 "weight": {"type": "integer", "minimum": 1},
                 "max_running": {"anyOf": [{"type": "integer", "minimum": 0}, {"const": "none"}]},
                 "base": {"type": "string", "minLength": 1},
+                "tags": {
+                    "type": "array",
+                    "maxItems": rules.MAX_TAGS,
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                        "maxLength": 32,
+                    },
+                    "description": "What the queue is about; kept sorted. Tags decide nothing.",
+                },
             },
         },
         {"type": "null"},

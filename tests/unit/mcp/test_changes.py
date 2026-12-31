@@ -10,9 +10,9 @@ import anyio
 import pytest
 from mcp import Client
 
+from tests.support.queues import control_queue
 from torca.control import ControlError
 from torca.control import changes as changes_control
-from torca.control import queues as queues_control
 from torca.control import tickets as tickets_control
 from torca.mcp import server
 from torca.model import ItemState
@@ -321,7 +321,7 @@ def test_wait_stops_when_told() -> None:
 
 def test_filters_and_other_groups_never_appear() -> None:
     s = store()
-    queues_control.add_queue(None, "fast", projects=["api"])
+    control_queue("fast", projects=["api"])
     cursor = start()
     a = add(s, project="api", group="g1", batch="b1")
     b = add(s, project="web", group="g2", batch="b2")

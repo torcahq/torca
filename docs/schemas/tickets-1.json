@@ -254,11 +254,18 @@
                 "base": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "tags": {
+                  "description": "What the queue is about; kept sorted. Tags decide nothing.",
+                  "items": {
+                    "maxLength": 32,
+                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                    "type": "string"
+                  },
+                  "maxItems": 10,
+                  "type": "array"
                 }
               },
-              "required": [
-                "name"
-              ],
               "type": "object"
             },
             {
@@ -266,7 +273,7 @@
             }
           ],
           "default": null,
-          "description": "The queue the ticket is put in; this wins over the file's queue."
+          "description": "The queue the ticket is put in; this wins over the file's queue. `new`: a new queue with a generated name, shared by the tickets of the call that say it."
         },
         "external_ref": {
           "anyOf": [
@@ -514,11 +521,18 @@
             "base": {
               "minLength": 1,
               "type": "string"
+            },
+            "tags": {
+              "description": "What the queue is about; kept sorted. Tags decide nothing.",
+              "items": {
+                "maxLength": 32,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              "maxItems": 10,
+              "type": "array"
             }
           },
-          "required": [
-            "name"
-          ],
           "type": "object"
         },
         {
@@ -526,7 +540,7 @@
         }
       ],
       "default": null,
-      "description": "The queue of every ticket that names none. Made with these details when no queue has the name; an existing queue is never changed."
+      "description": "The queue of every ticket that names none: `new` (or an object without `name`) makes a new queue with a generated name, with these details; any other name must be a queue that exists, and an existing queue is never changed."
     },
     "tickets": {
       "items": {

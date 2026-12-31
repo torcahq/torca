@@ -33,7 +33,7 @@ MaxRunningOpt = Annotated[
     str | None,
     typer.Option("--max-running", metavar="N|none", help="Most tickets running at once."),
 ]
-DefaultOpt = Annotated[bool, typer.Option("--default", help="Make it the default queue.")]
+DefaultOpt = Annotated[bool, typer.Option("--default", hidden=True, help="Refused.")]
 MachinesOpt = Annotated[
     str | None,
     typer.Option(
@@ -49,6 +49,12 @@ BaseOpt = Annotated[
         metavar="BRANCH|none",
         help="The base branch of its tickets that name none; 'none' clears it.",
     ),
+]
+
+
+TagOpt = Annotated[
+    list[str] | None,
+    typer.Option("--tag", metavar="TAG", help="A tag: what the queue is about (repeatable)."),
 ]
 
 
@@ -185,6 +191,7 @@ def _report(chosen: CliOptions, json_output: bool, view: control.QueueChangeView
         "assign": "assigned",
         "close": "closed",
         "reopen": "reopened",
+        "tag": "tagged",
     }[view.action]
     typer.echo(f"queue {q.name} ({q.id}): {text}")
     for key, values in sorted(view.detail.items()):
@@ -199,27 +206,50 @@ def list_command(
     all_queues: Annotated[
         bool, typer.Option("--all", help="Also the queues that are closed, marked 'closed'.")
     ] = False,
+    tag: Annotated[
+        list[str] | None,
+        typer.Option("--tag", metavar="TAG", help="Only queues with this tag (repeatable: all)."),
+    ] = None,
 ) -> None:
     chosen = options(ctx)
     with _failures():
-        view = control.list_queues(_config(chosen), all_queues=all_queues)
+        view = control.list_queues(_config(chosen), all_queues=all_queues, tags=tag or ())
     if json_output or chosen.json_output:
         emit_json(view)
         return
     rows = [
-        ("NAME", "PRIORITY", "SHARE", "LIMIT", "MACHINES", "PROJECTS", "RUNNING", "READY", "HELD")
+        (
+            "NAME",
+            "PRIORITY",
+            "SHARE",
+            "LIMIT",
+            "MACHINES",
+            "TAGS",
+            "PROJECTS",
+            "RUNNING",
+            "READY",
+            "HELD",
+            "BLOCKED",
+            "STUCK",
+        )
     ]
     rows += [
         (
-            q.name + (" (default)" if q.default else "") + (" (closed)" if q.closed_at else ""),
+            q.name
+            + (" (catch-all)" if q.default else "")
+            + (" (closed)" if q.closed_at else "")
+            + ("  needs attention" if q.needs_attention else ""),
             q.priority,
             "-" if q.closed_at else f"{q.share_pct:g}%",
             _limit(q.max_running),
             _clean(format_machines(q.machines)),
+            _clean(", ".join(q.tags)) or "-",
             _clean(", ".join(q.projects)) or "-",
             str(q.running),
             str(q.ready),
             str(q.held),
+            str(q.blocked),
+            str(q.stuck),
         )
         for q in view.queues
     ]
@@ -238,7 +268,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
     q = view.queue
     lines = [
         ("id", q.id),
-        ("name", q.name + (" (default)" if q.default else "")),
+        ("name", q.name + (" (catch-all)" if q.default else "")),
         ("priority", q.priority),
         ("weight", f"{q.weight} ({q.share_pct:g}% share)"),
         ("max running", _limit(q.max_running)),
@@ -246,10 +276,15 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         ("made by", "a hand-over" if q.origin == "handover" else "a person"),
         ("machines", _clean(format_machines(q.machines))),
         ("base", _clean(q.base or "-")),
+        ("tags", _clean(", ".join(q.tags)) or "-"),
         ("budget day", _budget_text(q, "day")),
         ("budget month", _budget_text(q, "month")),
         ("projects", _clean(", ".join(q.projects)) or "-"),
-        ("tickets", f"{q.running} running, {q.ready} ready, {q.held} held"),
+        (
+            "tickets",
+            f"{q.running} running, {q.ready} ready, {q.held} held, {q.in_review} in review, "
+            f"{q.blocked} blocked, {q.stuck} stuck",
+        ),
         ("created", f"{q.created_at.isoformat(timespec='seconds')} by {_clean(q.created_by)}"),
         ("changed", f"{q.changed_at.isoformat(timespec='seconds')} by {_clean(q.changed_by)}"),
     ]
@@ -259,8 +294,12 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         lines.append(("deleted", q.deleted_at.isoformat(timespec="seconds")))
     for name, until in view.aliases.items():
         lines.append(("old name", f"{name} (until {until.date()})"))
+    if q.needs_attention:
+        lines.insert(13, ("attention", "needs attention"))
     for label, value in lines:
         typer.echo(f"{label + ':':<13}{value}")
+    for h in view.holding_up:
+        typer.echo(f"  holds up {h.waiting}: ticket {h.id} ({h.state}): {h.command}")
     for e in view.events:
         typer.echo(
             f"  {e.ts.isoformat(timespec='seconds')} {e.what} by {_clean(e.actor)}: "
@@ -268,7 +307,7 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
         )
 
 
-@app.command("add", help="Make a queue; without a name one is made up.")
+@app.command("add", help="Make a standing queue; torca draws its two-word name.")
 def add_command(
     ctx: typer.Context,
     name: Annotated[str | None, typer.Argument(metavar="[NAME]")] = None,
@@ -278,22 +317,28 @@ def add_command(
     default: DefaultOpt = False,
     machines: MachinesOpt = None,
     base: BaseOpt = None,
+    tag: TagOpt = None,
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)
+    if name is not None:
+        raise typer.BadParameter(
+            "torca names queues: `torca queue add` takes no name and draws two words "
+            "(tags describe a queue)"
+        )
     limit = _max_running(max_running)
     bound = _machines(machines)
     branch = _base(base)
     with _failures():
         view = control.add_queue(
             _config(chosen),
-            name,
             priority=_priority(priority) or "normal",
             weight=1 if weight is None else weight,
             max_running=None if limit == "keep" else limit,  # type: ignore[arg-type]
             default=default,
             machines=None if bound == "keep" else bound,
             base=None if branch == "keep" else branch,
+            tags=tag or (),
         )
     _report(chosen, json_output, view)
 
@@ -331,7 +376,7 @@ def set_command(
         and not caps
     ):
         raise typer.BadParameter(
-            "give --priority, --weight, --max-running, --default, --machines, --base or a "
+            "give --priority, --weight, --max-running, --machines, --base or a "
             "--budget-day-usd, --budget-day-jobs, --budget-month-usd or --budget-month-jobs"
         )
     limit = _max_running(max_running)
@@ -351,7 +396,34 @@ def set_command(
     _report(chosen, json_output, view)
 
 
-@app.command("rename", help="Rename a queue; the old name keeps working for 30 days.")
+tag_app = typer.Typer(
+    help="Tags say what a queue is about. They decide nothing.", no_args_is_help=True
+)
+app.add_typer(tag_app, name="tag")
+TagsArg = Annotated[list[str], typer.Argument(metavar="TAG...", help="One or more tags.")]
+
+
+@tag_app.command("add", help="Give a queue tags (any queue, a closed one too).")
+def tag_add_command(
+    ctx: typer.Context, queue: QueueArg, tags: TagsArg, json_output: JsonFlag = False
+) -> None:
+    chosen = options(ctx)
+    with _failures():
+        view = control.tag_queue(_config(chosen), queue, add=tags)
+    _report(chosen, json_output, view)
+
+
+@tag_app.command("rm", help="Take tags off a queue.")
+def tag_rm_command(
+    ctx: typer.Context, queue: QueueArg, tags: TagsArg, json_output: JsonFlag = False
+) -> None:
+    chosen = options(ctx)
+    with _failures():
+        view = control.tag_queue(_config(chosen), queue, remove=tags)
+    _report(chosen, json_output, view)
+
+
+@app.command("rename", help="Refused: torca names queues; tags describe a queue.")
 def rename_command(
     ctx: typer.Context,
     old: QueueArg,
@@ -364,7 +436,7 @@ def rename_command(
     _report(chosen, json_output, view)
 
 
-@app.command("rm", help="Delete a queue; its projects and moved tickets go to the default queue.")
+@app.command("rm", help="Delete a queue that has no unfinished ticket.")
 def rm_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():
@@ -372,9 +444,7 @@ def rm_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fals
     _report(chosen, json_output, view)
 
 
-@app.command(
-    "close", help="Close a queue (not the default queue; none of its tickets may be unfinished)."
-)
+@app.command("close", help="Close a queue (none of its tickets may be unfinished).")
 def close_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = False) -> None:
     chosen = options(ctx)
     with _failures():

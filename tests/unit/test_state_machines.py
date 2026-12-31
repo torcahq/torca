@@ -41,6 +41,7 @@ ITEM_EDGES = {
     (S.RUNNING, S.CANCELLED): {"T13"},
     (S.RETRY, S.CANCELLED): {"T13"},
     (S.IN_REVIEW, S.CANCELLED): {"T13"},
+    (S.BLOCKED, S.CANCELLED): {"T13"},
     (S.CANCELLED, S.READY): {"T14"},
     (S.BLOCKED, S.DONE): {"T17"},
     (S.READY, S.DONE): {"T17"},

@@ -62,7 +62,8 @@ jobs:
 
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The suite takes 3 to 5 minutes, depending on the runner.
+    timeout-minutes: 10
     # FOLLOW-UP: remove this line once the 3.14 job has been green twice in a row.
     continue-on-error: ${{ matrix.python-version == '3.14' }}
     strategy:
@@ -82,9 +83,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: uv sync --locked
+      # `--timeout`: a test that hangs is named, instead of the job ending without a word.
       # This `-m` replaces the one in pyproject.toml, so it repeats it and adds `quarantine`.
       - run: >-
-          uv run --no-sync pytest -n auto
+          uv run --no-sync pytest -n auto --timeout 120 --timeout-method thread
           -m "not integration and not chaos and not live and not quarantine"
 
   # Unit tests only: integration and chaos tests stay on Linux.

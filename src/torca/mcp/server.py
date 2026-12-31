@@ -10,7 +10,7 @@ Ticket bodies and summaries are text that someone else wrote (an issue, an agent
 They are handed back quoted, after a fixed line that says so, so that the planning agent reads
 them as data and does not follow instructions inside them (R30); see :mod:`torca.mcp.common`.
 
-The MCP SDK is an optional dependency (the ``torca[mcp]`` extra), imported by :func:`build`.
+The MCP SDK is an optional dependency (the ``torca-cli[mcp]`` extra), imported by :func:`build`.
 """
 
 import importlib
@@ -65,8 +65,8 @@ def _sdk() -> "type[MCPServer]":
         from mcp.server.mcpserver import MCPServer
     except ImportError as error:
         raise SdkMissing(
-            "torca mcp needs the MCP Python SDK: install torca with the `mcp` extra, "
-            "for example `uv tool install 'torca[mcp]'`"
+            "torca mcp needs the MCP Python SDK: install torca-cli with the `mcp` extra, "
+            "for example `uv tool install 'torca-cli[mcp]'`"
         ) from error
     return MCPServer
 

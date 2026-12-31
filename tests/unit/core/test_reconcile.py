@@ -1192,3 +1192,20 @@ def test_cancelled_in_review_ticket_stays_cancelled(env: Env, state: PullRequest
     assert env.item().state is ItemState.CANCELLED
     assert out.kinds() == []
     assert env.item().extra.get("pr_url") == PR
+
+
+@pytest.mark.parametrize("state", ["open", "merged", "closed"])
+def test_cancelled_blocked_ticket_with_a_pull_request_stays_cancelled(
+    env: Env, state: PullRequestState
+) -> None:
+    env.add()
+    env.in_review(1, BRANCH)
+    env.tracker.set_state(env.item().ref, ItemState.BLOCKED, "gate failed")
+    env.tracker.cancel(env.item().ref, "cancelled by torca ticket cancel")
+    env.publisher.states[BRANCH] = state
+
+    env.reconcile()
+    env.reconcile()
+
+    assert env.item().state is ItemState.CANCELLED
+    assert env.item().extra.get("pr_url") == PR

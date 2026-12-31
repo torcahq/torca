@@ -12,6 +12,7 @@ import anyio
 import pytest
 from mcp import Client
 
+from tests.support.queues import control_queue
 from torca.control import pauses as pauses_control
 from torca.control import queues as queues_control
 from torca.mcp import server
@@ -121,8 +122,8 @@ def pause(scope: str) -> Pause:
 def world() -> dict[str, int]:
     """Two queues (``fast`` holds ``api``; ``slow`` is the other), tickets and a stored pass in
     which ticket ``b`` waits on ``a`` for a file."""
-    queues_control.add_queue(None, "fast", projects=["api"], max_running=3, priority="high")
-    queues_control.add_queue(None, "slow", weight=2)
+    control_queue("fast", projects=["api"], max_running=3, priority="high")
+    control_queue("slow", weight=2)
     store = Store.in_data_dir()
     ids: dict[str, int] = {}
     for key, project in (("a", "api"), ("b", "api"), ("c", "web"), ("h", "web")):
@@ -226,6 +227,7 @@ publisher = "github"
 
 
 def test_a_pause_that_cannot_be_read_is_unknown_not_false() -> None:
+    world()  # queues of a person's: the catch-all and the route queues are left out while empty
     PORT.broken = True
     assert {r["paused"] for r in call("repos_list")["repos"]} == {None}
     assert {q["paused"] for q in call("queues_list")["queues"]} == {None}
@@ -246,8 +248,21 @@ def test_queues_list_counts_pauses_and_closes() -> None:
     assert rows["slow"]["limit"] is None
     assert rows["slow"]["weight"] == 2
     assert set(rows["fast"]) == {
-        "name", "priority", "weight", "limit", "running", "ready", "held", "paused", "closed"
+        "name", "priority", "weight", "limit", "running", "ready", "held", "in_review", "blocked",
+        "stuck", "needs_attention", "paused", "closed", "tags"
     }  # fmt: skip
+
+
+def test_queues_list_has_tags_and_finds_by_them() -> None:
+    world()
+    queues_control.tag_queue(None, "fast", add=["q1", "checkout"])
+    queues_control.tag_queue(None, "slow", add=["q1"])
+    rows = {q["name"]: q for q in call("queues_list")["queues"]}
+    assert rows["fast"]["tags"] == ["checkout", "q1"]
+    assert rows["default"]["tags"] == []
+    both = call("queues_list", {"tag": ["q1", "checkout"]})["queues"]
+    assert [q["name"] for q in both] == ["fast"]
+    assert {q["name"] for q in call("queues_list", {"tag": ["q1"]})["queues"]} == {"fast", "slow"}
 
 
 def test_plan_show_names_what_starts_and_what_is_held_back() -> None:

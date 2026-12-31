@@ -421,18 +421,15 @@ def test_a_ticket_moved_to_a_queue_waits_there_from_then(world: World, what: str
     assert notice.facts["since"] == "2026-12-23T15:00:00+00:00"
 
 
-def test_a_deleted_or_restored_queue_starts_the_wait_again(world: World) -> None:
+def test_a_refused_deletion_leaves_the_wait_as_it_was(world: World) -> None:
     a = world.add()
     _other(world)
     queue_store.assign_queue(world.store, "other", tickets=[a], actor="test")
     world.later(7 * HOURS)
     assert [n.facts["queue"] for n in world.run()] == ["other"]
-    queue_store.delete_queue(world.store, "other", actor="test")
-    world.later(60)
-    assert world.run() == []
+    with pytest.raises(queue_store.QueueConflict):  # the ticket is not finished
+        queue_store.delete_queue(world.store, "other", actor="test", config=world.config)
     world.later(HOURS)
-    queue_store.restore_queue(world.store, "other", actor="test")
-    world.later(60)
     assert world.run() == []
 
 

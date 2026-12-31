@@ -5,7 +5,7 @@ anything. To upgrade the workers too, follow [Upgrade](operations.md#upgrade), w
 
 ```sh
 systemctl --user stop torca-bridge.service     # or stop `torca bridge run`
-uv tool install --force --python 3.12 'torca @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
 torca bridge upgrade --dry-run                 # lists the steps, changes nothing
 torca bridge upgrade
 systemctl --user start torca-bridge.service
@@ -22,6 +22,34 @@ done. It then:
 If a step fails, the later ones do not run. The backup path is printed as soon as the backup is written. After
 fixing the cause, run the command again. To go back, install the previous `<ref>` and use
 [`torca restore`](operations.md#restore) with that path.
+
+## Moving to 1.10
+
+From 1.10 the PyPI package is called **`torca-cli`**. The command is still `torca`, and so is the import package; the
+packages of `plugins/` keep their names and depend on `torca-cli`. Versions before 1.10 are the package `torca`.
+
+An installation of the old package cannot upgrade itself to the new name: `torca worker upgrade` stops and prints these
+commands, with your extras, `--python` and `--with` packages filled in. Do it once, on each host, as the user that
+installed torca. With the Bridge and the worker service stopped (or the host [drained](drain.md)):
+
+```sh
+# 1. Install the new package. Both packages own the command `torca`, so --force takes it over.
+uv tool install --force --python 3.12 'torca-cli[claude]'
+# 2. Remove the old tool. This also removes the command `torca`.
+uv tool uninstall torca
+# 3. The same command as step 1 again: it puts the command `torca` back.
+uv tool install --force --python 3.12 'torca-cli[claude]'
+torca --version
+```
+
+Keep the extras and `--with` packages that the old installation had (`uv tool list --show-extras --show-with` shows
+them); a package of `plugins/` comes from the repository ([runner-plugins.md](runner-plugins.md)). To move from git,
+use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<ref>` of 1.10 or later. Run step 3
+before anything else: between steps 2 and 3 there is no `torca` command. If step 1 fails, nothing changed.
+
+After that, `torca worker upgrade` works as before. It cannot go back to a version before 1.10, which is the other
+package: replace it by hand, in the same three steps with
+`'torca @ git+https://github.com/torcahq/torca@v<version>'` (never `torca` alone, which is somebody else's on PyPI) and `uv tool uninstall torca-cli`.
 
 ## Version compatibility
 

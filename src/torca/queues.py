@@ -11,15 +11,18 @@ from __future__ import annotations
 import random
 import re
 import string
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from typing import Literal, get_args
+
+from torca.machines import MachinesError, check_label
 
 __all__ = [
     "ADJECTIVES",
     "ALIAS_KEEP",
     "DEFAULT_NAME",
     "MAX_NAME",
+    "MAX_TAGS",
     "NAME_TRIES",
     "NOUNS",
     "PRIORITIES",
@@ -29,6 +32,7 @@ __all__ = [
     "QueueRuleError",
     "check_max_running",
     "check_name",
+    "check_tags",
     "check_weight",
     "generate_name",
     "name_from_route",
@@ -49,25 +53,46 @@ RESERVED = frozenset({"new", "all", "any", "none", "queue", "held"})
 ALIAS_KEEP = timedelta(days=30)
 #: How long a deleted queue can be restored; its name stays reserved in that time.
 RESTORE_KEEP = timedelta(days=7)
-#: Drawn names tried before ``queue-<n>``.
+#: Drawn names tried before a number is added to a drawn pair.
 NAME_TRIES = 40
 ID_PREFIX = "q_"
 ID_LENGTH = 6
 _ID_CHARS = string.ascii_lowercase + string.digits
 
 _ADJECTIVE_TEXT = """
-amber blue breezy bright brisk calm clear cloudy cool copper coral cosmic crisp dusty gentle golden
-green hazel indigo ivory jade jolly kind light lilac lively lunar mellow merry minty misty mossy
-nimble olive opal orange pearl plain polar proud purple quiet rosy round ruby rustic sandy silver
-snowy solar spring steady sunny teal tidy velvet violet warm windy winter yellow zesty
+amber blue breezy bright brisk calm clear cloudy cool copper coral cosmic crisp dusty gentle
+golden green hazel indigo ivory jade jolly kind light lilac lively lunar mellow merry minty misty
+mossy nimble olive opal orange pearl plain polar proud purple quiet rosy round ruby rustic sandy
+silver snowy solar spring steady sunny teal tidy velvet violet warm windy winter yellow zesty airy
+autumn azure balmy beige bold bouncy brave candid cheery chilly civil classic cozy curly dainty
+dapper dewy distant dizzy early eager easy even fair famous fancy fluffy foggy fresh frosty fuzzy
+gleaming glossy graceful grand happy hardy hearty humble icy jaunty keen leafy lofty loyal lucky
+mild modern neat noble north novel oaken patient peppy pleasant polite pretty prime pure rapid
+ready regal rich ripe royal sage sparkly sharp shiny silent silky simple sleek smooth snug soft
+sound speedy spry stable stormy sturdy sweet swift tall tender tiny trusty twin upbeat vivid wavy
+wide wild wise witty woolly young brainy cuddly fine agile alert amiable bubbly clever crystal
+daring dreamy elegant fiery gallant glad lavish mighty gleeful honest ideal jovial lush nifty
+plucky quick radiant roomy savvy tasty useful vital joyful cheerful earnest hopeful lasting sunlit
+tranquil
 """
 _NOUN_TEXT = """
-acorn anchor apricot badger banana basil beacon birch brook canyon cedar cherry clover comet cricket
-daisy dolphin falcon fern finch forest fox garden harbor heron island juniper kiwi lagoon lantern
-lark lemon lily lotus mango maple meadow melon otter panda peach pebble pepper pine planet plum pond
-poppy quartz rabbit raven reef river robin sparrow spruce summit tulip turtle walnut willow wren
+acorn anchor apricot badger banana basil beacon birch brook canyon cedar cherry clover comet
+cricket daisy dolphin falcon fern finch forest fox garden harbor heron island juniper kiwi lagoon
+lantern lark lemon lily lotus mango maple meadow melon otter panda peach pebble pepper pine planet
+plum pond poppy quartz rabbit raven reef river robin sparrow spruce summit tulip turtle walnut
+willow wren almond aspen bamboo barley bay beam bear beetle berry bison blossom breeze bridge
+bubble bunny butter cabin candle canoe carrot cattle cave clam cliff cloud cobble coast cocoa
+cotton coyote crane creek crow dawn deer dune eagle ember feather field fig firefly flint flower
+fossil frog gecko glade glen goose grape grove gull hare hazelnut hill hollow honey horizon
+iris ivy kettle kitten koala lake lawn leaf lime lynx magnet marsh meteor mint moon moss
+moth nectar nest oak oasis ocean orchid owl palm parrot path pear pigeon pillow prairie puffin
+pumpkin quail quill rain rainbow reed ridge rose saddle sand seed shell shore sky snail spark
+squirrel star stone storm stream sunrise swan thistle thunder timber trail trout valley walrus
+wave wheat whale wind wolf yarrow zebra cinder cove dragonfly elm gorge heath moose mussel
+newt pasture pelican plateau
 """
-#: The words of made-up names (``generate_name``), exactly as the QUEUES-STORE ticket lists them.
+#: The words of made-up names (``generate_name``): at least 200 in each list. Leave out a word
+#: that is a slur or a brand.
 ADJECTIVES: tuple[str, ...] = tuple(_ADJECTIVE_TEXT.split())
 NOUNS: tuple[str, ...] = tuple(_NOUN_TEXT.split())
 
@@ -90,6 +115,26 @@ def check_name(name: str, *, default: bool = False) -> str:
     if name == DEFAULT_NAME and not default:
         raise QueueRuleError(f"queue name {DEFAULT_NAME!r} is for the default queue only")
     return name
+
+
+MAX_TAGS = 10
+"""Most tags a queue has. Tags say what a queue is about; they decide nothing."""
+
+
+def check_tags(tags: Iterable[str]) -> tuple[str, ...]:
+    """``tags`` sorted and without doubles. Each is a label as :func:`torca.machines.check_label`
+    defines it (lower-case letters, digits and single hyphens, at most 32 characters); at most
+    :data:`MAX_TAGS` remain."""
+    out: list[str] = []
+    for tag in tags:
+        try:
+            out.append(check_label(tag))
+        except MachinesError as error:
+            raise QueueRuleError(str(error).replace("label", "tag")) from None
+    result = tuple(sorted(set(out)))
+    if len(result) > MAX_TAGS:
+        raise QueueRuleError(f"a queue has at most {MAX_TAGS} tags, not {len(result)}")
+    return result
 
 
 def check_weight(weight: int) -> int:
@@ -159,16 +204,17 @@ def name_from_route(route: str, *, default: bool = False) -> str:
 
 
 def generate_name(taken: Callable[[str], bool], rng: random.Random) -> str:
-    """An adjective-noun name that is not ``taken``; after :data:`NAME_TRIES` draws ``queue-<n>``
-    with the smallest free ``n``."""
+    """An adjective-noun name that is not ``taken``; after :data:`NAME_TRIES` draws a drawn pair
+    with the smallest free number from 2 (``misty-otter-2``)."""
     for _ in range(NAME_TRIES):
         name = f"{rng.choice(ADJECTIVES)}-{rng.choice(NOUNS)}"
         if not taken(name):
             return name
-    n = 1
-    while taken(f"queue-{n}"):
+    pair = f"{rng.choice(ADJECTIVES)}-{rng.choice(NOUNS)}"
+    n = 2
+    while taken(f"{pair}-{n}"):
         n += 1
-    return f"queue-{n}"
+    return f"{pair}-{n}"
 
 
 def new_id(rng: random.Random) -> str:

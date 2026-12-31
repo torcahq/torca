@@ -31,7 +31,9 @@ your workers reach the Bridge at. Both repositories need a `make test` target (o
 ## 1. Set up the Bridge
 
 ```sh
-uv tool install --python 3.12 'torca[gateway,mcp]' --with torca-runner-codex
+# <ref>: a release tag, such as v1.10.0
+uv tool install --python 3.12 'torca-cli[gateway,mcp] @ git+https://github.com/torcahq/torca@<ref>' \
+  --with 'torca-runner-codex @ git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-runner-codex'
 git clone --depth 1 https://github.com/torcahq/torca torca-source
 ```
 
@@ -68,7 +70,8 @@ On **each worker**, install torca and tell it about the second agent. A worker t
 own `torca.toml`; `claude` is built in, and Codex is [a package of its own](runner-plugins.md).
 
 ```sh
-uv tool install --python 3.12 'torca[claude]' --with torca-runner-codex
+uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>' \
+  --with 'torca-runner-codex @ git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-runner-codex'
 mkdir -p ~/.config/torca
 ```
 
@@ -106,7 +109,7 @@ accepting.
 
 | In `torca.toml` | Effect |
 |---|---|
-| `torca queue set app --weight 2` | the queue of `app` gets about two jobs for each job of the queue of `site` when both have work ([fair share](configuration.md#fair-share)) |
+| `torca queue set <queue> --weight 2` | this queue (`torca queue list` has the names) gets about two jobs for each job of another queue of the same priority when both have work ([fair share](configuration.md#fair-share)) |
 | `[defaults]` `model` | every ticket takes this model, unless its project or the ticket names another ([models](configuration.md#which-model-a-ticket-takes)) |
 | `publisher = "gh"` | the worker pushes its result branch to GitHub and opens the pull request ([connect GitHub](connect-github.md)) |
 | `promote_via = "gh"` | the forge the Bridge reads pull requests through ([landing](landing.md)) |
@@ -126,7 +129,9 @@ torca ticket list --state held
 torca ticket approve --batch <batch>
 ```
 
-The `add` command prints the batch id. Watch the work:
+The `add` command prints the batch id and the queue it made: torca puts the tickets of one call in a new queue with a
+name of two words, such as `white-snow`. To add more tickets to it later, name it: `torca ticket add ... --queue
+white-snow` ([ticket queues](ticket-queues.md)). Watch the work:
 
 ```sh
 torca status

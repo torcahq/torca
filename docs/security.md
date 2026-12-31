@@ -133,7 +133,7 @@ Configuration files hold references, never secrets:
 |---|---|---|
 | `env:NAME` | an environment variable | services do not inherit your shell's variables |
 | `file:PATH` | a file | must be owned by the reader, mode 0600 or 0400, else refused |
-| `keyring:SERVICE/NAME` | the OS keyring | needs `torca[keyring]` and an unlocked keyring; not in `torca backup` |
+| `keyring:SERVICE/NAME` | the OS keyring | needs `torca-cli[keyring]` and an unlocked keyring; not in `torca backup` |
 
 - Each reference is read on the machine that uses it. torca redacts the values it resolves from logs and reports;
   that does not help against a job that reads a file and encodes it.

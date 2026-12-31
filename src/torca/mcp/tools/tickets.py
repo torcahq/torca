@@ -54,6 +54,8 @@ def validate(config_path: str | None, story_file: str) -> dict[str, Any]:
         "errors": [],
         "warnings": _warnings(plan),
         "tickets": preview.model_dump(mode="json")["tickets"],
+        # The tickets that would share one new queue (it has no name yet); empty without one.
+        "new_queue": preview.new_queue,
     }
 
 
@@ -88,6 +90,8 @@ def add(config_path: str | None, story_file: str) -> dict[str, Any]:
         "wait_notes": {ref: w["wait_notes"] for ref, w in waits.items()},
         "created": sum(1 for r in refs.values() if r["created"]),
         "warnings": _warnings(plan),
+        "ticket_queues": view.ticket_queues,
+        "queues": [q.model_dump(mode="json") for q in view.queues],
         "approve_with": (
             None if view.batch is None else f"torca ticket approve --batch {view.batch}"
         ),
@@ -203,7 +207,9 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         Returns the batch id and the ticket id of each ref; refs says per ref the id, whether this
         call created it, and its state. A ticket whose external_ref exists is not added and not
         changed, so adding a file again is safe (batch is null when nothing was added). A person
-        approves the batch.
+        approves the batch. A call that names no queue puts all its tickets in one new
+        queue with a generated name; the answer names it in queues. To put the tickets of later
+        calls in the same queue, name it: queue: <that name>.
         """
         return add(config_path, story_file)
 

@@ -66,12 +66,14 @@ QueueBase = Annotated[
 
 class AddQueueArgs(RequestArgs):
     """``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one
-    transaction. ``name`` null makes one up."""
+    transaction. torca draws the name: ``name`` is accepted from an older web app and not used."""
 
     NAME: ClassVar[str] = "queue.add"
     SCOPE: ClassVar[str] = "tickets"
 
-    name: QueueName | None = None
+    name: QueueName | None = Field(
+        default=None, description="Not used: torca draws the name; the answer gives it."
+    )
     priority: Priority = "normal"
     weight: Weight = 1
     max_running: MaxRunning | None = None
