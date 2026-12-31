@@ -89,5 +89,15 @@ class TicketData(KindData):
         "`tracker_priorities`; false once a person set it.",
     )
 
+    delivers: str | None = Field(
+        default=None,
+        description="What the ticket delivers: `change`, `report` or `review` (section `tickets`).",
+    )
+    verdict: str | None = Field(
+        default=None,
+        description="The verdict of a review: `pass` or `block`; `null` for any other ticket "
+        "(section `tickets`).",
+    )
+
     def record_key(self) -> str:
         return str(self.id)
