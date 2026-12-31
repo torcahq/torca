@@ -246,7 +246,8 @@ def test_queues_list_counts_pauses_and_closes() -> None:
     assert rows["slow"]["limit"] is None
     assert rows["slow"]["weight"] == 2
     assert set(rows["fast"]) == {
-        "name", "priority", "weight", "limit", "running", "ready", "held", "paused", "closed"
+        "name", "priority", "weight", "limit", "running", "ready", "held", "in_review", "blocked",
+        "stuck", "needs_attention", "paused", "closed"
     }  # fmt: skip
 
 
