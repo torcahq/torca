@@ -1,4 +1,4 @@
-"""torca: ticket orchestration for AI coding agents, built on Prefect."""
+"""torca: tickets in, pull requests out, by AI coding agents on your own machines."""
 
 from importlib.metadata import PackageNotFoundError, version
 

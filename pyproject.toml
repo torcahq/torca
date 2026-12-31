@@ -1,7 +1,7 @@
 [project]
 name = "torca-cli"
 dynamic = ["version"]
-description = "Ticket orchestration for AI coding agents, built on Prefect."
+description = "Put your computers on the night shift: tickets in, pull requests out, by AI coding agents on your own machines."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

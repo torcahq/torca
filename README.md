@@ -4,20 +4,22 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
   <a href="https://github.com/torcahq/torca/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/torcahq/torca/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.12 and 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-06222e">
-  <img alt="Status: v1.0" src="https://img.shields.io/badge/status-v1.0-ff2e7e">
+  <a href="https://pypi.org/project/torca-cli/"><img alt="Version on PyPI" src="https://img.shields.io/pypi/v/torca-cli?color=ff2e7e"></a>
 </p>
 
 # torca
 
-**torca turns tickets into pull requests by running a coding agent on a pool of your own machines.**
+**Put your computers on the night shift.** torca gives your tickets to AI coding agents on machines you already own, and
+brings back pull requests for you to review.
 
-torca (Ticket ORChestrAtor) is for one person or a small team that wants agents to work through a queue of tickets on
-machines they already have: you write what you want, a free machine runs the agent in a fresh checkout, your tests run,
-and the result waits for your review as a pull request. It handles the queue, dependencies, quota pauses, budgets and
-a fair share between ticket queues, and it can merge for you when CI is green. Built on [Prefect 3](https://www.prefect.io/);
-Claude runs through the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
+**Free and open source, forever:** download it, host it yourself, use it for anything. No account, no seat limit, no
+ticket limit. torca even builds itself: its own tickets run on torca. Website: [torcahq.com](https://torcahq.com)
 
-> **Status: v1.0.** The agent runs without a sandbox unless you [turn one on](docs/sandbox.md): read the
+You write what you want as a ticket. A free machine runs the agent in a fresh checkout, your tests run, and the result
+waits for your review as a pull request. torca handles the queue, tickets that wait for each other, usage limits,
+budgets and a fair share between pieces of work.
+
+> **Before you start:** the agent runs without a sandbox unless you [turn one on](docs/sandbox.md): read the
 > [security limits](docs/operations.md#security-limits) first.
 
 ## Install
@@ -76,8 +78,8 @@ Runners other than Claude (Codex, Gemini, any command) are packages of this repo
 - [Configuration](docs/configuration.md): every key
 - [CLI reference](docs/cli.md): the options of `torca`, help and the version
 - [Ticket queues](docs/ticket-queues.md): named lines of ready tickets that people make, name and change
-- [torca repos, promote and the git gateway: where they went](docs/removed-repos.md)
-- [The merge gate, the batch train and `torca review`: where they went](docs/removed-gate.md)
+- [Upgrading](docs/upgrade.md), with where removed features went: [torca repos](docs/removed-repos.md),
+  [the merge gate](docs/removed-gate.md)
 - [Release checklist](docs/release-checklist.md)
 
 ## How it works
@@ -147,6 +149,9 @@ Generic terms keep their usual meaning: pool, worker, tracker, publisher, runner
 Each step of Release 1 is one pull request written by a Claude agent running headless on the maintainer's machines
 and reviewed before it is merged. Once Release 1 runs real tickets, the rest of torca is built with torca.
 
+torca runs its jobs on [Prefect 3](https://www.prefect.io/), and Claude through the
+[Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Security reports:
@@ -154,4 +159,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE): free to use, change and host yourself, forever.
