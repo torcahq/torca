@@ -14,6 +14,9 @@ from torca.core.report import parse_verdict
         ("```\nVERDICT: PASS\n```\nno verdict", None),
         ("```\nVERDICT: BLOCK\n```\nVERDICT: PASS", "pass"),
         ("VERDICT: PASS\n```\nVERDICT: BLOCK", None),
+        # A fence in a list ends with the list: the run after it opens a new block.
+        ("- a\n  ```\nb\n  ```\nVERDICT: BLOCK\n```\nVERDICT: PASS", "pass"),
+        ("VERDICT: PASS\r\n```\r\nVERDICT: BLOCK\r\n```\r\n", "pass"),
         # A tab is four columns: this run opens no block, so both lines count.
         ("VERDICT: PASS\n\t```\nVERDICT: BLOCK\n\t```", None),
         # In a list the unindented line ends the block, which this parser cannot tell.
