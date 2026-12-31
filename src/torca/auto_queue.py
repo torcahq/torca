@@ -147,9 +147,7 @@ def implicit(
     # A repository a person gave a queue goes there as before: that is their choice (unless the
     # ticket asks for a new queue).
     free = tuple(
-        e.ref
-        for e in unnamed
-        if e.new or queue_store.stored_project_queue_in(db, e.project) is None
+        e.ref for e in unnamed if e.new or queue_store.person_queue_in(db, e.project) is None
     )
     if not free:
         return Placement()

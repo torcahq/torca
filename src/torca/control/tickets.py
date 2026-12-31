@@ -523,11 +523,7 @@ def _add(
                     ctx.config.projects[name] = found
             row, created = _insert_ticket(ctx, ticket, db, priority, route, created_by)
             used: list[QueueUse] = []
-            if (
-                spec is None
-                and created
-                and queue_store.stored_project_queue_in(db, ticket.repo) is None
-            ):
+            if spec is None and created and queue_store.person_queue_in(db, ticket.repo) is None:
                 # No queue named: the call gets one new queue (QUEUE-NO-DEFAULT); a repository
                 # a person gave a queue keeps its tickets there.
                 spec = QueueSpec(name=NEW)
@@ -851,6 +847,8 @@ def edit(
                     f'no queue "{edit.queue}"; use a queue that exists (torca queue list)'
                 ) from None
             if queue.name != old_queue:
+                if queue.is_default:
+                    raise TicketError(queue_store.DEFAULT_REFUSED)
                 changes["queue"] = {"old": old_queue, "new": queue.name}
                 move_to = queue.id
         if not changes:

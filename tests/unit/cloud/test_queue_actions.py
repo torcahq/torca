@@ -358,6 +358,18 @@ def test_assign_returns_the_old_queue_of_each(env: Env) -> None:
     assert env.actors(queue_id)[-1] == MEMBER
 
 
+def test_an_assign_can_be_undone_back_to_the_catch_all(env: Env) -> None:
+    queue_id, ticket_id = env.make("fast"), env.ticket()
+    args = {"projects": ["web"], "ticket_ids": [ticket_id]}
+    done(env.do("queue.assign", {"queue": queue_id, **args}))
+    undone = done(env.do("queue.assign", {"queue": env.default_id(), **args}))
+    assert undone["changed"] is True
+    assert undone["old_projects"] == {"web": queue_id}
+    assert env.ticket_queue(ticket_id) == env.default_id()
+    with env.store.read() as db:  # the repository has no queue of its own again
+        assert queue_store.stored_project_queue_in(db, "web") is None
+
+
 def test_assign_of_a_running_ticket_is_refused(env: Env) -> None:
     queue_id = env.make()
     ticket_id = env.ticket()

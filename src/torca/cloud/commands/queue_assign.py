@@ -31,6 +31,7 @@ class AssignQueue(RequestHandler[AssignQueueArgs]):
                 tickets=args.ticket_ids,
                 actor=ctx.request.created_by,
                 guard=changed_guard(expect),
+                undo=True,  # an undo is an assign too, and may go back to the catch-all
             )
         record(ctx, "cloud.queue_assigned", view.queue.id, view.changed)
         # Undo: ``queue.assign`` of each project and ticket to its old queue.

@@ -291,23 +291,16 @@ def test_story_file_with_a_refused_ticket_leaves_no_queue(store: Store, tmp_path
     assert store.list_tickets() == []
 
 
-def test_the_default_queue_can_be_named_while_it_has_the_name(store: Store, tmp_path: Path) -> None:
-    code, out = hand(item(1, queue="default"))
-    assert code == 0, out
-    assert out[0]["queue"] == "default"
-    assert out[1] == {"queues": [{"name": "default", "created": False}]}
-    assert queue_of(store, 1) == "default"
-    queue_store.rename_queue(store, "default", "main", actor="test")
-    with store.transaction() as db:
-        db.execute("DELETE FROM queue_aliases")  # the old name has run out
-    code, out = hand(item(2, queue="default"))
-    assert code != 0
-    assert "no queue 'default'" in out[0]["error"]
+def test_the_catch_all_queue_cannot_be_named(store: Store, tmp_path: Path) -> None:
     path = story(tmp_path, [ticket("a", queue="default")])
-    result = run("ticket", "add", "--from", path, "--dry-run")
-    assert result.exit_code == 2
-    assert "no queue 'default'" in result.output
-    assert queue_names(store) == {"main"}
+    code, out = hand(item(1, queue="default"))
+    assert code != 0
+    assert "there is no default queue to choose" in out[0]["error"]
+    for extra in ([], ["--dry-run"]):
+        result = run("ticket", "add", "--from", path, *extra)
+        assert result.exit_code == 2
+        assert "there is no default queue to choose" in result.output
+    assert store.list_tickets() == []
 
 
 def test_a_refusal_after_the_queue_was_made_leaves_nothing(

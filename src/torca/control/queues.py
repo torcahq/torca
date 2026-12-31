@@ -216,11 +216,7 @@ def read_queues(
     return views, names
 
 
-DEFAULT_REFUSED = (
-    "there is no default queue to choose: every call that adds tickets makes a queue of its own "
-    "(add more tickets with `torca ticket add ... --queue NAME`), and `torca queue assign NAME "
-    "--project REPO` gives a repository a queue"
-)
+DEFAULT_REFUSED = queue_store.DEFAULT_REFUSED
 
 
 def _unfinished(view: QueueView) -> int:
@@ -705,13 +701,22 @@ def assign(
     tickets: Sequence[int] = (),
     actor: str | None = None,
     guard: queue_store.Guard | None = None,
+    undo: bool = False,
 ) -> QueueChangeView:
     """Store projects in the queue and move tickets (held or ready) to it. ``detail`` holds the
-    queue each one was in before (``old_projects``, ``old_tickets``)."""
+    queue each one was in before (``old_projects``, ``old_tickets``). The catch-all queue is
+    refused, but for ``undo``: a ticket may have been in it before an assign."""
     if not projects and not tickets:
         raise QueueError("name at least one --project or --ticket")
     config, store = _open(config_path)
     _check_projects(config, projects)
+
+    def check(queue: queue_store.Queue) -> None:
+        if queue.is_default and not undo:
+            raise queue_store.QueueConflict(DEFAULT_REFUSED)
+        if guard is not None:
+            guard(queue)
+
     with _errors():
         change = queue_store.assign_queue(
             store,
@@ -719,7 +724,7 @@ def assign(
             projects=projects,
             tickets=tickets,
             actor=actor or _actor(),
-            guard=guard,
+            guard=check,
             config=config,
         )
         return _change(store, config, "assign", change)

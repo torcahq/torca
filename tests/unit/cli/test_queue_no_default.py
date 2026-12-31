@@ -303,3 +303,41 @@ def test_an_intake_pass_on_a_fresh_store_with_one_ticket_starts_it(store: Store)
     with store.transaction() as db:
         db.execute("UPDATE tickets SET state = 'ready'")
     assert _starts(store, load_config(None)) == [view["id"]]
+
+
+def test_a_repository_stored_in_the_catch_all_gets_a_queue_per_call(
+    store: Store, tmp_path: Path
+) -> None:
+    config = load_config()
+    queue_store.ensure_route_queues(store, config)
+    waiting = add("before")["id"]
+    default = next(q for q in queue_store.list_queues(store) if q.is_default)
+    with store.transaction() as db:  # as `queue rm` left it before 1.10
+        db.execute("INSERT INTO project_queues VALUES ('api', ?)", (default.id,))
+        db.execute("DELETE FROM ticket_queues WHERE ticket_id = ?", (waiting,))
+    one = add("one")
+    path = tmp_path / "story.yaml"
+    path.write_text(
+        "schema: torca.tickets/1\ntickets:\n  - ref: a\n    title: A\n    project: api\n    body: b\n"
+    )
+    result = run("--json", "ticket", "add", "--from", str(path))
+    assert result.exit_code == 0, result.output
+    assert "default" not in {one["queue"], *json.loads(result.stdout)["ticket_queues"].values()}
+    kept = store.get_ticket(waiting)
+    assert kept is not None
+    assert queue_store.queue_of_ticket(store, kept, config).id == default.id
+
+
+def test_the_catch_all_cannot_be_chosen_for_a_repository_or_a_waiting_ticket(store: Store) -> None:
+    ticket = add("one")
+    for arguments in (
+        ("queue", "assign", "default", "--project", "api"),
+        ("queue", "assign", "default", "--ticket", str(ticket["id"])),
+        ("project", "set", "api", "--queue", "default"),
+        ("ticket", "edit", str(ticket["id"]), "--queue", "default"),
+        ("ticket", "add", "two", "--repo", "api", "--queue", "default"),
+    ):
+        result = run(*arguments)
+        assert result.exit_code != 0, arguments
+        assert "no default queue to choose" in " ".join(result.output.split()), arguments
+    assert add("three")["queue"] not in {"default", ticket["queue"]}

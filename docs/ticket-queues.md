@@ -394,8 +394,9 @@ rename keeps working for its 30 days, in every command and in a hand-over.
 There is no default queue to see or choose. Inside, the store keeps one catch-all queue for the tickets that have no
 queue of their own, and it cannot be deleted. `queue list` and the cloud record leave it out while it has no ticket
 that is not done or cancelled; so does `queue list` for the queue made from a route (`queue list --all` shows
-them). `queue add --default` and `queue set --default` are refused. Every new ticket is in a queue made for its call,
-or in one its sender named, or in the queue a person gave its repository.
+them). `queue add --default` and `queue set --default` are refused, and so is naming it for a new ticket, a waiting one
+or a repository. Every new ticket is in a queue made for its call, or in one its sender named, or in the queue a person
+gave its repository.
 
 ## Closing a queue
 

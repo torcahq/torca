@@ -56,6 +56,7 @@ __all__ = [
     "line_in_store",
     "line_places",
     "list_queues",
+    "person_queue_in",
     "project_queue_in",
     "queue_events",
     "queue_id_of_item",
@@ -72,6 +73,12 @@ __all__ = [
     "unassign_project_in",
 ]
 
+#: Why the catch-all queue cannot be chosen.
+DEFAULT_REFUSED = (
+    "there is no default queue to choose: every call that adds tickets makes a queue of its own "
+    "(add more tickets with `torca ticket add ... --queue NAME`), and `torca queue assign NAME "
+    "--project REPO` gives a repository a queue"
+)
 #: Who made the queues of the configured routes.
 CONFIG_ACTOR = "torca:config"
 #: Who makes the queues of projects at the upgrade to one rule.
@@ -1001,6 +1008,9 @@ def assign_queue(
 ) -> Change:
     """Store ``projects`` in the queue ``ref`` and move ``tickets`` to it, in one transaction.
 
+    The catch-all queue is never the queue a person gave a project: ``projects`` assigned to it
+    forget their stored queue instead (the undo of an assign sends that).
+
     The caller checks that the projects exist; each ticket must exist and be held or ready. With
     ``config``, ``detail`` also holds ``old_projects`` and ``old_tickets``: the queue each one was
     in before (by :meth:`QueueMap.of`, so also when no person had chosen it), for an undo.
@@ -1044,6 +1054,15 @@ def _assign_in(
     old: dict[str, Any] = {}
     new: dict[str, Any] = {}
     detail: dict[str, Any] = {}
+    if queue.is_default:
+        gone = [
+            p for p in project_list if unassign_project_in(db, p, now=now, actor=actor) is not None
+        ]
+        if gone:
+            detail["projects"] = sorted(gone)
+            if before:
+                detail["old_projects"] = {p: before["projects"][p] for p in sorted(gone)}
+        project_list = []
     moved = _assign(db, "project_queues", "project", project_list, queue, now, actor)
     if moved:
         old["projects"], new["projects"] = moved, dict.fromkeys(moved, queue.id)
@@ -1057,7 +1076,7 @@ def _assign_in(
         if before:
             detail["old_tickets"] = {t: before["tickets"][t] for t in sorted(moved, key=int)}
     if not new:
-        return Change(queue, False, alias)
+        return Change(queue, bool(detail), alias, detail=detail)
     _event(db, queue.id, now, actor, "assign", old, new)
     if "tickets" in new and queue.closed_at is not None:
         _reopen_in(db, queue, now, actor)
@@ -1092,15 +1111,15 @@ def _unknown(db: sqlite3.Connection, name: str, now: datetime) -> str:
 
 
 def queue_spec_problem(db: sqlite3.Connection, spec: QueueSpec, now: datetime) -> str | None:
-    """Why a hand-over naming ``spec`` would be refused (no queue has the name), or ``None``.
-    Writes nothing."""
+    """Why a hand-over naming ``spec`` would be refused (no queue has the name, or it is the
+    catch-all), or ``None``. Writes nothing."""
     if spec.is_new:
         return None
     try:
-        _find(db, spec.name, now)
+        queue, _ = _find(db, spec.name, now)
     except QueueNotFound:
         return _unknown(db, spec.name, now)
-    return None
+    return DEFAULT_REFUSED if queue.is_default else None
 
 
 def _ensure_in(
@@ -1120,6 +1139,8 @@ def _ensure_in(
     except QueueNotFound:
         pass
     else:
+        if queue.is_default:
+            raise QueueConflict(DEFAULT_REFUSED)
         settings = queue.settings()
         settings.setdefault("base", None)
         settings.setdefault("tags", [])
@@ -1214,6 +1235,8 @@ def assign_project_in(
     """:func:`assign_queue` of one project inside a transaction the caller holds (``torca project
     set --queue``: the same change as ``torca queue assign <q> --project <p>``)."""
     queue, alias = _find(db, ref, now)
+    if queue.is_default:
+        raise QueueConflict(DEFAULT_REFUSED)
     return _assign_in(db, queue, alias, [project], (), now, actor, config)
 
 
@@ -1229,6 +1252,17 @@ def project_queue_in(db: sqlite3.Connection, config: TorcaConfig, project: str) 
 def stored_project_queue_in(db: sqlite3.Connection, project: str) -> str | None:
     """The queue id a person stored for ``project``, or ``None``."""
     row = db.execute("SELECT queue_id FROM project_queues WHERE project = ?", (project,)).fetchone()
+    return None if row is None else str(row["queue_id"])
+
+
+def person_queue_in(db: sqlite3.Connection, project: str) -> str | None:
+    """The queue a person gave ``project``, where its new tickets go, or ``None``. A stored
+    catch-all queue does not count: deleting a queue used to move its projects there."""
+    row = db.execute(
+        "SELECT p.queue_id FROM project_queues p JOIN queues q ON q.id = p.queue_id"
+        " WHERE p.project = ? AND q.is_default = 0",
+        (project,),
+    ).fetchone()
     return None if row is None else str(row["queue_id"])
 
 
