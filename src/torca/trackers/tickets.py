@@ -325,8 +325,15 @@ class TicketsTracker:
 
     # ------------------------------------------------------------------------------------ writing
 
-    def set_state(self, ref: ItemRef, state: ItemState, note: str = "") -> None:
-        """Move the ticket to ``state``.
+    def set_state(
+        self,
+        ref: ItemRef,
+        state: ItemState,
+        note: str = "",
+        *,
+        verdict: Literal["pass", "block"] | None = None,
+    ) -> None:
+        """Move the ticket to ``state``; a review's ``verdict`` is stored in the same transaction.
 
         ``claimed`` and ``retry`` are set by ``claim`` and ``release`` only. Moving to ``ready`` or
         ``cancelled`` ends any claim without counting the run.
@@ -339,6 +346,8 @@ class TicketsTracker:
                 raise TrackerError(f"set_state cannot set {state.value!r}: use claim or release")
             ends_claim = state in (ItemState.READY, ItemState.CANCELLED)
             self.store.move(db, ticket, state, body=note, clear_claim=ends_claim)
+            if verdict is not None:
+                self.store.set_verdict(db, ticket.id, verdict)
 
     def finish_landed(
         self, seen: WorkItem, note: str, body_md: str, dedup_key: str, *, exact: bool = False
