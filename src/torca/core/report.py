@@ -644,7 +644,9 @@ def _store_report(
     plan: _Plan, result: JobResult, item: WorkItem, ticket_id: int, deps: ReportDeps
 ) -> None:
     """Keep the answer of a report or review (idempotent: one row per job key)."""
-    if plan.target is not ItemState.DONE or not result.summary_md.strip():
+    # A review with an answer but no single verdict ends blocked; its answer is kept, no verdict.
+    kept = plan.target is ItemState.DONE or plan.comment_kind == "no_verdict"
+    if not kept or not result.summary_md.strip():
         return
     deps.store.add_report(
         ticket_id,
