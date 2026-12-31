@@ -4,7 +4,7 @@ name = "torca-example-plugin"
 version = "0.1.0"
 description = "Example feeder and notifier for torca"
 requires-python = ">=3.12"
-dependencies = ["torca"]
+dependencies = ["torca-cli"]
 
 [dependency-groups]
 dev = ["pytest>=8", "torca-testing"]
@@ -16,7 +16,7 @@ package = false
 [tool.uv.sources]
 # torca and its test kits from this repository. Your own package drops these two lines and depends
 # on the released packages.
-torca = { path = "../..", editable = true }
+torca-cli = { path = "../..", editable = true }
 torca-testing = { path = "../../plugins/torca-testing" }
 
 [tool.pytest.ini_options]
