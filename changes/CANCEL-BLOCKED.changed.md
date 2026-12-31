@@ -1,1 +1,0 @@
-`torca ticket cancel` now also cancels a `blocked` ticket, so a queue with a blocked ticket that nobody wants to finish can close. It changes the ticket only; a pull request and its branch stay as they are, and the command says so. A ticket cancelled this way can be requeued as any cancelled ticket. (CANCEL-BLOCKED)

@@ -658,7 +658,7 @@ before. To find out, run the command on a clean copy of the base commit, after t
 steps (without them a healthy base can fail too). If it fails there, fix the base branch; to hold new work meanwhile,
 `torca pause repo:<name>`, then `torca resume repo:<name>` when it is fixed. Only the newest result of each ticket
 counts, a verify step that timed out or was killed (out of memory) never counts (that points to an overloaded host, so
-look at its `limit` and `timeout_s`), and so does a failure on a branch other than the repository's own `base_branch`
+look at its `limit` and `timeout_s`), nor does a failure on a branch other than the repository's own `base_branch`
 (see [the base](ticket-queues.md#the-base-branch)). The failing command and its status come from the verify result
 (`failed_command`, `failed_status`); for a result of an older worker without them they are read from the end of its
 verify log. An earlier version paused the repository here: such a `repo:<name>` pause stays until a person runs

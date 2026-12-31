@@ -130,7 +130,10 @@ expected start changed. A service that does not know the kind keeps it untyped a
 the weights of the live queues of the **same priority**, as the planner shares; it is rounded to one
 place, so an unchanged queue keeps its `rev`. A deleted queue is sent with `deleted_at` while it can
 be restored (7 days), then as removed. The kind `queue` (a route with two counts) is unchanged; a
-service that does not know `tqueue` ignores it. `ticket` carries `queue` (the id of the ticket's
+service that does not know `tqueue` ignores it. Since 1.10 it also carries `in_review`, `blocked`, `stuck` (ready
+tickets that wait for a blocked, cancelled or missing one), `needs_attention` (`blocked` or `stuck` is above 0) and
+`tags` (sorted, at most 10; they decide nothing); a record without them is from an older Bridge. The queue that holds
+tickets without a queue of their own (`default`) is sent only while it has an unfinished ticket. `ticket` carries `queue` (the id of the ticket's
 queue, decided as the planner decides it), `band` (`urgent`, `high`, `normal`, `low`, after
 `[intake] urgent_priority`), `priority_set_by` and `priority_set_at`, `tracker_priority` (the tracker's own
 word, such as `P1`, section `tickets`; `null` when it gave none) and `follows_tracker` (`priority` follows that
@@ -405,22 +408,21 @@ letters and digits), never by its name: a name, an old name, or anything else th
 | `name` | `args` | Same as |
 |---|---|---|
 | `queue.add` | `{"name": null, "priority": "normal", "weight": 1, "max_running": null, "projects": [], "machines": "any"}`; torca draws the name: a `name` from an older web app is accepted and not used, and the answer gives the drawn name; up to 50 projects | `torca queue add`, `assign --project` |
-| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `default` (only `true`), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set` |
+| `queue.set` | `{"queue": "q_...", ...}` with one or more of `priority`, `weight`, `max_running` (null: no limit), `machines` (`"any"` or 1 to 50 selectors `host:<name>` / `label:<label>`) | `torca queue set`; `default` of an older web app is refused |
 | `queue.rename` | `{"queue", "name"}` | `torca queue rename`; refused for every queue (tags describe a queue) |
-| `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm`, `restore` |
+| `queue.delete`, `queue.restore` | `{"queue"}` | `torca queue rm` (refused while a ticket of the queue is not done or cancelled), `restore` |
 | `queue.assign` | `{"queue", "projects": [...], "ticket_ids": [...]}`, at least one, at most 50 of each | `torca queue assign` |
 | `queue.pause` | `{"queue", "until": null}`; `until` null: until resumed | `torca pause queue:<q>`; a queue that is paused already keeps its pause |
 | `queue.resume` | `{"queue"}` | `torca resume queue:<q>`; a queue that is not paused is no error |
 
 In `queue.set` a member that is left out keeps its setting; `"max_running": null` removes the
-limit. `queue.add` with projects is one transaction: an unknown project, or a name that is taken,
-leaves nothing behind.
+limit. `queue.add` with projects is one transaction: an unknown project leaves nothing behind.
 
 **`expect.changed_at`**, when given, is compared with the queue's `changed_at` (record `tqueue`)
 inside the transaction of the change (for `queue.pause` and `queue.resume`, just before it). No
 match: `refused`, code `changed`, nothing changed. `queue.resume` also checks
-`expect.pause_changed_at` ([Undo of a pause](#undo-of-a-pause)). A name that is taken, reserved or not valid,
-deleting the default queue, an unknown or deleted queue, an unknown project, a ticket that has
+`expect.pause_changed_at` ([Undo of a pause](#undo-of-a-pause)). A rename, a `default`,
+deleting a queue with unfinished tickets or the one that holds tickets without a queue of their own, an unknown or deleted queue, an unknown project, a ticket that has
 started and an `until` that has passed are `refused` with code `changed` and the command's sentence. `failed` is kept for real
 errors.
 
@@ -429,9 +431,9 @@ errors.
 | Request | `result` | Undo |
 |---|---|---|
 | `queue.add` | `changed`, `changed_at`, `projects`, `old_projects` (project → queue id before) | `queue.assign` each project to its old queue, then `queue.delete` |
-| `queue.set` | `changed`, `changed_at`, `old`, `new` (the settings that changed; `default_was` is the queue that was the default) | `queue.set` with `old`; `default: true` on `default_was` |
+| `queue.set` | `changed`, `changed_at`, `old`, `new` (the settings that changed) | `queue.set` with `old`. A Bridge before 1.10 may also give `default_was`; since 1.10 `default` is refused |
 | `queue.rename` | `changed`, `changed_at`, `old_name` | `queue.rename` to `old_name` |
-| `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (how many moved), `moved_to`, `restore_until` | `queue.restore` |
+| `queue.delete` | `changed`, `changed_at`, `moved_projects`, `moved_tickets` (always 0 since 1.10), `moved_to` (always null since 1.10), `restore_until` | `queue.restore` |
 | `queue.restore` | `changed`, `changed_at`, `restored_projects`, `restored_tickets` | `queue.delete` |
 | `queue.assign` | `changed`, `changed_at`, `old_projects`, `old_tickets` (ticket id as text → queue id before) | `queue.assign` each back to its old queue. The old queue of a project no person gave a queue is the catch-all: a project assigned to it has no queue of its own again, so its new tickets get a queue per call |
 | `queue.pause` | `paused: true`, `changed` (false: it was paused already), `since`, `until`, `changed_at` (the mark of the pause in force) | `queue.resume` with `expect.pause_changed_at` = `changed_at` when `changed`, else nothing |
