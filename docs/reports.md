@@ -9,7 +9,7 @@ says exactly what torca promises about that, and what it cannot.
 
 | Key | Meaning |
 |---|---|
-| `delivers` | `change` (default: a pull request), `report` (a written answer) or `review` (an answer with a verdict line: `VERDICT: PASS` or `VERDICT: BLOCK` on a line of its own, anywhere outside code blocks; the prompt asks for it first. A wrapped line such as `**VERDICT: PASS**` does not count) |
+| `delivers` | `change` (default: a pull request), `report` (a written answer) or `review` (an answer with a verdict line: `VERDICT: PASS` or `VERDICT: BLOCK` on a line of its own, anywhere outside code blocks; the prompt asks for it first. A wrapped line such as `**VERDICT: PASS**` does not count, and a `VERDICT: BLOCK` line anywhere, also in a code block, rules out PASS) |
 | `start_ref` | the commit the job's clone starts from, as for any ticket; left out, the tip of the base branch |
 | `from_ref` | only for a report or review: the base of the range it reads. The agent is told to read `git log -p from_ref..HEAD`, where HEAD is `start_ref` |
 
