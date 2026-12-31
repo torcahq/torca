@@ -99,6 +99,7 @@ def test_discovered_migrations_build_the_schema_the_code_reads(tmp_path: Path) -
         "group": "grp",
         "labels": "labels_json",
         "after": "after_json",
+        "after_pass": "after_pass_json",
         "overrides": "overrides_json",
     }
     stored_as["touches"] = "touches_json"
