@@ -1,1 +1,0 @@
-Review verdicts are read by the CommonMark fence rules (a quoted verdict line no longer counts and the real one is no longer hidden), and a review that ends blocked for lack of a single verdict keeps its answer for `torca ticket show`. The docs list every story-file key and say where a verdict line may be.
