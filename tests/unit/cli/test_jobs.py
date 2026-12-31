@@ -222,9 +222,10 @@ def test_cancel_refused_by_ticket_state(store: Store, prefect: FakePrefectIO) ->
     tracker = TicketsTracker(store=store)
     ref = ItemRef(tracker="tickets", id="1")
     tracker.set_state(ref, ItemState.RUNNING)
-    tracker.release(ref, "claim-1", "blocked", "gave up", "attempt")
+    tracker.set_state(ref, ItemState.IN_REVIEW)
+    tracker.set_state(ref, ItemState.DONE)
     assert run("cancel", key, "--release").exit_code == 1
-    assert state_of(store) is ItemState.BLOCKED
+    assert state_of(store) is ItemState.DONE
 
 
 @pytest.mark.parametrize("command", ["show", "cancel", "logs"])
