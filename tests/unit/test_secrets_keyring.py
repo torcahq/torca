@@ -55,7 +55,7 @@ def test_missing_entry_error(backend: MemoryKeyring) -> None:
 
 def test_no_package_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "keyring", None)  # makes ``import keyring`` fail
-    with pytest.raises(SecretError, match=r"torca\[keyring\]"):
+    with pytest.raises(SecretError, match=r"torca-cli\[keyring\]"):
         SecretResolver().resolve("keyring:torca/gh")
 
 

@@ -421,6 +421,10 @@ def upgrade(
         raise PolicyRefused(
             "no worker service on this host (install one with `torca worker service install`)"
         )
+    try:
+        upgrading.check_target(version)
+    except upgrading.UpgradeError as exc:
+        raise PolicyRefused(str(exc)) from None
     host = load_host_config(chosen.host_config)
     minimum = _bridge_minimum(host.bridge.api_url, control.host_token(host))
     if version is not None and upgrading.below_minimum(version, minimum):

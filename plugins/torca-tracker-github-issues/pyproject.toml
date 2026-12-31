@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = ""
 requires-python = ">=3.12"
 license = "Apache-2.0"
-dependencies = ["torca"]
+dependencies = ["torca-cli"]
 
 # torca finds the tracker by this entry point (docs/writing-plugins.md); the name is the `type` of
 # `[trackers.<name>]`. The flow is what the Bridge serves for it (`torca.tracker_flows`).
@@ -34,6 +34,6 @@ packages = ["src/torca_tracker_github_issues"]
 include = ["/src", "/tests", "/docs"]
 
 [tool.uv.sources]
-# torca from this repository (a workspace member); a released package depends on a released torca.
-torca = { workspace = true }
+# torca-cli from this repository (a workspace member); a released package depends on a released torca-cli.
+torca-cli = { workspace = true }
 torca-testing = { workspace = true }

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -34,6 +35,9 @@ from torca.host.service import LAUNCHD_LABEL, UNIT_NAME, System
 from torca.redact import redact
 
 __all__ = [
+    "FIRST_VERSION",
+    "OLD_PACKAGE",
+    "PACKAGE",
     "VERSIONS_FILE",
     "PackageInstaller",
     "Step",
@@ -43,6 +47,7 @@ __all__ = [
     "UvInstaller",
     "below_minimum",
     "check_command",
+    "check_target",
     "manual_steps",
     "restart_command",
     "restart_service",
@@ -50,6 +55,15 @@ __all__ = [
     "scrub",
     "upgrade",
 ]
+
+PACKAGE = "torca-cli"
+"""The PyPI package (and the uv tool) that holds torca; the command is still ``torca``."""
+
+OLD_PACKAGE = "torca"
+"""What the package was called before 1.10: an installation of it cannot upgrade itself."""
+
+FIRST_VERSION = Version("1.10")
+"""The first version published as :data:`PACKAGE`; earlier ones are :data:`OLD_PACKAGE`."""
 
 VERSIONS_FILE = "versions.json"
 """In the state folder: the version before the last upgrade, its target and how it ended."""
@@ -148,12 +162,28 @@ def below_minimum(version: str, minimum: str | None) -> bool:
     return wanted is not None and (have is None or have < wanted)
 
 
+def check_target(version: str | None) -> None:
+    """Refuse a version that :data:`PACKAGE` does not hold (before 1.10), with the way by hand."""
+    parsed = _version(version) if version else None
+    if parsed is None or parsed.release >= FIRST_VERSION.release:
+        return
+    raise UpgradeError(
+        f"torca {version} is the package `{OLD_PACKAGE}`, and `torca worker upgrade` only installs "
+        f"`{PACKAGE}` (1.10 and newer). To go back by hand, replace the package, keeping the "
+        "source, extras, --with and --python you used (the command stays `torca`):\n"
+        f"  uv tool install --force '{OLD_PACKAGE}=={version}'\n"
+        f"  uv tool uninstall {PACKAGE}\n"
+        f"  uv tool install --force '{OLD_PACKAGE}=={version}'\n"
+        "(`uv tool uninstall` removes the command `torca`; the last step puts it back)"
+    )
+
+
 def manual_steps(version: str | None) -> list[str]:
     """What to do by hand on a host without a worker service."""
     spec = f"=={version}" if version else ""
     return [
         "torca worker drain --wait",
-        f"uv tool install --force 'torca{spec}'   # keep the source, extras and --python you used",
+        f"uv tool install --force '{PACKAGE}{spec}'   # keep the source, extras, --python you used",
         "torca worker check",
         "restart `torca worker run` (tmux, the WSL scheduled task, ...)",
         "torca worker drain --undrain",
@@ -349,7 +379,7 @@ class UvTool(_ReceiptModel):
 
 
 class UvReceipt(_ReceiptModel):
-    """What torca reads of ``<uv tool dir>/torca/uv-receipt.toml``."""
+    """What torca reads of ``<uv tool dir>/torca-cli/uv-receipt.toml``."""
 
     tool: UvTool = Field(default_factory=UvTool)
 
@@ -369,10 +399,10 @@ class UvReceipt(_ReceiptModel):
 class UvInstaller:
     """Installs torca with ``uv tool install --force``, from the source of the current install.
 
-    The receipt of the ``torca`` tool (``<uv tool dir>/torca/uv-receipt.toml``) gives the source
-    (a package index or a git repository), the extras, the Python version and any ``--with``
-    packages; all are kept. A new version from git is the tag ``v<version>``. Installing the
-    version that was installed at the start installs exactly its old source again.
+    The receipt of the ``torca-cli`` tool (``<uv tool dir>/torca-cli/uv-receipt.toml``) gives the
+    source (a package index or a git repository), the extras, the Python version and any
+    ``--with`` packages; all are kept. A new version from git is the tag ``v<version>``.
+    Installing the version that was installed at the start installs exactly its old source again.
     """
 
     def __init__(
@@ -381,13 +411,14 @@ class UvInstaller:
         *,
         uv: str = "uv",
         run: Command = _run,
+        package: str = PACKAGE,
     ) -> None:
         tool = (receipt if isinstance(receipt, UvReceipt) else UvReceipt.read(receipt)).tool
-        own = [r for r in tool.requirements if r.name == "torca"]
+        own = [r for r in tool.requirements if r.name == package]
         if not own:
-            raise UpgradeError("the uv receipt has no `torca` requirement")
+            raise UpgradeError(f"the uv receipt has no `{package}` requirement")
         self._entry: UvRequirement = own[0]
-        self._with = [r for r in tool.requirements if r.name != "torca"]
+        self._with = [r for r in tool.requirements if r.name != package]
         self._python: str | None = tool.python
         self._uv = uv
         self._run = run
@@ -399,28 +430,70 @@ class UvInstaller:
 
     @classmethod
     def from_uv(cls, *, uv: str = "uv", run: Command = _run) -> UvInstaller:
-        """The installer for the ``torca`` tool that ``uv`` manages on this host.
+        """The installer for the ``torca-cli`` tool that ``uv`` manages on this host.
 
-        Raises :class:`UpgradeError` if torca was not installed with ``uv tool install``.
+        Raises :class:`UpgradeError` if torca was not installed with ``uv tool install``, and,
+        with the commands to run, if only the old tool ``torca`` is there.
         """
         found = run([uv, "tool", "dir"])
         if found.returncode != 0:
             raise UpgradeError(_failure([uv, "tool", "dir"], found))
-        receipt = Path(found.stdout.strip()) / "torca" / "uv-receipt.toml"
+        tools = Path(found.stdout.strip())
+        receipt = tools / PACKAGE / "uv-receipt.toml"
         try:
             data = tomllib.loads(receipt.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError) as exc:
+            if not (tools / PACKAGE).exists():
+                old = cls._read_old(tools / OLD_PACKAGE / "uv-receipt.toml", uv=uv, run=run)
+                if old is not None:
+                    raise UpgradeError(old.move_message()) from None
             raise UpgradeError(
                 f"torca was not installed with `uv tool install` ({receipt}: {exc}); "
                 "upgrade it by hand"
             ) from None
         return cls(UvReceipt.read(data, str(receipt)), uv=uv, run=run)
 
+    @classmethod
+    def _read_old(cls, receipt: Path, *, uv: str, run: Command) -> UvInstaller | None:
+        """The installer view of an old ``torca`` tool, or ``None`` if it is not readable."""
+        try:
+            data = tomllib.loads(receipt.read_text(encoding="utf-8"))
+            return cls(UvReceipt.read(data, str(receipt)), uv=uv, run=run, package=OLD_PACKAGE)
+        except (OSError, tomllib.TOMLDecodeError, UpgradeError):
+            return None
+
+    def move_commands(self) -> list[str]:
+        """The commands that move an installation of the old package ``torca`` to ``torca-cli``.
+
+        ``uv tool uninstall torca`` removes the command ``torca``, which ``torca-cli`` owns too,
+        so the new package is installed first (``--force`` takes the command over) and again after
+        the uninstall, which puts the command back. A git source keeps the placeholder ``<ref>``:
+        its old tags hold the old package.
+        """
+        requirement = self._name()
+        if self._entry.git is not None:
+            base, _ref, subdirectory = _git_source(self._entry.git)
+            requirement += f" @ git+{base}@<ref>"
+            requirement += f"#subdirectory={subdirectory}" if subdirectory else ""
+        install = shlex.join(self._command(requirement))
+        return [install, f"{shlex.quote(self._uv)} tool uninstall {OLD_PACKAGE}", install]
+
+    def move_message(self) -> str:
+        """The error of ``torca worker upgrade`` on an installation of the old package."""
+        lines = "\n".join(f"  {command}" for command in self.move_commands())
+        return (
+            f"this torca is installed as the old package `{OLD_PACKAGE}`, which cannot upgrade "
+            f"itself to `{PACKAGE}` (1.10 and newer). Move it once by hand; the command stays "
+            f"`torca`:\n{lines}\n"
+            "(`uv tool uninstall` removes the command `torca`; the last step puts it back. "
+            "See docs/upgrade.md)"
+        )
+
     # ---------------------------------------------------------------------- requirements
 
     def _name(self) -> str:
         extras = self._entry.extras
-        return f"torca[{','.join(extras)}]" if extras else "torca"
+        return f"{PACKAGE}[{','.join(extras)}]" if extras else PACKAGE
 
     def _same_source(self) -> str:
         """The requirement of the current install, as written in the receipt."""
@@ -443,6 +516,7 @@ class UvInstaller:
         Raises :class:`UpgradeError` when the source cannot give another version: a folder, or
         a git repository without ``--version``.
         """
+        check_target(version or None)
         entry, name = self._entry, self._name()
         if entry.folder is not None or entry.editable:
             raise UpgradeError(

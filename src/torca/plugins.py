@@ -746,7 +746,7 @@ TRACKER_FLOW_ENTRY_POINTS = "torca.tracker_flows"
 def how_to_install(package: str) -> str:
     """How a plug-in package gets into the environment torca itself runs in."""
     return (
-        f"add `--with {package}` to the `uv tool install` of torca, "
+        f"add `--with {package}` to the `uv tool install` of torca-cli, "
         f"or run `pip install {package}` in torca's own environment"
     )
 

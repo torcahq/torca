@@ -26,7 +26,7 @@ class FakeInstaller:
 
     executable = "/tools/torca/bin/torca"
 
-    def __init__(self, version: str = "0.2.0", *, fail_install: set[str] | None = None) -> None:
+    def __init__(self, version: str = "1.11.0", *, fail_install: set[str] | None = None) -> None:
         self.version = version
         self.installs: list[str] = []
         self.fail_install = fail_install or set()
@@ -85,104 +85,104 @@ def _versions(state: Path) -> dict[str, str]:
 
 
 def test_upgrade_success_undrains(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0")
+    installer = FakeInstaller("1.11.0")
     host = FakeHost(installer)
     seen: list[Step] = []
     result = upgrading.upgrade(
-        "0.3.0",
+        "1.12.0",
         installer=installer,
         host=host.steps(),
         state_dir=tmp_path,
-        minimum="0.2.0",
+        minimum="1.11.0",
         on_step=seen.append,
     )
     assert result.ok
     assert result.outcome == "upgraded"
-    assert (result.previous, result.installed) == ("0.2.0", "0.3.0")
-    assert installer.installs == ["0.3.0"]
-    assert host.log == ["drain", "check 0.3.0", "restart 0.3.0", "undrain"]
+    assert (result.previous, result.installed) == ("1.11.0", "1.12.0")
+    assert installer.installs == ["1.12.0"]
+    assert host.log == ["drain", "check 1.12.0", "restart 1.12.0", "undrain"]
     assert not host.drained
     assert [s.name for s in seen] == [
         "record",
         "drain",
-        "install 0.3.0",
-        "check 0.3.0",
+        "install 1.12.0",
+        "check 1.12.0",
         "restart",
         "undrain",
     ]
     assert all(s.ok for s in seen)
     versions = _versions(tmp_path)
-    assert versions["previous"] == "0.2.0"
+    assert versions["previous"] == "1.11.0"
     assert versions["outcome"] == "upgraded"
 
 
 def test_upgrade_to_bad_build_rolls_back(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0")
-    host = FakeHost(installer, broken={"0.3.0"})
-    result = upgrading.upgrade("0.3.0", installer=installer, host=host.steps(), state_dir=tmp_path)
+    installer = FakeInstaller("1.11.0")
+    host = FakeHost(installer, broken={"1.12.0"})
+    result = upgrading.upgrade("1.12.0", installer=installer, host=host.steps(), state_dir=tmp_path)
     assert not result.ok
     assert result.outcome == "rolled_back"
-    assert installer.installs == ["0.3.0", "0.2.0"]  # the previous version installed again
-    assert installer.version == "0.2.0"
-    assert host.log == ["drain", "check 0.3.0", "check 0.2.0", "restart 0.2.0", "undrain"]
+    assert installer.installs == ["1.12.0", "1.11.0"]  # the previous version installed again
+    assert installer.version == "1.11.0"
+    assert host.log == ["drain", "check 1.12.0", "check 1.11.0", "restart 1.11.0", "undrain"]
     assert not host.drained  # the worker accepts jobs again
     failed = [s for s in result.steps if not s.ok]
-    assert [s.name for s in failed] == ["check 0.3.0"]
+    assert [s.name for s in failed] == ["check 1.12.0"]
     assert "not logged in" in failed[0].detail
     assert _versions(tmp_path)["outcome"] == "rolled_back"
 
 
 def test_failed_install_rolls_back(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0", fail_install={"0.3.0"})
+    installer = FakeInstaller("1.11.0", fail_install={"1.12.0"})
     host = FakeHost(installer)
-    result = upgrading.upgrade("0.3.0", installer=installer, host=host.steps(), state_dir=tmp_path)
+    result = upgrading.upgrade("1.12.0", installer=installer, host=host.steps(), state_dir=tmp_path)
     assert result.outcome == "rolled_back"
-    assert installer.installs == ["0.3.0", "0.2.0"]
+    assert installer.installs == ["1.12.0", "1.11.0"]
     assert not host.drained
 
 
 def test_failed_rollback_stays_drained(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0", fail_install={"0.3.0", "0.2.0"})
+    installer = FakeInstaller("1.11.0", fail_install={"1.12.0", "1.11.0"})
     host = FakeHost(installer)
-    result = upgrading.upgrade("0.3.0", installer=installer, host=host.steps(), state_dir=tmp_path)
+    result = upgrading.upgrade("1.12.0", installer=installer, host=host.steps(), state_dir=tmp_path)
     assert result.outcome == "failed"
     assert host.drained
     assert not any(entry.startswith("restart") for entry in host.log)
 
 
 def test_installed_version_below_minimum_rolls_back(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.3.0")
+    installer = FakeInstaller("1.12.0")
     host = FakeHost(installer)
     installer.fail_install = set()
     result = upgrading.upgrade(
         None, installer=installer, host=host.steps(), state_dir=tmp_path, minimum="10.0"
     )
-    # "latest" installed 9.9.9, which the Bridge does not accept; 0.3.0 neither, so no version
+    # "latest" installed 9.9.9, which the Bridge does not accept; 1.12.0 neither, so no version
     # passes: the host stays drained.
     assert result.outcome == "failed"
     assert host.drained
 
 
 def test_already_draining_stays_drained(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0")
+    installer = FakeInstaller("1.11.0")
     host = FakeHost(installer, draining=True)
-    result = upgrading.upgrade("0.3.0", installer=installer, host=host.steps(), state_dir=tmp_path)
+    result = upgrading.upgrade("1.12.0", installer=installer, host=host.steps(), state_dir=tmp_path)
     assert result.ok
     assert host.drained
     assert "undrain" not in host.log
 
 
 def test_same_version_does_nothing(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0")
+    installer = FakeInstaller("1.11.0")
     host = FakeHost(installer)
-    result = upgrading.upgrade("0.2.0", installer=installer, host=host.steps(), state_dir=tmp_path)
+    result = upgrading.upgrade("1.11.0", installer=installer, host=host.steps(), state_dir=tmp_path)
     assert result.outcome == "unchanged"
     assert installer.installs == []
     assert host.log == []
 
 
 def test_drain_timeout_undrains_and_installs_nothing(tmp_path: Path) -> None:
-    installer = FakeInstaller("0.2.0")
+    installer = FakeInstaller("1.11.0")
     host = FakeHost(installer)
 
     def slow() -> None:
@@ -192,7 +192,7 @@ def test_drain_timeout_undrains_and_installs_nothing(tmp_path: Path) -> None:
         draining=lambda: False, drain=slow, undrain=host.undrain, check=host.check,
         restart=host.restart,
     )  # fmt: skip
-    result = upgrading.upgrade("0.3.0", installer=installer, host=steps, state_dir=tmp_path)
+    result = upgrading.upgrade("1.12.0", installer=installer, host=steps, state_dir=tmp_path)
     assert result.outcome == "failed"
     assert installer.installs == []
     assert host.log == ["undrain"]
@@ -206,13 +206,15 @@ def _receipt(requirement: dict[str, object]) -> dict[str, object]:
         "tool": {
             "requirements": [requirement, {"name": "keyring", "specifier": ">=25"}],
             "python": "3.12",
-            "entrypoints": [{"name": "torca", "install-path": "/opt/bin/torca", "from": "torca"}],
+            "entrypoints": [
+                {"name": "torca", "install-path": "/opt/bin/torca", "from": "torca-cli"}
+            ],
         }
     }
 
 
 class Recorder:
-    def __init__(self, version: str = "0.2.0") -> None:
+    def __init__(self, version: str = "1.11.0") -> None:
         self.calls: list[list[str]] = []
         self.version = version
 
@@ -226,20 +228,20 @@ def test_uv_installer_keeps_git_source_extras_and_python() -> None:
     installer = UvInstaller(
         _receipt(
             {
-                "name": "torca",
+                "name": "torca-cli",
                 "extras": ["claude"],
-                "git": "https://github.com/example-org/torca?rev=v0.2.0",
+                "git": "https://github.com/example-org/torca?rev=v1.11.0",
             }
         ),
         run=run,
     )
-    assert installer.current_version() == "0.2.0"
-    installer.install("0.3.0")
-    installer.install("0.2.0")  # the rollback: exactly the old source
+    assert installer.current_version() == "1.11.0"
+    installer.install("1.12.0")
+    installer.install("1.11.0")  # the rollback: exactly the old source
     head = ["uv", "tool", "install", "--force", "--python", "3.12", "--with", "keyring>=25"]
     assert run.calls[1:] == [
-        [*head, "torca[claude] @ git+https://github.com/example-org/torca@v0.3.0"],
-        [*head, "torca[claude] @ git+https://github.com/example-org/torca@v0.2.0"],
+        [*head, "torca-cli[claude] @ git+https://github.com/example-org/torca@v1.12.0"],
+        [*head, "torca-cli[claude] @ git+https://github.com/example-org/torca@v1.11.0"],
     ]
     with pytest.raises(UpgradeError, match="--version"):
         installer.install("")
@@ -247,23 +249,23 @@ def test_uv_installer_keeps_git_source_extras_and_python() -> None:
 
 def test_uv_installer_from_index() -> None:
     run = Recorder()
-    installer = UvInstaller(_receipt({"name": "torca", "specifier": ">=0.1"}), run=run)
-    assert installer.current_version() == "0.2.0"
-    installer.install("0.3.0")
+    installer = UvInstaller(_receipt({"name": "torca-cli", "specifier": ">=0.1"}), run=run)
+    assert installer.current_version() == "1.11.0"
+    installer.install("1.12.0")
     installer.install("")
-    installer.install("0.2.0")  # the rollback pins the recorded version
-    assert run.calls[1][-1] == "torca==0.3.0"
-    assert run.calls[2][-1] == "torca"
+    installer.install("1.11.0")  # the rollback pins the recorded version
+    assert run.calls[1][-1] == "torca-cli==1.12.0"
+    assert run.calls[2][-1] == "torca-cli"
     assert "--upgrade" in run.calls[2]
-    assert run.calls[3][-1] == "torca==0.2.0"
+    assert run.calls[3][-1] == "torca-cli==1.11.0"
 
 
 def test_uv_installer_refuses_folder_install() -> None:
     installer = UvInstaller(
-        _receipt({"name": "torca", "directory": "/src/torca", "editable": True}), run=Recorder()
+        _receipt({"name": "torca-cli", "directory": "/src/torca", "editable": True}), run=Recorder()
     )
     with pytest.raises(UpgradeError, match="folder"):
-        installer.requirement("0.3.0")
+        installer.requirement("1.12.0")
 
 
 def test_restart_commands() -> None:
@@ -286,7 +288,7 @@ def test_restart_commands() -> None:
 
 @pytest.fixture
 def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
-    """A Linux host with host.toml, a Bridge that needs 0.2.0, and fake commands."""
+    """A Linux host with host.toml, a Bridge that needs 1.11.0, and fake commands."""
     home = tmp_path / "home"
     config = tmp_path / "config"
     for folder in (home, config, tmp_path / "state"):
@@ -300,9 +302,9 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
     monkeypatch.setenv("TORCA_DATA_DIR", str(tmp_path / "data"))
 
     prefect = FakePrefectIO()
-    prefect.variables["torca_install"] = {"contract_major": 1, "min_worker_version": "0.2.0"}
+    prefect.variables["torca_install"] = {"contract_major": 1, "min_worker_version": "1.11.0"}
     commands: list[list[str]] = []
-    installer = FakeInstaller("0.2.0")
+    installer = FakeInstaller("1.11.0")
 
     def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
         commands.append(list(argv))
@@ -338,18 +340,18 @@ def _install_unit(machine: dict[str, object]) -> None:
 
 def test_cli_upgrade_runs_every_step(machine: dict[str, object]) -> None:
     _install_unit(machine)
-    result = _invoke("--version", "0.3.0")
+    result = _invoke("--version", "1.12.0")
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
     assert [line.split(":")[0] for line in lines[:-1]] == [
         "record",
         "drain",
-        "install 0.3.0",
-        "check 0.3.0",
+        "install 1.12.0",
+        "check 1.12.0",
         "restart",
         "undrain",
     ]
-    assert lines[-1] == "torca 0.3.0 is running"
+    assert lines[-1] == "torca 1.12.0 is running"
     commands = machine["commands"]
     # The check runs the command just installed, not the `torca` that runs the upgrade.
     assert [FakeInstaller.executable, "worker", "check"] in commands  # type: ignore[operator]
@@ -373,7 +375,7 @@ def test_cli_upgrade_reads_the_minimum_with_the_host_token(
         f'token = "file:{token_file}"\n'
     )
     prefect = FakePrefectIO()
-    prefect.variables["torca_install"] = {"contract_major": 1, "min_worker_version": "0.4.0"}
+    prefect.variables["torca_install"] = {"contract_major": 1, "min_worker_version": "1.13.0"}
 
     def gateway(_url: str, key: str | None = None) -> FakePrefectIO:
         if key != token:  # the gateway answers 401 without the host's token
@@ -381,10 +383,10 @@ def test_cli_upgrade_reads_the_minimum_with_the_host_token(
         return prefect
 
     monkeypatch.setattr(control, "connect", gateway)
-    result = _invoke("--version", "0.3.0")
+    result = _invoke("--version", "1.12.0")
     # The minimum was read through the gateway: the refusal names it.
     assert result.exit_code != 0
-    assert "needs torca 0.4.0 or newer" in result.output, result.output
+    assert "needs torca 1.13.0 or newer" in result.output, result.output
     assert token not in result.output
 
 
@@ -396,23 +398,23 @@ def test_cli_rollback_exits_4_with_json(
     assert isinstance(installer, FakeInstaller)
 
     def check(argv: Sequence[str]) -> str:
-        if installer.version == "0.3.0":
+        if installer.version == "1.12.0":
             raise UpgradeError("`worker check` exited 4")
         return "ok"
 
     monkeypatch.setattr(upgrading, "run_check", check)
-    result = _invoke("--version", "0.3.0", json_output=True)
+    result = _invoke("--version", "1.12.0", json_output=True)
     assert result.exit_code == 4, result.output
     view = json.loads(result.stdout[: result.stdout.rindex("}") + 1])
     assert view["outcome"] == "rolled_back"
-    assert view["installed"] == "0.2.0"
+    assert view["installed"] == "1.11.0"
 
 
 def test_refuses_below_min_version(machine: dict[str, object]) -> None:
     _install_unit(machine)
-    result = _invoke("--version", "0.1.5")
+    result = _invoke("--version", "1.10.5")
     assert result.exit_code == 5
-    assert "0.2.0 or newer" in result.output
+    assert "1.11.0 or newer" in result.output
     installer = machine["installer"]
     assert isinstance(installer, FakeInstaller)
     assert installer.installs == []
@@ -420,10 +422,10 @@ def test_refuses_below_min_version(machine: dict[str, object]) -> None:
 
 
 def test_no_service_prints_manual_steps(machine: dict[str, object]) -> None:
-    result = _invoke("--version", "0.3.0")
+    result = _invoke("--version", "1.12.0")
     assert result.exit_code == 5
     assert "torca worker drain --wait" in result.output
-    assert "uv tool install --force 'torca==0.3.0'" in result.output
+    assert "uv tool install --force 'torca-cli==1.12.0'" in result.output
     assert "torca worker drain --undrain" in result.output
     installer = machine["installer"]
     assert isinstance(installer, FakeInstaller)
@@ -440,17 +442,17 @@ def test_credentials_in_step_details_are_removed(
 
     def install(spec: str) -> None:
         installer.installs.append(spec)
-        if spec == "0.3.0":
+        if spec == "1.12.0":
             raise UpgradeError(
-                f"`uv tool install --force --index {index} torca==0.3.0` failed (exit 1): "
-                f"no torca==0.3.0 at {index} or git+https://bot:tok@example.org/example-org/app"
+                f"`uv tool install --force --index {index} torca==1.12.0` failed (exit 1): "
+                f"no torca==1.12.0 at {index} or git+https://bot:tok@example.org/example-org/app"
             )
         installer.version = spec
 
     monkeypatch.setattr(installer, "install", install)
     for json_output in (False, True):
-        installer.version = "0.2.0"
-        result = _invoke("--version", "0.3.0", json_output=json_output)
+        installer.version = "1.11.0"
+        result = _invoke("--version", "1.12.0", json_output=json_output)
         assert result.exit_code == 4, result.output
         assert "s3cr3t-pw" not in result.output
         assert "bot:tok" not in result.output
@@ -464,3 +466,125 @@ def test_failure_detail_strips_url_credentials() -> None:
     assert "user:pw" not in detail
     assert "--index https://example.org/simple" in detail
     assert detail.endswith("401 from https://example.org")
+
+
+# ----------------------------------------------------------------- the package is torca-cli
+
+
+def _tool_dir(tmp_path: Path, name: str, requirement: dict[str, object]) -> Path:
+    folder = tmp_path / "tools" / name
+    folder.mkdir(parents=True)
+    receipt = {
+        "tool": {
+            "requirements": [requirement, {"name": "torca-runner-codex"}],
+            "python": "3.12",
+            "entrypoints": [{"name": "torca", "install-path": "/opt/bin/torca"}],
+        }
+    }
+    import tomli_w
+
+    (folder / "uv-receipt.toml").write_text(tomli_w.dumps(receipt), encoding="utf-8")
+    return tmp_path / "tools"
+
+
+def _uv_dir(tools: Path) -> object:
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(argv), 0, f"{tools}\n", "")
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ({}, "torca-cli[claude]==1.12.0"),
+        ({"index": "https://example.org/simple"}, "torca-cli[claude]==1.12.0"),
+        (
+            {"git": "https://github.com/example-org/torca?rev=v1.11.0"},
+            "torca-cli[claude] @ git+https://github.com/example-org/torca@v1.12.0",
+        ),
+        (
+            {"url": "https://example.org/torca_cli-1.11.0-py3-none-any.whl"},
+            "torca-cli[claude]==1.12.0",
+        ),
+        ({"path": "/wheels/torca_cli-1.11.0-py3-none-any.whl"}, "torca-cli[claude]==1.12.0"),
+    ],
+)
+def test_installer_reads_the_torca_cli_receipt(
+    tmp_path: Path, source: dict[str, object], expected: str
+) -> None:
+    tools = _tool_dir(tmp_path, "torca-cli", {"name": "torca-cli", "extras": ["claude"], **source})
+    installer = UvInstaller.from_uv(run=_uv_dir(tools))  # type: ignore[arg-type]
+    assert installer.requirement("1.12.0") == expected
+    assert installer.executable == "/opt/bin/torca"
+
+
+def test_installer_installs_torca_cli_with_the_same_options() -> None:
+    run = Recorder("1.11.0")
+    installer = UvInstaller(
+        _receipt(
+            {"name": "torca-cli", "extras": ["claude", "mcp"], "index": "https://x.example/s"}
+        ),
+        run=run,
+    )
+    installer.current_version()
+    installer.install("1.12.0")
+    assert run.calls[1] == [
+        *["uv", "tool", "install", "--force", "--python", "3.12", "--with", "keyring>=25"],
+        *["--index", "https://x.example/s", "torca-cli[claude,mcp]==1.12.0"],
+    ]
+
+
+def test_an_old_torca_tool_alone_names_the_commands(tmp_path: Path) -> None:
+    tools = _tool_dir(
+        tmp_path, "torca", {"name": "torca", "extras": ["claude", "mcp"], "specifier": "==1.9.0"}
+    )
+    with pytest.raises(UpgradeError) as err:
+        UvInstaller.from_uv(run=_uv_dir(tools))  # type: ignore[arg-type]
+    message = str(err.value)
+    install = (
+        "uv tool install --force --python 3.12 --with torca-runner-codex 'torca-cli[claude,mcp]'"
+    )
+    assert message.count(install) == 2
+    assert "uv tool uninstall torca\n" in message
+    assert message.index(install) < message.index("uv tool uninstall torca")
+    assert "docs/upgrade.md" in message
+
+
+def test_an_old_torca_tool_from_git_keeps_a_ref_placeholder(tmp_path: Path) -> None:
+    tools = _tool_dir(
+        tmp_path,
+        "torca",
+        {"name": "torca", "git": "https://github.com/example-org/torca?rev=v1.9.0"},
+    )
+    with pytest.raises(
+        UpgradeError, match=r"torca-cli @ git\+https://github.com/example-org/torca@<ref>"
+    ):
+        UvInstaller.from_uv(run=_uv_dir(tools))  # type: ignore[arg-type]
+
+
+def test_no_tool_at_all_is_not_installed_with_uv(tmp_path: Path) -> None:
+    (tmp_path / "tools").mkdir()
+    with pytest.raises(UpgradeError, match="not installed with `uv tool install`"):
+        UvInstaller.from_uv(run=_uv_dir(tmp_path / "tools"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("version", ["1.9.0", "1.9.9", "0.3.0", "1.0.0"])
+def test_a_version_before_1_10_is_refused_with_the_commands(version: str) -> None:
+    installer = UvInstaller(_receipt({"name": "torca-cli"}), run=Recorder("1.11.0"))
+    with pytest.raises(UpgradeError) as err:
+        installer.requirement(version)
+    assert f"uv tool install --force 'torca=={version}'" in str(err.value)
+    assert "uv tool uninstall torca-cli" in str(err.value)
+    installer.requirement("1.10.0")
+    installer.requirement("1.10.0rc1")
+
+
+def test_the_cli_refuses_a_version_before_1_10_before_it_drains(
+    machine: dict[str, object],
+) -> None:
+    _install_unit(machine)
+    result = _invoke("--version", "1.9.0")
+    assert result.exit_code == 5, result.output
+    assert "uv tool uninstall torca-cli" in result.output
+    assert machine["commands"] == []
