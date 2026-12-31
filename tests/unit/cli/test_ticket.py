@@ -695,3 +695,96 @@ def test_cancel_blocked_leaves_the_pull_request_and_requeue_keeps_the_counts(
     again = store.get_ticket(1)
     assert again is not None
     assert (again.attempts, again.infra_failures) == (failures.attempts, failures.infra_failures)
+
+
+# ---------------------------------------- report and verdict (REPORT-SHOW)
+
+
+def deliver(
+    store: Store,
+    delivers: str,
+    *,
+    verdict: str | None = None,
+    text: str | None = None,
+    truncated: bool = False,
+) -> int:
+    ticket, _ = store.add_ticket(
+        project="api", title=f"A {delivers}", created_by="t", delivers=delivers, from_ref="main"
+    )
+    with store.transaction() as db:
+        store.set_verdict(db, ticket.id, verdict)
+    if text is not None:
+        store.add_report(
+            ticket.id,
+            job_key="j1",
+            run=1,
+            commit="abc123",
+            from_ref="main",
+            verdict=verdict,
+            truncated=truncated,
+            text=text,
+        )
+    return ticket.id
+
+
+def test_show_a_change_ticket_has_no_report_rows(store: Store) -> None:
+    add()
+    text = ok("show", "1")
+    for word in ("delivers:", "verdict:", "read:", "report:"):
+        assert word not in text
+    view = json.loads(ok("show", "1", "--json"))
+    assert (view["delivers"], view["verdict"], view["report"]) == ("change", None, None)
+
+
+def test_show_a_report_prints_its_text(store: Store) -> None:
+    tid = deliver(store, "report", text="The answer.\nSecond line.")
+    text = ok("show", str(tid))
+    assert "delivers: report" in text
+    assert "verdict:" not in text
+    assert "read: abc123 (from main)" in text
+    assert "report:\n  The answer.\n  Second line." in text
+    assert "(cut at 8 KB)" not in text
+    view = json.loads(ok("show", str(tid), "--json"))
+    assert view["delivers"] == "report"
+    assert view["report"]["text"] == "The answer.\nSecond line."
+    assert (view["report"]["commit"], view["report"]["from_ref"]) == ("abc123", "main")
+    assert (view["report"]["truncated"], view["report"]["run"]) == (False, 1)
+    assert view["report"]["at"]
+
+
+def test_show_a_review_with_block(store: Store) -> None:
+    tid = deliver(store, "review", verdict="block", text="Bad.\nVERDICT: BLOCK")
+    text = ok("show", str(tid))
+    assert "delivers: review" in text
+    assert "verdict: BLOCK" in text
+    assert "VERDICT: BLOCK" in text
+    view = json.loads(ok("show", str(tid), "--json"))
+    assert (view["delivers"], view["verdict"]) == ("review", "block")
+
+
+def test_show_says_when_the_report_was_cut(store: Store) -> None:
+    tid = deliver(store, "report", text="long text", truncated=True)
+    assert ok("show", str(tid)).rstrip().endswith("(cut at 8 KB)")
+    assert json.loads(ok("show", str(tid), "--json"))["report"]["truncated"] is True
+
+
+def test_show_redacts_the_report(store: Store) -> None:
+    secret = "ghp_" + "FAKE" + "a1B2" * 8
+    tid = deliver(store, "report", text=f"token {secret}")
+    assert secret not in ok("show", str(tid))
+    assert secret not in ok("show", str(tid), "--json")
+
+
+def test_list_carries_delivers_and_verdict(store: Store) -> None:
+    add()
+    pass_id = deliver(store, "review", verdict="pass")
+    block_id = deliver(store, "review", verdict="block")
+    rows = {t["id"]: t for t in json.loads(ok("list", "--json"))["tickets"]}
+    assert (rows[1]["delivers"], rows[1]["verdict"]) == ("change", None)
+    assert (rows[pass_id]["delivers"], rows[pass_id]["verdict"]) == ("review", "pass")
+    assert rows[block_id]["verdict"] == "block"
+    table = ok("list")
+    assert f"({'BLOCK'})" in table
+    assert "(PASS)" in table
+    line = next(line for line in table.splitlines() if line.lstrip().startswith("1 "))
+    assert "(" not in line.split("  TITLE")[0]

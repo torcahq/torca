@@ -178,6 +178,15 @@ def show(
         data["summary"] = (
             None if found.result_summary is None else quote_untrusted(found.result_summary)
         )
+    if "report" in wanted:
+        data["report"] = (
+            None
+            if found.report is None
+            else {
+                **found.report.model_dump(mode="json"),
+                "text": quote_untrusted(found.report.text),
+            }
+        )
     if found.log is not None:
         data["log"] = {
             "text": None if found.log.text is None else quote_untrusted(found.log.text),
@@ -259,7 +268,9 @@ def register(server: "MCPServer", config_path: str | None) -> None:
         what failed (failure) and what can be done now (next). Small by default.
 
         include adds parts: body, summary (the agent's result summary), log (last 40 lines),
-        runs (every reported run) and history (the ticket's events). include_summary: true is the
+        runs (every reported run), history (the ticket's events) and report (the answer of a
+        report or review ticket, with its commit, from_ref and whether it was cut).
+        include_summary: true is the
         same as include: ["summary"]. Text written by others comes as a quoted block of data.
         """
         return show(config_path, ticket_id, include, include_summary)

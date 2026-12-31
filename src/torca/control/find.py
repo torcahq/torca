@@ -30,6 +30,8 @@ class TicketRow(ViewModel):
     priority: int
     pr_url: str | None
     updated_at: datetime
+    delivers: str = "change"
+    verdict: str | None = None
 
 
 class TicketPage(ViewModel):
@@ -145,6 +147,8 @@ def find_tickets(
             priority=r.priority,
             pr_url=r.pr_url,
             updated_at=r.updated_at,
+            delivers=r.delivers,
+            verdict=r.verdict,
         )
         for r in result.rows
     ]
