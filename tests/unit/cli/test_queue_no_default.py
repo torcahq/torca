@@ -125,6 +125,20 @@ def test_a_repository_with_a_queue_of_a_person_makes_no_queue(store: Store) -> N
     assert made(store) == []
 
 
+def test_a_story_file_names_the_queue_a_person_gave_the_repository(
+    store: Store, tmp_path: Path
+) -> None:
+    cli_queue("mine")
+    assert run("queue", "assign", "mine", "--project", "api").exit_code == 0
+    path = tmp_path / "stories.json"
+    item = {"ref": "a", "title": "Do a", "project": "api", "body": "## What to build\n\nA thing."}
+    path.write_text(json.dumps({"schema": "torca.tickets/1", "tickets": [item]}))
+    result = run("ticket", "add", "--from", str(path))
+    assert result.exit_code == 0, result.output
+    assert "queue mine" in result.output
+    assert made(store) == []
+
+
 def test_a_queue_closes_at_the_next_pass_when_its_ticket_is_done_or_cancelled(store: Store) -> None:
     config = load_config(None)
     for state in (ItemState.DONE, ItemState.CANCELLED):
@@ -205,7 +219,7 @@ def test_a_queue_with_only_a_retry_ticket_is_listed(store: Store) -> None:
     assert listed() == ["default"]
 
 
-def test_json_lines_details_after_an_unnamed_line_are_refused_and_come_first_otherwise(
+def test_json_lines_details_after_an_unnamed_line_keep_the_queue_and_apply_when_first(
     store: Store,
 ) -> None:
     items: list[dict[str, Any]] = [
@@ -218,15 +232,18 @@ def test_json_lines_details_after_an_unnamed_line_are_refused_and_come_first_oth
         },
     ]
     late = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
-    assert late.exit_code != 0
-    assert "different details" in late.output
-    assert [t.title for t in store.list_tickets()] == ["a"]
+    assert late.exit_code == 0, late.output
+    out = [json.loads(x) for x in late.stdout.splitlines()]
+    assert out[0]["queue"] == out[1]["queue"]
+    assert out[2]["queues"][0]["settings_kept"] is True
+    assert len(store.list_tickets()) == 2
     items = [{**items[1], "external_ref": "u3"}, {**items[0], "external_ref": "u4"}]
     first = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in items))
     assert first.exit_code == 0, first.output
     out = [json.loads(x) for x in first.stdout.splitlines()]
     assert out[0]["queue"] == out[1]["queue"]
     assert len(made(store)) == 2  # one per call
+    assert next(q for q in made(store) if q.name == out[0]["queue"]).priority == "high"
 
 
 def test_an_old_store_plans_the_same_before_and_after_the_upgrade(store: Store) -> None:

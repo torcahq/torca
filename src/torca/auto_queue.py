@@ -84,16 +84,13 @@ class NewQueue:
         assert self._model is not None  # noqa: S101 - just offered
         if (why := specs_problem([self._model, spec])) is not None:
             raise queue_store.QueueConflict(why)
-        if self._name is not None and (given := spec.details()) != self._model.details() and given:
-            # The queue of the call is made already: details given now cannot be applied.
-            raise queue_store.QueueConflict(
-                "queue new: the tickets of one call share one new queue, but give different "
-                "details for it; give them once, or the same each time"
-            )
         name = self._name or self._pending
         if name is None:
             name = self._pending = rules.generate_name(queue_store._taken(db, now), self._rng)
-        return self._model.model_copy(update={"name": name})
+        # The queue of the call may be made already, without details: the ticket goes there, and
+        # hand_over_in reports that details given only now were not applied (``settings_kept``).
+        model = spec if self._name is not None and spec.details() else self._model
+        return model.model_copy(update={"name": name})
 
     def confirm(self) -> None:
         """The transaction that used the drawn name committed."""

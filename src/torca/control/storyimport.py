@@ -678,6 +678,10 @@ def _add_all(
                 created=hand.created or (before is not None and before.created),
                 settings_kept=hand.settings_kept or (before is not None and before.settings_kept),
             )
+        elif (kept := queue_store.queue_name_of_in(db, row, plan.config)) is not None:
+            # Its repository has a queue a person gave it: the answer names that one.
+            queue_names[ticket.ref] = kept
+            used.setdefault(kept, QueueUse(name=kept, created=False))
 
 
 def _prerequisite(wanted: int | str, ids: dict[str, int]) -> int | str:

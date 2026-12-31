@@ -140,7 +140,7 @@ def test_a_repository_with_a_queue_of_a_person_keeps_it(store: Store, tmp_path: 
     assert run("queue", "assign", "mine", "--project", "web").exit_code == 0
     view = add_file(story(tmp_path, [ticket("a"), ticket("b", "web"), ticket("c")]))
     (queue,) = made(store)
-    assert view["ticket_queues"] == {"a": queue.name, "c": queue.name}
+    assert view["ticket_queues"] == {"a": queue.name, "b": "mine", "c": queue.name}
     assert [queue_of(store, i) for i in (1, 2, 3)] == [queue.name, "mine", queue.name]
 
 
@@ -287,7 +287,9 @@ def test_the_mcp_tool_gives_the_same_result(store: Store) -> None:
     assert added["queues"] == [{"name": queue.name, "created": True}]
 
 
-def test_details_of_a_later_line_that_the_made_queue_lacks_are_an_error(store: Store) -> None:
+def test_details_of_a_later_line_that_the_made_queue_lacks_are_reported_as_not_applied(
+    store: Store,
+) -> None:
     lines = [
         {"title": "t1", "repo": "api", "queue": "new"},
         {"title": "t2", "repo": "api", "queue": {"name": "new", "priority": "high"}},
@@ -296,9 +298,9 @@ def test_details_of_a_later_line_that_the_made_queue_lacks_are_an_error(store: S
     result = run("ticket", "add", "--json", "-", stdin="".join(json.dumps(i) + "\n" for i in lines))
     out = [json.loads(x) for x in result.stdout.splitlines()]
     (queue,) = made(store)
-    assert out[0]["queue"] == queue.name
-    assert "different details" in out[1]["error"]
-    assert out[2]["queue"] == queue.name
+    assert result.exit_code == 0, result.output
+    assert [x["queue"] for x in out[:3]] == [queue.name] * 3
+    assert out[3] == {"queues": [{"name": queue.name, "created": True, "settings_kept": True}]}
     assert queue.priority == "normal"
 
 
