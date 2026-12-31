@@ -65,7 +65,7 @@ from torca.host.guards import GuardContext, GuardResult, default_guards, run_gua
 from torca.host.process import kill_group
 from torca.host.workspace import job_dir_name, read_job_meta
 from torca.model import JobPhase, Outcome, Pause
-from torca.plugins import Publisher, PublisherError, RunnerProbe, load
+from torca.plugins import Publisher, PublisherError, RunnerProbe, auth_key, load
 from torca.policy import decline_backoff
 from torca.prefect_io import host_tag
 from torca.publishers.bridge_tokens import BridgeTokens
@@ -243,7 +243,7 @@ class PrefectJobPorts:
         spec = self._spec
         if spec is None or spec.runner.credentials == "host_login":
             return {}
-        return {spec.runner.name: f"{spec.runner.name}|{spec.runner.credentials}"}
+        return {spec.runner.name: auth_key(spec.runner.name, spec.runner.credentials)}
 
     def _pauses(self) -> list[Pause]:
         try:

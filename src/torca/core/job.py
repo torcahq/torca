@@ -137,6 +137,7 @@ from torca.plugins import (
     RunnerResult,
     UnknownPluginError,
     WorkflowPushRefused,
+    auth_key,
     load,
 )
 from torca.policy import PUBLISHER_AUTH_DETAIL, WORKFLOW_PUSH_DETAIL
@@ -381,11 +382,19 @@ def default_runner_factory(setup: RunnerSetup) -> Runner:
     }
     if setup.credentials != "host_login":
         offered["config"] = {"credentials": setup.credentials}
+    keyed = setup.credentials != "host_login"
     try:
         params = inspect.signature(cls).parameters
     except (TypeError, ValueError):
+        if keyed:
+            # Cannot tell whether it takes `config`: never fall back to the machine's login.
+            raise RunnerCredentialsError(
+                setup.credentials,
+                f"the constructor of runner type {setup.type!r} cannot be read, so it is not known"
+                " to take credentials",
+            ) from None
         params = {}  # type: ignore[assignment]
-    if setup.credentials != "host_login" and params and "config" not in params:
+    if keyed and "config" not in params:
         # Never fall back to the machine's login for a job that asked for a key.
         raise RunnerCredentialsError(
             setup.credentials, f"runner type {setup.type!r} does not take credentials"
@@ -1658,7 +1667,7 @@ class _Job:
         cause, _ = cause_of(self.cause, self.cause_paths, detail)
         if outcome is Outcome.AUTH_EXPIRED and cause is not Cause.PUBLISHER_AUTH:
             # The agent's login (SPEC §9.1). A rejected forge token is not this runner's problem.
-            self._set_auth_flag(spec.runner.name)
+            self._set_auth_flag(spec.runner.name, spec.runner.credentials)
         if self.slot is not None:
             self.slot.release()
 
@@ -1674,11 +1683,11 @@ class _Job:
             except (OSError, ValueError) as exc:
                 log.warning("could not kill process group %d: %s", pgid, exc)
 
-    def _set_auth_flag(self, name: str) -> None:
+    def _set_auth_flag(self, name: str, credentials: str = "host_login") -> None:
         """The sticky per-machine auth flag (SPEC §9.1): the guards' one, and the runner's own
         flag file when it has one (``claude_agent``: ``<state_dir>/auth_failed/<name>``)."""
         try:
-            mark_auth_failed(self.state_dir, name)
+            mark_auth_failed(self.state_dir, auth_key(name, credentials))
         except OSError as exc:
             log.warning("could not set the auth flag of %s: %s", name, exc)
         flag = getattr(self.runner, "auth_flag", None)

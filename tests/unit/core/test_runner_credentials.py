@@ -27,7 +27,7 @@ from torca.contracts.parts import Limits
 from torca.core.job import RunnerSetup, default_runner_factory
 from torca.flows import job as job_flow
 from torca.model import Outcome
-from torca.plugins import RunContext, RunnerRequest, RunnerResult
+from torca.plugins import RunContext, RunnerRequest, RunnerResult, auth_flag_name
 
 KEY = "sk-ant-api03-" + "FAKE" + "k" * 30
 OTHER = "FAKE-other-login-token"
@@ -208,3 +208,30 @@ def test_the_sign_in_guard_does_not_decline_for_an_unresolvable_reference(
             assert ports._probe_keys() == {"claude": key}
         if ref == "host_login":
             assert ports._probe_keys() == {}
+
+
+def test_an_auth_failure_of_a_keyed_job_sets_the_flag_of_that_key_only(
+    remote: str, state: Path, scratch: Path, env: dict
+) -> None:
+    from tests.unit.core.test_job import FlaggedFake
+    from torca.host.guards import auth_failed_at
+    from torca.plugins import auth_key
+
+    env["TORCA_KEY"] = KEY
+    data = make_spec(remote, "auth_expired").model_dump(by_alias=True)
+    data["runner"]["credentials"] = "env:TORCA_KEY"
+    name = data["runner"]["name"]
+    result = run(
+        data,
+        Ports(),
+        state=state,
+        scratch=scratch,
+        env=env,
+        runner_factory=lambda s: FlaggedFake(
+            s.state_dir / "auth_failed" / auth_flag_name(s.name, s.credentials)
+        ),
+    )
+    assert result.outcome is Outcome.AUTH_EXPIRED
+    assert auth_failed_at(state, auth_key(name, "env:TORCA_KEY")) is not None
+    assert auth_failed_at(state, name) is None  # the machine's login is not blamed
+    assert not (state / "auth_failed" / name).exists()

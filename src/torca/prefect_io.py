@@ -384,6 +384,9 @@ class RouteInfo:
     while :func:`apply` keeps it)."""
     tools: tuple[str, ...] = ()
     """Commands the route's jobs need on the worker (``[routes.<r>] tools``)."""
+    credentials: Mapping[str, str] = field(default_factory=dict)
+    """Runner name → its ``credentials`` secret REFERENCE (never a value), for the runners of this
+    route whose ``[runners.<name>]`` sets one; a runner on the machine's login is absent."""
 
 
 class TerminalState(NamedTuple):
@@ -1338,12 +1341,18 @@ def delete_worker(pool: str, name: str) -> bool:
 # ----------------------------------------------------------------------------------- bridge apply
 
 
-def route_description(requires: Iterable[str], tools: Iterable[str] = ()) -> str:
+def route_description(
+    requires: Iterable[str], tools: Iterable[str] = (), credentials: str = "host_login"
+) -> str:
     """The description of a route's work queue: ``{"torca_route": {"requires": [...]}}``, with
-    ``"tools": [...]`` when the route names any."""
-    route = {"requires": list(requires)}
+    ``"tools": [...]`` when the route names any, and ``"credentials": "<reference>"`` when the
+    queue's runner has an API key reference (the reference, never the key: the Watchkeeper builds
+    its health probe of the runner with it)."""
+    route: dict[str, Any] = {"requires": list(requires)}
     if names := list(tools):
         route["tools"] = names
+    if credentials != "host_login":
+        route["credentials"] = credentials
     return json.dumps({ROUTE_KEY: route}, separators=(",", ":"))
 
 
@@ -1370,17 +1379,28 @@ def parse_route_tools(description: str | None) -> tuple[str, ...]:
     return tuple(t for t in tools if isinstance(t, str)) if isinstance(tools, list) else ()
 
 
+def parse_route_credentials(description: str | None) -> str:
+    """The runner ``credentials`` reference of a route queue's description; ``host_login`` when it
+    names none (a queue written by an older Bridge, or a runner on the machine's login)."""
+    if parse_route_description(description) is None:
+        return "host_login"
+    ref = json.loads(description or "")[ROUTE_KEY].get("credentials")
+    return ref if isinstance(ref, str) and ref else "host_login"
+
+
 def _route_info(queue: WorkQueue) -> RouteInfo | None:
     requires = parse_route_description(queue.description)
     if requires is None:
         return None
-    route, _ = parse_queue(queue.name)
+    route, runner = parse_queue(queue.name)
+    ref = parse_route_credentials(queue.description)
     return RouteInfo(
         name=route,
         requires=requires,
         priority=queue.priority,
         queues=(queue.name,),
         tools=parse_route_tools(queue.description),
+        credentials={runner: ref} if runner is not None and ref != "host_login" else {},
     )
 
 
@@ -1393,7 +1413,11 @@ def _merge_routes(infos: Iterable[RouteInfo]) -> dict[str, RouteInfo]:
         if have is None:
             by_route[info.name] = info
         else:
-            by_route[info.name] = replace(have, queues=(*have.queues, *info.queues))
+            by_route[info.name] = replace(
+                have,
+                queues=(*have.queues, *info.queues),
+                credentials={**have.credentials, **info.credentials},
+            )
     merged = sorted(
         by_route.values(), key=lambda i: (i.priority if i.priority is not None else 0, i.name)
     )
@@ -1492,7 +1516,9 @@ def _desired(cfg: TorcaConfig, installation: str | None) -> _Desired:
         _QueueSpec(
             name=queue_for(name, runner),
             priority=route.priority,
-            description=route_description(route.requires, route.tools),
+            description=route_description(
+                route.requires, route.tools, cfg.runners[runner].credentials
+            ),
         )
         for name, route in sorted(cfg.routes.items())
         for runner in sorted(cfg.runners)
@@ -1587,9 +1613,10 @@ def _queue_diff(want: _QueueSpec, have: WorkQueue) -> list[str]:
     diff = []
     if have.priority != want.priority:
         diff.append(f"priority {have.priority} -> {want.priority}")
-    if parse_route_description(have.description) != parse_route_description(
-        want.description
-    ) or parse_route_tools(have.description) != parse_route_tools(want.description):
+    if parse_route_description(have.description) != parse_route_description(want.description) or (
+        parse_route_tools(have.description) != parse_route_tools(want.description)
+        or parse_route_credentials(have.description) != parse_route_credentials(want.description)
+    ):
         diff.append(f"description {have.description!r} -> {want.description!r}")
     return diff
 
