@@ -337,3 +337,23 @@ def test_old_merger_settings_give_no_merger_row_and_no_call(
     rows = {row.name for row in doctor.diagnose().checks}
 
     assert not any(name.startswith("merger:") for name in rows)
+
+
+def test_old_worker_is_named_when_a_runner_has_an_api_key(
+    fake: Prefect, http: respx.MockRouter, config_file: Path
+) -> None:
+    config_file.write_text(
+        CONFIG + '[runners.claude]\ntype = "claude_agent"\ncredentials = "env:KEY"\n',
+        encoding="utf-8",
+    )
+    fake.publish_host_report(_report(version="1.10.0"))
+
+    row = _rows(_run("doctor", "--json"))["runner_credentials"]
+
+    assert row["ok"] is False
+    assert "host-a (1.10.0)" in str(row["detail"])
+    assert "machine's login" in str(row["detail"])
+
+
+def test_no_runner_credentials_row_without_a_key(fake: Prefect, http: respx.MockRouter) -> None:
+    assert "runner_credentials" not in _rows(_run("doctor", "--json"))

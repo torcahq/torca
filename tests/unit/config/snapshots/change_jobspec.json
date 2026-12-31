@@ -87,7 +87,8 @@
       "repo_settings": "ignore"
     },
     "provider": "anthropic",
-    "type": "claude_agent"
+    "type": "claude_agent",
+    "credentials": "host_login"
   },
   "schema": "torca.jobspec/1",
   "verify": {

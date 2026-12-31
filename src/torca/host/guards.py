@@ -309,17 +309,20 @@ class RunnerAuthGuard:
         state_dir: Path,
         probes: Mapping[str, Callable[[], RunnerProbe]],
         *,
+        keys: Mapping[str, str] | None = None,
         now: Callable[[], float] = time.time,
     ) -> None:
         self._state_dir = state_dir
         self._probes = probes
+        self._keys = keys or {}
         self._now = now
 
     def probe(self, runner: str, ctx: GuardContext) -> RunnerProbe:
-        """The (cached) probe of ``runner``."""
+        """The (cached) probe of ``runner``; keyed by the runner and, with an API key reference,
+        that reference."""
         return cached_probe(
             self._state_dir,
-            runner,
+            self._keys.get(runner, runner),
             self._probes[runner],
             ttl_s=ctx.host.guards.probe_ttl_s,
             now=self._now,
@@ -328,9 +331,11 @@ class RunnerAuthGuard:
     def check_runner(self, runner: str, ctx: GuardContext) -> GuardResult:
         """The verdict for one runner, named ``runner_auth:<runner>``."""
         name = f"{self.name}:{runner}"
-        failed = auth_failed_at(self._state_dir, runner)
+        key = self._keys.get(runner, runner)
+        failed = auth_failed_at(self._state_dir, key)
         if failed is not None:
-            return _result(name, False, f"login of {runner} failed at {failed}; log in again")
+            what, fix = ("API key", "replace it") if key != runner else ("login", "log in again")
+            return _result(name, False, f"{what} of {runner} failed at {failed}; {fix}")
         probe = self.probe(runner, ctx)
         if not probe.available:
             return _result(name, False, f"runner {runner} is not available: {probe.detail}")
@@ -429,7 +434,9 @@ class SchemaGuard:
 
 
 def default_guards(
-    state_dir: Path, probes: Mapping[str, Callable[[], RunnerProbe]] | None = None
+    state_dir: Path,
+    probes: Mapping[str, Callable[[], RunnerProbe]] | None = None,
+    probe_keys: Mapping[str, str] | None = None,
 ) -> list[Guard]:
     """The guards of a job pre-flight, in report order."""
     # here: those modules import this one
@@ -442,7 +449,7 @@ def default_guards(
         MemoryFreeGuard(),
         LoadGuard(),
         ClockGuard(state_dir),
-        RunnerAuthGuard(state_dir, probes),
+        RunnerAuthGuard(state_dir, probes, keys=probe_keys),
         PauseGuard(probes),
         SchemaGuard(),
         SandboxGuard(),

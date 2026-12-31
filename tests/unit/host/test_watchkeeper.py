@@ -635,11 +635,12 @@ def test_auth_flag_stops_child_until_cleared(
         environ={"PATH": "/usr/bin", "HOME": str(home)},
     )
     state = tmp_path / "state"
+    ref = None if credentials == "host_login" else credentials  # the flag of that key
     keeper.start()
     keeper.tick()
     child = spawner.last
 
-    set_auth_flag(state, "claude")
+    set_auth_flag(state, "claude", ref)
     clock.advance(30)
     keeper.tick()
     clock.advance(30)
@@ -652,7 +653,7 @@ def test_auth_flag_stops_child_until_cleared(
     assert any(g.name == "runner_auth:claude" and not g.ok for g in report.guards)
 
     if path == "probe":
-        assert clear_auth_flag(state, "claude")
+        assert clear_auth_flag(state, "claude", ref)
     elif path == "credential_change" or path == "credential_change_api_key_runner":
         _credentials(home, "tok-FAKE-2", FUTURE_MS)
     elif path == "credential_change_blank_token":
@@ -665,7 +666,7 @@ def test_auth_flag_stops_child_until_cleared(
     for _ in range(2):
         clock.advance(30)
         keeper.tick()
-    assert (auth_flag_at(state, "claude") is None) is cleared
+    assert (auth_flag_at(state, "claude", ref) is None) is cleared
     assert (len(spawner.children) == 2) is cleared
     report = keeper.last_report
     assert report is not None

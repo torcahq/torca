@@ -159,7 +159,7 @@ def cause_speaks_for(cause: Cause, outcome: Outcome) -> bool:
             return outcome is Outcome.INFRA_FAILURE
         case Cause.PAUSED:
             return outcome is Outcome.DECLINED
-        case Cause.BASE_MISSING:
+        case Cause.BASE_MISSING | Cause.RUNNER_CREDENTIALS:
             return outcome is Outcome.TASK_FAILED
         case _:
             assert_never(cause)
@@ -375,7 +375,11 @@ def decide(
             return _blocked(outcome, src, "no_changes")
 
         case Outcome.TASK_FAILED | Outcome.TIMEOUT:
-            if cause in (Cause.WORKFLOW_PUSH_REFUSED, Cause.BASE_MISSING):
+            if cause in (
+                Cause.WORKFLOW_PUSH_REFUSED,
+                Cause.BASE_MISSING,
+                Cause.RUNNER_CREDENTIALS,
+            ):
                 return _blocked(outcome, src, "blocked")
             comment = "budget_stop" if cause is Cause.BUDGET_STOP else "retry"
             if item.attempts + 1 < retry_cfg.task_attempts:

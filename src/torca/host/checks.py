@@ -224,6 +224,7 @@ def host_checks(
     *,
     prefect_ping: Callable[[], bool | CheckResult],
     probe: Mapping[str, Callable[[], RunnerProbe]],
+    probe_keys: Mapping[str, str] | None = None,
     state_dir: Path | None = None,
     pauses: Iterable[Pause] = (),
     running_jobs: int = 0,
@@ -232,10 +233,12 @@ def host_checks(
 ) -> list[CheckResult]:
     """Run every host check: Prefect, scratch, ``git``, each guard, and each runner.
 
-    ``probe`` maps runner names to their ``Runner.probe``. Every failure here is hard, but a
-    failure with ``runner`` set (a runner that is missing or logged out) blocks only that runner;
-    see :func:`accepting` and :func:`blocked_runners`. ``guards`` replaces the host guards (disk,
-    memory, pause, schema), for tests and plug-ins.
+    ``probe`` maps runner names to their ``Runner.probe``; ``probe_keys`` gives a runner with an
+    API key reference the key its probe and auth flag are kept under
+    (:func:`torca.plugins.auth_key`). Every failure here is hard, but a failure with ``runner`` set
+    (a runner that is missing or logged out) blocks only that runner; see :func:`accepting` and
+    :func:`blocked_runners`. ``guards`` replaces the host guards (disk, memory, pause, schema), for
+    tests and plug-ins.
     """
     state = state_dir if state_dir is not None else paths.state_dir()
     scratch = Path(host_cfg.scratch) if host_cfg.scratch else paths.data_dir() / "work"
@@ -244,7 +247,7 @@ def host_checks(
     ctx = GuardContext(
         host=host_cfg, scratch_path=scratch, running_jobs=running_jobs, pauses=list(pauses)
     )
-    auth = RunnerAuthGuard(state, probe)
+    auth = RunnerAuthGuard(state, probe, keys=probe_keys)
     host_guards: list[Guard] = (
         list(guards)
         if guards is not None

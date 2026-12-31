@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -104,6 +105,8 @@ __all__ = [
     "Usage",
     "WorkItem",
     "WorkflowPushRefused",
+    "auth_flag_name",
+    "auth_key",
     "available",
     "config_model",
     "load",
@@ -160,6 +163,23 @@ class WorkflowPushRefused(PublisherError):
 
 
 # ------------------------------------------------------------------------------------ shared types
+
+
+def auth_key(runner: str, credentials: str | None = None) -> str:
+    """The key of a runner's login state on a machine (probe cache, sticky auth flag): the runner
+    name for the machine's login, ``<name>|<reference>`` for an API key reference, so that a bad
+    key never blocks the host-login jobs of that runner, nor the reverse. Never a secret value."""
+    if not credentials or credentials == "host_login":
+        return runner
+    return f"{runner}|{credentials}"
+
+
+def auth_flag_name(runner: str, credentials: str | None = None) -> str:
+    """:func:`auth_key` as a file name (``<state_dir>/auth_failed/<this>``): the reference is
+    replaced by a short digest, as it may hold ``/``."""
+    if not credentials or credentials == "host_login":
+        return runner
+    return f"{runner}~{hashlib.sha256(credentials.encode()).hexdigest()[:12]}"
 
 
 class CheckResult(BaseModel):

@@ -122,7 +122,7 @@ from torca.host.slots_io import make_slots
 from torca.host.workspace import read_job_meta
 from torca.model import JobPhase, Outcome, Pause
 from torca.paths import DRAIN_FILE, HOLD_FILE
-from torca.plugins import CheckResult, RunnerProbe
+from torca.plugins import CheckResult, RunnerProbe, auth_flag_name, auth_key
 from torca.plugins import load as load_plugin
 from torca.prefect_io import RouteInfo, RunInfo, StateInfo, StateType, TerminalState
 
@@ -162,6 +162,9 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+REFS_INTERVAL_S = 60.0
+"""How often the Watchkeeper reads the runners' ``credentials`` references from the route queues."""
 
 CHECK_INTERVAL_S = 30.0
 """How often the host checks run and the host report is published (``host_report_interval``)."""
@@ -552,24 +555,31 @@ def _boot_time() -> float | None:
 # ----------------------------------------------------------------------------- sticky auth flag
 
 
-def auth_flag_path(state_dir: Path, runner: str) -> Path:
-    """``<state_dir>/auth_failed/<runner>``."""
-    return state_dir / AUTH_FLAG_DIR / runner
+def auth_flag_path(state_dir: Path, runner: str, credentials: str | None = None) -> Path:
+    """``<state_dir>/auth_failed/<runner>``; with an API key reference ``credentials``, the flag of
+    that reference (a bad key never blocks the runner's host-login jobs, nor the reverse)."""
+    return state_dir / AUTH_FLAG_DIR / auth_flag_name(runner, credentials)
 
 
-def set_auth_flag(state_dir: Path, runner: str, *, now: datetime | None = None) -> None:
+def set_auth_flag(
+    state_dir: Path,
+    runner: str,
+    credentials: str | None = None,
+    *,
+    now: datetime | None = None,
+) -> None:
     """Set the sticky auth flag of ``runner`` (the job core does this on ``auth_expired``)."""
-    path = auth_flag_path(state_dir, runner)
+    path = auth_flag_path(state_dir, runner, credentials)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text((now or datetime.now(UTC)).isoformat(timespec="seconds") + "\n", "utf-8")
 
 
-def auth_flag_at(state_dir: Path, runner: str) -> datetime | None:
+def auth_flag_at(state_dir: Path, runner: str, credentials: str | None = None) -> datetime | None:
     """When the sticky flag of ``runner`` was set, or ``None`` if it is not set.
 
     Also honours the flag store of :mod:`torca.host.guards` (``auth_failed.json``).
     """
-    path = auth_flag_path(state_dir, runner)
+    path = auth_flag_path(state_dir, runner, credentials)
     if path.is_file():
         with contextlib.suppress(OSError, ValueError):
             text = path.read_text(encoding="utf-8").strip()
@@ -580,7 +590,7 @@ def auth_flag_at(state_dir: Path, runner: str) -> datetime | None:
             return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
         except OSError:
             return datetime.now(UTC)
-    legacy = _guards.auth_failed_at(state_dir, runner)
+    legacy = _guards.auth_failed_at(state_dir, auth_key(runner, credentials))
     if legacy is not None:
         try:
             parsed = datetime.fromisoformat(legacy)
@@ -590,16 +600,16 @@ def auth_flag_at(state_dir: Path, runner: str) -> datetime | None:
     return None
 
 
-def clear_auth_flag(state_dir: Path, runner: str) -> bool:
+def clear_auth_flag(state_dir: Path, runner: str, credentials: str | None = None) -> bool:
     """Clear the sticky auth flag of ``runner``; True if it was set.
 
     ``torca worker check --probe`` calls this when the runner's deep probe passes.
     """
-    was_set = auth_flag_at(state_dir, runner) is not None
-    path = auth_flag_path(state_dir, runner)
+    was_set = auth_flag_at(state_dir, runner, credentials) is not None
+    path = auth_flag_path(state_dir, runner, credentials)
     path.unlink(missing_ok=True)
     path.with_name(path.name + _SEEN_SUFFIX).unlink(missing_ok=True)
-    _guards.clear_auth_failed(state_dir, runner)
+    _guards.clear_auth_failed(state_dir, auth_key(runner, credentials))
     return was_set
 
 
@@ -640,14 +650,25 @@ def _logged_in(path: Path, now: float) -> bool:
 # ---------------------------------------------------------------------------------- watchkeeper
 
 
-def _default_probe(name: str, cfg: RunnerConfig, state_dir: Path) -> Callable[[], RunnerProbe]:
+def _default_probe(
+    name: str,
+    cfg: RunnerConfig,
+    state_dir: Path,
+    credentials: Callable[[], str] | None = None,
+) -> Callable[[], RunnerProbe]:
+    """The probe of runner ``name``. ``credentials`` gives the runner's API key REFERENCE as the
+    Bridge published it (``host_login`` when none): the probe then looks for that key, not for the
+    machine's login."""
+
     def probe() -> RunnerProbe:
+        ref = credentials() if credentials is not None else cfg.credentials
+        use = cfg if ref == cfg.credentials else cfg.model_copy(update={"credentials": ref})
         try:
             cls = load_plugin("runner", cfg.type)
         except (ValueError, ImportError) as exc:
             return RunnerProbe(available=False, detail=str(exc))
         try:
-            runner: Any = cls(name, cfg, state_dir=state_dir)
+            runner: Any = cls(name, use, state_dir=state_dir)
         except TypeError:  # a runner without config (the built-in ``fake``)
             runner = cls()
         result = runner.probe()
@@ -723,8 +744,14 @@ class Watchkeeper:
         self.probes: dict[str, Callable[[], RunnerProbe]] = (
             dict(probes)
             if probes is not None
-            else {n: _default_probe(n, c, self.state_dir) for n, c in self.runners.items()}
+            else {
+                n: _default_probe(n, c, self.state_dir, lambda n=n: self.credentials_of(n))  # type: ignore[misc]
+                for n, c in self.runners.items()
+            }
         )
+        self._refs: dict[str, str] = {}
+        """Runner → its ``credentials`` reference; the Bridge publishes it in the queues."""
+        self._refs_next = 0.0
         self._spawn = spawn
         self._kill_group = kill_group
         self._checks = checks or self._host_checks
@@ -971,22 +998,54 @@ class Watchkeeper:
             self.host,
             prefect_ping=self._prefect_ping,
             probe=self.probes,
+            probe_keys=self._keyed(),
             state_dir=self.state_dir,
             pauses=self._pauses(),
             running_jobs=running,
         )
+
+    def credentials_of(self, name: str) -> str:
+        """The ``credentials`` of runner ``name``: the reference the Bridge published for it, else
+        what the local config says (``host_login`` by default). Never a value."""
+        return self._refs.get(name) or self.runners[name].credentials
+
+    def _auth_key(self, name: str) -> str:
+        return auth_key(name, self.credentials_of(name))
+
+    def _keyed(self) -> dict[str, str]:
+        """``runner → probe/flag key`` of the runners with an API key reference."""
+        return {n: k for n in self.runners if (k := self._auth_key(n)) != n}
+
+    def _refresh_credentials(self, now: float) -> None:
+        """Read the runners' references from the route queues, at most once a minute. A failed
+        read keeps the last ones."""
+        if now < self._refs_next:
+            return
+        self._refs_next = now + REFS_INTERVAL_S
+        try:
+            routes = self._read_routes()
+        except _prefect_io.PrefectError as exc:
+            log.warning("cannot read the runners' credentials, keeping the last: %s", exc)
+            return
+        refs: dict[str, str] = {}
+        for info in routes.values():
+            refs.update({n: r for n, r in info.credentials.items() if n in self.runners})
+        self._refs = refs
 
     def update_auth_flags(self) -> list[str]:
         """Clear flags whose login file changed to a valid login; returns the runners cleared."""
         cleared: list[str] = []
         now = self.clock.time()
         for name, cfg in self.runners.items():
-            if auth_flag_at(self.state_dir, name) is None:
+            ref = self.credentials_of(name)
+            if auth_flag_at(self.state_dir, name, ref) is None:
                 continue
-            cred = credential_file(cfg, self._environ)
+            # An API key has no login file: only a probe clears its flag.
+            cred = credential_file(cfg.model_copy(update={"credentials": ref}), self._environ)
             if cred is None:
                 continue
-            seen_path = auth_flag_path(self.state_dir, name).with_name(name + _SEEN_SUFFIX)
+            seen_path = auth_flag_path(self.state_dir, name, ref)
+            seen_path = seen_path.with_name(seen_path.name + _SEEN_SUFFIX)
             current = _fingerprint(cred)
             try:
                 seen = seen_path.read_text(encoding="utf-8").strip()
@@ -995,7 +1054,7 @@ class Watchkeeper:
                 seen_path.write_text(current + "\n", encoding="utf-8")
                 continue
             if current != seen and _logged_in(cred, now):
-                clear_auth_flag(self.state_dir, name)
+                clear_auth_flag(self.state_dir, name, ref)
                 log.warning("login of runner %s changed and is valid: auth flag cleared", name)
                 cleared.append(name)
         return cleared
@@ -1003,18 +1062,24 @@ class Watchkeeper:
     def _with_auth_flags(self, results: list[CheckResult]) -> list[CheckResult]:
         out = list(results)
         for name in self.runners:
-            at = auth_flag_at(self.state_dir, name)
+            ref = self.credentials_of(name)
+            at = auth_flag_at(self.state_dir, name, ref)
             if at is None:
                 continue
             check_name = f"runner_auth:{name}"
+            what, fix = (
+                ("login", "log in again")
+                if ref == "host_login"
+                else ("API key", "replace the API key the runner's `credentials` points to")
+            )
             out = [r for r in out if not (isinstance(r, HostCheck) and r.name == check_name)]
             out.append(
                 HostCheck(
                     name=check_name,
                     ok=False,
                     runner=name,
-                    detail=f"login of {name} failed at {at.isoformat(timespec='seconds')}; "
-                    "log in again, then run `torca worker check --probe`",
+                    detail=f"{what} of {name} failed at {at.isoformat(timespec='seconds')}; "
+                    f"{fix}, then run `torca worker check --probe`",
                 )
             )
         return out
@@ -1022,6 +1087,7 @@ class Watchkeeper:
     def check(self) -> bool:
         """Run the host checks and decide whether the child should run; returns that."""
         self.measure_load()
+        self._refresh_credentials(self.clock.monotonic())
         self.update_auth_flags()
         running = len(self.running_jobs())
         try:
@@ -1372,7 +1438,7 @@ class Watchkeeper:
         ]
         runners: dict[str, RunnerStatus] = {}
         for name, cfg in self.runners.items():
-            flagged = auth_flag_at(self.state_dir, name)
+            flagged = auth_flag_at(self.state_dir, name, self.credentials_of(name))
             probe = self._probe(name)
             runners[name] = RunnerStatus(
                 type=cfg.type,
@@ -1446,7 +1512,7 @@ class Watchkeeper:
             return RunnerProbe(available=False, detail="no probe")
         try:
             return _guards.cached_probe(
-                self.state_dir, name, probe, ttl_s=self.host.guards.probe_ttl_s
+                self.state_dir, self._auth_key(name), probe, ttl_s=self.host.guards.probe_ttl_s
             )
         except Exception as exc:
             return RunnerProbe(available=False, detail=f"probe raised {type(exc).__name__}")
@@ -1506,6 +1572,7 @@ class Watchkeeper:
             self.cleanup_stage2()
             self._next_cleanup = now + self.cleanup_interval_s
         if now >= self._next_check:
+            self._refresh_credentials(self.clock.monotonic())
             if not self.swept:
                 self.sweep_orphans()
             if not self._routes_known:
