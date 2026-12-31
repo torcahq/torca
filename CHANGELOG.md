@@ -6,6 +6,18 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.10.1 (2026-12-31)
+
+## Added
+
+- torca has a `NOTICE` file with its copyright line; the package carries it next to the licence. (NOTICE-FILE)
+
+## Changed
+
+- A new README and package description; its links and pictures also work on the PyPI page. (README-TOP)
+- The security page says which release gets fixes, and the changelog no longer links to removed pages. (LINKS)
+
+
 # torca 1.10.0 (2026-12-31)
 
 ## Before you upgrade
@@ -415,8 +427,8 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - Budgets: `[budget]` and `[projects.<p>.budget]` cap the jobs and US dollars per day or month; a reached budget pauses its scope until the window ends, sends one `budget_reached` notice, and `torca status --budgets` shows the usage. (M2-E2-S2b)
 - `torca events export` prints the event history as JSON lines (with `--actor` for audit), and `torca bridge upgrade` backs up, migrates and applies in one step. (M2-E2-S3)
 - Added the Prefect integration test harness (`torca.testing.prefect_harness`) and a CI `integration` job. (M1-E2-S4)
-- Tiers may name a chain of up to five `{ runner, model }` steps, with a `budget_factor` per step and the new `allow_downgrade` and `retry_on_next` keys; the resolver lists every step of a ticket ([Tier chains](docs/tiers.md)). Jobs still run on the first step. (M2-E2-S5a)
-- Intake now falls back along a tier's chain at hand-out: a ticket runs on the first step whose runner is not paused, has a logged-in host with a free slot and is under its account's caps; steps of lower tiers come last and leave one ticket comment. `retry_on_next` starts the next run after a counted failure on the next step (with the same comment when that step is a lower tier's), and `job.submitted` records `tier`, `tier_step` and `runner` ([Tier chains](docs/tiers.md#fallback-at-hand-out)). (M2-E2-S5b)
+- Tiers may name a chain of up to five `{ runner, model }` steps, with a `budget_factor` per step and the new `allow_downgrade` and `retry_on_next` keys; the resolver lists every step of a ticket (Tier chains). Jobs still run on the first step. (M2-E2-S5a)
+- Intake now falls back along a tier's chain at hand-out: a ticket runs on the first step whose runner is not paused, has a logged-in host with a free slot and is under its account's caps; steps of lower tiers come last and leave one ticket comment. `retry_on_next` starts the next run after a counted failure on the next step (with the same comment when that step is a lower tier's), and `job.submitted` records `tier`, `tier_step` and `runner` (Tier chains). (M2-E2-S5b)
 - One module, `torca.prefect_io`, makes every Prefect call (submit, find, cancel, variables, pauses under a file lock, host reports, worker heartbeats) with torca's own Prefect settings, and `torca.testing.fake_prefect_io` is its in-memory double. (M1-E3-S1)
 - When GitHub fails the issue feeder or `promote = "on_pass"` three passes in a row, torca sends one `feeder_down` or `forge_down` notice, and one `resumed` notice when GitHub answers again. (M2-E3-S1)
 - The Bridge can now set up its Prefect server in one idempotent step: the `torca` work pool, one work queue per route, the `job` deployment and the `torca_pauses` and `torca_install` variables, with a dry run that only lists the changes. Routes that were removed from the config are reported and their queues are kept. (M1-E3-S2)
@@ -464,7 +476,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - torca tickets, the built-in tracker: tickets, their history, lifecycle events and notification dedup are kept in one SQLite file (`<data_dir>/torca.db`, backed up before an upgrade), and adding the same external reference twice creates one ticket. (M1-E6-S7)
 - `torca.codestore` adds torca repos, the code store on the Bridge: bare entries that accept only new and fast-forward result branches, a base refresh that never prunes, and an exact-refspec push for promotion (see `docs/repos.md`). (M1-E6-S8a)
 - New `repos` publisher: a worker pushes its result branch into the project's torca repos entry on the Bridge over SSH (or `file://` on the Bridge itself), with no forge token and no pull request; not yet selectable in config. (M1-E6-S8b)
-- `torca repos serve` and `torca repos authorize`: a worker SSH key on the Bridge can be pinned to git fetch and push on torca repos (and only those), with one `authorized_keys` line; see [docs/repos-ssh.md](docs/repos-ssh.md). (M1-E6-S8c)
+- `torca repos serve` and `torca repos authorize`: a worker SSH key on the Bridge can be pinned to git fetch and push on torca repos (and only those), with one `authorized_keys` line; see docs/repos-ssh.md. (M1-E6-S8c)
 - Configuration for torca repos: `[repos]`, publisher `type = "repos"`, project `promote` and `promote_via`, host
   `[repos]`; the JobSpec gains the optional `repo.local_path` and `publish.type`. (M1-E6-S8d)
 - Workers run `repos` jobs: the job clones from the Bridge's torca repos entry (`file://` on the Bridge machine, SSH elsewhere) and pushes its result branch back, with no token. (M1-E6-S8e)
@@ -526,7 +538,7 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 - Intake now holds a ticket whose `touches` overlap the files of another in-flight ticket of the same repository, with the reason `overlaps ticket <id>: <path>`; `[projects.<p>.landing]` sets `hold_on_overlap` and the `shared` files that never count (see `docs/landing.md`). (R2-LAND-HOLD)
 - New `merge` runner: a job without an agent that merges the moved base branch into a result branch, keeps both sides of purely additive conflicts in `keep_both` files, and fails with `merge_conflict: <paths>` otherwise (see `docs/landing.md`). (R2-LAND-MERGE)
 - A ticket can say which files it will change: `touches` in story files and `--json -` input, or `torca ticket add --touches PATH`; `torca ticket show` prints it (see `docs/landing.md`). (R2-LAND-TOUCH)
-- New batch landing train: with `[projects.<p>.gate] mode = "batch"` the gate builds one candidate from every approved result (base plus each result as a merge commit, results that conflict with the base handed to the landing actions), tests it once as a job on a worker, and fast-forwards the base to it; on a failure it halves the set until it finds the failing results, which stay in review until a new push. New keys `mode`, `max_batch` and `test`, events `gate.batch_started`, `gate.batch_landed` and `gate.batch_failed`, and the `merge` runner option `empty_commit` ([gate](docs/gate.md#batch-train)). (R2-LAND-TRAIN)
+- New batch landing train: with `[projects.<p>.gate] mode = "batch"` the gate builds one candidate from every approved result (base plus each result as a merge commit, results that conflict with the base handed to the landing actions), tests it once as a job on a worker, and fast-forwards the base to it; on a failure it halves the set until it finds the failing results, which stay in review until a new push. New keys `mode`, `max_batch` and `test`, events `gate.batch_started`, `gate.batch_landed` and `gate.batch_failed`, and the `merge` runner option `empty_commit` (gate). (R2-LAND-TRAIN)
 - `torca bridge apply` publishes the minimum worker version from the features in use (`0.2.0` once a project uses a `repos` publisher), and a running worker that is too old stops its Prefect worker child and reports the host check `version`; running jobs carry on. (R2-MINVER)
 - `torca up` can use PostgreSQL (local, Neon or any other) for its Prefect server: set `[prefect] database_url` to a secret reference such as `env:TORCA_PREFECT_DATABASE_URL`, see `docs/up.md`. (R2-PGDB)
 - Plug-ins validate their own config keys: a notifier or publisher class may declare a nested `Config` model, and the
