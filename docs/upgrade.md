@@ -43,8 +43,9 @@ torca --version
 ```
 
 Keep the extras and `--with` packages that the old installation had (`uv tool list --show-extras --show-with` shows
-them); a package of `plugins/` comes from the repository ([runner-plugins.md](runner-plugins.md)). To move from git, use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<ref>` of 1.10 or later. Run
-step 3 before anything else: between steps 2 and 3 there is no `torca` command. If step 1 fails, nothing changed.
+them); a package of `plugins/` comes from the repository ([runner-plugins.md](runner-plugins.md)). To move from git,
+use `'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'` with a `<ref>` of 1.10 or later. Run step 3
+before anything else: between steps 2 and 3 there is no `torca` command. If step 1 fails, nothing changed.
 
 After that, `torca worker upgrade` works as before. It cannot go back to a version before 1.10, which is the other
 package: replace it by hand, in the same three steps with `'torca==<version>'` and `uv tool uninstall torca-cli`.
