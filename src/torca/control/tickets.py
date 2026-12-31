@@ -638,8 +638,8 @@ def add_lines(
     A line that names a failed earlier line in ``after`` fails too, so a partial chain is never
     queued.
 
-    When any line named a queue, the last result is a :class:`LinesQueues`: the queues the call
-    used, once each.
+    When the call added a ticket or named a queue, the last result is a :class:`LinesQueues`: the
+    queues the call used, once each.
     """
     ctx = _open(config_path)
     made: set[str] = set()
