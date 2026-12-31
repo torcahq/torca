@@ -17,6 +17,7 @@ import pytest
 from torca_testing.fake_cloud import BASE_URL, Ed25519Signer, FakeCloud, FakeToken
 from torca_testing.fake_prefect_io import FakePrefectIO
 
+from tests.support.queues import control_queue
 from torca import machine_store, queue_store
 from torca.cloud import actions, loop
 from torca.cloud.client import CloudClient
@@ -72,7 +73,7 @@ class Env:
         self.after_check: Callable[[], None] | None = None
         control.list_queues()  # the Bridge has started: the queues of the routes exist
         # Only a queue named ``default`` may not give the default flag away.
-        control.rename_queue(None, self.default_id(), "main")
+        queue_store.rename_queue(self.store, self.default_id(), "main", actor="test")
 
     def run(self, rounds: int = 3, **kw: Any) -> None:
         def between(round_: int) -> None:
@@ -134,7 +135,7 @@ class Env:
         return next(q.id for q in self.queues().values() if q.default)
 
     def make(self, name: str = "fast", **kw: Any) -> str:
-        return control.add_queue(None, name, **kw).queue.id
+        return control_queue(name, **kw).queue.id
 
     def actors(self, queue_id: str) -> list[str]:
         return [e.actor for e in control.show_queue(None, queue_id).events]
@@ -253,18 +254,15 @@ def test_add_with_an_unknown_project_leaves_nothing_behind(env: Env) -> None:
     assert env.events == []
 
 
-def test_add_with_a_name_that_is_taken_is_refused_in_one_transaction(env: Env) -> None:
+def test_add_with_a_name_from_an_older_web_app_gets_a_drawn_name(env: Env) -> None:
     env.make("fast")
-    before = env.state()
-    result = env.do("queue.add", {"name": "fast", "projects": ["api"]})
+    result = done(env.do("queue.add", {"name": "fast", "projects": ["api"]}))
 
-    assert result["refusal"] == {
-        "code": "changed",
-        "reason": "queue 'fast' exists",
-        "retry_after_s": None,
-        "protocols": None,
-    }
-    assert env.state() == before
+    assert result["name"] != "fast"
+    queue = env.get(result["queue"])
+    assert queue.name == result["name"]
+    assert queue.origin == "person"  # a standing queue: it never closes by itself
+    assert queue.projects == ["api"]
 
 
 @pytest.mark.parametrize(
@@ -300,23 +298,13 @@ def test_set_with_nothing_to_set_is_not_run(env: Env) -> None:
         assert env.do("queue.set", args)["refusal"]["code"] == "unknown_request"
 
 
-def test_rename_keeps_the_old_name_and_refuses_bad_names(env: Env) -> None:
+def test_rename_is_refused_for_every_queue(env: Env) -> None:
     queue_id = env.make("fast")
-    env.make("slow")
-    result = done(env.do("queue.rename", {"queue": queue_id, "name": "quick"}))
-    assert (result["name"], result["old_name"]) == ("quick", "fast")
-    assert env.actors(queue_id)[-1] == MEMBER
-
-    for name, sentence in (
-        ("slow", "queue 'slow' exists"),
-        ("held", "queue name 'held' is reserved"),
-        ("Bad_Name", "is not valid"),
-    ):
+    for name in ("quick", "slow", "held", "Bad_Name"):
         refused = env.do("queue.rename", {"queue": queue_id, "name": name})
         assert refused["state"] == "refused"
-        assert refused["refusal"]["code"] == "changed"
-        assert sentence in refused["refusal"]["reason"]
-    assert env.get(queue_id).name == "quick"
+        assert "tags describe a queue" in refused["refusal"]["reason"]
+    assert env.get(queue_id).name == "fast"
 
 
 def test_delete_and_restore(env: Env) -> None:
@@ -478,9 +466,9 @@ def test_a_token_without_the_scope_is_refused(env: Env) -> None:
 # Queue ids ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["queue.set", "queue.rename", "queue.delete", "queue.pause"])
+@pytest.mark.parametrize("name", ["queue.set", "queue.delete", "queue.pause"])
 def test_a_deleted_or_unknown_queue_is_refused(env: Env, name: str) -> None:
-    extra: dict[str, dict[str, Any]] = {"queue.set": {"weight": 2}, "queue.rename": {"name": "x"}}
+    extra: dict[str, dict[str, Any]] = {"queue.set": {"weight": 2}}
     args = extra.get(name, {})
     gone = env.make("gone")
     control.delete_queue(None, gone)
@@ -515,7 +503,6 @@ def test_too_many_or_too_few_in_assign(env: Env) -> None:
     ("name", "args"),
     [
         ("queue.set", {"weight": 3}),
-        ("queue.rename", {"name": "other"}),
         ("queue.delete", {}),
         ("queue.assign", {"projects": ["web"]}),
         ("queue.pause", {}),
@@ -581,10 +568,11 @@ def test_a_request_runs_once_also_after_a_restart(env: Env) -> None:
 
 
 def test_the_same_id_twice_in_one_answer_runs_once(env: Env) -> None:
-    request = env.ask("queue.add", {"name": "fast"})
+    before = len(env.queues())
+    request = env.ask("queue.add", {})
     env.run(rounds=5)
 
-    assert [q.name for q in env.queues().values()].count("fast") == 1
+    assert len(env.queues()) == before + 1
     assert len(env.events) == 1
     assert env.result(request)["state"] == "done"
 
@@ -592,9 +580,9 @@ def test_the_same_id_twice_in_one_answer_runs_once(env: Env) -> None:
 def test_a_read_only_connector_still_writes_the_queue(env: Env) -> None:
     set_read_only(True)
     env.store = Store.in_data_dir()
-    result = env.do("queue.add", {"name": "fast"})
+    result = env.do("queue.add", {})
     set_read_only(False)
-    assert done(result)["name"] == "fast"
+    assert done(result)["name"]
 
 
 # Undo, built only from the result ----------------------------------------------------------------
@@ -615,8 +603,6 @@ def _undo(env: Env, name: str, result: dict[str, Any]) -> None:
             done(env.do("queue.set", {"queue": was, "default": True}))
         if old:
             done(env.do("queue.set", {"queue": queue, **old}))
-    elif name == "queue.rename":
-        done(env.do("queue.rename", {"queue": queue, "name": result["old_name"]}))
     elif name == "queue.delete":
         done(env.do("queue.restore", {"queue": queue}))
     elif name == "queue.restore":
@@ -639,7 +625,6 @@ def _undo(env: Env, name: str, result: dict[str, Any]) -> None:
         ("queue.add", {"name": "brand", "projects": ["api"]}),
         ("queue.set", {"priority": "low", "weight": 5, "max_running": None}),
         ("queue.set", {"default": True}),
-        ("queue.rename", {"name": "renamed"}),
         ("queue.delete", {}),
         ("queue.assign", {"projects": ["api", "web"], "ticket_ids": ["moved", "plain"]}),
         ("queue.pause", {}),

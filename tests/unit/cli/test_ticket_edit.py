@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from tests.support.queues import cli_queue
 from torca import queue_store
 from torca.cli.main import app
 from torca.config.load import load_config
@@ -103,7 +104,7 @@ def test_body_and_event_never_hold_the_text(store: Store) -> None:
 
 def test_body_file_and_queue(store: Store, tmp_path: Path) -> None:
     ticket_id = add(store, state=ItemState.HELD)
-    assert run("queue", "add", "fast").exit_code == 0
+    assert cli_queue("fast").exit_code == 0
     path = tmp_path / "b.md"
     path.write_text(NEW_BODY)
     view = edit(ticket_id, "-F", str(path), "--queue", "fast", "--title", "x2")

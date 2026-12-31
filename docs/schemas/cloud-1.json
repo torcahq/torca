@@ -79,7 +79,7 @@
   "$defs": {
     "AddQueueArgs": {
       "additionalProperties": false,
-      "description": "``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one\ntransaction. ``name`` null makes one up.",
+      "description": "``queue.add``: the same as ``torca queue add`` (and ``assign`` of ``projects``), in one\ntransaction. torca draws the name: ``name`` is accepted from an older web app and not used.",
       "properties": {
         "name": {
           "anyOf": [
@@ -94,6 +94,7 @@
             }
           ],
           "default": null,
+          "description": "Not used: torca draws the name; the answer gives it.",
           "title": "Name"
         },
         "priority": {

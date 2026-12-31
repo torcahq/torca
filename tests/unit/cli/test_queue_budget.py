@@ -11,11 +11,12 @@ def test_the_queue_cli_sets_and_shows_the_windows(
 ) -> None:
     from typer.testing import CliRunner
 
+    from tests.support.queues import cli_queue
     from torca.cli.main import app
 
     (config_folder / "torca.toml").write_text(f'[bridge]\ndata_dir = "{tmp_path / "data"}"\n')
     runner = CliRunner()
-    assert runner.invoke(app, ["queue", "add", "gold"]).exit_code == 0
+    assert cli_queue("gold").exit_code == 0
     result = runner.invoke(
         app,
         ["queue", "set", "gold", "--budget-day-usd", "10", "--budget-month-jobs", "100", "--json"],

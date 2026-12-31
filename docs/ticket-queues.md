@@ -65,10 +65,10 @@ Two workers with 4 slots each. The queue `product` (priority normal, weight 2) h
 queue `internal` (priority low) holds `tools`. Ready are 10 tickets of `api`, 3 of `web` and 5 of `tools`.
 
 ```
-torca queue add product --priority normal --weight 2
-torca queue add internal --priority low
-torca queue assign product --project api --project web
-torca queue assign internal --project tools
+torca queue add --priority normal --weight 2     # torca draws the name, for example `white-snow`
+torca queue add --priority low
+torca queue assign white-snow --project api --project web
+torca queue assign misty-otter --project tools
 ```
 
 All eight slots go to the tickets of `product`, in the one line of `api` and `web`; `tools` waits
@@ -205,7 +205,7 @@ torca hosts label add worker-2 gpu big
 torca hosts label rm worker-2 big
 torca hosts label list
 torca queue set gpu-work --machines host:worker-1,label:gpu
-torca queue add nightly --machines label:big
+torca queue add --machines label:big
 torca queue set gpu-work --machines any
 ```
 
@@ -316,16 +316,15 @@ torca queue list
 torca queue list --all
 torca queue show gpu
 torca queue add
-torca queue add nightly --priority low --weight 2 --max-running 1
+torca queue add --priority low --weight 2 --max-running 1
 torca queue set nightly --max-running none
 torca queue set nightly --default
 torca queue set nightly --base release/2
 torca queue set nightly --base none
-torca queue rename nightly overnight
-torca queue assign overnight --project api --project web
+torca queue assign nightly --project api --project web
 torca queue assign overnight --ticket 42
-torca queue rm overnight
-torca queue restore overnight
+torca queue rm nightly
+torca queue restore nightly
 torca queue close overnight
 torca queue reopen overnight
 ```

@@ -282,7 +282,7 @@ def read(
         if (p.ref, p.field) not in said
     ]
     problems += _elsewhere(document, known)
-    problems += _queue_problems(store, document)
+    problems += _queue_problems(store, document, known)
     problems += _new_queue_problems(document)
     if problems:
         raise storyfile.StoryFileError(problems)
@@ -368,13 +368,18 @@ def _elsewhere_text(ticket_id: int) -> str:
     )
 
 
-def _queue_problems(store: Store, document: storyfile.StoryFile) -> list[storyfile.Problem]:
-    """A queue name that a deleted queue still holds, or that is the old name of another queue.
-    Reads the store and writes nothing, so ``--dry-run`` reports it like any other problem."""
+def _queue_problems(
+    store: Store, document: storyfile.StoryFile, known: dict[str, _Known]
+) -> list[storyfile.Problem]:
+    """A queue name no queue has (a hand-over never makes one with a name). A ticket that exists
+    already is not added again, so its queue is not checked. Reads the store and writes nothing,
+    so ``--dry-run`` reports it like any other problem."""
     problems: list[storyfile.Problem] = []
     with _errors(), store.read() as db:
         now = store.clock()
         for story in document.tickets:
+            if story.external_ref in known:
+                continue
             spec = story.queue or document.queue
             why = (
                 None
@@ -642,13 +647,16 @@ def _add_all(
         if spec is None and ticket.ref in placement.refs:
             spec = QueueSpec(name=placement.queue or NEW)
         if spec is not None:
+            generated = spec.is_new
             if spec.is_new:
                 try:
                     spec = drawn.resolve(db, spec, now)
                 except queue_store.QueueConflict as error:
                     raise TicketError(f"queue of {redact(ticket.ref)}: {error}") from None
             # In the same transaction as the tickets: a refused ticket leaves no queue.
-            hand = queue_store.hand_over_in(db, row.id, spec, now=now, actor=created_by, made=made)
+            hand = queue_store.hand_over_in(
+                db, row.id, spec, now=now, actor=created_by, made=made, generated=generated
+            )
             name = hand.queue.name
             queue_names[ticket.ref] = name
             if hand.created:

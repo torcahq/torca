@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import random
+import re
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
@@ -133,12 +134,27 @@ TICKET_NOUNS = (
 )
 
 
-def test_word_lists_as_given() -> None:
-    assert tuple(TICKET_ADJECTIVES.split()) == rules.ADJECTIVES
-    assert tuple(TICKET_NOUNS.split()) == rules.NOUNS
+def test_word_lists_keep_todays_words_and_have_200_each() -> None:
+    assert rules.ADJECTIVES[: len(TICKET_ADJECTIVES.split())] == tuple(TICKET_ADJECTIVES.split())
+    assert rules.NOUNS[: len(TICKET_NOUNS.split())] == tuple(TICKET_NOUNS.split())
+    assert len(rules.ADJECTIVES) >= 200
+    assert len(rules.NOUNS) >= 200
+
+
+def test_words_are_short_plain_and_each_in_one_list_once() -> None:
+    for words in (rules.ADJECTIVES, rules.NOUNS):
+        assert len(set(words)) == len(words)
+        for word in words:
+            assert re.fullmatch(r"[a-z]{3,9}", word), word
+    assert not set(rules.ADJECTIVES) & set(rules.NOUNS)
+
+
+def test_every_drawn_name_is_valid_and_within_the_limit() -> None:
     for a in rules.ADJECTIVES:
         for n in rules.NOUNS:
             rules.check_name(f"{a}-{n}")
+    longest = f"{max(rules.ADJECTIVES, key=len)}-{max(rules.NOUNS, key=len)}"
+    rules.check_name(f"{longest}-99999")  # a number may follow: still within the limit
 
 
 def test_generated_name_drawn_again_when_taken() -> None:
@@ -152,14 +168,25 @@ def test_generated_name_drawn_again_when_taken() -> None:
 def test_generated_name_when_nearly_all_are_taken() -> None:
     free = "zesty-wren"
     taken = {f"{a}-{n}" for a in rules.ADJECTIVES for n in rules.NOUNS} - {free}
-    taken |= {"queue-1", "queue-2"}
-    drawn = rules.generate_name(taken.__contains__, random.Random(42))
-    assert drawn == "queue-3"  # 40 draws miss the one free pair
-    # One seed that does find it within 40 draws:
+    # 40 draws miss the one free pair for most seeds; one that finds it within 40 draws:
     seed = next(
         s for s in range(5000) if rules.generate_name(taken.__contains__, random.Random(s)) == free
     )
     assert rules.generate_name(taken.__contains__, random.Random(seed)) == free
+
+
+def test_all_names_of_a_small_word_set_taken_gives_a_pair_with_a_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rules, "ADJECTIVES", ("misty", "calm"))
+    monkeypatch.setattr(rules, "NOUNS", ("otter", "reef"))
+    taken = {f"{a}-{n}" for a in rules.ADJECTIVES for n in rules.NOUNS}
+    first = rules.generate_name(taken.__contains__, random.Random(1))
+    assert re.fullmatch(r"(misty|calm)-(otter|reef)-2", first)
+    taken.add(first)
+    second = rules.generate_name(taken.__contains__, random.Random(1))
+    assert second == first.removesuffix("-2") + "-3"
+    rules.check_name(second)
 
 
 @pytest.mark.parametrize(

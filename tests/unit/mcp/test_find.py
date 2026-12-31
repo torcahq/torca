@@ -11,6 +11,7 @@ import anyio
 import pytest
 from mcp import Client
 
+from tests.support.queues import control_queue
 from torca.control import queues as queues_control
 from torca.mcp import server, tools
 from torca.model import ItemState
@@ -205,8 +206,8 @@ def test_queue_filter_follows_the_queue_a_ticket_is_in() -> None:
     second = add(store, 2, project="api")
     third = add(store, 3, project="web")
     queues_control.list_queues(None)  # opens the store: the default queue is made
-    queues_control.add_queue(None, "fast", projects=["web"])
-    queues_control.add_queue(None, "slow")
+    control_queue("fast", projects=["web"])
+    control_queue("slow")
     queues_control.assign(None, "slow", tickets=[second])
     assert sorted(ids(find(queue="default"))) == [first]
     assert ids(find(queue="fast")) == [third]

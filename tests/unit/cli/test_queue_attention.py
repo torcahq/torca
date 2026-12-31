@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from tests.support.queues import cli_queue
 from torca import queue_store
 from torca.cli.main import app
 from torca.cloud.collect.tqueue import tqueue_data
@@ -42,7 +43,7 @@ def store() -> Store:
     store = Store.in_data_dir()
     queue_store.ensure_route_queues(store, load_config(None))
     runner = CliRunner()
-    assert runner.invoke(app, ["queue", "add", "other"]).exit_code == 0
+    assert cli_queue("other").exit_code == 0
     assert runner.invoke(app, ["queue", "assign", "other", "--project", "web"]).exit_code == 0
     return store
 
