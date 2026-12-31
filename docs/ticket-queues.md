@@ -1,5 +1,7 @@
 # Ticket queues
 
+New to queues? Read [a queue is one piece of work](feature-queues.md) first; this page is the reference.
+
 A **ticket queue** is a named line of ready tickets, with the policy for that line: its priority, its share and its
 limit. People make, name and change queues while work runs, so torca keeps them in the Bridge's store, not in
 `torca.toml`.
@@ -292,9 +294,10 @@ watch all use it:
 - **A base is changed with a queue event** (who, when, old and new value); the same value writes nothing. A base does
   not change the order.
 
-The automatic pause after a failed verify of the base ([verify pause](operations.md)) is one per repository (`repo:<name>`), so it
-is made only when the failing base is the project's own. Tickets that fail verify on another base are handled as any
-failed ticket, and they never pause the project.
+torca no longer pauses a repository when several tickets fail verify the same way. When three tickets of one repository
+fail verify with the same command and status on the same base commit, it sends one `verify_pause` notice that names
+them and tells what to check; the repository keeps running. A `repo:<name>` pause that an earlier version made stays
+until a person runs `torca resume repo:<name>`. A failed ticket is handled as any failed ticket.
 
 ## Running jobs and restarts
 
@@ -345,6 +348,12 @@ Each takes `--json`, and works through the [remote CLI](remote-cli.md) (`torca -
   `--all` also shows the [closed](#closing-a-queue) queues, marked `(closed)`.
 - `list --tag T` shows only the queues that have the tag; repeat it and a queue needs all of them. A closed queue is
   found with `--all` only.
+- `BLOCKED` counts the queue's tickets in the state `blocked`. `STUCK` counts its ready tickets that wait, directly or
+  through other tickets, for a ticket that is blocked or cancelled, that does not exist, or that is in a cycle (a ticket
+  behind a held one is not stuck). A queue with either count above 0 shows `needs attention` after its name in
+  `list`, and `attention: needs attention` in `show`. `show` also names up to 10 tickets that hold the queue up, with
+  the command that helps (`torca ticket requeue <id>`, or `torca ticket edit <id> --after ...` to drop a cancelled
+  prerequisite). `--json` has `in_review`, `blocked`, `stuck` and `needs_attention`.
 - `show` adds the queue's id, route, how it was made, old names and its history; it works for a closed queue.
 - `add` without a name makes one up from an adjective and a noun, such as `misty-otter`.
 - `assign --ticket` moves a ticket only while it is held or ready.
@@ -409,7 +418,7 @@ closed, so a list of dead queues does not hide the live ones.
   made from a route, and every queue that existed when the Bridge was upgraded.
 - **It closes by itself** at a reconcile pass (the step `queue_close`) when the queue was made by a hand-over and
   every ticket in it is done or cancelled. A ticket in any other state keeps it open: held, ready, claimed, running,
-  in review, blocked or waiting for a retry (a ticket in `retry` can be cancelled with `ticket cancel`; a `blocked` one is put back with `ticket requeue`). A queue
+  in review, blocked or waiting for a retry (a ticket in `retry` can be cancelled with `ticket cancel`; a `blocked` one can be cancelled with `ticket cancel` too, or put back with `ticket requeue`). A queue
   without any ticket closes too. The catch-all queue, a queue a person made, a queue made from a route and
   a queue with a project stored in it (`queue assign --project`) never close by themselves.
 - **Closing** sets `closed_at` and writes one `close` event. Nothing is deleted: its settings, history and tickets
