@@ -114,6 +114,22 @@
           "title": "After",
           "type": "array"
         },
+        "after_pass": {
+          "default": [],
+          "description": "Review tickets that must say PASS before this one starts: like `after`, but a review that said BLOCK (or gave no verdict) keeps the ticket waiting. Each is also waited for as in `after`. Only a ticket that delivers a `review` can be named.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "After Pass",
+          "type": "array"
+        },
         "priority": {
           "anyOf": [
             {

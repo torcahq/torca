@@ -100,6 +100,7 @@ tickets:
 | `body` | **required**: markdown with a `## <name>` heading per required section, at most `[intake] max_body_bytes` |
 | `project` or `repo` | one of the two: a known repository by name, or an address (`https://example.org/owner/name`, `owner/name`) that is registered with the tickets; left out, the `origin` of the checkout `torca ticket add --from` is run in |
 | `after` | tickets to wait for: refs in this file (text) or ids of existing tickets (numbers); no cycles |
+| `after_pass` | review tickets that must say PASS before this ticket starts, named as in `after` ([rules](#waiting-for-a-pass)) |
 | `priority` | 0 to 100, higher first |
 | `labels` | a list of texts |
 | `touches` | files, folders or globs the ticket will change ([rules](landing.md)) |
@@ -112,6 +113,14 @@ Problems of shape (an unknown key, a wrong type) are listed first; the others on
 
 The JSON schema is [`schemas/tickets-1.json`](schemas/tickets-1.json), for editors and agents that check as they write.
 It covers the shape only, not what depends on your configuration.
+
+## Waiting for a pass
+
+A review that says BLOCK is finished work (`done`), so a plain `after` lets the tickets behind it start. A ticket that must start only after a PASS names the review in `after_pass` (a list like `after`; `torca ticket add --after-pass ID`, repeatable; `after_pass` in `--json -` lines and in `torca ticket edit --json -`). Every entry is also a prerequisite in `after`, and an edit of `after` cannot drop it.
+
+- Only a ticket that delivers a `review` can be named; a ticket of another kind, or a ref of the file that is not a review, is refused.
+- The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A person must change what waits: edit `after_pass`, or run the review again. `work_stuck` counts such a ticket as stuck behind the review.
+- A plain `after` of the same review starts on BLOCK too: use it for a ticket that fixes the findings.
 
 ## Where a ticket came from
 

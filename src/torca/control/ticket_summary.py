@@ -433,6 +433,12 @@ def _next(
             ]
         if reason.code in _SLOT_CODES:
             return [f"Caller: wait; it starts when a slot is free ({reason.text})."]
+        if reason.code == "after_pass":
+            return [
+                "A person looks at the review it waits for; it starts when that review says "
+                f"PASS ({reason.text}).",
+                "Caller: do not retry; report it to a person if the review did not pass.",
+            ]
         if reason.code in ("after", "overlap"):
             return [
                 f"Caller: wait; it starts when the ticket it waits for is done ({reason.text})."

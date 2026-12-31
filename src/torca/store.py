@@ -57,6 +57,7 @@ __all__ = [
     "ForecastRow",
     "ForecastTop",
     "HostToken",
+    "NotAReview",
     "QuotaWindowRow",
     "Store",
     "StoreError",
@@ -64,6 +65,7 @@ __all__ = [
     "TicketEvent",
     "TicketEventKind",
     "UnknownPrerequisite",
+    "Unmet",
     "WaitReasonRow",
 ]
 
@@ -140,6 +142,10 @@ class DependencyCycle(ValueError):
     """A ticket's prerequisites would make it wait for itself."""
 
 
+class NotAReview(ValueError):
+    """A ticket waits for a PASS (``after_pass``) of a ticket that gives no verdict."""
+
+
 @dataclass(frozen=True, slots=True)
 class Ticket:
     """One row of ``tickets``."""
@@ -205,6 +211,18 @@ class Ticket:
         """The priority follows a word the tracker gave. What people and the web app are told: a
         ticket whose tracker gave none has nothing to follow, though a first word would count."""
         return self.follows_tracker and self.tracker_priority is not None
+
+
+@dataclass(frozen=True, slots=True)
+class Unmet:
+    """A prerequisite of a ready ticket that is not met, and what it is now."""
+
+    prerequisite: int
+    #: It is in ``after_pass``: ``done`` is not enough, it must have the verdict ``pass``.
+    must_pass: bool
+    #: ``None`` when no ticket has the id.
+    state: str | None
+    verdict: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,6 +477,26 @@ def _prerequisites(
     return list(found)
 
 
+def _only_reviews(db: sqlite3.Connection, ids: Sequence[int]) -> None:
+    """Raise :class:`NotAReview` if one of the tickets ``ids`` does not deliver a ``review``."""
+    for ticket_id in ids:
+        row = db.execute("SELECT delivers FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        if row is not None and row["delivers"] != "review":
+            raise NotAReview(
+                f"ticket {ticket_id} delivers a {row['delivers']}, not a review: only a review "
+                "gives a verdict, so after_pass cannot wait for it"
+            )
+
+
+_UNMET = (
+    "(p.state IS NOT 'done' OR (p.verdict IS NOT 'pass' AND EXISTS (SELECT 1 FROM"
+    " json_each(t.after_pass_json) w WHERE w.value = a.value)))"
+)
+"""The condition on ``a`` (a row of ``json_each(t.after_json)``) and ``p`` (its ticket, left
+joined) that says a prerequisite of ``t`` is not met: not ``done``, or in ``after_pass`` and
+without the verdict ``pass``."""
+
+
 TOP_PLACES = 3
 """How many first places of a forecast ``forecast_tops`` keeps (``torca plan --check``)."""
 
@@ -666,7 +704,7 @@ class Store:
         base: str | None = None,
         delivers: str = "change",
         from_ref: str | None = None,
-        after_pass: Sequence[int] = (),
+        after_pass: Sequence[int | str] = (),
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -694,8 +732,9 @@ class Store:
         leaves it to the ticket's queue, then the project.
 
         ``delivers`` is ``change``, ``report`` or ``review``; ``from_ref`` is the ref a report or
-        review looks at. ``after_pass`` lists prerequisite ids that must pass; each is also added to
-        ``after``, so readers that know only ``after`` wait for ``done``.
+        review looks at. ``after_pass`` lists prerequisites (as ``after`` does) that must pass;
+        each is also added to ``after``, so readers that know only ``after`` wait for ``done``. One
+        that is not a ``review`` ticket raises :class:`NotAReview`.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -713,9 +752,7 @@ class Store:
             raise ValueError(f"delivers must be change, report or review, got {delivers!r}")
         if isinstance(after_pass, str):
             raise ValueError("after_pass must be a list of ticket ids, not one string")
-        if any(isinstance(n, bool) or not isinstance(n, int) for n in after_pass):
-            raise ValueError("after_pass must list ticket ids")
-        after = [*after, *(n for n in after_pass if n not in after)]
+        after = [*after, *after_pass]
         own = _overrides(overrides)
         if isinstance(touches, str):
             raise ValueError("touches must be a list of paths, not one string")
@@ -731,6 +768,8 @@ class Store:
                 if row is not None:
                     return _ticket(row), False
             prerequisites = _prerequisites(db, after, external_ref)
+            passing = _prerequisites(db, after_pass, external_ref)
+            _only_reviews(db, passing)
             now = _stamp(self.clock())
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
@@ -771,7 +810,7 @@ class Store:
                     int(follows_tracker),
                 ),
             )
-            if delivers != "change" or from_ref is not None or after_pass:
+            if delivers != "change" or from_ref is not None or passing:
                 # Only then: a store of the version before has none of these columns
                 db.execute(
                     "UPDATE tickets SET delivers = ?, from_ref = ?, after_pass_json = ?"
@@ -779,7 +818,7 @@ class Store:
                     (
                         delivers,
                         from_ref,
-                        json.dumps(list(dict.fromkeys(after_pass))),
+                        json.dumps(passing),
                         cursor.lastrowid,
                     ),
                 )
@@ -801,6 +840,12 @@ class Store:
         wait for itself, directly or through the prerequisites of its prerequisites.
         """
         ids = _prerequisites(db, after, None)
+        row = db.execute(
+            "SELECT after_pass_json FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()
+        # What must pass stays a prerequisite: dropping it from `after` would lose the rule.
+        kept = json.loads(row["after_pass_json"]) if row is not None else []
+        ids += [n for n in kept if n not in ids]
         if ticket_id in ids:
             raise DependencyCycle(f"ticket {ticket_id} cannot come after itself")
         seen: set[int] = set()
@@ -821,6 +866,23 @@ class Store:
         return ids
 
     @staticmethod
+    def edit_after_pass(
+        db: sqlite3.Connection, ticket_id: int, after_pass: Sequence[int | str]
+    ) -> list[int]:
+        """The ids ``after_pass`` names for the existing ticket ``ticket_id``, in order.
+
+        Raises what :meth:`edit_prerequisites` raises, and :class:`NotAReview` for a ticket that is
+        not a ``review``.
+        """
+        ids = _prerequisites(db, after_pass, None)
+        _only_reviews(db, ids)
+        row = db.execute("SELECT after_json FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        current = json.loads(row["after_json"]) if row is not None else []
+        # The cycle check of the whole list, as the ticket will have it.
+        Store.edit_prerequisites(db, ticket_id, [*current, *ids])
+        return ids
+
+    @staticmethod
     def edit_ticket(
         db: sqlite3.Connection,
         ticket_id: int,
@@ -829,6 +891,7 @@ class Store:
         body: str | None = None,
         touches: Sequence[str] | None = None,
         after: Sequence[int] | None = None,
+        after_pass: Sequence[int] | None = None,
         overrides: TicketOverrides | None = None,
         base: str | None = None,
         clear_base: bool = False,
@@ -849,8 +912,19 @@ class Store:
         if touches is not None:
             paths = _TOUCHES.validate_python(list(touches))
             sets["touches_json"] = json.dumps(paths) if paths else None
-        if after is not None:
-            sets["after_json"] = json.dumps(list(after))
+        if after is not None or after_pass is not None:
+            row = db.execute(
+                "SELECT after_json, after_pass_json FROM tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            if row is None:
+                return
+            passing = list(json.loads(row["after_pass_json"]) if after_pass is None else after_pass)
+            wanted = list(json.loads(row["after_json"]) if after is None else after)
+            # Every id that must pass is also a prerequisite.
+            wanted += [n for n in passing if n not in wanted]
+            sets["after_json"] = json.dumps(wanted)
+            if after_pass is not None:
+                sets["after_pass_json"] = json.dumps(list(dict.fromkeys(passing)))
         if overrides is not None:
             sets["overrides_json"] = overrides.model_dump_json(exclude_none=True)
         if base is not None or clear_base:
@@ -915,7 +989,8 @@ class Store:
         """Tickets in ``states`` (default: all) in line order: highest priority first, then by
         ``place`` (which ``ticket move`` sets), then oldest first, then by id.
 
-        ``unblocked`` leaves out tickets with a prerequisite that is not ``done``.
+        ``unblocked`` leaves out tickets with a prerequisite that is not ``done``, or, for one in
+        ``after_pass``, has not the verdict ``pass``.
 
         With ``per_project``, a ``limit`` below the number of matching tickets is shared out over
         the projects: every project's best ticket is chosen first, then every project's second
@@ -930,12 +1005,12 @@ class Store:
             where = f"t.state IN ({', '.join('?' * len(states))})"
             params = [ItemState(s).value for s in states]
         if unblocked:
-            # A prerequisite with no row counts as not done.
+            # A prerequisite with no row counts as not done; one in after_pass must also have
+            # passed.
             where += (
-                " AND NOT EXISTS (SELECT 1 FROM json_each(t.after_json) a"
-                " LEFT JOIN tickets p ON p.id = a.value WHERE p.state IS NOT ?)"
+                " AND NOT EXISTS (SELECT 1 FROM json_each(t.after_json) a"  # noqa: S608
+                " LEFT JOIN tickets p ON p.id = a.value WHERE " + _UNMET + ")"
             )
-            params.append(ItemState.DONE.value)
         order = TICKET_ORDER
         tail = f"ORDER BY {order}"
         if limit is not None and per_project:
@@ -1710,18 +1785,31 @@ class Store:
         return None if row is None else datetime.fromisoformat(row["at"])
 
     def unfinished_prerequisites(self) -> dict[int, list[int]]:
-        """``ready`` tickets with a prerequisite that is not ``done``, each with those
-        prerequisites in the order of ``after`` (a prerequisite with no row counts)."""
+        """``ready`` tickets with a prerequisite that is not met, each with those prerequisites in
+        the order of ``after`` (a prerequisite with no row counts). One is met when ``done``, and
+        for one in ``after_pass`` when it also has the verdict ``pass``."""
+        return {
+            ticket_id: [u.prerequisite for u in unmet]
+            for ticket_id, unmet in self.unmet_prerequisites().items()
+        }
+
+    def unmet_prerequisites(self) -> dict[int, list[Unmet]]:
+        """What :meth:`unfinished_prerequisites` finds, with what each prerequisite is now."""
         with self.read() as db:
             rows = db.execute(
-                "SELECT t.id AS id, a.value AS prereq FROM tickets t, json_each(t.after_json) a"
+                "SELECT t.id AS id, a.value AS prereq, p.state AS state, p.verdict AS verdict,"  # noqa: S608
+                " EXISTS (SELECT 1 FROM json_each(t.after_pass_json) w WHERE w.value = a.value)"
+                " AS must_pass"
+                " FROM tickets t, json_each(t.after_json) a"
                 " LEFT JOIN tickets p ON p.id = a.value"
-                " WHERE t.state = ? AND p.state IS NOT ? ORDER BY t.id, a.key",
-                (ItemState.READY.value, ItemState.DONE.value),
+                " WHERE t.state = ? AND " + _UNMET + " ORDER BY t.id, a.key",
+                (ItemState.READY.value,),
             ).fetchall()
-        found: dict[int, list[int]] = {}
+        found: dict[int, list[Unmet]] = {}
         for r in rows:
-            found.setdefault(r["id"], []).append(int(r["prereq"]))
+            found.setdefault(r["id"], []).append(
+                Unmet(int(r["prereq"]), bool(r["must_pass"]), r["state"], r["verdict"])
+            )
         return found
 
     # ----------------------------------------------------------------------------- notifications

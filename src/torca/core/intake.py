@@ -84,7 +84,7 @@ from torca.prefect_io import (
     RunInfo,
     StateType,
 )
-from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError, Ticket
+from torca.store import Event, ForecastPass, ForecastRow, Store, StoreError, Ticket, Unmet
 from torca.tracker_priority import follow_map
 from torca.trackers.tickets import TicketsTracker, tracker_name
 
@@ -942,6 +942,21 @@ def _forecast_rows(
     return facts, rows
 
 
+def _prerequisite_reason(unmet: Sequence[Unmet]) -> tuple[str, Mapping[str, Any], str]:
+    """``(code, args, text)`` of a ready ticket that waits for prerequisites: ``after`` while one
+    that only has to be ``done`` is not; else ``after_pass``, which says what each review said."""
+    if not unmet or any(not u.must_pass for u in unmet):
+        numbers = ", ".join(str(u.prerequisite) for u in unmet)
+        return "after", {"tickets": [u.prerequisite for u in unmet]}, f"waits for ticket {numbers}"
+    parts = []
+    for u in unmet:
+        text = f"waits for ticket {u.prerequisite} to pass"
+        if u.state == "done":
+            text += f"; it said {u.verdict.upper()}" if u.verdict else "; it gave no verdict"
+        parts.append(text)
+    return "after_pass", {"tickets": [u.prerequisite for u in unmet]}, "; ".join(parts)
+
+
 def _store_reasons(
     deps: IntakeDeps,
     reasons: Mapping[ItemRef, Reason],
@@ -957,9 +972,8 @@ def _store_reasons(
     try:
         gone = {c.item.ref for c in started}
         rows: dict[int, tuple[str, Mapping[str, Any], str]] = {}
-        for ticket_id, prereqs in deps.store.unfinished_prerequisites().items():
-            numbers = ", ".join(str(i) for i in prereqs)
-            rows[ticket_id] = ("after", {"tickets": prereqs}, f"waits for ticket {numbers}")
+        for ticket_id, unmet in deps.store.unmet_prerequisites().items():
+            rows[ticket_id] = _prerequisite_reason(unmet)
         for ref, why in reasons.items():
             number = _ticket_id(deps, ref)
             if number is not None and ref not in gone:

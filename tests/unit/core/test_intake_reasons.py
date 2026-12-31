@@ -348,3 +348,41 @@ def _at(env: Env, when: datetime) -> Any:
         store=deps.store,
         clock=lambda: when,
     )
+
+
+def _finish(env: Env, ticket_id: int, verdict: str | None) -> None:
+    with env.store.transaction() as db:
+        db.execute("UPDATE tickets SET state = ? WHERE id = ?", (ItemState.DONE.value, ticket_id))
+        env.store.set_verdict(db, ticket_id, verdict)
+
+
+@pytest.mark.parametrize(
+    ("state", "verdict", "text"),
+    [
+        (None, None, "waits for ticket {n} to pass"),
+        ("done", "block", "waits for ticket {n} to pass; it said BLOCK"),
+        ("done", None, "waits for ticket {n} to pass; it gave no verdict"),
+    ],
+)
+def test_after_pass_says_what_the_review_said(
+    env: Env, state: str | None, verdict: str | None, text: str
+) -> None:
+    env.host()
+    review = env.add("review")
+    with env.store.transaction() as db:
+        db.execute("UPDATE tickets SET delivers = 'review' WHERE id = ?", (int(review.id),))
+    later = env.add("later")
+    with env.store.transaction() as db:
+        db.execute(
+            "UPDATE tickets SET after_json = ?, after_pass_json = ? WHERE id = ?",
+            (f"[{review.id}]", f"[{review.id}]", int(later.id)),
+        )
+    if state == "done":
+        _finish(env, int(review.id), verdict)
+    else:
+        with env.store.transaction() as db:
+            db.execute("UPDATE tickets SET state = 'running' WHERE id = ?", (int(review.id),))
+    intake_pass(env.deps())
+    row = _row(env, later)
+    assert (row.code, row.args) == ("after_pass", {"tickets": [int(review.id)]})
+    assert row.text == text.format(n=review.id)

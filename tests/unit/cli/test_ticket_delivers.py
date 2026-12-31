@@ -163,3 +163,89 @@ def test_edit_keeps_a_report_without_touches(store: Store) -> None:
     stored = store.get_ticket(plain.id)
     assert stored is not None
     assert (stored.delivers, stored.touches) == ("report", ())
+
+
+def test_after_pass_on_the_command_line(store: Store) -> None:
+    assert run("add", "r", "--repo", "api", "--delivers", "review").exit_code == 0
+    assert run("add", "c", "--repo", "api").exit_code == 0
+    review, change = store.list_tickets()
+    assert run("add", "w", "--repo", "api", "--after-pass", str(review.id)).exit_code == 0
+    refused = run("add", "x", "--repo", "api", "--after-pass", str(change.id))
+    assert refused.exit_code != 0
+    assert "not a review" in refused.output
+    waiting = store.list_tickets()[-1]
+    assert (waiting.after, waiting.after_pass) == ((review.id,), (review.id,))
+    assert shown(waiting.id)["after_pass"] == [review.id]
+    assert "after pass" in run("show", str(waiting.id)).output
+    assert len(store.list_tickets()) == 3
+
+
+def test_after_pass_in_json_lines_and_edit(store: Store) -> None:
+    review, _ = store.add_ticket(
+        project="api", title="r", created_by="t", body="x", delivers="review"
+    )
+    change, _ = store.add_ticket(project="api", title="c", created_by="t", body="x")
+    lines = [
+        {"title": "ok", "repo": "api", "after_pass": [review.id]},
+        {"title": "bad", "repo": "api", "after_pass": [change.id]},
+    ]
+    result = run("add", "--json", "-", stdin="".join(json.dumps(x) + "\n" for x in lines))
+    out = [json.loads(x) for x in result.stdout.splitlines() if "queues" not in x]
+    assert "error" not in out[0]
+    assert "not a review" in out[1]["error"]
+    waiting = store.get_ticket(out[0]["id"])
+    assert waiting is not None
+    bad = run(
+        "edit", "--json", "-", stdin=json.dumps({"id": waiting.id, "after_pass": [change.id]})
+    )
+    assert "not a review" in bad.output
+    assert run("edit", str(waiting.id), "--after", "none").exit_code == 0
+    kept = store.get_ticket(waiting.id)
+    assert kept is not None
+    assert (kept.after, kept.after_pass) == ((review.id,), (review.id,))
+
+
+def test_after_pass_in_a_story_file(store: Store, tmp_path: Path) -> None:
+    base = {"body": "## Why\n\nx\n", "project": "api"}
+
+    def story(*tickets: dict[str, Any]) -> str:
+        path = tmp_path / "s.json"
+        path.write_text(json.dumps({"schema": "torca.tickets/1", "tickets": list(tickets)}))
+        return str(path)
+
+    review = {**base, "title": "r", "ref": "r", "delivers": "review"}
+    change = {**base, "title": "c", "ref": "c"}
+    ok = story(review, {**base, "title": "w", "ref": "w", "after_pass": ["r"]})
+    assert run("add", "--from", ok).exit_code == 0
+    first, second = store.list_tickets()
+    assert second.after_pass == (first.id,)
+    bad = story(change, {**base, "title": "w", "ref": "w", "after_pass": ["c"]})
+    result = run("add", "--from", bad, "--dry-run")
+    assert result.exit_code != 0
+    assert "does not deliver a review" in result.output
+    cycle = story(
+        {**review, "after_pass": ["w"]}, {**base, "title": "w", "ref": "w", "after_pass": ["r"]}
+    )
+    assert "cycle" in run("add", "--from", cycle, "--dry-run").output
+
+
+def test_story_after_pass_of_an_existing_change_is_refused(store: Store, tmp_path: Path) -> None:
+    change, _ = store.add_ticket(project="api", title="c", created_by="t", body="x")
+    review, _ = store.add_ticket(
+        project="api", title="r", created_by="t", body="x", delivers="review"
+    )
+    base = {"body": "## Why\n\nx\n", "project": "api", "title": "w", "ref": "w"}
+    path = tmp_path / "s.json"
+    path.write_text(
+        json.dumps({"schema": "torca.tickets/1", "tickets": [{**base, "after_pass": [change.id]}]})
+    )
+    result = run("add", "--from", str(path))
+    assert result.exit_code != 0
+    assert "not a review" in result.output
+    assert len(store.list_tickets()) == 2
+    path.write_text(
+        json.dumps({"schema": "torca.tickets/1", "tickets": [{**base, "after_pass": [review.id]}]})
+    )
+    preview = run("add", "--from", str(path), "--dry-run")
+    assert preview.exit_code == 0, preview.output
+    assert f"waits for ticket {review.id} (ready) to pass" in preview.output
