@@ -75,6 +75,22 @@ another way (a systemd unit, for example) keeps running. It is safe to run again
 
 `torca up` does not install services; for a Bridge that survives a reboot use the units below.
 
+#### Then GitHub and the first ticket
+
+On the same machine, two commands are left:
+
+```sh
+torca connect github --repo OWNER/NAME        # asks for the token; checks it with GitHub
+torca ticket add "TITLE" --repo OWNER/NAME    # then approve it, as the command says
+```
+
+`connect github` stores the token for the Bridge in `torca.toml`, and, because the worker of this machine needs it
+too, also adds it to `host.toml` under `[secrets]` (the worker publishes from its own machine). Without a token the
+worker cannot publish: the run stops with `publisher auth: no token: the worker <host> has no GitHub token`, and
+`repo:<name>` is paused until you add `github_token = "file:..."` under `[secrets]` in that `host.toml` and run
+`torca resume repo:<name>`. `--repo` of `ticket add` takes an address or `OWNER/NAME` and works as it is when this is the
+only publisher. Details: [connect-github.md](connect-github.md#the-worker-needs-the-token-too).
+
 ### The Prefect server unit
 
 torca uses an external Prefect server with its own virtual environment, `PREFECT_HOME` and port (4210), so it never
@@ -603,8 +619,10 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
-**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). Replace the token
-file on the worker, then `torca resume repo:<name>` on the Bridge.
+**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). The pause note says
+"has no token" when the worker had none (add `github_token = "file:..."` under `[secrets]` in its `host.toml`), and
+"rejected its token" when the forge refused one (replace the token file on the worker). Then `torca resume repo:<name>`
+on the Bridge.
 
 **Bridge's forge token** (`gate_failed`, or `torca doctor` fails a `publisher:` check).
 Replace it with [`torca connect github --force`](connect-github.md) (the same `--name`), or edit the secret file.

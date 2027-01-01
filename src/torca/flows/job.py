@@ -148,9 +148,27 @@ def publisher_factory(host_cfg: HostConfig, state_dir: Path) -> Callable[[JobSpe
             lease = bridge_tokens(host_cfg, spec.job_key)
             return cls(lease=lease, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
         token = host_cfg.secrets.get(name) or host_cfg.secrets.get(DEFAULT_TOKEN_SECRET, "")
-        return cls(token=token, workflow_push=spec.publish.workflow_push)  # type: ignore[return-value]
+        entry = name if host_cfg.secrets.get(name) else DEFAULT_TOKEN_SECRET if token else None
+        hint = no_token_hint(host_cfg.name, spec.project, entry)
+        return cls(token=token, workflow_push=spec.publish.workflow_push, no_token_hint=hint)  # type: ignore[return-value]
 
     return build
+
+
+def no_token_hint(host: str, repo: str, entry: str | None = None) -> str:
+    """The failure detail of a worker that has no GitHub token, or cannot read the one its
+    ``[secrets]`` ``entry`` names: what to do, and how to go on. It starts with
+    :data:`~torca.contracts.cause.PUBLISHER_NO_TOKEN_DETAIL` (after the prefix)."""
+    if entry is not None:
+        return (
+            f"no token: the worker {host} cannot read its GitHub token; check {entry} under "
+            f"[secrets] in its host.toml, then `torca resume repo:{repo}`"
+        )
+    return (
+        f"no token: the worker {host} has no GitHub token; add "
+        f'{DEFAULT_TOKEN_SECRET} = "file:..." under [secrets] in its host.toml, '
+        f"then `torca resume repo:{repo}`"
+    )
 
 
 def bridge_tokens(host_cfg: HostConfig, job_key: str) -> BridgeTokens:

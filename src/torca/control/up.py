@@ -88,7 +88,7 @@ installation = "{installation}"
 # The Prefect server of this Bridge (`torca up --bind` serves it).
 api_url = "{api_url}"
 
-# Next: add a [publishers.<name>] table and a [projects.<name>] table, see operations.md.
+# Next: add a [publishers.<name>] table and a [repos.<name>] table, see operations.md.
 """
 
 HOST_TEMPLATE = """\

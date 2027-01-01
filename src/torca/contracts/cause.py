@@ -60,6 +60,9 @@ BUDGET_STOP_DETAIL = "budget limit reached"
 
 PUBLISHER_AUTH_DETAIL = "publisher auth:"
 """Prefix of ``JobResult.detail`` with :attr:`Cause.PUBLISHER_AUTH`."""
+PUBLISHER_NO_TOKEN_DETAIL = "publisher auth: no token"  # noqa: S105 - a message prefix
+"""A publisher auth failure that starts so had no token to send (none named, or not readable);
+any other was refused."""
 
 WORKFLOW_PUSH_DETAIL = "workflow_push_refused:"
 """Prefix of ``JobResult.detail`` with :attr:`Cause.WORKFLOW_PUSH_REFUSED`, then the files."""

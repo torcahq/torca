@@ -50,7 +50,11 @@ def test_token_not_written_to_config(config_folder: Path, github: respx.MockRout
     assert stat.S_IMODE(secret.stat().st_mode) == 0o600
     assert stat.S_IMODE(secret.parent.stat().st_mode) == 0o700
     assert TOKEN not in result.output
-    assert json.loads(result.stdout) == {
+    shown = json.loads(result.stdout)
+    assert shown.pop("worker") == "manual"
+    assert shown.pop("worker_host_config") is None
+    assert "host.toml [secrets]" in shown.pop("worker_note")
+    assert shown == {
         "name": "gh",
         "secret_path": str(secret),
         "checked_repos": [],
@@ -70,7 +74,7 @@ def test_config_updated_and_loads(config_folder: Path, github: respx.MockRouter)
     table = load_config().publishers["gh"]
     assert table.token == f"file:{config_folder / 'secrets' / 'github-gh.token'}"
     assert table.api_url is None
-    assert 'publisher = "gh"' in result.output
+    assert "torca ticket add" in result.output
     assert sorted(files(config_folder)) == ["secrets/github-gh.token", "torca.toml"]
 
 
