@@ -1,9 +1,18 @@
-# torca web: connecting a Bridge
+# Connecting a web app: torca webOS and hosted ones
 
-A torca web app (your own torca webOS, or a hosted one) is a UI that shows what your Bridge is doing and, if you allow it, asks the Bridge
-to do a few things (cancel a ticket, pause a project). The Bridge connects out to the service; it
-never listens on a port. Without a `[cloud]` table in `torca.toml` nothing connects and no command
-prints anything new.
+A web app shows what your Bridge is doing and, if you allow it, asks the Bridge to do a few things
+(cancel a ticket, pause a project). There are two kinds:
+
+1. **torca webOS, hosted by you.** It is free and optional, and its source is at
+   <https://github.com/torcahq/torca-webos>. It has its own install guide. This is the way to start:
+   nothing about your tickets leaves your machines.
+2. **A hosted one**, run by somebody else. You connect to its address in the same way.
+
+The Bridge connects out to the web app; it never listens on a port. Without a `[cloud]` table in
+`torca.toml` nothing connects and no command prints anything new.
+
+**The Bridge needs Linux or WSL2.** The web app itself also runs on macOS, but the machine that runs
+`torca web run` is the Bridge's.
 
 The commands are `torca web connect|status|accept|share|disconnect|run`. `torca cloud` is the older name of
 the same group; it keeps working, without a warning. The `[cloud]` table, `TORCA_CLOUD_URL` and the protocol name
@@ -12,13 +21,25 @@ do not change.
 This page covers the commands on the Bridge. The protocol is described in
 [cloud-protocol.md](cloud-protocol.md).
 
+## Which address
+
+The address you give to `--url` is the address of the web app, as the Bridge reaches it:
+
+- **`http://127.0.0.1:3310`** when the web app runs on the same machine as the Bridge (3310 is the port
+  of a default install; use the port you chose). Nothing leaves the machine, so plain `http` is fine.
+- **`https://web.example.org`** (your own address) for any other machine. Plain `http` is refused for every address but the
+  machine's own (`localhost`, `127.0.0.1`, `::1`), and redirects are never followed.
+
+The simplest setup is the same machine: install the web app next to the Bridge and use the first address.
+Use another machine only when you want to see the UI from elsewhere, and put TLS in front of it.
+
 ## Connect
 
-Create a connection token in the UI (Settings → Bridges → Add a Bridge). The page shows it once.
+Create a connection token in the web app (Settings → Bridges → Add a Bridge). The page shows it once.
 On the Bridge run:
 
 ```sh
-torca web connect --url https://connect.example.org --token -
+torca web connect --url http://127.0.0.1:3310 --token -
 ```
 
 and paste the token. `connect`:
@@ -41,7 +62,7 @@ Without a terminal (a script, a pipe) nothing is asked and **nothing is accepted
 named:
 
 ```sh
-printf '%s\n' "$TOKEN" | torca web connect --url https://connect.example.org --token - --accept tickets --share tickets,logs
+printf '%s\n' "$TOKEN" | torca web connect --url http://127.0.0.1:3310 --token - --accept tickets --share tickets,logs
 ```
 
 A token given directly (`--token torca_c_…`) works, with a warning that it is now in your shell
@@ -87,14 +108,15 @@ Logs are redacted on the Bridge, but redaction cannot catch every secret that an
 
 ```toml
 [cloud]
-url    = "https://connect.example.org"
+url    = "http://127.0.0.1:3310"                    # the web app, see "Which address"
 token  = "file:/home/me/.config/torca/cloud-token"   # a secret reference, never the token
 accept = ["tickets"]                                 # [] = read-only
 share  = ["tickets", "logs"]                         # on top of state
 ```
 
-- `url` must be `https://`. Plain `http://` is accepted only for a loopback address (`localhost`,
-  `127.0.0.1`, `::1`), for tests.
+- `url` is `http://127.0.0.1:<port>` for a web app on this machine and `https://` for any other (see
+  [Which address](#which-address)). Plain `http://` is accepted only for a loopback address (`localhost`,
+  `127.0.0.1`, `::1`).
 - `token` is a secret reference: `file:PATH` (what `connect` writes) or `env:NAME`.
 - `accept` and `share` list each name once.
 
@@ -141,7 +163,8 @@ torca web run
 
 pushes this Bridge's state to the service until it is stopped (Ctrl-C or `SIGTERM`; it then says
 `bye`). Only one runs per state folder; a second one exits at once. Under systemd, run it as a
-service of its own with `Restart=on-failure`.
+service of its own, [`torca-web.service`](examples/systemd/torca-web.service), with `Restart=on-failure` (see
+[the connector unit](operations.md#the-web-connector-unit)); with `torca up` you do not need it.
 
 What it does:
 
@@ -189,9 +212,8 @@ With `logs` shared (and only then; otherwise a watched log is logged once and ig
   [timing](jobs.md#how-fast-a-line-arrives)). Do not share `logs` if that code must not leave
   the host.
 
-The service address must be `https://`. On the Bridge host the local app is reached as
-`http://127.0.0.1:<port>`; plain `http://` is refused for any other address. Redirects are never
-followed.
+The address rule is the one in [Which address](#which-address): `http://127.0.0.1:<port>` for a web app on this
+machine, `https://` for any other, and redirects are never followed.
 
 ### State
 

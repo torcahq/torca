@@ -22,10 +22,11 @@ def _parse(path: Path) -> configparser.ConfigParser:
     return parser
 
 
-def test_the_three_units_exist() -> None:
+def test_the_units_exist() -> None:
     assert [p.name for p in FILES] == [
         "torca-bridge.service",
         "torca-prefect.service",
+        "torca-web.service",
         "torca-worker.service",
     ]
 
@@ -35,7 +36,8 @@ def test_unit_examples_parse(path: Path) -> None:
     unit = _parse(path)
     assert {"Unit", "Service", "Install"} <= set(unit.sections())
     service = unit["Service"]
-    assert service["Restart"] == "always"
+    # The connector stops on purpose after a refused token; restarting it then would only ask again.
+    assert service["Restart"] == ("on-failure" if path.name == "torca-web.service" else "always")
     assert service["KillMode"] == "control-group"
     assert service["TimeoutStopSec"] == "30"
     argv = shlex.split(service["ExecStart"])

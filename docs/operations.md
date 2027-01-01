@@ -29,7 +29,7 @@ On a single machine, `torca up` replaces the steps below: it starts a Prefect se
 a worker, each as a background process, and it is safe to run again.
 
 ```sh
-uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli'
 torca up                          # the server listens on 127.0.0.1:4210
 torca down                        # stops what `torca up` started
 ```
@@ -99,7 +99,7 @@ loginctl enable-linger "$USER"     # keeps the services running when you are log
 ### Install torca and configure it
 
 ```sh
-uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli'
 ```
 
 Write `~/.config/torca/torca.toml`. A minimal one:
@@ -139,6 +139,23 @@ curl -fsSL -o ~/.config/systemd/user/torca-bridge.service \
 systemctl --user daemon-reload
 systemctl --user enable --now torca-bridge.service
 ```
+
+### The web connector unit
+
+With `torca up` you do not need this: it starts `torca web run` too. If you run the Bridge as a service instead, and
+want the [web app](cloud.md) connected, run `torca web connect` once (see [cloud.md](cloud.md)) and give the connector
+a unit of its own. The Bridge needs Linux or WSL2, as everywhere in this guide.
+
+```sh
+curl -fsSL -o ~/.config/systemd/user/torca-web.service \
+  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-web.service
+systemctl --user daemon-reload
+systemctl --user enable --now torca-web.service
+```
+
+It restarts 30 s after a failure. A refused token (`401`) makes it exit at once each time, without calling the service,
+until `torca web connect` stores a new token; a `409` or `426` is also an exit with status 1, so read `journalctl --user -u torca-web`
+and fix the cause. If `torca up` is also run, it sees the running connector and does not start a second one.
 
 Add a first ticket once a worker is up:
 
@@ -289,7 +306,7 @@ Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the C
 The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
 
 ```sh
-uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli[claude]'
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
@@ -792,7 +809,7 @@ lines if you run none), and keep the Prefect server running:
 
 ```sh
 systemctl --user stop torca-bridge.service torca-gateway.service
-uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli'
 torca bridge upgrade --dry-run
 torca bridge upgrade
 systemctl --user start torca-bridge.service torca-gateway.service
@@ -819,7 +836,7 @@ It drains, installs, checks and restarts, and **rolls back by itself** if the ne
 
 ```sh
 torca worker drain --wait
-uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli[claude]'
 torca worker check
 pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
 torca worker drain --undrain
