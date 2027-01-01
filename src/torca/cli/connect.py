@@ -56,6 +56,13 @@ def github(
         bool,
         typer.Option("--keyring", help="Store the token in the OS keyring, not in a file."),
     ] = False,
+    no_worker_token: Annotated[
+        bool,
+        typer.Option(
+            "--no-worker-token",
+            help="Do not add the token to this machine's host.toml \\[secrets].",
+        ),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Print the result as JSON.")] = False,
     use_app: Annotated[
         bool,
@@ -108,6 +115,8 @@ def github(
             repos=repo or (),
             force=force,
             keyring=keyring,
+            worker_token=not no_worker_token,
+            host_config_path=chosen.host_config,
         )
     except control.InvalidInput as error:
         raise typer.BadParameter(str(error)) from None
@@ -124,7 +133,16 @@ def github(
     typer.echo(f"connected {view.name}: token stored in {view.secret_path}")
     if view.checked_repos:
         typer.echo(f"checked: {', '.join(view.checked_repos)}")
-    typer.echo(f'next, in a project: publisher = "{view.name}"')
+    if view.worker == "added":
+        typer.echo(
+            f"worker of this machine: the same token is in {view.worker_host_config} [secrets]"
+        )
+    elif view.worker_note:
+        typer.echo(view.worker_note)
+    typer.echo(
+        'next: torca ticket add "TITLE" --repo OWNER/NAME (as it is when this is the only '
+        f"publisher; else add --publisher {view.name})"
+    )
 
 
 def _github_app(

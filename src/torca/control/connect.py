@@ -2,12 +2,14 @@
 
 import contextlib
 import http.server
+import json
 import os
 import re
 import secrets
 import stat
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -16,7 +18,13 @@ import httpx
 import tomli_w
 
 from torca import paths
-from torca.config.load import CONFIG_VAR, ConfigError, load_config
+from torca.config.load import (
+    CONFIG_VAR,
+    HOST_CONFIG_VAR,
+    ConfigError,
+    load_config,
+    load_host_config,
+)
 from torca.config.schema import PublisherConfig
 from torca.config.secrets import SecretError, SecretResolver, import_keyring
 from torca.contracts.jobspec import RepoRef
@@ -46,6 +54,12 @@ class ConnectView(ViewModel):
     secret_path: str  # with --keyring, the "keyring:torca/<name>" reference
     checked_repos: list[str]
     warnings: list[str]
+    worker: str = "skipped"
+    """``added`` (the reference is now in ``host.toml`` ``[secrets]``), ``present`` (it has an entry
+    for the publisher already), ``skipped`` (``--no-worker-token``) or ``manual`` (this machine has
+    no ``host.toml`` for this Bridge: ``worker_note`` says what each worker needs)."""
+    worker_host_config: str | None = None
+    worker_note: str | None = None
 
 
 class InvalidInput(ValueError):
@@ -182,6 +196,76 @@ def _table_warnings(
     return warnings
 
 
+def _secret_line(name: str, reference: str) -> str:
+    return f"{name} = {json.dumps(reference)}"
+
+
+def _with_secret(text: str, name: str, reference: str) -> str:
+    """``text`` (a ``host.toml``) with ``name`` added to ``[secrets]``; every other line is kept.
+
+    Raises :class:`~torca.control.ChecksFailed` when the file is written in a way this editor does
+    not change (dotted keys, an inline table).
+    """
+    from torca.control import cloud  # private helpers of the same editor as ``set_api_url``
+
+    try:
+        before = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ChecksFailed(f"not valid TOML: {error}") from None
+    lines = text.splitlines()
+    span = cloud._table_span(lines, "secrets")
+    line = _secret_line(name, reference)
+    if span is not None:
+        lines.insert(span[1], line)
+    else:
+        lines += [*([""] if lines else []), "[secrets]", line]
+    result = "\n".join(lines) + "\n"
+    try:
+        after = tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        after = {}
+    if after != {**before, "secrets": {**before.get("secrets", {}), name: reference}}:
+        raise ChecksFailed(f"cannot change [secrets] safely; add {line} by hand")
+    return result
+
+
+_DEFAULT_TOKEN_SECRET = "github_token"  # noqa: S105 - the name of a host.toml secret, not a token
+
+
+def _plan_worker(
+    config_api_url: str,
+    host_config_path: str | os.PathLike[str] | None,
+    name: str,
+    reference: str,
+) -> tuple[str, Path | None, str | None, str | None]:
+    """What to do with this machine's ``host.toml``: ``(state, file, new text, note)``.
+
+    ``state`` is ``added`` (``new text`` is the file to write), ``present`` or ``manual`` (the
+    file is missing, unreadable, of another Bridge or not editable: ``note`` says what to add).
+    """
+    named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
+    host_file = Path(named).expanduser() if named else paths.config_dir() / "host.toml"
+    manual = (
+        "each worker that publishes needs its own token in its host.toml [secrets]: add "
+        f"{_secret_line(name, reference)} there (the token, on that machine)"
+    )
+    if not host_file.exists():
+        return "manual", None, None, manual
+    try:
+        host = load_host_config(host_file)
+    except ConfigError:
+        return "manual", None, None, manual
+    if host.bridge.api_url.rstrip("/") != config_api_url.rstrip("/"):
+        return "manual", None, None, manual
+    if name in host.secrets or _DEFAULT_TOKEN_SECRET in host.secrets:
+        return "present", host_file, None, None
+    try:
+        new = _with_secret(host_file.read_text(encoding="utf-8"), name, reference)
+    except (ChecksFailed, OSError) as error:
+        return "manual", None, None, f"{manual} ({host_file} was not changed: {error})"
+    return "added", host_file, new, None
+
+
 def connect_github(
     token: str,
     *,
@@ -191,6 +275,8 @@ def connect_github(
     repos: Sequence[str] = (),
     force: bool = False,
     keyring: bool = False,
+    worker_token: bool = True,
+    host_config_path: str | os.PathLike[str] | None = None,
 ) -> ConnectView:
     """Check ``token`` with GitHub, store it and add ``[publishers.<name>]`` to ``torca.toml``.
 
@@ -199,6 +285,10 @@ def connect_github(
     never changed. Raises :class:`InvalidInput`, :class:`~torca.control.PolicyRefused` (something
     exists and ``force`` is not set), :class:`~torca.control.ChecksFailed` and
     :class:`~torca.config.load.ConfigError`.
+
+    With ``worker_token`` (the default), a ``host.toml`` of this machine whose worker uses this
+    Bridge and has no token for the publisher gets the same reference under ``[secrets]``; both
+    files are written or neither.
     """
     token = token.strip()
     _check_input(token, name, api_url, repos)
@@ -235,33 +325,56 @@ def connect_github(
         stored = "keyring entry" if keyring else "secret file"
         warnings += _table_warnings(existing, reference, api_url, stored)
 
-    if keyring:
-        try:
-            _keyring_store(name, token)
-            if new_config is not None:
-                _write_config(source, new_config)
-        except BaseException:
-            _keyring_restore(name, previous)
-            raise
-        return ConnectView(
-            name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+    state, host_file, new_host, note = "skipped", None, None, None
+    if worker_token:
+        state, host_file, new_host, note = _plan_worker(
+            config.prefect.api_url, host_config_path, name, reference
         )
 
-    secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    secret.parent.chmod(0o700)
-    had_secret = os.path.lexists(secret)
-    _write_atomic(secret, f"{token}\n".encode(), 0o600)
-    if new_config is not None:
-        try:
-            _write_config(source, new_config)
-        except BaseException:
-            if not had_secret:
-                secret.unlink(missing_ok=True)
-            raise
-
-    return ConnectView(
-        name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+    view = ConnectView(
+        name=name,
+        secret_path=location,
+        checked_repos=list(repos),
+        warnings=warnings,
+        worker=state,
+        worker_host_config=str(host_file) if host_file is not None else None,
+        worker_note=note,
     )
+
+    old_config = source.read_bytes() if source.exists() else None
+    had_secret = os.path.lexists(secret)
+    undo: list[Callable[[], None]] = []
+    try:
+        if keyring:
+            undo.append(lambda: _keyring_restore(name, previous))
+            _keyring_store(name, token)
+        else:
+            secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            secret.parent.chmod(0o700)
+            old_secret = secret.read_bytes() if had_secret else None
+            _write_atomic(secret, f"{token}\n".encode(), 0o600)
+            undo.append(lambda: _restore_file(secret, old_secret, 0o600))
+        if new_config is not None:
+            _write_config(source, new_config)
+            undo.append(lambda: _restore_file(source.resolve(), old_config, 0o600))
+        if new_host is not None and host_file is not None:
+            from torca.control import cloud
+
+            cloud.replace_checked(host_file, new_host, load_host_config)
+    except BaseException:
+        for step in reversed(undo):
+            with contextlib.suppress(Exception):
+                step()
+        raise
+    return view
+
+
+def _restore_file(path: Path, old: bytes | None, mode: int) -> None:
+    """Put back what ``path`` held before: the bytes, or no file."""
+    if old is None:
+        path.unlink(missing_ok=True)
+    else:
+        _write_atomic(path, old, stat.S_IMODE(path.stat().st_mode) if path.exists() else mode)
 
 
 # ------------------------------------------------------------------------------- GitHub App

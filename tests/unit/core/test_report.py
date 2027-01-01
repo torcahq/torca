@@ -15,6 +15,7 @@ from torca_testing.fake_prefect_io import FakePrefectIO
 from torca import queue_store
 from torca.config.resolve import resolve_job
 from torca.config.schema import TorcaConfig
+from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_PAUSED, DECLINE_SCOPE_HOST, JobResult, VerifyResult
 from torca.contracts.parts import ItemRef, QuotaKind, QuotaSignal, QuotaWindow, Usage
 from torca.core.report import (
@@ -29,10 +30,11 @@ from torca.core.report import (
     report_pass,
     requeue_claim_id,
 )
+from torca.flows.job import no_token_hint
 from torca.machines import MACHINES_VARIABLE, MachinesEnvelope
 from torca.model import ItemState, Outcome, PauseReason, WorkItem, job_key
 from torca.plugins import TrackerUnavailable
-from torca.policy import HOST_LOST_DETAIL
+from torca.policy import HOST_LOST_DETAIL, PUBLISHER_AUTH_DETAIL
 from torca.prefect_io import StateType
 from torca.store import DB_NAME, Store
 from torca.trackers.tickets import TicketsTracker
@@ -981,3 +983,30 @@ def _verdict(env: Env) -> str | None:
     ticket = env.store.get_ticket(1)
     assert ticket is not None
     return ticket.verdict
+
+
+def test_a_missing_token_is_told_apart_from_a_refused_one(tmp_path: Path) -> None:
+    missing = no_token_hint("worker-1", "api")
+    assert missing.startswith("no token")
+    texts = {}
+    for label, detail in (
+        ("missing", f"{PUBLISHER_AUTH_DETAIL} {missing}"),
+        ("refused", f"{PUBLISHER_AUTH_DETAIL} GitHub answered 401 for GET /user"),
+    ):
+        env = _env(tmp_path / label)
+        env.report(_result(Outcome.AUTH_EXPIRED, cause=Cause.PUBLISHER_AUTH, detail=detail))
+        (pause,) = env.io.read_pauses().pauses
+        (notice,) = env.notifier.sent()
+        comments = [e.body for e in env.store.ticket_events(1) if e.kind == "comment"]
+        texts[label] = (pause.note, notice.body_md, comments[0])
+    note, body, comment = texts["missing"]
+    assert "has no token" in note
+    assert "rejected" not in note
+    assert body == "The worker had no token for the publisher."
+    assert "had no token" in comment
+    assert "rejected" not in comment
+    note, body, comment = texts["refused"]
+    assert "rejected its token" in note
+    assert "rejected" in body
+    assert "rejected" in comment
+    assert "no token" not in note + body + comment

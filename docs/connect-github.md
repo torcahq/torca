@@ -30,7 +30,8 @@ pushes to, and no admin rights.
 | `--repo OWNER/NAME` | also check that the token can push to this repository; repeatable; warns on admin rights |
 | `--force` | replace the stored token; an existing table is left as it is |
 | `--keyring` | store the token in the OS keyring instead of a file (see [below](#file-or-keyring)) |
-| `--json` | print `name`, `secret_path`, `checked_repos` and `warnings` |
+| `--no-worker-token` | leave this machine's `host.toml` alone (see [below](#the-worker-needs-the-token-too)) |
+| `--json` | print `name`, `secret_path`, `checked_repos`, `warnings`, `worker` (`added`, `present`, `skipped` or `manual`), `worker_host_config` and `worker_note` |
 
 Without `--repo` only the token's validity is checked, not what it may do.
 
@@ -49,6 +50,36 @@ token = "file:/home/<user>/.config/torca/secrets/github-gh.token"
 
 Nothing is written if a check fails (exit 4). An existing table or secret file is refused without `--force`
 (exit 5). To replace an expired token, run the command again with `--force` and the same `--name`.
+
+## The worker needs the token too
+
+The Bridge reads with the token in `torca.toml`, but the worker that publishes (pushes the branch, opens the pull
+request) reads its own token from `[secrets]` in its `host.toml`: the entry named like the publisher, else
+`github_token`. So after the Bridge's token is stored, `connect github` looks at this machine's `host.toml`:
+
+- If its worker uses this Bridge (`[bridge] api_url`) and has neither an entry named like the publisher nor
+  `github_token`, the same reference (`file:` or `keyring:`) is added as `[secrets] <name>`, your comments and
+  layout kept, and one line says so. An existing entry is never changed. Both files are written, or neither: if
+  `host.toml` cannot be written the command fails and leaves `torca.toml` and the secret as they were.
+- `--no-worker-token` leaves `host.toml` alone.
+- With no `host.toml` here, or one for another Bridge, it prints one line instead: each worker that publishes needs its
+  own token in its `host.toml` `[secrets]`, with the line to add (`gh = "file:..."`, a file on that machine that holds
+  the token). The `--json` fields are `worker` and `worker_note`.
+
+A worker without a token fails its run with `publisher auth: no token: the worker <host> has no GitHub token; add
+github_token = "file:..." under [secrets] in its host.toml, then torca resume repo:<name>`. The repository is paused
+("has no token", not "rejected its token") until you resume it. A GitHub App needs none of this: see
+[github-app.md](github-app.md#workers-without-a-github-token).
+
+## Next
+
+On a machine that runs `torca up`, and when this is the only publisher:
+
+```sh
+torca ticket add "TITLE" --repo OWNER/NAME
+```
+
+registers the repository with the ticket. With several publishers add `--publisher <name>`.
 
 ## File or keyring
 
