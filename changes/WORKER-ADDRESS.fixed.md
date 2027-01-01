@@ -1,0 +1,1 @@
+`torca up` says so when the worker of its own machine connects to another address than this Bridge, for example after `torca up --bind` with a new one. Before, it said `worker: running` while that worker took no jobs.

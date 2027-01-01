@@ -33,7 +33,13 @@ from torca import bridge, paths, prefect_server
 from torca.cloud.loop import LOCK_FILE as CONNECTOR_LOCK
 from torca.cloud.state import STATE_FILE as CONNECTOR_STATE
 from torca.cloud.state import load_state
-from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
+from torca.config.load import (
+    CONFIG_VAR,
+    HOST_CONFIG_VAR,
+    ConfigError,
+    load_config,
+    load_host_config,
+)
 from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
 from torca.control import PrefectUnavailable, ViewModel
@@ -333,6 +339,21 @@ def _host_config_file(host_config_path: Path | None) -> Path:
     return Path(named).expanduser() if named else paths.config_dir() / "host.toml"
 
 
+def _other_bridge_note(host_file: Path, api_url: str) -> str | None:
+    """Why this machine's worker takes no job of this Bridge: ``host.toml`` names another address,
+    as after ``torca up --bind`` with a new one."""
+    if not host_file.exists():
+        return None
+    theirs = load_host_config(host_file).bridge.api_url
+    if _same(theirs, api_url):
+        return None
+    return (
+        f"the worker of this machine connects to {theirs}, not to this Bridge ({api_url}), and "
+        f"takes no job from it; change [bridge] api_url in {host_file}, then run `torca down` and "
+        "`torca up`"
+    )
+
+
 # ------------------------------------------------------------------------------------- up
 
 
@@ -524,6 +545,10 @@ def up(
             started.append((worker_child, popen))
             _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
             worker_state = "started"
+
+        # with a gateway the worker may use that address
+        if worker and not gateway_on and (note := _other_bridge_note(host_file, api_url)):
+            notes.append(note)
 
         web_child = _Child("web", ("web", "run"), state)
         web_state = _start_web(cfg, web_child, env, web, foreground, started, notes)

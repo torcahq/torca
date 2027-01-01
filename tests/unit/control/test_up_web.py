@@ -286,3 +286,15 @@ def test_cli_lines_and_json(tmp_path: Path, world: _World) -> None:
 
     for output in (shown.output, as_json.output, off.output):
         assert TOKEN not in output
+
+
+def test_a_worker_with_another_address_gets_a_note(tmp_path: Path) -> None:
+    """`torca up --bind` moves the server; a host.toml with the old address must not go unsaid."""
+    host = tmp_path / "host.toml"
+    assert up._other_bridge_note(host, "http://127.0.0.1:4210/api") is None
+    host.write_text('name = "a"\n\n[bridge]\napi_url = "http://127.0.0.1:4210/api"\n')
+    assert up._other_bridge_note(host, "http://127.0.0.1:4210/api/") is None
+    note = up._other_bridge_note(host, "http://192.0.2.10:4210/api")
+    assert note is not None
+    assert "http://127.0.0.1:4210/api" in note
+    assert str(host) in note
