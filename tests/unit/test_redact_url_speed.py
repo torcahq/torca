@@ -126,7 +126,9 @@ def test_stream_equals_the_full_pattern(text: str, cuts: list[int], hold: int) -
     out = _stream(r, text, cuts, hold)
     with _full_pattern_only():
         assert out == _stream(r, text, cuts, hold)
-    if hold >= 128:  # longer than every planted secret (a shorter hold may cut one, as before)
+    # A secret longer than the hold may be cut, as documented. One can be longer than any piece: a
+    # BEGIN line without its END matches up to the END of a later key.
+    if hold > max((len(m.group(0)) for m in r.pattern.finditer(text)), default=0):
         assert out == r.redact(text)
 
 

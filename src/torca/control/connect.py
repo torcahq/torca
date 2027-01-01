@@ -25,7 +25,7 @@ from torca.config.load import (
     load_config,
     load_host_config,
 )
-from torca.config.schema import PublisherConfig
+from torca.config.schema import HostBridge, PublisherConfig
 from torca.config.secrets import SecretError, SecretResolver, import_keyring
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
@@ -232,16 +232,27 @@ def _with_secret(text: str, name: str, reference: str) -> str:
 _DEFAULT_TOKEN_SECRET = "github_token"  # noqa: S105 - the name of a host.toml secret, not a token
 
 
+def _default_worker_here(api_url: str, state_dir: Path) -> bool:
+    """True while a worker without a ``host.toml`` runs on this machine for the Bridge at
+    ``api_url``: it uses the default address."""
+    from torca.control.up import WATCHKEEPER_LOCK, lock_held
+
+    default = HostBridge().api_url
+    return api_url.rstrip("/") == default.rstrip("/") and lock_held(state_dir / WATCHKEEPER_LOCK)
+
+
 def _plan_worker(
     config_api_url: str,
     host_config_path: str | os.PathLike[str] | None,
     name: str,
     reference: str,
+    state_dir: Path,
 ) -> tuple[str, Path | None, str | None, str | None]:
     """What to do with this machine's ``host.toml``: ``(state, file, new text, note)``.
 
-    ``state`` is ``added`` (``new text`` is the file to write), ``present`` or ``manual`` (the
-    file is missing, unreadable, of another Bridge or not editable: ``note`` says what to add).
+    ``state`` is ``added`` (``new text`` is the file to write, a new one when this machine's worker
+    runs without), ``present`` or ``manual`` (no worker here, or its file is unreadable, of another
+    Bridge or not editable: ``note`` says what to add).
     """
     named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
     host_file = Path(named).expanduser() if named else paths.config_dir() / "host.toml"
@@ -250,7 +261,13 @@ def _plan_worker(
         f"{_secret_line(name, reference)} there (the token, on that machine)"
     )
     if not host_file.exists():
-        return "manual", None, None, manual
+        if not _default_worker_here(config_api_url, state_dir):
+            return "manual", None, None, manual
+        from torca.control.up import HOST_TEMPLATE
+
+        # `torca up` on the default address starts a worker without a host.toml: make one.
+        new = HOST_TEMPLATE.format(api_url=config_api_url)
+        return "added", host_file, _with_secret(new, name, reference), None
     try:
         host = load_host_config(host_file)
     except ConfigError:
@@ -328,7 +345,7 @@ def connect_github(
     state, host_file, new_host, note = "skipped", None, None, None
     if worker_token:
         state, host_file, new_host, note = _plan_worker(
-            config.prefect.api_url, host_config_path, name, reference
+            config.prefect.api_url, host_config_path, name, reference, paths.state_dir()
         )
 
     view = ConnectView(
@@ -360,6 +377,8 @@ def connect_github(
         if new_host is not None and host_file is not None:
             from torca.control import cloud
 
+            if not host_file.exists():
+                undo.append(lambda: host_file.unlink(missing_ok=True))
             cloud.replace_checked(host_file, new_host, load_host_config)
     except BaseException:
         for step in reversed(undo):

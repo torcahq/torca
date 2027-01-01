@@ -62,7 +62,9 @@ request) reads its own token from `[secrets]` in its `host.toml`: the entry name
   layout kept, and one line says so. An existing entry is never changed. Both files are written, or neither: if
   `host.toml` cannot be written the command fails and leaves `torca.toml` and the secret as they were.
 - `--no-worker-token` leaves `host.toml` alone.
-- With no `host.toml` here, or one for another Bridge, it prints one line instead: each worker that publishes needs its
+- If there is no `host.toml` but a worker of this Bridge runs here (plain `torca up` starts one on the default address),
+  a `host.toml` with the Bridge's address and the token's reference is made.
+- With no worker here, or a `host.toml` for another Bridge, it prints one line instead: each worker that publishes needs its
   own token in its `host.toml` `[secrets]`, with the line to add (`gh = "file:..."`, a file on that machine that holds
   the token). The `--json` fields are `worker` and `worker_note`.
 

@@ -1,5 +1,6 @@
 """``torca connect github`` gives this machine's worker the token too (CONNECT-WORKER-TOKEN)."""
 
+import fcntl
 import json
 import os
 import tomllib
@@ -10,6 +11,7 @@ import pytest
 import respx
 from typer.testing import CliRunner, Result
 
+from torca import paths
 from torca.cli.main import app
 
 API = "https://api.github.com"
@@ -92,6 +94,51 @@ def test_no_host_toml(config_folder: Path, github: None) -> None:
     assert shown["worker_host_config"] is None
     assert f'gh = "{reference(config_folder)}"' in shown["worker_note"]
     assert not (config_folder / "host.toml").exists()
+
+
+@pytest.fixture
+def running_worker() -> Iterator[None]:
+    """A worker that `torca up` started: it holds its lock and has no host.toml."""
+    folder = paths.state_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "watchkeeper.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def test_a_running_worker_without_host_toml_gets_one(
+    config_folder: Path, github: None, running_worker: None
+) -> None:
+    result = run("--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["worker"] == "added"
+    made = tomllib.loads((config_folder / "host.toml").read_text())
+    assert made["secrets"] == {"gh": reference(config_folder)}
+    assert made["bridge"]["api_url"] == "http://127.0.0.1:4210/api"
+
+
+def test_a_running_worker_of_another_address_gets_no_file(
+    config_folder: Path, github: None, running_worker: None
+) -> None:
+    (config_folder / "torca.toml").write_text('[prefect]\napi_url = "http://127.0.0.1:4399/api"\n')
+    result = run("--json")
+    assert json.loads(result.stdout)["worker"] == "manual"
+    assert not (config_folder / "host.toml").exists()
+
+
+def test_a_failure_leaves_no_new_host_toml(
+    config_folder: Path, github: None, running_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from torca.control import cloud
+
+    def half(source: Path, *args: object) -> None:
+        source.write_text("half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cloud, "replace_checked", half)
+    before = files(config_folder)
+    assert run().exit_code == 1
+    assert files(config_folder) == before
 
 
 def test_no_worker_token(config_folder: Path, github: None) -> None:
