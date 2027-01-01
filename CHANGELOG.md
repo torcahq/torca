@@ -6,6 +6,24 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.12.0 (2027-01-01)
+
+## Added
+
+- The docs now say that you can host the web app yourself: `docs/cloud.md` is the guide to connecting torca webOS (or a hosted web app) with `torca web ...`, explains the address rule (`http://127.0.0.1:3310` on the Bridge machine, `https://` for any other), and says the Bridge needs Linux or WSL2. New example unit `docs/examples/systemd/torca-web.service` for `torca web run` (not needed with `torca up`), the README and the team quickstart mention torca webOS, and the install line in `docs/operations.md` is the PyPI one (`torca-cli`). (WEB-DOCS)
+- `torca web` is the documented name of the `torca cloud` commands (`connect`, `status`, `accept`, `share`, `disconnect`, `run`); `torca cloud` keeps working without a warning and shows in the help as the older name. Help texts and messages name "a torca web app (your own torca webOS, or a hosted one)", and after a successful `torca web connect` the output says what to do next (`torca web run`, or `torca up`). Files, the `[cloud]` table, `TORCA_CLOUD_URL`, JSON output and the protocol name do not change. (WEB-NAME)
+- `torca up` also starts `torca web run` when `[cloud]` is configured (pid file `web.pid` and log `web.log` beside the others), and `torca down` stops it when `torca up` started it. `--foreground` covers it, `--no-web` leaves it out, and a connector that already runs (also one run by a service) is not started twice. A connector that fails to start never stops the Bridge or the worker: `up` prints a note with the log's path. The output gets a `web app:` line, and the JSON view the new fields `web` and `web_url`; `torca down` lists the connector only when it stopped it. (WEB-UP)
+
+## Fixed
+
+- `torca connect github` now also gives this machine's worker the token: when `host.toml` uses this Bridge and has neither a `[secrets]` entry named like the publisher nor `github_token`, the same `file:` or `keyring:` reference is added there (comments and layout kept, an existing entry never changed, both files written or neither; a worker that `torca up` runs without a `host.toml` gets one); `--no-worker-token` skips it, and with no usable `host.toml` one line says what each worker needs. `--json` has `worker`, `worker_host_config` and `worker_note`. A worker without a token now fails with `publisher auth: no token: the worker <host> has no GitHub token; add github_token = "file:..." under [secrets] in its host.toml, then torca resume repo:<name>`, and the pause note, the ticket comment and the notice say "has no token" instead of "rejected its token" (the latter only when the forge refused one). The config comment of `torca up` names `[repos.<name>]`, and the last line of `connect github` says `torca ticket add "TITLE" --repo OWNER/NAME`. (CONNECT-WORKER-TOKEN) (CONNECT-WORKER-TOKEN)
+- A runner that cannot tell whether it is logged in, such as the `shell` runner, no longer counts as logged out. Before, its tickets waited forever with "runner … logged out on every host". (RUNNER-LOGIN)
+- `torca up` says when an agent is missing or not logged in on this machine and what to run, and a worker notices a new login within about a minute instead of up to ten. `torca up --bind` with another address now changes `api_url` in `torca.toml`, and in `host.toml` when this machine's worker used the old one (it is refused while torca still runs on the old address), and starts the worker there. The `torca worker join` line is printed only when other machines can reach the server; in `torca up --json`, `join_command` is `null` until then. (UP-FIRST-RUN) (UP-FIRST-RUN)
+- `torca up` on a new installation makes the Bridge's store before it starts the Bridge, so the web connector finds it. Before, the connector exited when `torca web connect` was followed by `torca up` within the Bridge's first minute. (WEB-STORE)
+- After `torca up --bind` with a new address, `torca up` says so when the worker of the same machine still connects to loopback, where the server no longer listens. Before, it said `worker: running` while that worker took no jobs. (WORKER-ADDRESS)
+- On WSL the `torca worker join` command that `torca up` prints for its own machine includes the `--limit` that WSL requires, and the error without it says what to add. (WSL-JOIN)
+
+
 # torca 1.11.1 (2026-12-31)
 
 ## Fixed
