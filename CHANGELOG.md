@@ -6,6 +6,13 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.12.1 (2027-01-01)
+
+## Changed
+
+- torca is licensed under the GNU Affero General Public License, version 3 (AGPL-3.0). Version 1.12.0 and earlier ones stay available under Apache-2.0. For other terms, write to hello@torcahq.com. (AGPL-LICENSE)
+
+
 # torca 1.12.0 (2027-01-01)
 
 ## Added
