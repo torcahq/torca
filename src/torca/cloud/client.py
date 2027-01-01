@@ -213,7 +213,7 @@ def _unauthorized(reason: str) -> Unauthorized:
     return Unauthorized(
         "the service refused the token (unknown, revoked or expired)"
         + (f": {reason}" if reason else "")
-        + ". Create a new token in the UI and run 'torca cloud connect'",
+        + ". Create a new token in the UI and run 'torca web connect'",
         code=RefusalCode.UNAUTHORIZED,
         status=401,
     )
@@ -228,7 +228,7 @@ def _refused(call: str, status: int, answer: RefusalAnswer) -> CallError:
         if code == RefusalCode.OTHER_INSTALLATION:
             text = (
                 "this token belongs to another installation; create a token for this Bridge "
-                "and run 'torca cloud connect'"
+                "and run 'torca web connect'"
             )
         else:
             text = (

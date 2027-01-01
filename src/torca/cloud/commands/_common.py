@@ -35,7 +35,7 @@ def sentence(text: str) -> str:
 def writable_store() -> Iterator[None]:
     """Let the ``torca.control`` call open the Bridge's store for writing.
 
-    ``torca cloud run`` opens every store read-only (:func:`torca.store.set_read_only`); a ticket
+    ``torca web run`` opens every store read-only (:func:`torca.store.set_read_only`); a ticket
     request is its one change of tickets, made by the same function as the command.
     """
     before = is_read_only()

@@ -1,4 +1,4 @@
-"""``torca cloud connect/status/accept/share/disconnect`` (R3-CLOUDCFG, SPEC-R3-UI §4)."""
+"""``torca web connect/status/accept/share/disconnect`` (R3-CLOUDCFG, SPEC-R3-UI §4)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import stat
 from pathlib import Path
 
+import click
 import httpx
 import pytest
 import respx
@@ -69,12 +70,12 @@ def service(monkeypatch: pytest.MonkeyPatch) -> StubService:
     return stub
 
 
-def run(*args: str, input: str | None = None) -> Result:
-    return CliRunner().invoke(app, ["cloud", *args], input=input)
+def run(*args: str, input: str | None = None, name: str = "web") -> Result:
+    return CliRunner().invoke(app, [name, *args], input=input)
 
 
-def connect(*args: str) -> Result:
-    return run("connect", "--url", URL, "--token", "-", *args, input=f"{TOKEN}\n")
+def connect(*args: str, name: str = "web") -> Result:
+    return run("connect", "--url", URL, "--token", "-", *args, input=f"{TOKEN}\n", name=name)
 
 
 def everything(*folders: Path) -> dict[str, bytes]:
@@ -190,7 +191,7 @@ def test_no_cloud_table_no_connection(config_folder: Path, service: StubService)
     assert load_config().cloud is None
     result = run("status")
     assert result.exit_code == 0
-    assert result.stdout == "not connected to torca Cloud\n"
+    assert result.stdout == "not connected to a torca web app\n"
     assert json.loads(run("status", "--json").stdout)["connected"] is False
     assert run("accept", "tickets").exit_code == 6
     assert run("disconnect").exit_code == 6
@@ -339,3 +340,69 @@ def test_connect_says_bye_after_its_check(config_folder: Path, service: StubServ
     """The check's hello registers a throwaway instance; bye frees it for `cloud run`."""
     assert connect().exit_code == 0
     assert [c[0] for c in service.calls] == ["open", "hello", "bye"]
+
+
+def _outcome(name: str, folder: Path) -> list[tuple[int, str]]:
+    """Every subcommand under ``name``, against a folder of its own: exit code and output."""
+    results = []
+    for args in (
+        ["connect", "--url", URL, "--token", "-", "--accept", "tickets", "--json"],
+        ["status", "--json"],
+        ["accept", "author", "--json"],
+        ["share", "logs", "--json"],
+        ["share", "logs", "--remove", "--json"],
+        ["status"],
+        ["disconnect", "--json"],
+        ["status", "--json"],
+    ):
+        result = run(*args, input=f"{TOKEN}\n", name=name)
+        results.append((result.exit_code, result.stdout.replace(str(folder), "<folder>")))
+    return results
+
+
+def test_web_and_cloud_give_the_same_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: StubService
+) -> None:
+    outcomes = {}
+    for name in ("web", "cloud"):
+        folder = tmp_path / name
+        monkeypatch.setenv("TORCA_CONFIG_DIR", str(folder))
+        monkeypatch.setenv("TORCA_STATE_DIR", str(folder / "state"))
+        monkeypatch.setenv("TORCA_DATA_DIR", str(folder / "data"))
+        outcomes[name] = _outcome(name, folder)
+    assert outcomes["web"] == outcomes["cloud"]
+    assert all(code == 0 for code, _ in outcomes["web"][:5])
+
+
+def test_cloud_is_shown_as_the_older_name() -> None:
+    result = CliRunner().invoke(app, ["--help"])
+    lines = click.unstyle(result.output).splitlines()  # CI turns colours on
+    web = next(line for line in lines if " web " in line)
+    cloud = next(line for line in lines if " cloud " in line)
+    assert "Connect this Bridge to a torca web app" in web
+    assert "older name of 'torca web'" in cloud
+    assert CliRunner().invoke(app, ["cloud", "status"]).stderr == ""
+
+
+@pytest.mark.parametrize("name", ["web", "cloud"])
+def test_connect_says_what_to_do_next(config_folder: Path, service: StubService, name: str) -> None:
+    result = connect(name=name)
+    assert result.exit_code == 0, result.output
+    assert cli_cloud.NEXT_STEP in result.stdout
+    assert "'torca web run'" in cli_cloud.NEXT_STEP
+    assert "'torca up'" in cli_cloud.NEXT_STEP
+
+
+@pytest.mark.parametrize("flags", [["--json"], ["--quiet"]])
+def test_connect_next_step_not_in_json_or_quiet(
+    config_folder: Path, service: StubService, flags: list[str]
+) -> None:
+    result = CliRunner().invoke(
+        app,
+        [*flags, "web", "connect", "--url", URL, "--token", "-"],
+        input=f"{TOKEN}\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "Next:" not in result.output
+    result = CliRunner().invoke(app, ["web", "status", "--json"])
+    assert "Next:" not in result.output

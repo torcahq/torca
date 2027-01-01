@@ -1,6 +1,6 @@
 # The torca Cloud protocol, `torca.cloud/1`
 
-The connector on a Bridge (`torca cloud run`) talks to torca Cloud with this protocol. This page is for
+The connector on a Bridge (`torca web run`) talks to torca Cloud with this protocol. This page is for
 people who build or check another side of it: the service, a fake, a proxy. The models live in
 `src/torca/contracts/cloud/`, the JSON Schema in [`schemas/cloud-1.json`](schemas/cloud-1.json), and
 golden examples for every message in `tests/contracts/cloud/`.
@@ -535,7 +535,7 @@ Examples (`tests/contracts/cloud/signing.json` has more):
 ## What is signed
 
 Requests are signed with Ed25519 by the service and checked by the Bridge against keys pinned at
-`torca cloud connect` (SPEC-R3-UI §7.2). The signed bytes are:
+`torca web connect` (SPEC-R3-UI §7.2). The signed bytes are:
 
 ```
 prefix || canonical_json(object without its top-level "signature" member)
@@ -570,7 +570,7 @@ torca.cloud/1 request
 **Key change.** `hello_answer.keys` lists the current key and, when one is planned, the next. The next
 key carries `signed_by` (the current key id) and `signature` over the `key` prefix and the canonical
 JSON of the key object without `signature`. A key that does not chain to a pinned one needs
-`torca cloud connect` again.
+`torca web connect` again.
 
 **Where the primitive comes from.** `torca.contracts.cloud.signing` defines the bytes and the
 `Signer`/`Verifier` interfaces only. torca has no direct dependency that provides Ed25519; choosing

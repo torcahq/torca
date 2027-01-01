@@ -1,4 +1,4 @@
-"""``torca cloud run``: the push loop against the in-memory fake service (R3-ONE-RUN)."""
+"""``torca web run``: the push loop against the in-memory fake service (R3-ONE-RUN)."""
 
 from __future__ import annotations
 
@@ -199,7 +199,7 @@ def test_401_stops_until_connect(
     wait = Waits(5, lambda n: fake.revoke(token.token) if n == 1 else None)
     outcome = connector(fake, token, store, tmp_path, wait).run()
     assert (outcome.code, outcome.reason) == (1, "unauthorized")
-    assert "torca cloud connect" in outcome.message
+    assert "torca web connect" in outcome.message
     assert TOKEN not in outcome.message
     assert [c.call for c in fake.calls] == ["hello", "sync", "sync"]  # no retry, no bye
     assert len(wait.delays) == 1
@@ -210,7 +210,7 @@ def test_401_stops_until_connect(
     assert again.reason == "unauthorized"
     assert fake.calls == []
 
-    # After 'torca cloud connect' with a new token (a new mark), it runs again. The service lets
+    # After 'torca web connect' with a new token (a new mark), it runs again. The service lets
     # the new connector take over once the old one has been quiet for 2 minutes.
     fresh = fake.add_token(bridge_id=token.bridge.bridge_id)
     fake.clock = lambda: datetime.now(UTC) + timedelta(minutes=3)
@@ -500,7 +500,7 @@ def test_run_command_stops_on_401_until_connect(
     fake.fail(401, call="hello")
     result = CliRunner().invoke(app, ["cloud", "run"])
     assert result.exit_code == 1
-    assert "torca cloud connect" in result.output
+    assert "torca web connect" in result.output
     assert TOKEN not in result.output
     calls = len(fake.calls)
 
@@ -508,7 +508,7 @@ def test_run_command_stops_on_401_until_connect(
     assert result.exit_code == 1
     assert len(fake.calls) == calls  # stopped without calling the service
 
-    # 'torca cloud connect' pins keys again: a new mark, so the connector calls the service.
+    # 'torca web connect' pins keys again: a new mark, so the connector calls the service.
     keys_file = connected / "state" / "cloud-keys.json"
     keys_file.write_text(json.dumps({"pinned_at": "2026-12-17T14:00:00+00:00"}))
     fake.fail(409, call="hello")  # ends the run at once
@@ -527,13 +527,13 @@ def test_run_command_needs_a_cloud_table(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("TORCA_CONFIG_DIR", str(config))
     result = CliRunner().invoke(app, ["cloud", "run"])
     assert result.exit_code != 0
-    assert "torca cloud connect" in result.output
+    assert "torca web connect" in result.output
 
 
 def test_run_command_uses_the_event_allowlist(
     connected: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``torca cloud run`` filters events through the allow-list, not the bare default."""
+    """``torca web run`` filters events through the allow-list, not the bare default."""
     import functools
 
     from torca.cloud import allowlist

@@ -85,7 +85,7 @@ def _log_level_again() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _store_writable_again() -> object:
-    """``torca cloud run`` switches the process's stores to read-only; no test leaks that."""
+    """``torca web run`` switches the process's stores to read-only; no test leaks that."""
     from torca import store
 
     yield
