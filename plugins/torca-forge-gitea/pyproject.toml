@@ -3,7 +3,7 @@ name = "torca-forge-gitea"
 dynamic = ["version"]
 description = ""
 requires-python = ">=3.12"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 dependencies = ["torca-cli"]
 
 # torca finds the forge by this entry point (docs/writing-plugins.md); the name is the `type` of

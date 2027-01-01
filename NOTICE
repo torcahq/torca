@@ -1,4 +1,12 @@
 torca
-Copyright 2026 The torca authors
+Copyright (C) 2026-2027 The torca authors (https://github.com/torcahq/torca)
 
-This product includes software developed by the torca project (https://github.com/torcahq/torca).
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
+License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+the file LICENSE for the terms.
+
+Additional term under section 7(e) of that license: no rights are granted under trademark law to the names "torca",
+"torca webOS" and "torca HQ" or to their logos.
+
+1.12.0 and earlier versions were released under the Apache License 2.0 and stay available under it.

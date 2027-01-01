@@ -34,10 +34,12 @@ PUBLIC_HOSTS = {
     "json-schema.org",
     "prefect.io",
     "raw.githubusercontent.com",
+    "torcahq.com",
     "www.prefect.io",
 }
 #: GitHub's own committer of commits made in the browser: nobody's address, the same everywhere.
-PUBLIC_EMAILS = {"noreply@github.com"}
+#: And the project's public contact.
+PUBLIC_EMAILS = {"noreply@github.com", "hello@torcahq.com"}
 #: Names that look like hosts but are not: the protocol `torca.cloud/1` and Python module paths.
 NOT_HOSTS = {"torca.cloud", "torca.contracts.cloud"}
 _RESERVED = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net|internal)|localhost)$")
@@ -92,6 +94,7 @@ def test_docs_hygiene(path: Path) -> None:
         "listen on 10.1.2.3",
         "address fd00::12",
         "mail someone@example.org",
+        "mail someone@torcahq.com",
     ],
 )
 def test_hygiene_check_catches(text: str) -> None:

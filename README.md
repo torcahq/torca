@@ -1,7 +1,7 @@
 <p align="center"><img src="https://raw.githubusercontent.com/torcahq/torca/main/docs/assets/banner.png" alt="torca: tickets in, pull requests out. Tickets go to torca, free workers pull them and run Claude, and each result comes back as a pull request waiting for your review." width="100%"></p>
 
 <p align="center">
-  <a href="https://github.com/torcahq/torca/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-0b6e8a"></a>
+  <a href="https://github.com/torcahq/torca/blob/main/LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0b6e8a"></a>
   <a href="https://github.com/torcahq/torca/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/torcahq/torca/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.12 and 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-06222e">
   <a href="https://pypi.org/project/torca-cli/"><img alt="Version on PyPI" src="https://img.shields.io/pypi/v/torca-cli?color=ff2e7e"></a>
@@ -167,4 +167,17 @@ See [CONTRIBUTING.md](https://github.com/torcahq/torca/blob/main/CONTRIBUTING.md
 
 ## License
 
-[Apache-2.0](https://github.com/torcahq/torca/blob/main/LICENSE): free to use, change and host yourself, forever.
+[AGPL-3.0](https://github.com/torcahq/torca/blob/main/LICENSE) (GNU Affero General Public License, version 3): free to use, change and host yourself, forever. If you
+pass torca on, or let others use your changed version over a network, you must offer them its source code under the
+same license. 1.12.0 and earlier versions were released under Apache-2.0 and stay available under it.
+
+### Using torca at work?
+
+Companies can use torca for free under the same license, and you do not need to ask. We would love to hear from you,
+though: [hello@torcahq.com](mailto:hello@torcahq.com).
+
+If the AGPL does not fit your company, or you want to build torca into a product or service of your own without sharing
+your source, write to us for a separate written license. Write to us for support or a custom feature too.
+
+The license does not cover the names. Please do not use "torca", "torca webOS" or "torca HQ", or the logos, for your own
+product or hosted service without our written permission.
