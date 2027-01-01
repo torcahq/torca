@@ -72,7 +72,50 @@ def test_an_existing_entry_is_kept(config_folder: Path, github: None, existing: 
     result = run("--json")
     assert result.exit_code == 0, result.output
     assert host.read_text() == f"[secrets]\n{existing}\n"
-    assert json.loads(result.stdout)["worker"] == "present"
+    shown = json.loads(result.stdout)
+    assert shown["worker"] == "present"
+    assert "keeps its own token" in shown["worker_note"]
+    assert "MINE" not in shown["worker_note"]
+
+
+def test_the_same_entry_says_nothing(config_folder: Path, github: None) -> None:
+    (config_folder / "host.toml").write_text(HOST)
+    assert run().exit_code == 0
+    result = run("--force", "--json")
+    assert result.exit_code == 0, result.output
+    shown = json.loads(result.stdout)
+    assert (shown["worker"], shown["worker_note"]) == ("present", None)
+
+
+@pytest.mark.parametrize("step", ["_write_atomic", "_write_config", "replace_checked"])
+def test_ctrl_c_just_after_a_write_undoes_it(
+    config_folder: Path, github: None, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    from torca.control import cloud, connect
+
+    (config_folder / "host.toml").write_text(HOST)
+    before = files(config_folder)
+    module = cloud if step == "replace_checked" else connect
+    real, calls = getattr(module, step), []
+
+    def write_then_stop(*args: object) -> None:
+        real(*args)
+        calls.append(args)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, step, write_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        connect.connect_github(TOKEN)
+    assert files(config_folder) == before
+
+
+def test_force_replaces_a_dangling_link(config_folder: Path, github: None) -> None:
+    secret = config_folder / "secrets" / "github-gh.token"
+    secret.parent.mkdir()
+    secret.symlink_to("nowhere")
+    assert run("--force").exit_code == 0
+    assert not secret.is_symlink()
 
 
 def test_another_bridge_gets_the_line_to_add(config_folder: Path, github: None) -> None:

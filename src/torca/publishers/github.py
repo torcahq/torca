@@ -228,12 +228,14 @@ class GithubPublisher:
 
     def _secret(self, ref: str, what: str) -> SecretValue:
         if not ref:
-            if self._no_token_hint and what == "token":
+            if self._no_token_hint:
                 raise _auth_error(self._no_token_hint)
             raise _auth_error(f"no {what} is configured for this publisher")
         try:
             return self._resolver.resolve(ref)
         except SecretError as e:
+            if self._no_token_hint:
+                raise _auth_error(f"{self._no_token_hint} ({e})") from e
             raise _auth_error(f"cannot resolve {what}: {e}") from e
 
     def _write_secret(self, repo: RepoRef) -> SecretValue:

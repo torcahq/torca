@@ -59,7 +59,8 @@ request) reads its own token from `[secrets]` in its `host.toml`: the entry name
 
 - If its worker uses this Bridge (`[bridge] api_url`) and has neither an entry named like the publisher nor
   `github_token`, the same reference (`file:` or `keyring:`) is added as `[secrets] <name>`, your comments and
-  layout kept, and one line says so. An existing entry is never changed. Both files are written, or neither: if
+  layout kept, and one line says so. An existing entry is never changed; when it names another token, one
+  line says so. Both files are written, or neither: if
   `host.toml` cannot be written the command fails and leaves `torca.toml` and the secret as they were.
 - `--no-worker-token` leaves `host.toml` alone.
 - If there is no `host.toml` but a worker of this Bridge runs here (plain `torca up` starts one on the default address),

@@ -265,8 +265,14 @@ def test_a_worker_without_a_token_says_what_to_add(tmp_path: Path) -> None:
     assert "torca resume repo:web" in text
 
 
-def test_a_token_in_the_host_is_not_a_missing_one(tmp_path: Path) -> None:
+def test_a_token_the_worker_cannot_read_names_its_entry(tmp_path: Path) -> None:
     host = HostConfig.model_validate({"name": "w1", "secrets": {"github_token": "env:NOPE_X"}})
     publisher = publisher_factory(host, tmp_path)(_spec(None))
     assert isinstance(publisher, GithubPublisher)
-    assert publisher._no_token_hint == ""
+    for read in (publisher._write_secret, publisher._read_secret):
+        with pytest.raises(PublisherAuthError) as raised:
+            read(RepoRef(url=REPO, base_branch="main"))
+        text = str(raised.value)
+        assert text.startswith("publisher auth: no token: the worker w1 cannot read")
+        assert "check github_token under [secrets]" in text
+        assert "torca resume repo:web" in text
