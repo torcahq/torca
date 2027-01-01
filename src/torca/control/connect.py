@@ -274,14 +274,16 @@ def _plan_worker(
         return "manual", None, None, manual
     if host.bridge.api_url.rstrip("/") != config_api_url.rstrip("/"):
         return "manual", None, None, manual
-    if name in host.secrets or _DEFAULT_TOKEN_SECRET in host.secrets:
-        used = host.secrets.get(name) or host.secrets[_DEFAULT_TOKEN_SECRET]
-        entry = name if host.secrets.get(name) else _DEFAULT_TOKEN_SECRET
+    # an empty entry counts as none, as for the worker (torca.flows.job.publisher_factory)
+    entry = next((e for e in (name, _DEFAULT_TOKEN_SECRET) if host.secrets.get(e)), None)
+    if entry is not None:
         kept = (
             f"the worker of this machine keeps its own token ({entry} under [secrets] in "
             f"{host_file}); to use the new one there, set {entry} = {json.dumps(reference)}"
         )
-        return "present", host_file, None, None if used == reference else kept
+        return "present", host_file, None, None if host.secrets[entry] == reference else kept
+    if name in host.secrets:  # empty, and an entry of the user is never changed
+        return "manual", None, None, f"{manual} ({name} in {host_file} is empty)"
     try:
         new = _with_secret(host_file.read_text(encoding="utf-8"), name, reference)
     except (ChecksFailed, OSError) as error:

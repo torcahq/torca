@@ -78,6 +78,26 @@ def test_an_existing_entry_is_kept(config_folder: Path, github: None, existing: 
     assert "MINE" not in shown["worker_note"]
 
 
+def test_an_empty_entry_is_not_a_token(config_folder: Path, github: None) -> None:
+    host = config_folder / "host.toml"
+    host.write_text('[secrets]\ngh = ""\n')
+    result = run("--json")
+    assert result.exit_code == 0, result.output
+    assert host.read_text() == '[secrets]\ngh = ""\n'
+    shown = json.loads(result.stdout)
+    assert shown["worker"] == "manual"
+    assert "is empty" in shown["worker_note"]
+
+
+def test_an_empty_default_entry_does_not_stop_the_new_one(
+    config_folder: Path, github: None
+) -> None:
+    host = config_folder / "host.toml"
+    host.write_text('[secrets]\ngithub_token = ""\n')
+    assert json.loads(run("--json").stdout)["worker"] == "added"
+    assert tomllib.loads(host.read_text())["secrets"]["gh"] == reference(config_folder)
+
+
 def test_the_same_entry_says_nothing(config_folder: Path, github: None) -> None:
     (config_folder / "host.toml").write_text(HOST)
     assert run().exit_code == 0
