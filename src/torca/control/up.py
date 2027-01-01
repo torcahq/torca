@@ -31,6 +31,8 @@ import httpx
 
 from torca import bridge, paths, prefect_server
 from torca.cloud.loop import LOCK_FILE as CONNECTOR_LOCK
+from torca.cloud.state import STATE_FILE as CONNECTOR_STATE
+from torca.cloud.state import load_state
 from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
 from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
@@ -58,7 +60,7 @@ READY_TIMEOUT_S = 120.0
 """How long ``up`` waits for a child to take its lock (the Bridge or the Watchkeeper lock)."""
 
 WEB_SETTLE_S = 10.0
-"""How long ``up`` watches a new connector: started once it holds its lock, failed if it exits."""
+"""How long ``up`` waits for the web app to answer a new connector, or for the connector to exit."""
 
 WATCHKEEPER_LOCK = "watchkeeper.lock"  # torca.host.watchkeeper.INSTANCE_LOCK
 
@@ -100,9 +102,10 @@ class UpView(ViewModel):
     gateway: str = "disabled"
     """``started``, ``running`` or ``disabled`` (``[gateway] enabled`` is false)."""
     web: str = "not configured"
-    """The connector (``torca web run``): ``started``, ``running`` (also one somebody else runs),
-    ``failed`` (it exited at once; a note names the log), ``skipped`` (``--no-web``) or
-    ``not configured`` (no ``[cloud]`` table)."""
+    """The connector (``torca web run``): ``started`` (the web app answered it), ``waiting`` (it
+    runs, but the web app has not answered yet), ``running`` (also one somebody else runs),
+    ``failed`` (it exited, e.g. on a refused token; a note names the log), ``skipped``
+    (``--no-web``) or ``not configured`` (no ``[cloud]`` table)."""
     web_url: str | None = None
     """The ``[cloud] url``; ``None`` when not configured."""
     dashboard_url: str
@@ -515,7 +518,7 @@ def up(
             worker_state = "started"
 
         web_child = _Child("web", ("web", "run"), state)
-        web_state = _start_web(cfg, web_child, env, web, foreground, started, notes, progress)
+        web_state = _start_web(cfg, web_child, env, web, foreground, started, notes)
     except BaseException:
         if foreground:  # detached children that started keep running; `torca up` again resumes
             _stop_started(started)
@@ -582,9 +585,12 @@ def _start_web(
     foreground: bool,
     started: list[tuple[_Child, subprocess.Popen[bytes]]],
     notes: list[str],
-    progress: Callable[[str], None] | None,
 ) -> str:
-    """Start the connector when ``[cloud]`` is configured; never raises for its failure."""
+    """Start the connector when ``[cloud]`` is configured; never raises for its failure.
+
+    Holding its lock says nothing: a refused token ends it just after. It is started once it has
+    saved the web app's answer to its hello.
+    """
     if cfg.cloud is None:
         return "not configured"
     if not wanted:
@@ -592,26 +598,48 @@ def _start_web(
     state = child.state
     if child.running_pid() is not None or lock_held(state / CONNECTOR_LOCK):
         return "running"
+    saved = state / CONNECTOR_STATE
+    before = _stamp(saved)
     try:
         popen = _spawn(child, env, foreground=foreground)
     except OSError as error:
         notes.append(f"the web connector could not be started: {error}; see {child.log_path}")
         return "failed"
     deadline = time.monotonic() + WEB_SETTLE_S
-    while not lock_held(state / CONNECTOR_LOCK):
+    while True:
         code = popen.poll()
         if code is not None:
             child.pid_path.unlink(missing_ok=True)
             notes.append(
                 f"the web connector exited with code {code}; the Bridge and the worker keep "
-                f"running; see {child.log_path}"
+                f"running; see {child.log_path}. If the web app refused the token, make a new one "
+                "there, run 'torca web connect', then 'torca up' again"
             )
             return "failed"
+        if _stamp(saved) != before:
+            now = load_state(saved)
+            if now is not None and now.bridge_id is not None and now.stopped is None:
+                result = "started"
+                break
         if time.monotonic() >= deadline:
+            notes.append(
+                f"{cfg.cloud.url} has not answered yet; the web connector keeps trying; "
+                f"see {child.log_path}"
+            )
+            result = "waiting"
             break
         time.sleep(0.1)
     started.append((child, popen))
-    return "started"
+    return result
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """Changes whenever ``path`` is replaced; ``None`` when it is missing."""
+    try:
+        found = path.stat()
+    except FileNotFoundError:
+        return None
+    return found.st_ino, found.st_mtime_ns
 
 
 def _stop_started(started: Sequence[tuple[_Child, subprocess.Popen[bytes]]]) -> None:

@@ -55,7 +55,7 @@ What `torca up` does, in order:
 6. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
    for other machines. One line says `web app: connected to <url>, sending`, or, without `[cloud]`,
    `web app: not connected` and where to see your tickets in a browser (torca webOS). With `--json` the same facts
-   are the fields `web` (`started`, `running`, `failed`, `skipped` or `not configured`) and `web_url`.
+   are the fields `web` (`started`, `waiting`, `running`, `failed`, `skipped` or `not configured`) and `web_url`.
 
 Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Prefect profile of yours reaches it.
 

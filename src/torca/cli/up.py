@@ -20,6 +20,8 @@ WEBOS_URL = "https://github.com/torcahq/torca-webos"
 def _web_line(view: control.UpView) -> str:
     if view.web_url is None:
         return WEB_OFF.format(url=WEBOS_URL)
+    if view.web == "waiting":
+        return redact(f"web app: {view.web_url} has not answered yet; still trying")
     sending = view.web in ("started", "running")
     return redact(
         f"web app: connected to {view.web_url}, {'sending' if sending else 'not sending'}"
