@@ -433,7 +433,7 @@ def join(
                 (
                     "limit",
                     "--limit is required on WSL: the default (cores // 6) can exhaust "
-                    "the distribution's memory",
+                    "the distribution's memory; add for example --limit 2",
                 )
             ],
         )

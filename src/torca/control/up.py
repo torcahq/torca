@@ -38,6 +38,7 @@ from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
 from torca.control import PrefectUnavailable, ViewModel
 from torca.control import bridge as bridge_control
+from torca.host import capabilities
 from torca.prefect_io import isolated_env
 
 # Process helpers of the server module: the same liveness and group-kill rules for every child.
@@ -511,10 +512,12 @@ def up(
             worker_state = "running"
         elif not host_file.exists() and not _same(api_url, HostBridge().api_url):
             worker_state = "skipped"
+            # `worker join` refuses to guess a limit there
+            limit = " --limit 2" if "wsl" in capabilities.detect() else ""
             notes.append(
                 f"no worker started: there is no {host_file} and its default Bridge address is "
                 f"not {api_url}; run `torca worker join {api_url.removesuffix('/api')} "
-                "--no-service`, then `torca up` again"
+                f"--no-service{limit}`, then `torca up` again"
             )
         else:
             popen = _spawn(worker_child, env, foreground=foreground)
