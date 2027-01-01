@@ -369,26 +369,50 @@ def _other_bridge_note(host_file: Path, bind: str, api_url: str) -> str | None:
     )
 
 
-def _set_api_url(
-    path: Path, table: str, api_url: str, load: Callable[[str], object], notes: list[str]
-) -> None:
-    """Write the new address into ``path`` (``torca.toml`` or ``host.toml``) and say so."""
+def _set_api_urls(
+    edits: Sequence[tuple[Path, str, Callable[[str], object]]], api_url: str, notes: list[str]
+) -> Callable[[], None]:
+    """Write the new address into every ``(file, table, loader)``, or into none of them. Returns
+    what puts the old files back."""
     from torca.control import cloud  # a cycle otherwise: cloud's users import this module
 
-    try:
-        text = cloud.set_api_url(path.read_text(encoding="utf-8"), table, api_url)
-    except ChecksFailed as error:
-        raise ConfigError(path, [(f"{table}.api_url", str(error))]) from None
-    cloud.replace_checked(path, text, load)
-    notes.append(f"set [{table}] api_url to {api_url} in {path}")
+    texts: list[tuple[Path, str, str, str, Callable[[str], object]]] = []
+    for path, table, load in edits:
+        try:
+            old = path.read_text(encoding="utf-8")
+            texts.append((path, table, old, cloud.set_api_url(old, table, api_url), load))
+        except (ChecksFailed, OSError) as error:
+            raise ConfigError(path, [(f"{table}.api_url", str(error))]) from None
+    written: list[tuple[Path, str]] = []
+
+    def undo() -> None:
+        for path, old in written:
+            with contextlib.suppress(OSError):
+                cloud.replace_checked(path, old, lambda _: None)
+        written.clear()
+
+    said = []
+    for path, table, old, new, load in texts:
+        try:
+            cloud.replace_checked(path, new, load)
+        except (ConfigError, OSError) as error:
+            undo()
+            if isinstance(error, ConfigError):
+                raise
+            problem = f"cannot be changed to {api_url}: {error}"
+            raise ConfigError(path, [(f"{table}.api_url", problem)]) from None
+        written.append((path, old))
+        said.append(f"set [{table}] api_url to {api_url} in {path}")
+    notes += said
+    return undo
 
 
 def _move_server(
     path: Path, host_file: Path, cfg: TorcaConfig, bind: str, api_url: str, notes: list[str]
-) -> None:
+) -> Callable[[], None]:
     """``torca up --bind`` with another address than ``torca.toml`` names: change it there, and in
     ``host.toml`` when this machine's worker used the old one. Refused while anything runs, since
-    it would stay on the old address."""
+    it would stay on the old address. Returns what undoes it."""
     data = paths.data_dir(cfg.bridge.data_dir)
     spec = prefect_server.ServerSpec(home=prefect_server.default_home(data), bind=bind)
     running = [
@@ -412,12 +436,22 @@ def _move_server(
                 )
             ],
         )
-    theirs = None
-    if host_file.exists():
-        theirs = load_host_config(host_file).bridge.api_url  # a broken file stops here, unchanged
-    _set_api_url(path, "prefect", api_url, load_config, notes)
-    if theirs is not None and _same(theirs, old):
-        _set_api_url(host_file, "bridge", api_url, load_host_config, notes)
+    edits: list[tuple[Path, str, Callable[[str], object]]] = [(path, "prefect", load_config)]
+    # a broken host.toml stops here, with nothing changed
+    if host_file.exists() and _same(load_host_config(host_file).bridge.api_url, old):
+        edits.append((host_file, "bridge", load_host_config))
+    return _set_api_urls(edits, api_url, notes)
+
+
+def _write_host(host_file: Path, api_url: str, notes: list[str]) -> str | None:
+    """Write a ``host.toml`` with this Bridge's address; the reason when that is not possible."""
+    try:
+        host_file.parent.mkdir(parents=True, exist_ok=True)
+        host_file.write_text(HOST_TEMPLATE.format(api_url=api_url), encoding="utf-8")
+    except OSError as error:
+        return f"{host_file} cannot be written ({error.strerror})"
+    notes.append(f"wrote {host_file}, so that the worker of this machine uses {api_url}")
+    return None
 
 
 def _agent_notes(cfg: TorcaConfig) -> list[str]:
@@ -535,6 +569,8 @@ def up(
     path = config_file(config_path)
     host_file = _host_config_file(host_config_path)
     notes: list[str] = []
+    moving = bind is not None
+    undo_move: Callable[[], None] | None = None
     if external is not None:
         api_url = _api_url(external)
         if bind is not None:
@@ -555,21 +591,16 @@ def up(
     if path.exists():
         current = load_config(path)
         existing = current.prefect.api_url
-        if not _same(existing, api_url) and external is None and bind is not None:
+        if not _same(existing, api_url) and moving and bind is not None:
             if current.gateway.enabled:
                 _check_loopback(bind, path)
-            _move_server(path, host_file, current, bind, api_url, notes)
+            undo_move = _move_server(path, host_file, current, bind, api_url, notes)
         elif not _same(existing, api_url):
-            raise ConfigError(
-                path,
-                [
-                    (
-                        "prefect.api_url",
-                        f"is {existing}, but --external {external} means {api_url}; change one of "
-                        "them (torca up does not change the file for --external)",
-                    )
-                ],
-            )
+            if external is not None:
+                problem = f"--external {external} means {api_url}; change one of them"
+            else:
+                problem = f"the server would answer at {api_url}; write it that way"
+            raise ConfigError(path, [("prefect.api_url", f"is {existing}, but {problem}")])
     else:
         _write_config(path, api_url)
         written = True
@@ -585,7 +616,12 @@ def up(
 
     spec: prefect_server.ServerSpec | None = None
     if bind is not None:  # unset only with --external
-        server, spec = _server(cfg, bind, data, path, foreground=foreground, progress=progress)
+        try:
+            server, spec = _server(cfg, bind, data, path, foreground=foreground, progress=progress)
+        except BaseException:  # the new address cannot be served: keep the one that worked
+            if undo_move is not None:
+                undo_move()
+            raise
     else:
         server = "external"
 
@@ -625,26 +661,27 @@ def up(
             worker_state = "disabled"
         elif worker_child.running_pid() is not None or lock_held(keeper_lock):
             worker_state = "running"
-        elif spec is None and not host_file.exists() and not _same(api_url, HostBridge().api_url):
-            worker_state = "skipped"
-            # `worker join` refuses to guess a limit there
-            limit = " --limit 2" if "wsl" in capabilities.detect() else ""
-            notes.append(
-                f"no worker started: there is no {host_file} and its default Bridge address is "
-                f"not {api_url}; run `torca worker join {api_url.removesuffix('/api')} "
-                f"--no-service{limit}`, then `torca up` again"
-            )
         else:
+            skip = None
             if not host_file.exists() and not _same(api_url, HostBridge().api_url):
-                host_file.parent.mkdir(parents=True, exist_ok=True)
-                host_file.write_text(HOST_TEMPLATE.format(api_url=api_url), encoding="utf-8")
-                notes.append(
-                    f"wrote {host_file}, so that the worker of this machine uses {api_url}"
+                skip = (
+                    f"there is no {host_file} and its default Bridge address is not {api_url}"
+                    if spec is None
+                    else _write_host(host_file, api_url, notes)
                 )
-            popen = _spawn(worker_child, env, foreground=foreground)
-            started.append((worker_child, popen))
-            _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
-            worker_state = "started"
+            if skip is not None:
+                worker_state = "skipped"
+                # `worker join` refuses to guess a limit there
+                limit = " --limit 2" if "wsl" in capabilities.detect() else ""
+                notes.append(
+                    f"no worker started: {skip}; run `torca worker join "
+                    f"{api_url.removesuffix('/api')} --no-service{limit}`, then `torca up` again"
+                )
+            else:
+                popen = _spawn(worker_child, env, foreground=foreground)
+                started.append((worker_child, popen))
+                _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
+                worker_state = "started"
 
         if (
             worker
@@ -653,7 +690,10 @@ def up(
             and (note := _other_bridge_note(host_file, f"{spec.host}:{spec.port}", api_url))
         ):
             notes.append(note)
-        if worker_state in ("started", "running"):
+        # A worker run as a service has an environment of its own, so nothing is said about it.
+        if worker_state == "started" or (
+            worker_state == "running" and worker_child.running_pid() is not None
+        ):
             notes += _agent_notes(cfg)
 
         web_child = _Child("web", ("web", "run"), state)
@@ -667,6 +707,8 @@ def up(
 
     base = api_url.removesuffix("/api")
     join_url = cfg.prefect.ui_url or base
+    if _is_loopback(urlsplit(join_url).hostname or ""):
+        join_url = base  # a dashboard address for this machine says nothing about the server
     reachable = gateway_on or not _is_loopback(urlsplit(join_url).hostname or "")
     if urlsplit(join_url).hostname in ("0.0.0.0", "::"):  # noqa: S104 - every address, none to dial
         join_url = f"http://<this-machine's-address>:{urlsplit(join_url).port}"
@@ -680,7 +722,12 @@ def up(
             "`torca hosts token add <host>` here, then on that host the join line below with "
             "the gateway's public address and that token (TLS ends in front of the gateway)"
         )
-    elif spec is not None and _is_loopback(spec.host):
+    elif not reachable and spec is None:
+        notes.append(
+            f"workers on other machines cannot join yet: {api_url} works on this machine only; "
+            "give --external (and [prefect] api_url) an address that they can reach"
+        )
+    elif not reachable and spec is not None:
         notes.append(
             "workers on other machines cannot join yet: the server answers on this machine only. "
             "To open it on a private network, run `torca down`, then "
