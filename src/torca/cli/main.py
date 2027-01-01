@@ -164,6 +164,7 @@ def command_modules() -> dict[str, Any]:
     """Every module of :mod:`torca.cli` that defines ``app`` is a top-level command of that name.
 
     A new command is a new module: no list here to edit, so parallel changes do not collide.
+    A module may set ``NAMES``, several names for the same group (the first is the documented one).
     Helpers without ``app`` (``common``) and this module are skipped, and so is a module whose
     ``app`` is another command's (``ticket_guide`` imports ``ticket.app`` to add ``ticket guide``;
     importing it is enough).
@@ -177,9 +178,15 @@ def command_modules() -> dict[str, Any]:
         module = importlib.import_module(f"torca.cli.{info.name}")
         command = getattr(module, "app", None)
         if isinstance(command, typer.Typer) and all(m.app is not command for m in found.values()):
-            found[info.name.replace("_", "-")] = module
+            for name in getattr(module, "NAMES", (info.name.replace("_", "-"),)):
+                found[name] = module
     return found
 
 
 for _name, _module in command_modules().items():
-    app.add_typer(_module.app, name=_name)
+    _names = getattr(_module, "NAMES", (_name,))
+    # A group with several names shows the others as the older name of the first.
+    _help = (
+        _module.app.info.help if _name == _names[0] else f"The older name of 'torca {_names[0]}'."
+    )
+    app.add_typer(_module.app, name=_name, help=_help)

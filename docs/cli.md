@@ -27,5 +27,5 @@ They go before the command name.
 
 Old names (`[projects.<name>]`) and settings of removed parts are not errors. They are told in full by
 `torca config validate`, `torca config migrate` and `torca doctor`, and logged once when a long-running service
-starts (`torca bridge run`, `torca worker run`, `torca cloud run`, `torca gateway run`). Every other command says
+starts (`torca bridge run`, `torca worker run`, `torca web run`, `torca gateway run`). Every other command says
 nothing about them. An error in the settings is shown by every command.

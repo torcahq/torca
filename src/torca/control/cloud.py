@@ -1,4 +1,6 @@
-"""``torca cloud``: connect this Bridge to torca Cloud and decide what the service may do.
+"""``torca web`` (older name ``torca cloud``): connect this Bridge to a torca web app.
+
+The commands also decide what the service may do.
 
 The token never lands in ``torca.toml``: :func:`connect_cloud` writes it to ``cloud-token`` next to
 ``torca.toml`` (mode 0600) and puts a ``file:`` reference into the ``[cloud]`` table, as
@@ -495,7 +497,7 @@ def _write_config(source: Path, values: CloudValues | None) -> None:
 
 def _connected(config: TorcaConfig, source: Path) -> CloudConfig:
     if config.cloud is None:
-        raise NotFound(f"no [cloud] table in {source}; run 'torca cloud connect' first")
+        raise NotFound(f"no [cloud] table in {source}; run 'torca web connect' first")
     return config.cloud
 
 
@@ -557,7 +559,7 @@ def say_hello(
     config = load_config(config_path)
     service = service_factory(url, token)
     answer = service.hello(_hello(config))
-    # The check's hello registers a throwaway instance; say bye at once, so `torca cloud run`
+    # The check's hello registers a throwaway instance; say bye at once, so `torca web run`
     # started right after is not refused as "another connector" until that instance times out.
     with contextlib.suppress(ControlError):
         service.bye(Bye(reason="connect check", clock=datetime.now(UTC)))

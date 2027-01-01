@@ -1,4 +1,4 @@
-"""PERF-PASS-TIME: a slow pass of ``torca cloud run`` or of reconcile logs one throttled warning
+"""PERF-PASS-TIME: a slow pass of ``torca web run`` or of reconcile logs one throttled warning
 with its slowest parts; every pass's time is logged at DEBUG. All with a fake monotonic clock."""
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def test_timer_times_a_part_that_raises() -> None:
     assert timer.elapsed() == 2.5
 
 
-# torca cloud run ------------------------------------------------------------------------------
+# torca web run ------------------------------------------------------------------------------
 
 
 class Slow(registry.Collector):

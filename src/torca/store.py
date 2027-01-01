@@ -119,7 +119,7 @@ _read_only = False
 def set_read_only(on: bool = True) -> None:
     """Open every :class:`Store` of this process read-only from now on.
 
-    For a process that only reads another process's store, such as ``torca cloud run`` reading the
+    For a process that only reads another process's store, such as ``torca web run`` reading the
     Bridge's: the file is opened with SQLite's ``mode=ro`` and ``query_only``, never created, never
     migrated and never written (:meth:`Store.transaction` raises). A store whose schema version is
     not this torca's is refused, because reading it with other queries could give wrong answers

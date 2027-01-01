@@ -1,4 +1,4 @@
-"""Read-only store mode (``torca cloud run``): it reads the Bridge's store and never changes it."""
+"""Read-only store mode (``torca web run``): it reads the Bridge's store and never changes it."""
 
 from __future__ import annotations
 

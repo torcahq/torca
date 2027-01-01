@@ -1,4 +1,4 @@
-"""``torca cloud run``: the push loop (R3-ONE-RUN; SPEC-R3-UI §3.4 to 3.6, DESIGN-one-path §4).
+"""``torca web run``: the push loop (R3-ONE-RUN; SPEC-R3-UI §3.4 to 3.6, DESIGN-one-path §4).
 
 One connector per Bridge (an ``flock`` in the state folder). It says ``hello``, then ``sync`` at
 the interval the service gives, and ``bye`` when stopped. Each ``sync`` carries:
@@ -26,7 +26,7 @@ sends, once, the last lines of each run that ends badly; the runs sent are kept 
 
 Failures (SPEC-R3-UI §3.6): network errors, ``5xx`` and redirects are retried after 2, 4, 8 … up
 to 300 s with random spread; ``429`` waits ``retry_after_s``; ``401`` stops, and a restart stays
-stopped until ``torca cloud connect`` stores a token again; ``409`` and ``426`` stop with a message.
+stopped until ``torca web connect`` stores a token again; ``409`` and ``426`` stop with a message.
 """
 
 from __future__ import annotations
@@ -136,7 +136,7 @@ def _no_event_writer(_type: str, _data: dict[str, Any], _key: str) -> None:
 
 
 class AlreadyRunning(RuntimeError):
-    """Another ``torca cloud run`` holds the lock."""
+    """Another ``torca web run`` holds the lock."""
 
 
 @contextlib.contextmanager
@@ -149,7 +149,7 @@ def connector_lock(state_dir: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise AlreadyRunning(
-                f"another 'torca cloud run' is running (it holds {state_dir / LOCK_FILE})"
+                f"another 'torca web run' is running (it holds {state_dir / LOCK_FILE})"
             ) from None
         yield
     finally:
@@ -163,7 +163,7 @@ def backoff_delay(failures: int, rng: random.Random) -> float:
 
 
 EventFilter = Callable[[EventRow], EventRow]
-"""Decides what of an event leaves the Bridge. ``torca cloud run`` passes the allow-list of
+"""Decides what of an event leaves the Bridge. ``torca web run`` passes the allow-list of
 fields per event type (:func:`torca.cloud.allowlist.reduce_event_row`). It reduces an event but
 never drops it: the service's position moves only with the events it receives."""
 
@@ -191,7 +191,7 @@ class Settings:
     queue_actions: bool = False
     """``[cloud] queue_actions``: run the ``queue.*`` requests."""
     keys_file: Path | None = None
-    """The service signing keys pinned at ``torca cloud connect``."""
+    """The service signing keys pinned at ``torca web connect``."""
 
 
 _Final = Literal["done", "refused", "failed", "unknown"]
@@ -371,7 +371,7 @@ class Connector:
                 1,
                 stopped.code,
                 "stopped: the service refused this token at "
-                f"{stopped.at}; run 'torca cloud connect' with a new token, then start again",
+                f"{stopped.at}; run 'torca web connect' with a new token, then start again",
             )
         saved.stopped = None
         self.state = saved
@@ -1014,7 +1014,7 @@ def prepare(config_path: str | os.PathLike[str] | None = None) -> Prepared:
     config = load_config(config_path)
     cloud = config.cloud
     if cloud is None:
-        raise NotFound("no [cloud] table in torca.toml; run 'torca cloud connect' first")
+        raise NotFound("no [cloud] table in torca.toml; run 'torca web connect' first")
     token = SecretResolver().resolve(cloud.token).get_secret_value().strip()
     get_redactor().register(token)
     state_dir = paths.state_dir(config.bridge.state_dir)
