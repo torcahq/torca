@@ -1,0 +1,1 @@
+`torca up` on a new installation makes the Bridge's store before it starts the Bridge, so the web connector finds it. Before, the connector exited when `torca web connect` was followed by `torca up` within the Bridge's first minute.

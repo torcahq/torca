@@ -18,6 +18,7 @@ from torca.cloud.loop import LOCK_FILE
 from torca.cloud.state import STATE_FILE, ConnectorState, Stop, save_state
 from torca.control import bridge as bridge_control
 from torca.control import up
+from torca.store import DB_NAME
 
 TOKEN = "tok-secret-value-123"  # noqa: S105 - a made-up token
 BASE = """\
@@ -138,6 +139,26 @@ def test_configured_and_started_then_second_up(tmp_path: Path, world: _World) ->
     assert second.web == "running"
     assert world.spawned.count(("web", "run")) == 1
     assert (paths.state_dir() / "web.pid").exists()
+
+
+def test_a_new_bridge_has_a_store_before_it_starts(
+    tmp_path: Path, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connector only reads the store and exits without one; the Bridge makes it later."""
+    monkeypatch.setattr(bridge, "bridge_running", lambda data: ("bridge", "run") in world.spawned)
+    found: list[bool] = []
+    spawn = up._spawn
+
+    def look(child: up._Child, env: dict[str, str], *, foreground: bool) -> object:
+        found.append((paths.data_dir() / DB_NAME).is_file())
+        return spawn(child, env, foreground=foreground)
+
+    monkeypatch.setattr(up, "_spawn", look)
+
+    view = up.up(_config(tmp_path), worker=False)
+
+    assert (view.bridge, view.web) == ("started", "started")
+    assert found == [True, True]
 
 
 def test_connector_run_by_something_else(tmp_path: Path, world: _World) -> None:
