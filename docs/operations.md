@@ -37,23 +37,25 @@ torca down                        # stops what `torca up` started
 What `torca up` does, in order:
 
 1. If `~/.config/torca/torca.toml` is missing, it writes a minimal one: a new installation id and `[prefect] api_url`
-   for the address the server listens on. It never edits an existing file: if that file's `api_url` disagrees with
-   `--bind`, it says so and exits with code 2. Without `--bind`, the address comes from the existing `api_url`.
+   for the address the server listens on. Without `--bind`, the address comes from the existing
+   `api_url`. With another `--bind`, it changes `api_url` there, and in `host.toml` when this machine's worker used
+   the old address; while torca still runs on the old address it exits with code 2 and says to run `torca down` first.
 2. It starts the Prefect server (SQLite and logs in `~/.local/share/torca/prefect/`), unless one of torca's is
    already running and healthy, or `--external URL` names a server you run yourself.
 3. It runs `torca bridge apply`.
 4. It starts `torca bridge run`, unless a Bridge is already running, and then `torca worker run`, unless
    `--no-worker` is given or a worker is already running. Their logs and pid files are `bridge.log`, `bridge.pid`,
    `worker.log` and `worker.pid` in `~/.local/state/torca/`. The worker reads `host.toml`; without one it uses the
-   default address `http://127.0.0.1:4210/api`, so with another `--bind` run `torca worker join <url> --no-service`
-   first.
+   default address `http://127.0.0.1:4210/api`; with another `--bind`, `torca up` writes a `host.toml` with that
+   address. A note says when an agent is missing or not logged in on this machine; after you log in, the worker
+   notices within about a minute.
 5. With a `[cloud]` table (see [cloud.md](cloud.md)), it starts `torca web run` unless `--no-web` is given or a
    connector already runs (the connector's lock is held, by `torca up` earlier or by a service you made). Its log
    and pid file are `web.log` and `web.pid` next to the others. A connector that fails to start (a refused token,
    an unreachable address) does not stop the Bridge or the worker: `torca up` prints a note with the log's path and
    exits as before, and after a refused token the connector stays stopped until `torca web connect` stores a new one.
 6. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
-   for other machines. One line says `web app: connected to <url>, sending`, or, without `[cloud]`,
+   for other machines, or, while the server answers on this machine only, a note on how to open it. One line says `web app: connected to <url>, sending`, or, without `[cloud]`,
    `web app: not connected` and where to see your tickets in a browser (torca webOS). With `--json` the same facts
    are the fields `web` (`started`, `waiting`, `running`, `failed`, `skipped` or `not configured`) and `web_url`.
 

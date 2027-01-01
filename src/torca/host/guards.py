@@ -48,6 +48,7 @@ __all__ = [
 _GB = 1024**3
 AUTH_FAILED_FILE = "auth_failed.json"
 PROBE_CACHE_FILE = "runner_probes.json"
+BAD_PROBE_TTL_S = 30.0
 ARCSTATS_PATH = "/proc/spl/kstat/zfs/arcstats"
 
 
@@ -277,17 +278,22 @@ def cached_probe(
     ttl_s: float,
     now: Callable[[], float] = time.time,
 ) -> RunnerProbe:
-    """The probe of ``runner``, cached in ``state_dir`` for ``ttl_s`` seconds."""
+    """The probe of ``runner``, cached in ``state_dir`` for ``ttl_s`` seconds; a bad one for at most
+    ``BAD_PROBE_TTL_S``, so that a login is noticed soon after it was made."""
     path = state_dir / PROBE_CACHE_FILE
     cache = _read_json(path)
     entry = cache.get(runner)
     if isinstance(entry, dict):
         at = entry.get("at")
-        if isinstance(at, int | float) and 0 <= now() - at < ttl_s:
+        age = now() - at if isinstance(at, int | float) else -1
+        if 0 <= age < ttl_s:
             try:
-                return RunnerProbe.model_validate(entry.get("probe"))
+                known = RunnerProbe.model_validate(entry.get("probe"))
             except ValueError:
-                pass
+                known = None
+            good = known is not None and known.available and known.authenticated is not False
+            if known is not None and (good or age < BAD_PROBE_TTL_S):
+                return known
     fresh = probe()
     cache[runner] = {"at": now(), "probe": fresh.model_dump(mode="json")}
     _write_json(path, cache)

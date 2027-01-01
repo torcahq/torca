@@ -41,7 +41,8 @@ def _print_up(view: control.UpView, foreground: bool) -> None:
     for note in view.notes:
         typer.echo(f"note: {note}", err=True)
     typer.echo(f"dashboard: {view.dashboard_url}")
-    typer.echo(f"on other hosts:  {view.join_command}")
+    if view.join_command is not None:
+        typer.echo(f"on other hosts:  {view.join_command}")
     if foreground:
         typer.echo("running in the foreground; press Ctrl-C to stop", err=True)
 

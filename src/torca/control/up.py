@@ -42,7 +42,7 @@ from torca.config.load import (
 )
 from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
-from torca.control import PrefectUnavailable, ViewModel
+from torca.control import ChecksFailed, PrefectUnavailable, ViewModel
 from torca.control import bridge as bridge_control
 from torca.host import capabilities
 from torca.prefect_io import isolated_env
@@ -75,7 +75,8 @@ WATCHKEEPER_LOCK = "watchkeeper.lock"  # torca.host.watchkeeper.INSTANCE_LOCK
 DOCS_URL = "https://github.com/torcahq/torca/blob/main/docs"
 
 CONFIG_TEMPLATE = """\
-# torca configuration, written by `torca up`. torca never changes this file again.
+# torca configuration, written by `torca up`. torca changes it again only when you run
+# `torca up --bind <another address>` or `torca web connect`.
 # Every key: {docs}/configuration.md
 # Setting up and running torca: {docs}/operations.md
 
@@ -88,6 +89,13 @@ installation = "{installation}"
 api_url = "{api_url}"
 
 # Next: add a [publishers.<name>] table and a [projects.<name>] table, see operations.md.
+"""
+
+HOST_TEMPLATE = """\
+# This machine's worker, written by `torca up`. Every key is in the configuration reference.
+
+[bridge]
+api_url = "{api_url}"
 """
 
 
@@ -117,7 +125,9 @@ class UpView(ViewModel):
     web_url: str | None = None
     """The ``[cloud] url``; ``None`` when not configured."""
     dashboard_url: str
-    join_command: str
+    join_command: str | None
+    """What to run on another machine; ``None`` while only this machine reaches the server (a note
+    says how to open it)."""
     logs: str
     notes: list[str]
 
@@ -359,6 +369,79 @@ def _other_bridge_note(host_file: Path, bind: str, api_url: str) -> str | None:
     )
 
 
+def _set_api_url(
+    path: Path, table: str, api_url: str, load: Callable[[str], object], notes: list[str]
+) -> None:
+    """Write the new address into ``path`` (``torca.toml`` or ``host.toml``) and say so."""
+    from torca.control import cloud  # a cycle otherwise: cloud's users import this module
+
+    try:
+        text = cloud.set_api_url(path.read_text(encoding="utf-8"), table, api_url)
+    except ChecksFailed as error:
+        raise ConfigError(path, [(f"{table}.api_url", str(error))]) from None
+    cloud.replace_checked(path, text, load)
+    notes.append(f"set [{table}] api_url to {api_url} in {path}")
+
+
+def _move_server(
+    path: Path, host_file: Path, cfg: TorcaConfig, bind: str, api_url: str, notes: list[str]
+) -> None:
+    """``torca up --bind`` with another address than ``torca.toml`` names: change it there, and in
+    ``host.toml`` when this machine's worker used the old one. Refused while anything runs, since
+    it would stay on the old address."""
+    data = paths.data_dir(cfg.bridge.data_dir)
+    spec = prefect_server.ServerSpec(home=prefect_server.default_home(data), bind=bind)
+    running = [
+        name
+        for name, runs in (
+            ("the Prefect server", prefect_server.status(spec).running),
+            ("the Bridge", bridge.bridge_running(data)),
+            ("the worker", lock_held(paths.state_dir() / WATCHKEEPER_LOCK)),
+        )
+        if runs
+    ]
+    old = cfg.prefect.api_url
+    if running:
+        raise ConfigError(
+            path,
+            [
+                (
+                    "prefect.api_url",
+                    f"is {old} and torca still uses it ({', '.join(running)} runs); run "
+                    f"`torca down` (and stop any service of yours), then `torca up --bind {bind}`",
+                )
+            ],
+        )
+    theirs = None
+    if host_file.exists():
+        theirs = load_host_config(host_file).bridge.api_url  # a broken file stops here, unchanged
+    _set_api_url(path, "prefect", api_url, load_config, notes)
+    if theirs is not None and _same(theirs, old):
+        _set_api_url(host_file, "bridge", api_url, load_host_config, notes)
+
+
+def _agent_notes(cfg: TorcaConfig) -> list[str]:
+    """One note per configured agent that is missing or not logged in: the worker takes none of its
+    tickets, and nothing else on the terminal says why. It only looks, and never raises."""
+    from torca.control.worker import make_runner  # that module imports this one
+
+    notes: list[str] = []
+    for name, runner in cfg.runners.items():
+        try:
+            probe = make_runner(name, runner, paths.state_dir()).probe()
+            available, authenticated, detail = probe.available, probe.authenticated, probe.detail
+        except Exception as error:  # a plug-in's fault must not stop `torca up`
+            available, authenticated, detail = False, None, str(error)
+        if available and authenticated is not False:
+            continue
+        state = "not logged in" if available else "not available"
+        notes.append(
+            f"the agent {name} is {state} on this machine, so this worker takes none of its "
+            f"tickets yet: {detail}"
+        )
+    return notes
+
+
 # ------------------------------------------------------------------------------------- up
 
 
@@ -439,15 +522,18 @@ def up(
 ) -> UpView:
     """Start the server, apply, start the Bridge and the worker; see the module docstring.
 
-    Raises :class:`ConfigError` when the existing ``[prefect] api_url`` disagrees with ``bind``
-    or ``external``, :class:`PrefectUnavailable` when the server cannot be started (a busy port)
-    or the Prefect objects cannot be applied, and :class:`StartError` when a child exits at once.
+    With another ``bind`` than ``torca.toml`` names, the address is changed there and in
+    ``host.toml``. Raises :class:`ConfigError` when torca still runs on the old address or
+    ``api_url`` disagrees with ``external``, :class:`PrefectUnavailable` when the server cannot
+    be started (a busy port) or the Prefect objects cannot be applied, and :class:`StartError`
+    when a child exits at once.
     With ``foreground``, the server, the Bridge and the worker are stopped when this function
     returns: after ``on_ready`` it waits for Ctrl-C (or SIGTERM, or a child that exits).
     With ``[cloud]`` configured (and ``web``), it also starts ``torca web run``; that connector
     failing never stops the rest: the view says ``failed`` and a note names its log.
     """
     path = config_file(config_path)
+    host_file = _host_config_file(host_config_path)
     notes: list[str] = []
     if external is not None:
         api_url = _api_url(external)
@@ -467,16 +553,20 @@ def up(
 
     written = False
     if path.exists():
-        existing = load_config(path).prefect.api_url
-        if not _same(existing, api_url):
-            given = f"--external {external}" if external is not None else f"--bind {bind}"
+        current = load_config(path)
+        existing = current.prefect.api_url
+        if not _same(existing, api_url) and external is None and bind is not None:
+            if current.gateway.enabled:
+                _check_loopback(bind, path)
+            _move_server(path, host_file, current, bind, api_url, notes)
+        elif not _same(existing, api_url):
             raise ConfigError(
                 path,
                 [
                     (
                         "prefect.api_url",
-                        f"is {existing}, but {given} means {api_url}; change one of them "
-                        "(torca up never edits an existing torca.toml)",
+                        f"is {existing}, but --external {external} means {api_url}; change one of "
+                        "them (torca up does not change the file for --external)",
                     )
                 ],
             )
@@ -530,13 +620,12 @@ def up(
             gateway_state = "started"
 
         worker_child = _Child("worker", ("worker", "run"), state)
-        host_file = _host_config_file(host_config_path)
         keeper_lock = paths.state_dir() / WATCHKEEPER_LOCK
         if not worker:
             worker_state = "disabled"
         elif worker_child.running_pid() is not None or lock_held(keeper_lock):
             worker_state = "running"
-        elif not host_file.exists() and not _same(api_url, HostBridge().api_url):
+        elif spec is None and not host_file.exists() and not _same(api_url, HostBridge().api_url):
             worker_state = "skipped"
             # `worker join` refuses to guess a limit there
             limit = " --limit 2" if "wsl" in capabilities.detect() else ""
@@ -546,6 +635,12 @@ def up(
                 f"--no-service{limit}`, then `torca up` again"
             )
         else:
+            if not host_file.exists() and not _same(api_url, HostBridge().api_url):
+                host_file.parent.mkdir(parents=True, exist_ok=True)
+                host_file.write_text(HOST_TEMPLATE.format(api_url=api_url), encoding="utf-8")
+                notes.append(
+                    f"wrote {host_file}, so that the worker of this machine uses {api_url}"
+                )
             popen = _spawn(worker_child, env, foreground=foreground)
             started.append((worker_child, popen))
             _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
@@ -558,6 +653,8 @@ def up(
             and (note := _other_bridge_note(host_file, f"{spec.host}:{spec.port}", api_url))
         ):
             notes.append(note)
+        if worker_state in ("started", "running"):
+            notes += _agent_notes(cfg)
 
         web_child = _Child("web", ("web", "run"), state)
         web_state = _start_web(cfg, web_child, env, web, foreground, started, notes)
@@ -570,6 +667,9 @@ def up(
 
     base = api_url.removesuffix("/api")
     join_url = cfg.prefect.ui_url or base
+    reachable = gateway_on or not _is_loopback(urlsplit(join_url).hostname or "")
+    if urlsplit(join_url).hostname in ("0.0.0.0", "::"):  # noqa: S104 - every address, none to dial
+        join_url = f"http://<this-machine's-address>:{urlsplit(join_url).port}"
     if gateway_on:
         gateway_host = listen.rpartition(":")[0].strip("[]")
         join_url = (
@@ -582,9 +682,10 @@ def up(
         )
     elif spec is not None and _is_loopback(spec.host):
         notes.append(
-            "the server listens on loopback only; for workers on other machines run "
-            "`torca down`, then `torca up --bind <private-address>:4210` "
-            "(and change [prefect] api_url to match)"
+            "workers on other machines cannot join yet: the server answers on this machine only. "
+            "To open it on a private network, run `torca down`, then "
+            f"`torca up --bind <this-machine's-private-address>:{spec.port}`; never on a public "
+            "address, the server has no login"
         )
     view = UpView(
         config=str(path),
@@ -602,6 +703,8 @@ def up(
             "--no-service"
             if gateway_on
             else f"torca worker join {join_url} --no-service"
+            if reachable
+            else None
         ),
         logs=str(state),
         notes=notes,

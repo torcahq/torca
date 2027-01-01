@@ -9,8 +9,10 @@ import httpx
 import pytest
 
 from torca.config.schema import HostConfig
+from torca.host import guards
 from torca.host.guards import GuardContext, default_guards, run_guards
 from torca.host.guards_extra import CLOCK_CACHE_TTL_S, ClockGuard, LoadGuard
+from torca.plugins import RunnerProbe
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
 
@@ -85,3 +87,27 @@ def test_clock_guard_slow_server_passes_inside_the_guard_limit(tmp_path: Path) -
 
 def test_default_guards_include_load_and_clock(tmp_path: Path) -> None:
     assert {"load", "clock"} <= {g.name for g in default_guards(tmp_path)}
+
+
+def test_a_bad_probe_is_looked_at_again_soon(tmp_path: Path) -> None:
+    """A login made after a failed look must not wait for the whole ``probe_ttl_s``."""
+    clock = [1000.0]
+    seen: list[RunnerProbe] = []
+
+    def look(probe: RunnerProbe) -> RunnerProbe:
+        def fresh() -> RunnerProbe:
+            seen.append(probe)
+            return probe
+
+        return guards.cached_probe(tmp_path, "r", fresh, ttl_s=600, now=lambda: clock[0])
+
+    out = RunnerProbe(available=True, authenticated=False)
+    ok = RunnerProbe(available=True, authenticated=True)
+    assert look(out) == out
+    clock[0] += 10
+    assert look(ok) == out
+    clock[0] += 30
+    assert look(ok) == ok
+    clock[0] += 500
+    assert look(out) == ok
+    assert seen == [out, ok]
