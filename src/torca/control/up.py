@@ -50,6 +50,7 @@ from torca.prefect_server import (
     _set_pdeathsig,
 )
 from torca.redact import get_redactor
+from torca.store import DB_NAME, Store
 
 __all__ = ["DownView", "StartError", "UpView", "down", "up"]
 
@@ -480,6 +481,10 @@ def up(
         if bridge.bridge_running(data):
             bridge_state = "running"
         else:
+            # A new Bridge makes its store up to a minute later, and the web connector, which only
+            # reads it, exits without one.
+            if not (data / DB_NAME).exists():
+                Store(data / DB_NAME)
             popen = _spawn(bridge_child, env, foreground=foreground)
             started.append((bridge_child, popen))
             _wait_ready(bridge_child, popen, lambda: bridge.bridge_running(data), READY_TIMEOUT_S)
