@@ -1,0 +1,1 @@
+After `torca up --bind` with a new address, `torca up` says so when the worker of the same machine still connects to loopback, where the server no longer listens. Before, it said `worker: running` while that worker took no jobs.

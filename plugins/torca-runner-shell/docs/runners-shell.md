@@ -18,6 +18,8 @@ options.command = ["python3", "/opt/agents/echo_agent.py"]
 | `keep_home` | `true` runs the command with the service user's real `HOME` (for a tool that keeps its login there). Default `false`: an empty `HOME` inside the job folder. Runner config only. |
 | `env` | Variables for the command, each a secret reference: `env = { AGENT_API_KEY = "env:AGENT_API_KEY" }` or `"file:/path"` (mode 0600). Runner config only. |
 
+The Bridge sends its own `command` with each job, so the path in it must exist on every worker that takes the job.
+
 A job's runner options override `command`. They cannot set `keep_home` or `env`: those decide which of the worker's
 secrets and files the agent gets, so only the runner's own config sets them.
 

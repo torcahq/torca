@@ -33,7 +33,13 @@ from torca import bridge, paths, prefect_server
 from torca.cloud.loop import LOCK_FILE as CONNECTOR_LOCK
 from torca.cloud.state import STATE_FILE as CONNECTOR_STATE
 from torca.cloud.state import load_state
-from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
+from torca.config.load import (
+    CONFIG_VAR,
+    HOST_CONFIG_VAR,
+    ConfigError,
+    load_config,
+    load_host_config,
+)
 from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
 from torca.control import PrefectUnavailable, ViewModel
@@ -333,6 +339,26 @@ def _host_config_file(host_config_path: Path | None) -> Path:
     return Path(named).expanduser() if named else paths.config_dir() / "host.toml"
 
 
+def _other_bridge_note(host_file: Path, bind: str, api_url: str) -> str | None:
+    """Why this machine's worker takes no job after ``torca up --bind <address>``: ``host.toml``
+    still names loopback, where the server no longer listens. Any other address may be a name or a
+    proxy for this Bridge, so nothing is said about it."""
+    listens = bind.rpartition(":")[0].strip("[]")
+    if not host_file.exists() or listens in ("0.0.0.0", "::", "") or _is_loopback(listens):  # noqa: S104
+        return None
+    try:
+        theirs = load_host_config(host_file).bridge.api_url
+    except ConfigError:
+        return None  # the worker itself says so; a note must not stop `torca up`
+    if not _is_loopback(urlsplit(theirs).hostname or ""):
+        return None
+    return (
+        f"the worker of this machine connects to {theirs}, but the server listens on {bind} only, "
+        f"so it takes no job; set [bridge] api_url to {api_url} in {host_file}, then run "
+        "`torca down` and `torca up`"
+    )
+
+
 # ------------------------------------------------------------------------------------- up
 
 
@@ -524,6 +550,14 @@ def up(
             started.append((worker_child, popen))
             _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
             worker_state = "started"
+
+        if (
+            worker
+            and not gateway_on
+            and spec is not None
+            and (note := _other_bridge_note(host_file, f"{spec.host}:{spec.port}", api_url))
+        ):
+            notes.append(note)
 
         web_child = _Child("web", ("web", "run"), state)
         web_state = _start_web(cfg, web_child, env, web, foreground, started, notes)
