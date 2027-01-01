@@ -298,3 +298,23 @@ def test_a_worker_with_another_address_gets_a_note(tmp_path: Path) -> None:
     assert note is not None
     assert "http://127.0.0.1:4210/api" in note
     assert str(host) in note
+    for same in ("http://localhost:4210/api", "http://0.0.0.0:4210/api", "http://[::1]:4210/api"):
+        assert up._other_bridge_note(host, same) is None, same
+    assert up._other_bridge_note(host, "http://localhost:4211/api") is not None
+    host.write_text("not toml at all")
+    assert up._other_bridge_note(host, "http://192.0.2.10:4210/api") is None
+
+
+def test_the_address_note_comes_from_up(
+    tmp_path: Path, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = tmp_path / "host.toml"
+    host.write_text('name = "a"\n\n[bridge]\napi_url = "http://192.0.2.10:4210/api"\n')
+    monkeypatch.setattr(up._Child, "running_pid", lambda self: 1 if self.name == "worker" else None)
+
+    view = up.up(_config(tmp_path), host_config_path=host)
+    without = up.up(_config(tmp_path), host_config_path=host, worker=False)
+
+    assert view.worker == "running"
+    assert [n for n in view.notes if "takes no job" in n]
+    assert not [n for n in without.notes if "takes no job" in n]

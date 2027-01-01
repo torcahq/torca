@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import ipaddress
 import os
 import signal
 import subprocess
@@ -339,13 +340,35 @@ def _host_config_file(host_config_path: Path | None) -> Path:
     return Path(named).expanduser() if named else paths.config_dir() / "host.toml"
 
 
+def _same_server(a: str, b: str) -> bool:
+    """Whether two addresses, seen from this machine, can be the same server: every loopback name
+    is one host, and a server on all interfaces (``0.0.0.0``) answers on any address."""
+    one, two = urlsplit(a), urlsplit(b)
+    if (one.scheme, one.port) != (two.scheme, two.port):
+        return False
+    hosts = {(u.hostname or "").lower() for u in (one, two)}
+    if len(hosts) == 1 or hosts & {"0.0.0.0", "::"}:  # noqa: S104 - compared, not bound
+        return True
+    return all(_loopback_name(h) for h in hosts)
+
+
+def _loopback_name(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
 def _other_bridge_note(host_file: Path, api_url: str) -> str | None:
     """Why this machine's worker takes no job of this Bridge: ``host.toml`` names another address,
     as after ``torca up --bind`` with a new one."""
     if not host_file.exists():
         return None
-    theirs = load_host_config(host_file).bridge.api_url
-    if _same(theirs, api_url):
+    try:
+        theirs = load_host_config(host_file).bridge.api_url
+    except ConfigError:
+        return None  # the worker itself says so; a note must not stop `torca up`
+    if _same_server(theirs, api_url):
         return None
     return (
         f"the worker of this machine connects to {theirs}, not to this Bridge ({api_url}), and "
