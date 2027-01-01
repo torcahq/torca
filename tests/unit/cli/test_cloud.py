@@ -6,8 +6,8 @@ import json
 import stat
 from pathlib import Path
 
-import httpx
 import click
+import httpx
 import pytest
 import respx
 from typer.testing import CliRunner, Result
