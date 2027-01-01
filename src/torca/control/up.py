@@ -449,7 +449,10 @@ def _write_host(host_file: Path, api_url: str, notes: list[str]) -> str | None:
         host_file.parent.mkdir(parents=True, exist_ok=True)
         host_file.write_text(HOST_TEMPLATE.format(api_url=api_url), encoding="utf-8")
     except OSError as error:
-        return f"{host_file} cannot be written ({error.strerror})"
+        return (
+            f"{host_file} cannot be written ({error.strerror}); make its folder writable, or name "
+            "another file with --host-config, then run `torca up` again"
+        )
     notes.append(f"wrote {host_file}, so that the worker of this machine uses {api_url}")
     return None
 
@@ -620,6 +623,9 @@ def up(
             server, spec = _server(cfg, bind, data, path, foreground=foreground, progress=progress)
         except BaseException:  # the new address cannot be served: keep the one that worked
             if undo_move is not None:
+                # none ran before the move, so this one is ours (Ctrl-C while it was starting)
+                home = prefect_server.default_home(data)
+                prefect_server.stop(prefect_server.ServerSpec(home=home, bind=bind))
                 undo_move()
             raise
     else:
@@ -664,19 +670,19 @@ def up(
         else:
             skip = None
             if not host_file.exists() and not _same(api_url, HostBridge().api_url):
-                skip = (
-                    f"there is no {host_file} and its default Bridge address is not {api_url}"
-                    if spec is None
-                    else _write_host(host_file, api_url, notes)
-                )
+                if spec is not None:
+                    skip = _write_host(host_file, api_url, notes)
+                else:
+                    # `worker join` refuses to guess a limit there
+                    limit = " --limit 2" if "wsl" in capabilities.detect() else ""
+                    skip = (
+                        f"there is no {host_file} and its default Bridge address is not {api_url}; "
+                        f"run `torca worker join {api_url.removesuffix('/api')} "
+                        f"--no-service{limit}`, then `torca up` again"
+                    )
             if skip is not None:
                 worker_state = "skipped"
-                # `worker join` refuses to guess a limit there
-                limit = " --limit 2" if "wsl" in capabilities.detect() else ""
-                notes.append(
-                    f"no worker started: {skip}; run `torca worker join "
-                    f"{api_url.removesuffix('/api')} --no-service{limit}`, then `torca up` again"
-                )
+                notes.append(f"no worker started: {skip}")
             else:
                 popen = _spawn(worker_child, env, foreground=foreground)
                 started.append((worker_child, popen))

@@ -105,10 +105,13 @@ def test_an_address_that_cannot_be_served_is_taken_back(
         assert load_config(config).prefect.api_url == NEW
         raise PrefectUnavailable("the port is busy")
 
+    stopped: list[str] = []
+    monkeypatch.setattr(prefect_server, "stop", lambda spec: stopped.append(spec.bind))
     monkeypatch.setattr(up, "_server", busy)
     with pytest.raises(PrefectUnavailable):
         up.up(config, host, bind="192.0.2.10:4210")
 
+    assert stopped == ["192.0.2.10:4210"]
     assert config.read_text(encoding="utf-8") == CONFIG
     assert host.read_text(encoding="utf-8") == text
 
@@ -132,7 +135,7 @@ def test_a_host_file_that_cannot_be_written_skips_the_worker(torca: Path, tmp_pa
     view = up.up(config, tmp_path / "file" / "host.toml")
 
     assert view.worker == "skipped"
-    assert any("cannot be written" in n and "worker join" in n for n in view.notes)
+    assert any("cannot be written" in n and "--host-config" in n for n in view.notes)
 
 
 @pytest.mark.parametrize(
