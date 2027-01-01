@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from torca import bridge, paths, prefect_server
+from torca.cloud.loop import LOCK_FILE as CONNECTOR_LOCK
 from torca.config.load import CONFIG_VAR, HOST_CONFIG_VAR, ConfigError, load_config
 from torca.config.schema import HostBridge, TorcaConfig
 from torca.config.secrets import SecretError, SecretResolver
@@ -55,6 +56,9 @@ STOP_TIMEOUT_S = 20.0
 
 READY_TIMEOUT_S = 120.0
 """How long ``up`` waits for a child to take its lock (the Bridge or the Watchkeeper lock)."""
+
+WEB_SETTLE_S = 10.0
+"""How long ``up`` watches a new connector: started once it holds its lock, failed if it exits."""
 
 WATCHKEEPER_LOCK = "watchkeeper.lock"  # torca.host.watchkeeper.INSTANCE_LOCK
 
@@ -95,6 +99,12 @@ class UpView(ViewModel):
     """``started``, ``running``, ``skipped`` or ``disabled``."""
     gateway: str = "disabled"
     """``started``, ``running`` or ``disabled`` (``[gateway] enabled`` is false)."""
+    web: str = "not configured"
+    """The connector (``torca web run``): ``started``, ``running`` (also one somebody else runs),
+    ``failed`` (it exited at once; a note names the log), ``skipped`` (``--no-web``) or
+    ``not configured`` (no ``[cloud]`` table)."""
+    web_url: str | None = None
+    """The ``[cloud] url``; ``None`` when not configured."""
     dashboard_url: str
     join_command: str
     logs: str
@@ -109,6 +119,7 @@ class DownView(ViewModel):
     server: str
     notes: list[str]
     gateway: str = "not running"
+    web: str = "not running"
 
 
 # ----------------------------------------------------------------------------- the config
@@ -391,6 +402,7 @@ def up(
     external: str | None = None,
     worker: bool = True,
     foreground: bool = False,
+    web: bool = True,
     on_ready: Callable[[UpView], None] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> UpView:
@@ -401,6 +413,8 @@ def up(
     or the Prefect objects cannot be applied, and :class:`StartError` when a child exits at once.
     With ``foreground``, the server, the Bridge and the worker are stopped when this function
     returns: after ``on_ready`` it waits for Ctrl-C (or SIGTERM, or a child that exits).
+    With ``[cloud]`` configured (and ``web``), it also starts ``torca web run``; that connector
+    failing never stops the rest: the view says ``failed`` and a note names its log.
     """
     path = config_file(config_path)
     notes: list[str] = []
@@ -499,6 +513,9 @@ def up(
             started.append((worker_child, popen))
             _wait_ready(worker_child, popen, lambda: lock_held(keeper_lock), READY_TIMEOUT_S)
             worker_state = "started"
+
+        web_child = _Child("web", ("web", "run"), state)
+        web_state = _start_web(cfg, web_child, env, web, foreground, started, notes, progress)
     except BaseException:
         if foreground:  # detached children that started keep running; `torca up` again resumes
             _stop_started(started)
@@ -532,6 +549,8 @@ def up(
         bridge=bridge_state,
         worker=worker_state,
         gateway=gateway_state,
+        web=web_state,
+        web_url=cfg.cloud.url if cfg.cloud is not None else None,
         dashboard_url=cfg.prefect.ui_url or base,
         join_command=(
             f"torca worker join {join_url}/api --token <run: torca hosts token add NAME> "
@@ -546,12 +565,53 @@ def up(
         on_ready(view)
     if foreground:
         try:
-            _wait_foreground([p for _, p in started])
+            # A connector that exits is reported by its log; it never ends the foreground run.
+            _wait_foreground([p for c, p in started if c.name != "web"])
         finally:
             _stop_started(started)
             if spec is not None and server == "started":
                 prefect_server.stop(spec, STOP_TIMEOUT_S)
     return view
+
+
+def _start_web(
+    cfg: TorcaConfig,
+    child: _Child,
+    env: dict[str, str],
+    wanted: bool,
+    foreground: bool,
+    started: list[tuple[_Child, subprocess.Popen[bytes]]],
+    notes: list[str],
+    progress: Callable[[str], None] | None,
+) -> str:
+    """Start the connector when ``[cloud]`` is configured; never raises for its failure."""
+    if cfg.cloud is None:
+        return "not configured"
+    if not wanted:
+        return "skipped"
+    state = child.state
+    if child.running_pid() is not None or lock_held(state / CONNECTOR_LOCK):
+        return "running"
+    try:
+        popen = _spawn(child, env, foreground=foreground)
+    except OSError as error:
+        notes.append(f"the web connector could not be started: {error}; see {child.log_path}")
+        return "failed"
+    deadline = time.monotonic() + WEB_SETTLE_S
+    while not lock_held(state / CONNECTOR_LOCK):
+        code = popen.poll()
+        if code is not None:
+            child.pid_path.unlink(missing_ok=True)
+            notes.append(
+                f"the web connector exited with code {code}; the Bridge and the worker keep "
+                f"running; see {child.log_path}"
+            )
+            return "failed"
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    started.append((child, popen))
+    return "started"
 
 
 def _stop_started(started: Sequence[tuple[_Child, subprocess.Popen[bytes]]]) -> None:
@@ -600,7 +660,7 @@ def _stop_child(child: _Child) -> bool:
 
 
 def down(config_path: Path | None) -> DownView:
-    """Stop the worker, the gateway, the Bridge and the server that ``up`` started. Idempotent.
+    """Stop the web connector, worker, gateway, Bridge and server that ``up`` started. Idempotent.
 
     Only processes named by ``up``'s pid files (and torca's own server pid file) are signalled:
     SIGTERM to their process group, SIGKILL after 20 s. An external server is never touched.
@@ -610,6 +670,11 @@ def down(config_path: Path | None) -> DownView:
     state = paths.state_dir(cfg.bridge.state_dir)
     notes: list[str] = []
 
+    web = _stop_child(_Child("web", ("web", "run"), state))
+    if lock_held(state / CONNECTOR_LOCK):
+        notes.append(
+            "a web connector that torca up did not start is still running; it was left alone"
+        )
     worker = _stop_child(_Child("worker", ("worker", "run"), state))
     if lock_held(paths.state_dir() / WATCHKEEPER_LOCK):
         notes.append("a worker that torca up did not start is still running; it was left alone")
@@ -629,4 +694,5 @@ def down(config_path: Path | None) -> DownView:
         server=word(server),
         notes=notes,
         gateway=word(gateway),
+        web=word(web),
     )

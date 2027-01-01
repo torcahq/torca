@@ -47,8 +47,15 @@ What `torca up` does, in order:
    `worker.log` and `worker.pid` in `~/.local/state/torca/`. The worker reads `host.toml`; without one it uses the
    default address `http://127.0.0.1:4210/api`, so with another `--bind` run `torca worker join <url> --no-service`
    first.
-5. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
-   for other machines.
+5. With a `[cloud]` table (see [cloud.md](cloud.md)), it starts `torca web run` unless `--no-web` is given or a
+   connector already runs (the connector's lock is held, by `torca up` earlier or by a service you made). Its log
+   and pid file are `web.log` and `web.pid` next to the others. A connector that fails to start (a refused token,
+   an unreachable address) does not stop the Bridge or the worker: `torca up` prints a note with the log's path and
+   exits as before, and after a refused token the connector stays stopped until `torca web connect` stores a new one.
+6. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
+   for other machines. One line says `web app: connected to <url>, sending`, or, without `[cloud]`,
+   `web app: not connected` and where to see your tickets in a browser (torca webOS). With `--json` the same facts
+   are the fields `web` (`started`, `running`, `failed`, `skipped` or `not configured`) and `web_url`.
 
 Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Prefect profile of yours reaches it.
 
@@ -57,10 +64,11 @@ Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Pref
 | `--bind HOST:PORT` | where the server listens (default `127.0.0.1:4210`). Another host than loopback lets workers on other machines in; read [Security limits](#security-limits) first |
 | `--external URL` | use this Prefect server and start none; `torca down` leaves it alone |
 | `--no-worker` | start no worker on this machine |
-| `--foreground` | keep the server, the Bridge and the worker attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
+| `--no-web` | do not start the web connector, although `[cloud]` is configured |
+| `--foreground` | keep the server, the Bridge, the worker and the connector attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
 
-`torca down` stops the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
-SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge or worker you started
+`torca down` stops the web connector, the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
+SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge, worker or connector you started
 another way (a systemd unit, for example) keeps running. It is safe to run again.
 
 `torca up` does not install services; for a Bridge that survives a reboot use the units below.
