@@ -1,0 +1,20 @@
+# The torca web connector (`torca web run`), as a systemd user unit.
+# Only needed when you do not start the Bridge with `torca up`, which starts the connector too.
+# Run `torca web connect` first, which writes the [cloud] table. Copy to ~/.config/systemd/user/, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now torca-web.service
+#   loginctl enable-linger "$USER"      # keep it running when you are logged out
+# `torca` must be on the path below (a `uv tool install` puts it in ~/.local/bin).
+[Unit]
+Description=torca web connector
+After=torca-bridge.service
+Wants=torca-bridge.service
+
+[Service]
+ExecStart=%h/.local/bin/torca web run
+Restart=on-failure
+RestartSec=30
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

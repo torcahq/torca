@@ -22,8 +22,8 @@ from torca.config.schema import QuotaConfig, RetryConfig
 from torca.contracts.cause import BUDGET_STOP_DETAIL as BUDGET_STOP_DETAIL
 from torca.contracts.cause import HOST_LOST_DETAIL as HOST_LOST_DETAIL
 from torca.contracts.cause import PUBLISHER_AUTH_DETAIL as PUBLISHER_AUTH_DETAIL
+from torca.contracts.cause import PUBLISHER_NO_TOKEN_DETAIL, Cause
 from torca.contracts.cause import WORKFLOW_PUSH_DETAIL as WORKFLOW_PUSH_DETAIL
-from torca.contracts.cause import Cause
 from torca.contracts.jobresult import DECLINE_SCOPE_HOST, JobResult
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import QuotaKind
@@ -195,6 +195,11 @@ def is_publisher_auth(result: JobResult) -> bool:
     return cause_for(result) is Cause.PUBLISHER_AUTH
 
 
+def has_no_token(result: JobResult) -> bool:
+    """True if a publisher auth failure came because the worker had no token at all."""
+    return is_publisher_auth(result) and result.detail.startswith(PUBLISHER_NO_TOKEN_DETAIL)
+
+
 def is_host_lost(result: JobResult) -> bool:
     """True if the reconciler wrote this result for a run whose host was lost."""
     return cause_for(result) is Cause.HOST_LOST
@@ -266,7 +271,7 @@ def quota_pause(result: JobResult, spec: JobSpec, quota_cfg: QuotaConfig, now: d
     )
 
 
-def publisher_auth_pause(spec: JobSpec, now: datetime) -> Pause:
+def publisher_auth_pause(spec: JobSpec, now: datetime, *, missing: bool = False) -> Pause:
     """The ``repo:<r>`` pause of a publisher 401/403: lifted by a person, never on its own."""
     return Pause(
         scope=PauseScope("repo", spec.project),
@@ -275,7 +280,11 @@ def publisher_auth_pause(spec: JobSpec, now: datetime) -> Pause:
         until=None,
         set_by="report",
         auto_resume=False,
-        note=f"publisher {spec.publish.publisher} rejected its token on {spec.job_key}",
+        note=(
+            f"publisher {spec.publish.publisher} has no token on {spec.job_key}"
+            if missing
+            else f"publisher {spec.publish.publisher} rejected its token on {spec.job_key}"
+        ),
     )
 
 
@@ -313,7 +322,7 @@ def decide(
         if outcome is Outcome.QUOTA_EXHAUSTED:
             pause = quota_pause(result, spec, quota_cfg, now)
         elif outcome is Outcome.AUTH_EXPIRED and cause is Cause.PUBLISHER_AUTH:
-            pause = publisher_auth_pause(spec, now)
+            pause = publisher_auth_pause(spec, now, missing=has_no_token(result))
         return Decision(outcome, None, None, OUTCOME_COUNTED[outcome], pause=pause)
 
     # A `merge` run (docs/landing.md) is not the agent's work: it never counts as an attempt and
@@ -441,7 +450,7 @@ def decide(
                     edge,
                     "ready",
                     Counted.NONE,
-                    pause=publisher_auth_pause(spec, now),
+                    pause=publisher_auth_pause(spec, now, missing=has_no_token(result)),
                     notify_kinds=("auth_expired",),
                     comment_kind="publisher_auth",
                 )

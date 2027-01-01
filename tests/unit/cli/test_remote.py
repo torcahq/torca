@@ -246,3 +246,32 @@ def test_without_an_origin_the_bridges_own_folder_is_never_used(torca: Run, tmp_
     assert "--repo" in result.stderr
     many = torca("--on", "host-a", "ticket", "add", "--json", "-")
     assert _seen(many)["args"] == ["ticket", "add", "--json", "-", "--no-origin"]
+
+
+@pytest.mark.parametrize("name", ["web", "cloud"])
+def test_web_and_cloud_are_forwarded_alike(torca: Run, tmp_path: Path, name: str) -> None:
+    sent = _seen(
+        torca(
+            "--on",
+            "host-a",
+            name,
+            "connect",
+            "--url",
+            "https://x.example.org",
+            "--token",
+            "-",
+            stdin="t\n",
+        )
+    )
+    assert sent == {
+        "args": [name, "connect", "--url", "https://x.example.org", "--token", "-"],
+        "stdin": "t\n",
+    }
+    assert _seen(torca("--on", "host-a", name, "status", "--json"))["args"] == [
+        name,
+        "status",
+        "--json",
+    ]
+    refused = torca("--on", "host-a", "--config", "torca.toml", name, "status")
+    assert refused.returncode == 2
+    assert "--on or TORCA_BRIDGE" in refused.stderr

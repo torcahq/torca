@@ -99,7 +99,7 @@ def is_request_id(value: object) -> bool:
 
 
 def _verify(raw: Mapping[str, Any], keys: Iterable[SigningKey], now: datetime) -> None:
-    """Check the Ed25519 signature against a key pinned at ``torca cloud connect``.
+    """Check the Ed25519 signature against a key pinned at ``torca web connect``.
 
     ``keys`` are the ones that validated (:func:`torca.control.cloud.read_pinned`); the signature
     is checked over the request as received, unknown members included.

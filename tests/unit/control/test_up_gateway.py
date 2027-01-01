@@ -120,5 +120,5 @@ def test_down_stops_the_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     view = up.down(config)
 
-    assert stopped == ["worker", "gateway", "bridge"]
+    assert stopped == ["web", "worker", "gateway", "bridge"]
     assert view.gateway == "stopped"

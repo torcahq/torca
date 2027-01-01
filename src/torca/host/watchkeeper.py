@@ -1443,7 +1443,11 @@ class Watchkeeper:
             runners[name] = RunnerStatus(
                 type=cfg.type,
                 available=probe.available,
-                authenticated=bool(probe.authenticated) and flagged is None,
+                # None: this runner cannot tell (a shell command). Not a failure, as in the guard.
+                authenticated=(
+                    probe.available if probe.authenticated is None else probe.authenticated
+                )
+                and flagged is None,
                 auth_failed_at=flagged,
                 version=probe.version,
                 detail=probe.detail,

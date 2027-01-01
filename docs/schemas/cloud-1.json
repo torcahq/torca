@@ -4199,7 +4199,7 @@
       "type": "object"
     },
     "SigningKey": {
-      "description": "A service signing key (SPEC-R3-UI §7.2).\n\n``hello_answer`` lists the current key and, when one is planned, the next. The next key carries\n``signed_by`` (the current key id) and ``signature``: the current key's signature over\n``signed_bytes(<this object>, \"key\")`` (see :mod:`.signing`). A key that does not chain to a\npinned one needs ``torca cloud connect`` again.",
+      "description": "A service signing key (SPEC-R3-UI §7.2).\n\n``hello_answer`` lists the current key and, when one is planned, the next. The next key carries\n``signed_by`` (the current key id) and ``signature``: the current key's signature over\n``signed_bytes(<this object>, \"key\")`` (see :mod:`.signing`). A key that does not chain to a\npinned one needs ``torca web connect`` again.",
       "properties": {
         "key_id": {
           "minLength": 1,

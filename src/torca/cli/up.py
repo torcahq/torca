@@ -13,6 +13,21 @@ app = typer.Typer()
 down_app = typer.Typer()
 
 
+WEB_OFF = "web app: not connected. See your tickets in a browser with torca webOS: {url}"
+WEBOS_URL = "https://github.com/torcahq/torca-webos"
+
+
+def _web_line(view: control.UpView) -> str:
+    if view.web_url is None:
+        return WEB_OFF.format(url=WEBOS_URL)
+    if view.web == "waiting":
+        return redact(f"web app: {view.web_url} has not answered yet; still trying")
+    sending = view.web in ("started", "running")
+    return redact(
+        f"web app: connected to {view.web_url}, {'sending' if sending else 'not sending'}"
+    )
+
+
 def _print_up(view: control.UpView, foreground: bool) -> None:
     if view.config_written:
         typer.echo(f"wrote {view.config}")
@@ -21,11 +36,13 @@ def _print_up(view: control.UpView, foreground: bool) -> None:
     typer.echo(f"worker: {view.worker}")
     if view.gateway != "disabled":
         typer.echo(f"gateway: {view.gateway}")
+    typer.echo(_web_line(view))
     typer.echo(f"logs and pid files: {view.logs}")
     for note in view.notes:
         typer.echo(f"note: {note}", err=True)
     typer.echo(f"dashboard: {view.dashboard_url}")
-    typer.echo(f"on other hosts:  {view.join_command}")
+    if view.join_command is not None:
+        typer.echo(f"on other hosts:  {view.join_command}")
     if foreground:
         typer.echo("running in the foreground; press Ctrl-C to stop", err=True)
 
@@ -48,12 +65,16 @@ def up(
     no_worker: Annotated[
         bool, typer.Option("--no-worker", help="Do not start a worker on this machine.")
     ] = False,
+    no_web: Annotated[
+        bool,
+        typer.Option("--no-web", help="Do not start the web connector (torca web run)."),
+    ] = False,
     foreground: Annotated[
         bool,
         typer.Option("--foreground", help="Stay in the foreground and stop everything on Ctrl-C."),
     ] = False,
 ) -> None:
-    """Start the Prefect server, the Bridge and a worker on this machine. Safe to run again."""
+    """Start the Prefect server, the Bridge, a worker and (if connected) the web connector."""
     chosen = options(ctx)
 
     def ready(view: control.UpView) -> None:
@@ -74,6 +95,7 @@ def up(
             external=external,
             worker=not no_worker,
             foreground=foreground,
+            web=not no_web,
             on_ready=ready,
             progress=progress,
         )
@@ -84,7 +106,7 @@ def up(
 
 @down_app.callback(invoke_without_command=True, context_settings=CONTEXT, subcommand_metavar="")
 def down(ctx: typer.Context) -> None:
-    """Stop the worker, the Bridge and the Prefect server that `torca up` started."""
+    """Stop the web connector, worker, Bridge and Prefect server that `torca up` started."""
     chosen = options(ctx)
     view = control.down(chosen.config)
     if chosen.json_output:
@@ -94,6 +116,8 @@ def down(ctx: typer.Context) -> None:
         typer.echo(f"note: {note}", err=True)
     if not chosen.quiet:
         gateway = f"gateway: {view.gateway}\n" if view.gateway == "stopped" else ""
+        web = "web app: stopped\n" if view.web == "stopped" else ""
         typer.echo(
-            f"worker: {view.worker}\n{gateway}Bridge: {view.bridge}\nPrefect server: {view.server}"
+            f"{web}worker: {view.worker}\n{gateway}Bridge: {view.bridge}\n"
+            f"Prefect server: {view.server}"
         )

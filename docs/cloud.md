@@ -1,20 +1,45 @@
-# torca Cloud: connecting a Bridge
+# Connecting a web app: torca webOS and hosted ones
 
-torca Cloud is a hosted UI that shows what your Bridge is doing and, if you allow it, asks the Bridge
-to do a few things (cancel a ticket, pause a project). The Bridge connects out to the service; it
-never listens on a port. Without a `[cloud]` table in `torca.toml` nothing connects and no command
-prints anything new.
+A web app shows what your Bridge is doing and, if you allow it, asks the Bridge to do a few things
+(cancel a ticket, pause a project). There are two kinds:
+
+1. **torca webOS, hosted by you.** It is free and optional, and its source is at
+   <https://github.com/torcahq/torca-webos>. It has its own install guide. This is the way to start:
+   nothing about your tickets leaves your machines.
+2. **A hosted one**, run by somebody else. You connect to its address in the same way.
+
+The Bridge connects out to the web app; it never listens on a port. Without a `[cloud]` table in
+`torca.toml` nothing connects and no command prints anything new.
+
+**The Bridge needs Linux or WSL2.** The web app itself also runs on macOS, but the machine that runs
+`torca web run` is the Bridge's.
+
+The commands are `torca web connect|status|accept|share|disconnect|run`. `torca cloud` is the older name of
+the same group; it keeps working, without a warning. The `[cloud]` table, `TORCA_CLOUD_URL` and the protocol name
+do not change.
 
 This page covers the commands on the Bridge. The protocol is described in
 [cloud-protocol.md](cloud-protocol.md).
 
+## Which address
+
+The address you give to `--url` is the address of the web app, as the Bridge reaches it:
+
+- **`http://127.0.0.1:3310`** when the web app runs on the same machine as the Bridge (3310 is the port
+  of a default install; use the port you chose). Nothing leaves the machine, so plain `http` is fine.
+- **`https://web.example.org`** (your own address) for any other machine. Plain `http` is refused for every address but the
+  machine's own (`localhost`, `127.0.0.1`, `::1`), and redirects are never followed.
+
+The simplest setup is the same machine: install the web app next to the Bridge and use the first address.
+Use another machine only when you want to see the UI from elsewhere, and put TLS in front of it.
+
 ## Connect
 
-Create a connection token in the UI (Settings → Bridges → Add a Bridge). The page shows it once.
+Create a connection token in the web app (Settings → Bridges → Add a Bridge). The page shows it once.
 On the Bridge run:
 
 ```sh
-torca cloud connect --url https://connect.example.org --token -
+torca web connect --url http://127.0.0.1:3310 --token -
 ```
 
 and paste the token. `connect`:
@@ -26,6 +51,9 @@ and paste the token. `connect`:
 4. writes the token to `cloud-token` next to `torca.toml` (mode 0600), pins the service's signing
    keys in the state folder (`cloud-keys.json`), and adds a `[cloud]` table to `torca.toml`.
 
+After a successful `connect` the command prints (not with `--json` or `--quiet`):
+`Next: start sending with 'torca web run', or run 'torca up', which starts it too.`
+
 The service address can also come from `TORCA_CLOUD_URL`, or from an existing `[cloud]` table when
 you connect again (after a revocation, say). Connecting again updates the table in place; its
 comments stay.
@@ -34,7 +62,7 @@ Without a terminal (a script, a pipe) nothing is asked and **nothing is accepted
 named:
 
 ```sh
-printf '%s\n' "$TOKEN" | torca cloud connect --url https://connect.example.org --token - --accept tickets --share tickets,logs
+printf '%s\n' "$TOKEN" | torca web connect --url http://127.0.0.1:3310 --token - --accept tickets --share tickets,logs
 ```
 
 A token given directly (`--token torca_c_…`) works, with a warning that it is now in your shell
@@ -80,14 +108,15 @@ Logs are redacted on the Bridge, but redaction cannot catch every secret that an
 
 ```toml
 [cloud]
-url    = "https://connect.example.org"
+url    = "http://127.0.0.1:3310"                    # the web app, see "Which address"
 token  = "file:/home/me/.config/torca/cloud-token"   # a secret reference, never the token
 accept = ["tickets"]                                 # [] = read-only
 share  = ["tickets", "logs"]                         # on top of state
 ```
 
-- `url` must be `https://`. Plain `http://` is accepted only for a loopback address (`localhost`,
-  `127.0.0.1`, `::1`), for tests.
+- `url` is `http://127.0.0.1:<port>` for a web app on this machine and `https://` for any other (see
+  [Which address](#which-address)). Plain `http://` is accepted only for a loopback address (`localhost`,
+  `127.0.0.1`, `::1`).
 - `token` is a secret reference: `file:PATH` (what `connect` writes) or `env:NAME`.
 - `accept` and `share` list each name once.
 
@@ -97,10 +126,10 @@ Only on the Bridge: the party that receives a permission cannot change it. These
 `torca.toml` and never call the service; the connector sends the new policy with its next `hello`.
 
 ```sh
-torca cloud accept tickets
-torca cloud accept config --remove
-torca cloud share logs
-torca cloud share tickets --remove
+torca web accept tickets
+torca web accept config --remove
+torca web share logs
+torca web share tickets --remove
 ```
 
 Accepting a scope the token does not allow is written, with a warning: it takes effect when the
@@ -109,7 +138,7 @@ UI raises the token's scope.
 ## Status
 
 ```sh
-torca cloud status
+torca web status
 ```
 
 shows the service, the token reference, the scopes the token had at connect, `accept` and `share`.
@@ -118,7 +147,7 @@ It reads local files only. `--json` prints the same as JSON.
 ## Disconnect
 
 ```sh
-torca cloud disconnect
+torca web disconnect
 ```
 
 says `bye` to the service, deletes `cloud-token` and the pinned keys, and removes the `[cloud]`
@@ -129,12 +158,13 @@ in another file or in `env:` is not touched.
 ## Run the connector
 
 ```sh
-torca cloud run
+torca web run
 ```
 
 pushes this Bridge's state to the service until it is stopped (Ctrl-C or `SIGTERM`; it then says
 `bye`). Only one runs per state folder; a second one exits at once. Under systemd, run it as a
-service of its own with `Restart=on-failure`.
+service of its own, [`torca-web.service`](examples/systemd/torca-web.service), with `Restart=on-failure` (see
+[the connector unit](operations.md#the-web-connector-unit)); with `torca up` you do not need it.
 
 What it does:
 
@@ -182,9 +212,8 @@ With `logs` shared (and only then; otherwise a watched log is logged once and ig
   [timing](jobs.md#how-fast-a-line-arrives)). Do not share `logs` if that code must not leave
   the host.
 
-The service address must be `https://`. On the Bridge host the local app is reached as
-`http://127.0.0.1:<port>`; plain `http://` is refused for any other address. Redirects are never
-followed.
+The address rule is the one in [Which address](#which-address): `http://127.0.0.1:<port>` for a web app on this
+machine, `https://` for any other, and redirects are never followed.
 
 ### State
 
@@ -201,7 +230,7 @@ token sends every record again.
 |---|---|
 | network error, `5xx`, a redirect | retries after 2, 4, 8 … up to 300 s, with random spread |
 | `429` | waits the `retry_after_s` the service gives, then goes on |
-| `401` (token revoked or expired) | stops; it stays stopped, without calling the service, until `torca cloud connect` stores a token again |
+| `401` (token revoked or expired) | stops; it stays stopped, without calling the service, until `torca web connect` stores a token again |
 | `409` | stops: another installation, or another running connector, uses this token |
 | `426` | stops: upgrade torca |
 
@@ -225,7 +254,7 @@ host_actions = true      # default false
 ```
 
 A request runs only if **all** of these hold: `host_actions` is `true`; `tickets` is in `accept` and
-in the token's scopes; the request is signed by a service key pinned at `torca cloud connect`; it is
+in the token's scopes; the request is signed by a service key pinned at `torca web connect`; it is
 for this Bridge and its current epoch; it has not expired (at most one hour of life); its id was
 not seen before (ids are kept in `cloud-state.json`, so a request runs at most once, also after a
 restart; one that was started when the connector stopped is reported as `unknown` and not run
@@ -240,15 +269,15 @@ again). Then:
   the request id and who asked. Like every event of an unknown type it reaches the web as type, time
   and ids only.
 
-To do this, `torca cloud run` opens the Bridge's store for writing the first time a host action
+To do this, `torca web run` opens the Bridge's store for writing the first time a host action
 runs (it only reads it otherwise). The result of each request (`done`, `refused`, `failed`,
 `unknown`) goes to the service in the next `sync`; the protocol is in
 [cloud-protocol.md](cloud-protocol.md#host-actions).
 
 **Keys.** Only the keys pinned at connect are trusted. After the service rotates its signing key,
-run `torca cloud connect` again before host actions work. A key in `cloud-keys.json` that does not
+run `torca web connect` again before host actions work. A key in `cloud-keys.json` that does not
 read back (an expiry that is not a time with a zone, a field of the wrong type) is not used, and
-the log names the file and the field; `torca cloud status` lists only the keys in use.
+the log names the file and the field; `torca web status` lists only the keys in use.
 
 ## Ticket actions
 
@@ -283,7 +312,7 @@ alone does not run `pause_host`). Then:
   one Bridge event (`cloud.tickets_approved`, `cloud.tickets_held`, `cloud.ticket_priority_set`,
   `cloud.ticket_moved`) with ids only. The next intake pass (every 30 s) acts on the change.
 
-To do this, `torca cloud run` opens the Bridge's store for writing while a ticket request runs. The
+To do this, `torca web run` opens the Bridge's store for writing while a ticket request runs. The
 protocol, results and what the service must do are in
 [cloud-protocol.md](cloud-protocol.md#ticket-requests).
 

@@ -1,6 +1,6 @@
 """Pass times, and one throttled warning when a pass is slow (PERF-PASS-TIME).
 
-Used by ``torca cloud run`` (:mod:`torca.cloud.loop`, its collectors) and the reconcile pass
+Used by ``torca web run`` (:mod:`torca.cloud.loop`, its collectors) and the reconcile pass
 (:mod:`torca.core.reconcile`, its steps). Times come from a monotonic clock that the caller passes
 in, so tests use a fake one. The warning names only the parts and their seconds, never data.
 

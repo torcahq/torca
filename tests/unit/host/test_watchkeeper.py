@@ -960,3 +960,19 @@ def test_public_entries_drop_a_query_or_fragment_of_a_shorthand_entry() -> None:
         "github.com/acme/api",
         "acme/web",
     ]
+
+
+@pytest.mark.parametrize(
+    ("available", "told", "expected"),
+    [(True, None, True), (True, False, False), (False, None, False)],
+)
+def test_a_runner_that_cannot_tell_its_login_is_not_logged_out(
+    keeper: Watchkeeper, available: bool, told: bool | None, expected: bool
+) -> None:
+    """A shell command cannot say whether it is logged in; its tickets must not wait for a login."""
+    keeper.probes = {"fake": lambda: RunnerProbe(available=available, authenticated=told)}
+    keeper.start()
+    keeper.tick()
+    report = keeper.last_report
+    assert report is not None
+    assert report.runners["fake"].authenticated is expected

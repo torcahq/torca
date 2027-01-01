@@ -152,6 +152,19 @@ It prints a `claude mcp add` line. Run that line on your workstation, where `bri
 The agent can then read the ticket guide, check a story file and add its tickets, always `held`. See
 [the MCP server](mcp.md), including the permissions to deny to the agent.
 
+## 6. Optional: see it in a browser
+
+[torca webOS](https://github.com/torcahq/torca-webos) is a web app that shows the Bridge's tickets, runs and costs. It is free to
+host yourself and not needed for anything above. The Bridge needs Linux or WSL2, as in this guide; the web app also runs on
+macOS. Install it on the Bridge machine, then create a connection token in it and run, on the Bridge:
+
+```sh
+torca web connect --url http://127.0.0.1:3310 --token -
+torca web run
+```
+
+Use an `https://` address if the web app runs on another machine. [Connecting a web app](cloud.md) has the details.
+
 ## When something does not move
 
 ```sh

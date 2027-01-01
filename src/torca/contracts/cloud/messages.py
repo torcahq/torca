@@ -84,7 +84,7 @@ class SigningKey(CloudModel):
     ``hello_answer`` lists the current key and, when one is planned, the next. The next key carries
     ``signed_by`` (the current key id) and ``signature``: the current key's signature over
     ``signed_bytes(<this object>, "key")`` (see :mod:`.signing`). A key that does not chain to a
-    pinned one needs ``torca cloud connect`` again.
+    pinned one needs ``torca web connect`` again.
     """
 
     key_id: str = Field(min_length=1)

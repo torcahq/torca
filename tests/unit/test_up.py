@@ -37,12 +37,12 @@ def test_api_url_adds_api() -> None:
     assert up._api_url("http://127.0.0.1:4210/api") == "http://127.0.0.1:4210/api"
 
 
-def test_mismatched_bind_changes_nothing(tmp_path: Path) -> None:
+def test_mismatched_external_changes_nothing(tmp_path: Path) -> None:
     config = tmp_path / "torca.toml"
     config.write_text('[prefect]\napi_url = "http://127.0.0.1:4300/api"\n', encoding="utf-8")
 
     with pytest.raises(ConfigError, match="4300"):
-        up.up(config, bind="127.0.0.1:4301")
+        up.up(config, external="http://127.0.0.1:4301")
 
     assert config.read_text(encoding="utf-8").count("\n") == 2
     assert not (tmp_path / ".local").exists()

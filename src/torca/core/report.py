@@ -79,6 +79,7 @@ from torca.policy import (
     NoticeKind,
     ReleaseTo,
     decide,
+    has_no_token,
     is_base_missing,
     is_paused,
     is_workflow_push_refused,
@@ -882,8 +883,13 @@ def _comment(plan: _Plan, result: JobResult, key: JobKey) -> str:
                 "`torca worker check --probe`; the ticket is back in the queue."
             )
         case "publisher_auth":
+            what = (
+                "the worker had no token for the publisher"
+                if has_no_token(result)
+                else "the publisher rejected its token"
+            )
             head = (
-                f"Run {run}: the publisher rejected its token. Project `{plan.project}` is paused "
+                f"Run {run}: {what}. Project `{plan.project}` is paused "
                 f"until {pause_until}; the ticket is back in the queue."
             )
         case None if (
@@ -970,7 +976,12 @@ def _notices(
             case "auth_expired":
                 pause = plan.pause
                 if pause is not None:
-                    scope, body = str(pause.scope), "The publisher rejected its token."
+                    scope = str(pause.scope)
+                    body = (
+                        "The worker had no token for the publisher."
+                        if has_no_token(result)
+                        else "The publisher rejected its token."
+                    )
                 else:
                     scope = f"{result.host}:{plan.runner}"
                     body = (

@@ -13,7 +13,7 @@ import pytest
 from torca.config.schema import HostConfig
 from torca.contracts.jobspec import JobSpec, RepoRef
 from torca.flows.job import bridge_tokens, publisher_factory
-from torca.plugins import PublisherError
+from torca.plugins import PublisherAuthError, PublisherError
 from torca.publishers.bridge_tokens import PATH, REFRESH_MARGIN_S, TRIES, BridgeTokens
 from torca.publishers.github import GithubPublisher
 from torca.publishers.github_app import AppNotInstalled
@@ -248,3 +248,31 @@ def test_factory_keeps_host_secrets_without_bridge_credentials(tmp_path: Path) -
     assert isinstance(publisher, GithubPublisher)
     assert publisher._lease is None
     assert publisher._token_ref == "env:GH_TOKEN"  # noqa: S105 - a reference
+
+
+def test_a_worker_without_a_token_says_what_to_add(tmp_path: Path) -> None:
+    host = HostConfig.model_validate({"name": "w1"})
+    publisher = publisher_factory(host, tmp_path)(_spec(None))
+    assert isinstance(publisher, GithubPublisher)
+    with pytest.raises(PublisherAuthError) as raised:
+        publisher._write_secret(RepoRef(url=REPO, base_branch="main"))
+    text = str(raised.value)
+    assert text.startswith("publisher auth: no token")
+    assert "the worker w1 has no GitHub token" in text
+    assert 'github_token = "file:..."' in text
+    assert "[secrets]" in text
+    assert "host.toml" in text
+    assert "torca resume repo:web" in text
+
+
+def test_a_token_the_worker_cannot_read_names_its_entry(tmp_path: Path) -> None:
+    host = HostConfig.model_validate({"name": "w1", "secrets": {"github_token": "env:NOPE_X"}})
+    publisher = publisher_factory(host, tmp_path)(_spec(None))
+    assert isinstance(publisher, GithubPublisher)
+    for read in (publisher._write_secret, publisher._read_secret):
+        with pytest.raises(PublisherAuthError) as raised:
+            read(RepoRef(url=REPO, base_branch="main"))
+        text = str(raised.value)
+        assert text.startswith("publisher auth: no token: the worker w1 cannot read")
+        assert "check github_token under [secrets]" in text
+        assert "torca resume repo:web" in text

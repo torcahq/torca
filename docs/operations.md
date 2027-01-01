@@ -29,7 +29,7 @@ On a single machine, `torca up` replaces the steps below: it starts a Prefect se
 a worker, each as a background process, and it is safe to run again.
 
 ```sh
-uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli'
 torca up                          # the server listens on 127.0.0.1:4210
 torca down                        # stops what `torca up` started
 ```
@@ -37,18 +37,27 @@ torca down                        # stops what `torca up` started
 What `torca up` does, in order:
 
 1. If `~/.config/torca/torca.toml` is missing, it writes a minimal one: a new installation id and `[prefect] api_url`
-   for the address the server listens on. It never edits an existing file: if that file's `api_url` disagrees with
-   `--bind`, it says so and exits with code 2. Without `--bind`, the address comes from the existing `api_url`.
+   for the address the server listens on. Without `--bind`, the address comes from the existing
+   `api_url`. With another `--bind`, it changes `api_url` there, and in `host.toml` when this machine's worker used
+   the old address; while torca still runs on the old address it exits with code 2 and says to run `torca down` first.
 2. It starts the Prefect server (SQLite and logs in `~/.local/share/torca/prefect/`), unless one of torca's is
    already running and healthy, or `--external URL` names a server you run yourself.
 3. It runs `torca bridge apply`.
 4. It starts `torca bridge run`, unless a Bridge is already running, and then `torca worker run`, unless
    `--no-worker` is given or a worker is already running. Their logs and pid files are `bridge.log`, `bridge.pid`,
    `worker.log` and `worker.pid` in `~/.local/state/torca/`. The worker reads `host.toml`; without one it uses the
-   default address `http://127.0.0.1:4210/api`, so with another `--bind` run `torca worker join <url> --no-service`
-   first.
-5. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
-   for other machines.
+   default address `http://127.0.0.1:4210/api`; with another `--bind`, `torca up` writes a `host.toml` with that
+   address. A note says when an agent is missing or not logged in on this machine; after you log in, the worker
+   notices within about a minute.
+5. With a `[cloud]` table (see [cloud.md](cloud.md)), it starts `torca web run` unless `--no-web` is given or a
+   connector already runs (the connector's lock is held, by `torca up` earlier or by a service you made). Its log
+   and pid file are `web.log` and `web.pid` next to the others. A connector that fails to start (a refused token,
+   an unreachable address) does not stop the Bridge or the worker: `torca up` prints a note with the log's path and
+   exits as before, and after a refused token the connector stays stopped until `torca web connect` stores a new one.
+6. It prints the dashboard address (`[prefect] ui_url`, else the server's address) and the `torca worker join` line
+   for other machines, or, while the server answers on this machine only, a note on how to open it. One line says `web app: connected to <url>, sending`, or, without `[cloud]`,
+   `web app: not connected` and where to see your tickets in a browser (torca webOS). With `--json` the same facts
+   are the fields `web` (`started`, `waiting`, `running`, `failed`, `skipped` or `not configured`) and `web_url`.
 
 Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Prefect profile of yours reaches it.
 
@@ -57,13 +66,30 @@ Every process gets torca's own Prefect settings: no `PREFECT_*` variable or Pref
 | `--bind HOST:PORT` | where the server listens (default `127.0.0.1:4210`). Another host than loopback lets workers on other machines in; read [Security limits](#security-limits) first |
 | `--external URL` | use this Prefect server and start none; `torca down` leaves it alone |
 | `--no-worker` | start no worker on this machine |
-| `--foreground` | keep the server, the Bridge and the worker attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
+| `--no-web` | do not start the web connector, although `[cloud]` is configured |
+| `--foreground` | keep the server, the Bridge, the worker and the connector attached to the terminal and stop them on Ctrl-C (for macOS and tmux) |
 
-`torca down` stops the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
-SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge or worker you started
+`torca down` stops the web connector, the worker, the Bridge and the server that `torca up` started, in that order: SIGTERM, then
+SIGKILL after 20 seconds. It only signals the processes its pid files name, so a Bridge, worker or connector you started
 another way (a systemd unit, for example) keeps running. It is safe to run again.
 
 `torca up` does not install services; for a Bridge that survives a reboot use the units below.
+
+#### Then GitHub and the first ticket
+
+On the same machine, two commands are left:
+
+```sh
+torca connect github --repo OWNER/NAME        # asks for the token; checks it with GitHub
+torca ticket add "TITLE" --repo OWNER/NAME    # then approve it, as the command says
+```
+
+`connect github` stores the token for the Bridge in `torca.toml`, and, because the worker of this machine needs it
+too, also adds it to `host.toml` under `[secrets]` (the worker publishes from its own machine). Without a token the
+worker cannot publish: the run stops with `publisher auth: no token: the worker <host> has no GitHub token`, and
+`repo:<name>` is paused until you add `github_token = "file:..."` under `[secrets]` in that `host.toml` and run
+`torca resume repo:<name>`. `--repo` of `ticket add` takes an address or `OWNER/NAME` and works as it is when this is the
+only publisher. Details: [connect-github.md](connect-github.md#the-worker-needs-the-token-too).
 
 ### The Prefect server unit
 
@@ -91,7 +117,7 @@ loginctl enable-linger "$USER"     # keeps the services running when you are log
 ### Install torca and configure it
 
 ```sh
-uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli'
 ```
 
 Write `~/.config/torca/torca.toml`. A minimal one:
@@ -131,6 +157,23 @@ curl -fsSL -o ~/.config/systemd/user/torca-bridge.service \
 systemctl --user daemon-reload
 systemctl --user enable --now torca-bridge.service
 ```
+
+### The web connector unit
+
+With `torca up` you do not need this: it starts `torca web run` too. If you run the Bridge as a service instead, and
+want the [web app](cloud.md) connected, run `torca web connect` once (see [cloud.md](cloud.md)) and give the connector
+a unit of its own. The Bridge needs Linux or WSL2, as everywhere in this guide.
+
+```sh
+curl -fsSL -o ~/.config/systemd/user/torca-web.service \
+  https://raw.githubusercontent.com/torcahq/torca/<ref>/docs/examples/systemd/torca-web.service
+systemctl --user daemon-reload
+systemctl --user enable --now torca-web.service
+```
+
+It restarts 30 s after a failure. Use it or `torca up`, not both: while one connector runs, a second one exits at once. A refused token (`401`) makes it exit at once each time, without calling the service,
+until `torca web connect` stores a new token; a `409` or `426` is also an exit with status 1, so read `journalctl --user -u torca-web`
+and fix the cause. If `torca up` is also run, it sees the running connector and does not start a second one.
 
 Add a first ticket once a worker is up:
 
@@ -281,7 +324,7 @@ Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the C
 The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
 
 ```sh
-uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --python 3.12 'torca-cli[claude]'
 ~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
@@ -576,8 +619,10 @@ torca worker check --probe
 
 `--probe` makes one small model call and, if it works, clears the flag. It is safe while the worker runs.
 
-**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). Replace the token
-file on the worker, then `torca resume repo:<name>` on the Bridge.
+**Worker's forge token** (`auth_expired` and a `repo:<name>` pause that never lifts itself). The pause note says
+"has no token" when the worker had none (add `github_token = "file:..."` under `[secrets]` in its `host.toml`), and
+"rejected its token" when the forge refused one (replace the token file on the worker). Then `torca resume repo:<name>`
+on the Bridge.
 
 **Bridge's forge token** (`gate_failed`, or `torca doctor` fails a `publisher:` check).
 Replace it with [`torca connect github --force`](connect-github.md) (the same `--name`), or edit the secret file.
@@ -711,7 +756,7 @@ torca events export --since 7d
 
 ### When a pass is slow
 
-`torca cloud run` and the reconcile pass time each pass and each of its parts. A pass that is too slow logs one
+`torca web run` and the reconcile pass time each pass and each of its parts. A pass that is too slow logs one
 warning with its time and its three slowest parts, by name only:
 
 ```text
@@ -719,7 +764,7 @@ slow pass: 21.2 s of a 30 s interval; ticket_text 18.0 s, ticket 1.0 s, run 0.7 
 slow reconcile pass: 24.3 s (limit 20 s); step landing_act 19.1 s, pull_requests 3.0 s, leases 0.8 s
 ```
 
-- **`torca cloud run`** warns when collecting takes more than half of the push interval the service set. A
+- **`torca web run`** warns when collecting takes more than half of the push interval the service set. A
   connector that keeps going over its interval sends late, and the web app shows its Bridge and workers as offline.
   The parts are the collectors (the record kinds). After a warning, the next one comes only after an hour, or when
   a pass takes twice as long as the one last warned about.
@@ -784,7 +829,7 @@ lines if you run none), and keep the Prefect server running:
 
 ```sh
 systemctl --user stop torca-bridge.service torca-gateway.service
-uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli'
 torca bridge upgrade --dry-run
 torca bridge upgrade
 systemctl --user start torca-bridge.service torca-gateway.service
@@ -811,7 +856,7 @@ It drains, installs, checks and restarts, and **rolls back by itself** if the ne
 
 ```sh
 torca worker drain --wait
-uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli[claude]'
 torca worker check
 pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
 torca worker drain --undrain

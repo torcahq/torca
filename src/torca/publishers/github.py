@@ -194,11 +194,13 @@ class GithubPublisher:
         app: GithubApp | None = None,
         config: Config | None = None,
         lease: BridgeTokens | None = None,
+        no_token_hint: str = "",
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.type = "github"
         self._token_ref = token
+        self._no_token_hint = no_token_hint
         self._read_ref = read_token or token
         self._api_url = api_url.rstrip("/")
         self._resolver = resolver or SecretResolver()
@@ -226,10 +228,14 @@ class GithubPublisher:
 
     def _secret(self, ref: str, what: str) -> SecretValue:
         if not ref:
+            if self._no_token_hint:
+                raise _auth_error(self._no_token_hint)
             raise _auth_error(f"no {what} is configured for this publisher")
         try:
             return self._resolver.resolve(ref)
         except SecretError as e:
+            if self._no_token_hint:
+                raise _auth_error(f"{self._no_token_hint} ({e})") from e
             raise _auth_error(f"cannot resolve {what}: {e}") from e
 
     def _write_secret(self, repo: RepoRef) -> SecretValue:

@@ -2,12 +2,14 @@
 
 import contextlib
 import http.server
+import json
 import os
 import re
 import secrets
 import stat
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -16,8 +18,14 @@ import httpx
 import tomli_w
 
 from torca import paths
-from torca.config.load import CONFIG_VAR, ConfigError, load_config
-from torca.config.schema import PublisherConfig
+from torca.config.load import (
+    CONFIG_VAR,
+    HOST_CONFIG_VAR,
+    ConfigError,
+    load_config,
+    load_host_config,
+)
+from torca.config.schema import HostBridge, PublisherConfig
 from torca.config.secrets import SecretError, SecretResolver, import_keyring
 from torca.contracts.jobspec import RepoRef
 from torca.control import ChecksFailed, PolicyRefused, ViewModel
@@ -46,6 +54,12 @@ class ConnectView(ViewModel):
     secret_path: str  # with --keyring, the "keyring:torca/<name>" reference
     checked_repos: list[str]
     warnings: list[str]
+    worker: str = "skipped"
+    """``added`` (the reference is now in ``host.toml`` ``[secrets]``), ``present`` (it has an entry
+    for the publisher already), ``skipped`` (``--no-worker-token``) or ``manual`` (this machine has
+    no ``host.toml`` for this Bridge: ``worker_note`` says what each worker needs)."""
+    worker_host_config: str | None = None
+    worker_note: str | None = None
 
 
 class InvalidInput(ValueError):
@@ -182,6 +196,101 @@ def _table_warnings(
     return warnings
 
 
+def _secret_line(name: str, reference: str) -> str:
+    return f"{name} = {json.dumps(reference)}"
+
+
+def _with_secret(text: str, name: str, reference: str) -> str:
+    """``text`` (a ``host.toml``) with ``name`` added to ``[secrets]``; every other line is kept.
+
+    Raises :class:`~torca.control.ChecksFailed` when the file is written in a way this editor does
+    not change (dotted keys, an inline table).
+    """
+    from torca.control import cloud  # private helpers of the same editor as ``set_api_url``
+
+    try:
+        before = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ChecksFailed(f"not valid TOML: {error}") from None
+    lines = text.splitlines()
+    span = cloud._table_span(lines, "secrets")
+    line = _secret_line(name, reference)
+    if span is not None:
+        lines.insert(span[1], line)
+    else:
+        lines += [*([""] if lines else []), "[secrets]", line]
+    result = "\n".join(lines) + "\n"
+    try:
+        after = tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        after = {}
+    if after != {**before, "secrets": {**before.get("secrets", {}), name: reference}}:
+        raise ChecksFailed(f"cannot change [secrets] safely; add {line} by hand")
+    return result
+
+
+_DEFAULT_TOKEN_SECRET = "github_token"  # noqa: S105 - the name of a host.toml secret, not a token
+
+
+def _default_worker_here(api_url: str, state_dir: Path) -> bool:
+    """True while a worker without a ``host.toml`` runs on this machine for the Bridge at
+    ``api_url``: it uses the default address."""
+    from torca.control.up import WATCHKEEPER_LOCK, lock_held
+
+    default = HostBridge().api_url
+    return api_url.rstrip("/") == default.rstrip("/") and lock_held(state_dir / WATCHKEEPER_LOCK)
+
+
+def _plan_worker(
+    config_api_url: str,
+    host_config_path: str | os.PathLike[str] | None,
+    name: str,
+    reference: str,
+    state_dir: Path,
+) -> tuple[str, Path | None, str | None, str | None]:
+    """What to do with this machine's ``host.toml``: ``(state, file, new text, note)``.
+
+    ``state`` is ``added`` (``new text`` is the file to write, a new one when this machine's worker
+    runs without), ``present`` or ``manual`` (no worker here, or its file is unreadable, of another
+    Bridge or not editable: ``note`` says what to add).
+    """
+    named = host_config_path or os.environ.get(HOST_CONFIG_VAR)
+    host_file = Path(named).expanduser() if named else paths.config_dir() / "host.toml"
+    manual = (
+        "each worker that publishes needs its own token in its host.toml [secrets]: add "
+        f"{_secret_line(name, reference)} there (the token, on that machine)"
+    )
+    if not host_file.exists():
+        if not _default_worker_here(config_api_url, state_dir):
+            return "manual", None, None, manual
+        from torca.control.up import HOST_TEMPLATE
+
+        # `torca up` on the default address starts a worker without a host.toml: make one.
+        new = HOST_TEMPLATE.format(api_url=config_api_url)
+        return "added", host_file, _with_secret(new, name, reference), None
+    try:
+        host = load_host_config(host_file)
+    except ConfigError:
+        return "manual", None, None, manual
+    if host.bridge.api_url.rstrip("/") != config_api_url.rstrip("/"):
+        return "manual", None, None, manual
+    # an empty entry counts as none, as for the worker (torca.flows.job.publisher_factory)
+    entry = next((e for e in (name, _DEFAULT_TOKEN_SECRET) if host.secrets.get(e)), None)
+    if entry is not None:
+        kept = (
+            f"the worker of this machine keeps its own token ({entry} under [secrets] in "
+            f"{host_file}); to use the new one there, set {entry} = {json.dumps(reference)}"
+        )
+        return "present", host_file, None, None if host.secrets[entry] == reference else kept
+    if name in host.secrets:  # empty, and an entry of the user is never changed
+        return "manual", None, None, f"{manual} ({name} in {host_file} is empty)"
+    try:
+        new = _with_secret(host_file.read_text(encoding="utf-8"), name, reference)
+    except (ChecksFailed, OSError) as error:
+        return "manual", None, None, f"{manual} ({host_file} was not changed: {error})"
+    return "added", host_file, new, None
+
+
 def connect_github(
     token: str,
     *,
@@ -191,6 +300,8 @@ def connect_github(
     repos: Sequence[str] = (),
     force: bool = False,
     keyring: bool = False,
+    worker_token: bool = True,
+    host_config_path: str | os.PathLike[str] | None = None,
 ) -> ConnectView:
     """Check ``token`` with GitHub, store it and add ``[publishers.<name>]`` to ``torca.toml``.
 
@@ -199,6 +310,10 @@ def connect_github(
     never changed. Raises :class:`InvalidInput`, :class:`~torca.control.PolicyRefused` (something
     exists and ``force`` is not set), :class:`~torca.control.ChecksFailed` and
     :class:`~torca.config.load.ConfigError`.
+
+    With ``worker_token`` (the default), a ``host.toml`` of this machine whose worker uses this
+    Bridge and has no token for the publisher gets the same reference under ``[secrets]``; both
+    files are written or neither.
     """
     token = token.strip()
     _check_input(token, name, api_url, repos)
@@ -235,33 +350,65 @@ def connect_github(
         stored = "keyring entry" if keyring else "secret file"
         warnings += _table_warnings(existing, reference, api_url, stored)
 
-    if keyring:
-        try:
-            _keyring_store(name, token)
-            if new_config is not None:
-                _write_config(source, new_config)
-        except BaseException:
-            _keyring_restore(name, previous)
-            raise
-        return ConnectView(
-            name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+    state, host_file, new_host, note = "skipped", None, None, None
+    if worker_token:
+        state, host_file, new_host, note = _plan_worker(
+            config.prefect.api_url, host_config_path, name, reference, paths.state_dir()
         )
 
-    secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    secret.parent.chmod(0o700)
-    had_secret = os.path.lexists(secret)
-    _write_atomic(secret, f"{token}\n".encode(), 0o600)
-    if new_config is not None:
-        try:
-            _write_config(source, new_config)
-        except BaseException:
-            if not had_secret:
-                secret.unlink(missing_ok=True)
-            raise
-
-    return ConnectView(
-        name=name, secret_path=location, checked_repos=list(repos), warnings=warnings
+    view = ConnectView(
+        name=name,
+        secret_path=location,
+        checked_repos=list(repos),
+        warnings=warnings,
+        worker=state,
+        worker_host_config=str(host_file) if host_file is not None else None,
+        worker_note=note,
     )
+
+    undo: list[Callable[[], None]] = []
+    try:
+        if keyring:
+            undo.append(lambda: _keyring_restore(name, previous))
+            _keyring_store(name, token)
+        else:
+            secret.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            secret.parent.chmod(0o700)
+            undo.append(_restorer(secret))
+            _write_atomic(secret, f"{token}\n".encode(), 0o600)
+        if new_config is not None:
+            undo.append(_restorer(source.resolve()))
+            _write_config(source, new_config)
+        if new_host is not None and host_file is not None:
+            from torca.control import cloud
+
+            undo.append(_restorer(host_file.resolve()))
+            cloud.replace_checked(host_file, new_host, load_host_config)
+    except BaseException:
+        for step in reversed(undo):
+            with contextlib.suppress(Exception):
+                step()
+        raise
+    return view
+
+
+def _restorer(path: Path) -> Callable[[], None]:
+    """A step that puts back what ``path`` is now: the file with its mode, the link, or nothing.
+
+    Made before the write, so that an interrupt just after it is undone too.
+    """
+    if path.is_symlink():
+        link = os.readlink(path)
+
+        def relink() -> None:
+            path.unlink(missing_ok=True)
+            path.symlink_to(link)
+
+        return relink
+    if not path.exists():
+        return lambda: path.unlink(missing_ok=True)
+    old, mode = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
+    return lambda: _write_atomic(path, old, mode)
 
 
 # ------------------------------------------------------------------------------- GitHub App

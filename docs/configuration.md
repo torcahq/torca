@@ -743,7 +743,7 @@ required_sections = ["Why", "What to build", "Tests"]  # none by default
 
 ## torca Cloud
 
-`[cloud]` connects the Bridge to torca Cloud; without it nothing connects. `torca cloud connect`
+`[cloud]` connects the Bridge to a web app (your own [torca webOS](cloud.md), or a hosted one); without it nothing connects. `torca web connect`
 writes it (see [cloud.md](cloud.md)).
 
 | Table | Key | Meaning |

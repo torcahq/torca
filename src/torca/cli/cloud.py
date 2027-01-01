@@ -1,4 +1,4 @@
-"""``torca cloud``: connect this Bridge to torca Cloud and decide what the service may do."""
+"""``torca web`` (older name ``torca cloud``): connect this Bridge to a torca web app."""
 
 import functools
 import os
@@ -20,7 +20,15 @@ from torca.control import cloud as control
 from torca.redact import redact
 from torca.store import Store, StoreError, is_read_only, set_read_only
 
-app = typer.Typer(help="Connect this Bridge to torca Cloud.", no_args_is_help=True)
+NAMES = ("web", "cloud")
+"""The names of this group; the first is the documented one, the others work without a warning."""
+
+NEXT_STEP = "Next: start sending with 'torca web run', or run 'torca up', which starts it too."
+
+app = typer.Typer(
+    help="Connect this Bridge to a torca web app (your own torca webOS, or a hosted one).",
+    no_args_is_help=True,
+)
 
 URL_VAR = "TORCA_CLOUD_URL"
 """Where ``connect`` finds the service address when ``--url`` is not given."""
@@ -112,7 +120,7 @@ def _print(view: control.CloudView, chosen: CliOptions, json_output: bool) -> No
     if chosen.quiet:
         return
     if not view.connected:
-        typer.echo("not connected to torca Cloud")
+        typer.echo("not connected to a torca web app")
         return
     name = view.bridge_name or view.bridge_id or "?"
     typer.echo(f"connected to {view.url} as {name}")
@@ -178,7 +186,7 @@ def connect(
     ] = None,
     json_output: JsonOption = False,
 ) -> None:
-    """Check a connection token with torca Cloud, store it, write the cloud table of torca.toml."""
+    """Check a connection token with the torca web app, store it, write the cloud table."""
     chosen = options(ctx)
     interactive = is_terminal()
     value = _read_token(token, interactive)
@@ -214,6 +222,8 @@ def connect(
         typer.echo(redact(f"error: cannot write the connection: {error}"), err=True)
         raise typer.Exit(1) from None
     _print(view, chosen, json_output)
+    if not (json_output or chosen.json_output or chosen.quiet):
+        typer.echo(NEXT_STEP)
 
 
 @app.command()
@@ -286,10 +296,10 @@ def disconnect(ctx: typer.Context, json_output: JsonOption = False) -> None:
 
 @app.command()
 def run(ctx: typer.Context) -> None:
-    """Push this Bridge's state to torca Cloud until stopped (push only: runs nothing it gets).
+    """Push this Bridge's state to the torca web app until stopped (push only).
 
     Says hello, sends what changed at the interval the service sets, and says bye on SIGTERM or
-    Ctrl-C. Stops on a refused token (401) until 'torca cloud connect' is run again.
+    Ctrl-C. Stops on a refused token (401) until 'torca web connect' is run again.
     """
     chosen = options(ctx)
     try:

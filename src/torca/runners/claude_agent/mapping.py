@@ -41,8 +41,8 @@ EVIDENCE_SCHEMA = "torca.claude_agent.evidence/1"
 SUMMARY_MAX_CHARS = 16 * 1024
 
 LOGIN_HINT_HOST = (
-    "log in to Claude again as the service user on this host (run `claude auth login`, in tmux "
-    "when there is no desktop session), then run `torca worker check --probe`"
+    "log in to Claude as the user that runs the worker: `claude auth login` (in tmux when there is "
+    "no desktop session), then run `torca worker check --probe`"
 )
 LOGIN_HINT_API_KEY = (
     "replace the API key the runner's `credentials` reference points to, then run "

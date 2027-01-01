@@ -1,7 +1,7 @@
 """What the connector remembers between runs: epoch, event position, the ``rev`` values sent.
 
 One JSON file in the state folder (``cloud-state.json``), written atomically with mode 0600. It
-holds no token, only a short hash of one (to know whether ``torca cloud connect`` ran after a
+holds no token, only a short hash of one (to know whether ``torca web connect`` ran after a
 ``401``).
 
 The epoch (SPEC-R3-UI §3.6) is the name under which the service keeps this Bridge's events. A new

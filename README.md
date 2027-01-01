@@ -48,6 +48,12 @@ uv and that Python must already be installed. The tarballs hold the `claude` ext
 extra, or for macOS, [build a wheelhouse](https://github.com/torcahq/torca/blob/main/docs/release-checklist.md#publishing) on a connected machine of the same
 kind.
 
+## torca webOS
+
+[torca webOS](https://github.com/torcahq/torca-webos) is a web app that shows your tickets and runs, and it is
+optional. It is free to host yourself, on the Bridge machine or another one. The Bridge itself needs Linux or WSL2; the
+web app also runs on macOS. See [connecting a web app](https://github.com/torcahq/torca/blob/main/docs/cloud.md).
+
 ## Quickstart
 
 - [One machine](https://github.com/torcahq/torca/blob/main/docs/operations.md#one-command-start): `torca up` starts everything locally.
