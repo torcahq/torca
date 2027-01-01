@@ -361,7 +361,6 @@ def _write_atomic(path: Path, data: bytes, mode: int) -> None:
 # every other line (comments included) stays as it is, and the result is checked twice: by tomllib
 # (the table holds exactly what was meant) and by the config loader.
 
-_HEADER = re.compile(r"^\s*\[\s*cloud\s*\]\s*(?:#.*)?$")
 _ANY_HEADER = re.compile(r"^\s*\[")
 _KEY_ORDER = ("url", "token", "accept", "share")
 
@@ -379,10 +378,11 @@ def _is_content(line: str) -> bool:
     return bool(stripped) and not stripped.startswith("#")
 
 
-def _table_span(lines: list[str]) -> tuple[int, int] | None:
-    """``(header, end)``: the header line of ``[cloud]`` and one past its last key line."""
+def _table_span(lines: list[str], table: str = "cloud") -> tuple[int, int] | None:
+    """``(header, end)``: the header line of ``[<table>]`` and one past its last key line."""
+    header = re.compile(rf"^\s*\[\s*{re.escape(table)}\s*\]\s*(?:#.*)?$")
     for start, line in enumerate(lines):
-        if _HEADER.match(line):
+        if header.match(line):
             end = start + 1
             while end < len(lines) and not _ANY_HEADER.match(lines[end]):
                 end += 1
@@ -477,17 +477,53 @@ def edit_cloud_table(text: str, values: CloudValues | None) -> str:
     return result
 
 
+def set_api_url(text: str, table: str, api_url: str) -> str:
+    """``text`` with ``api_url`` of the plain table ``[<table>]`` set; every other line is kept.
+
+    Raises :class:`~torca.control.ChecksFailed` when the file is written in a way this editor does
+    not change (dotted keys, an inline table).
+    """
+    lines = text.splitlines()
+    try:
+        before = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ChecksFailed(f"not valid TOML: {error}") from None
+    line = _render("api_url", api_url)
+    span = _table_span(lines, table)
+    found = _key_span(lines, span[0] + 1, span[1], "api_url") if span else None
+    if found is not None:
+        first, stop, comment = found
+        lines[first:stop] = [line + comment]
+    elif span is not None:
+        lines.insert(span[0] + 1, line)
+    else:
+        lines += [*([""] if lines else []), f"[{table}]", line]
+    result = "\n".join(lines) + "\n"
+    try:
+        after = tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        after = {}
+    if after != {**before, table: {**before.get(table, {}), "api_url": api_url}}:
+        raise ChecksFailed(f"cannot change [{table}] api_url safely; set it to {api_url} by hand")
+    return result
+
+
 def _write_config(source: Path, values: CloudValues | None) -> None:
     """Edit ``[cloud]`` in ``source``, check the result with the config loader, then replace."""
     old = source.read_text(encoding="utf-8") if source.exists() else ""
-    new = edit_cloud_table(old, values).encode()
+    replace_checked(source, edit_cloud_table(old, values), load_config)
+
+
+def replace_checked(source: Path, text: str, load: Callable[[str], object]) -> None:
+    """Replace ``source`` with ``text`` once ``load`` accepts it; its mode and link are kept."""
+    new = text.encode()
     source.parent.mkdir(parents=True, exist_ok=True)
     # Next to the real file, so that the loader merges the same projects/*.toml.
     with tempfile.NamedTemporaryFile(dir=source.parent, prefix=".torca-", suffix=".toml") as draft:
         draft.write(new)
         draft.flush()
         try:
-            load_config(draft.name)
+            load(draft.name)
         except ConfigError as error:
             raise ConfigError(source, error.problems) from None
     target = source.resolve()  # a symlinked torca.toml stays a link

@@ -89,7 +89,8 @@ def test_up_fresh_home(home: Home) -> None:
     result = _ok(home.torca("up", "--bind", f"127.0.0.1:{port}", "--no-worker"))
 
     assert f"dashboard: http://127.0.0.1:{port}" in result.stdout
-    assert f"torca worker join http://127.0.0.1:{port}" in result.stdout
+    assert "torca worker join" not in result.stdout  # nobody else can reach loopback
+    assert "cannot join yet" in result.stderr
     text = (home.config / "torca.toml").read_text(encoding="utf-8")
     data = tomllib.loads(text)
     assert set(data) == {"bridge", "prefect"}
@@ -127,17 +128,37 @@ def test_up_idempotent(home: Home) -> None:
     assert (home.config / "torca.toml").read_text(encoding="utf-8") == config
 
 
-def test_up_refuses_a_bind_that_disagrees_with_torca_toml(home: Home) -> None:
+def test_up_moves_to_another_bind_once_torca_is_down(home: Home) -> None:
+    old, new = free_port(), free_port()
+    home.write_host_toml(old)
+    _ok(home.torca("up", "--bind", f"127.0.0.1:{old}"))
+    before = (home.config / "torca.toml").read_text(encoding="utf-8")
+
+    refused = home.torca("up", "--bind", f"127.0.0.1:{new}")
+
+    assert refused.returncode == 2, refused.stderr
+    assert "torca down" in refused.stderr
+    assert (home.config / "torca.toml").read_text(encoding="utf-8") == before
+    _ok(home.torca("down"))
+    moved = _ok(home.torca("up", "--bind", f"127.0.0.1:{new}"))
+    assert "worker: started" in moved.stdout
+    assert httpx.get(f"http://127.0.0.1:{new}/api/health", timeout=5).status_code == 200
+    after = (home.config / "torca.toml").read_text(encoding="utf-8")
+    assert after == before.replace(f":{old}/", f":{new}/")
+    host = tomllib.loads((home.config / "host.toml").read_text(encoding="utf-8"))
+    assert host["bridge"]["api_url"] == f"http://127.0.0.1:{new}/api"
+
+
+def test_up_external_refuses_a_disagreeing_torca_toml(home: Home) -> None:
     home.config.mkdir(parents=True)
     original = '[prefect]\napi_url = "http://127.0.0.1:4999/api"\n'
     (home.config / "torca.toml").write_text(original, encoding="utf-8")
 
-    result = home.torca("up", "--bind", f"127.0.0.1:{free_port()}")
+    result = home.torca("up", "--external", f"http://127.0.0.1:{free_port()}/api")
 
     assert result.returncode == 2, result.stderr
     assert "api_url" in result.stderr
     assert (home.config / "torca.toml").read_text(encoding="utf-8") == original
-    assert not ps.default_home(home.data).exists()
 
 
 def test_down_stops_all(home: Home) -> None:
