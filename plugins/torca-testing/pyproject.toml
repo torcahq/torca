@@ -3,7 +3,7 @@ name = "torca-testing"
 dynamic = ["version"]
 description = "Fakes, harnesses and conformance suites for torca and its plug-ins."
 requires-python = ">=3.12"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 dependencies = ["torca-cli"]
 
 [build-system]

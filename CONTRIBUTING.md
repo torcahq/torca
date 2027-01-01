@@ -11,10 +11,11 @@ work, so the most useful contributions right now are bug reports, ideas and ques
 3. Keep pull requests small and focused; describe what changed and why.
 4. Pull requests are merged with **squash merge**; `main` is protected and only changes through pull requests.
 
-## Licence
+## License
 
-By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE), the same
-licence as the project.
+By contributing, you agree that your contributions are licensed under the [GNU Affero General Public License, version
+3](LICENSE), the same license as the project. You also allow the owner of the torca project to offer your contribution
+under other license terms, such as a commercial license. You keep the copyright to your work.
 
 ## Conduct
 
