@@ -288,32 +288,38 @@ def test_cli_lines_and_json(tmp_path: Path, world: _World) -> None:
         assert TOKEN not in output
 
 
-def test_a_worker_with_another_address_gets_a_note(tmp_path: Path) -> None:
+def test_a_worker_left_on_loopback_gets_a_note(tmp_path: Path) -> None:
     """`torca up --bind` moves the server; a host.toml with the old address must not go unsaid."""
     host = tmp_path / "host.toml"
-    assert up._other_bridge_note(host, "http://127.0.0.1:4210/api") is None
-    host.write_text('name = "a"\n\n[bridge]\napi_url = "http://127.0.0.1:4210/api"\n')
-    assert up._other_bridge_note(host, "http://127.0.0.1:4210/api/") is None
-    note = up._other_bridge_note(host, "http://192.0.2.10:4210/api")
-    assert note is not None
-    assert "http://127.0.0.1:4210/api" in note
-    assert str(host) in note
-    for same in ("http://localhost:4210/api", "http://0.0.0.0:4210/api", "http://[::1]:4210/api"):
-        assert up._other_bridge_note(host, same) is None, same
-    assert up._other_bridge_note(host, "http://localhost:4211/api") is not None
+    api = "http://192.0.2.10:4210/api"
+    assert up._other_bridge_note(host, "192.0.2.10:4210", api) is None
+    for theirs in ("http://127.0.0.1:4210/api", "http://localhost:4210/api"):
+        host.write_text(f'name = "a"\n\n[bridge]\napi_url = "{theirs}"\n')
+        note = up._other_bridge_note(host, "192.0.2.10:4210", api)
+        assert note is not None
+        assert theirs in note
+        assert api in note
+        assert str(host) in note
+        for reached in ("127.0.0.1:4210", "0.0.0.0:4210"):
+            assert up._other_bridge_note(host, reached, api) is None, reached
+    # a name or a proxy may well be this Bridge
+    host.write_text('name = "a"\n\n[bridge]\napi_url = "https://bridge.example.org/api"\n')
+    assert up._other_bridge_note(host, "192.0.2.10:4210", api) is None
     host.write_text("not toml at all")
-    assert up._other_bridge_note(host, "http://192.0.2.10:4210/api") is None
+    assert up._other_bridge_note(host, "192.0.2.10:4210", api) is None
 
 
 def test_the_address_note_comes_from_up(
     tmp_path: Path, world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    config = _config(tmp_path)
+    config.write_text(config.read_text().replace("127.0.0.1:4210", "192.0.2.10:4210"))
     host = tmp_path / "host.toml"
-    host.write_text('name = "a"\n\n[bridge]\napi_url = "http://192.0.2.10:4210/api"\n')
+    host.write_text('name = "a"\n\n[bridge]\napi_url = "http://127.0.0.1:4210/api"\n')
     monkeypatch.setattr(up._Child, "running_pid", lambda self: 1 if self.name == "worker" else None)
 
-    view = up.up(_config(tmp_path), host_config_path=host)
-    without = up.up(_config(tmp_path), host_config_path=host, worker=False)
+    view = up.up(config, host_config_path=host, bind="192.0.2.10:4210")
+    without = up.up(config, host_config_path=host, bind="192.0.2.10:4210", worker=False)
 
     assert view.worker == "running"
     assert [n for n in view.notes if "takes no job" in n]
