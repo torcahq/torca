@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 import httpx
+import click
 import pytest
 import respx
 from typer.testing import CliRunner, Result
@@ -375,8 +376,9 @@ def test_web_and_cloud_give_the_same_results(
 
 def test_cloud_is_shown_as_the_older_name() -> None:
     result = CliRunner().invoke(app, ["--help"])
-    web = next(line for line in result.output.splitlines() if " web " in line)
-    cloud = next(line for line in result.output.splitlines() if " cloud " in line)
+    lines = click.unstyle(result.output).splitlines()  # CI turns colours on
+    web = next(line for line in lines if " web " in line)
+    cloud = next(line for line in lines if " cloud " in line)
     assert "Connect this Bridge to a torca web app" in web
     assert "older name of 'torca web'" in cloud
     assert CliRunner().invoke(app, ["cloud", "status"]).stderr == ""
