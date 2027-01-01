@@ -5,7 +5,7 @@ anything. To upgrade the workers too, follow [Upgrade](operations.md#upgrade), w
 
 ```sh
 systemctl --user stop torca-bridge.service     # or stop `torca bridge run`
-uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>'
+uv tool install --force --python 3.12 'torca-cli'
 torca bridge upgrade --dry-run                 # lists the steps, changes nothing
 torca bridge upgrade
 systemctl --user start torca-bridge.service

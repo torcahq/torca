@@ -36,7 +36,7 @@ def test_unit_examples_parse(path: Path) -> None:
     unit = _parse(path)
     assert {"Unit", "Service", "Install"} <= set(unit.sections())
     service = unit["Service"]
-    # The connector stops on purpose after a refused token; restarting it then would only ask again.
+    # The connector ends with 0 only when it is asked to stop.
     assert service["Restart"] == ("on-failure" if path.name == "torca-web.service" else "always")
     assert service["KillMode"] == "control-group"
     assert service["TimeoutStopSec"] == "30"

@@ -153,7 +153,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now torca-web.service
 ```
 
-It restarts 30 s after a failure. A refused token (`401`) makes it exit at once each time, without calling the service,
+It restarts 30 s after a failure. Use it or `torca up`, not both: while one connector runs, a second one exits at once. A refused token (`401`) makes it exit at once each time, without calling the service,
 until `torca web connect` stores a new token; a `409` or `426` is also an exit with status 1, so read `journalctl --user -u torca-web`
 and fix the cause. If `torca up` is also run, it sees the running connector and does not start a second one.
 
