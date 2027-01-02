@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import click
 import pytest
 from typer.testing import CliRunner, Result
 
@@ -68,7 +69,8 @@ def test_ticket_add_and_show(bridge: Store) -> None:
     ):
         result = run("add", "bad", "--repo", "api", *args)
         assert result.exit_code != 0, args
-        assert text in result.output, (args, result.output)
+        plain = " ".join(click.unstyle(result.output).replace("│", " ").split())  # CI has colours
+        assert text in plain, (args, plain)
     other = run("add", "bad", "--repo", "web", "--delivers", "review", "--repeats", str(r1.id))
     assert other.exit_code != 0
     assert "another repository" in other.output
@@ -195,7 +197,7 @@ def test_story_file_refuses_a_loop_through_a_repeat(bridge: Store, old: str, thr
     story = {"schema": "torca.tickets/1", "tickets": [first, work, again, last]}
     result = run("add", "--from", "-", stdin=json.dumps(story))
     assert result.exit_code != 0
-    assert "cycle" in result.output
+    assert "cycle" in click.unstyle(result.output)
     assert len(bridge.list_tickets()) == 1
 
 
@@ -207,5 +209,5 @@ def test_story_file_refuses_a_loop_through_a_stored_ticket(bridge: Store) -> Non
     story = {"schema": "torca.tickets/1", "tickets": [again]}
     result = run("add", "--from", "-", stdin=json.dumps(story))
     assert result.exit_code == 1, result.output
-    assert f"cannot come after ticket {work.id}" in result.output.replace("\n", " ")
+    assert f"cannot come after ticket {work.id}" in " ".join(click.unstyle(result.output).split())
     assert len(bridge.list_tickets()) == 2
