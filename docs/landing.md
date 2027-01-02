@@ -168,6 +168,9 @@ against the old result's branch, with the same three proofs: proven, the ticket 
 above; not proven, it stays blocked and gets a comment that the work may already be in the base.
 `blocked → done` (T17) is allowed for this proof only: a late job report or a command never makes
 a blocked ticket done, and a ticket that was requeued or cancelled while the proof was read is left alone. Tickets that come `after` it are free once it is done.
+The check tries the branches of all earlier runs of the ticket, newest first (the rebuilt one,
+then those of the earlier runs' reports), and stops at the first proof; the comment names the
+newest branch and is written once per ticket and branch.
 
 A rebuild can also end with `success` while a person solved the conflict and merged the **old**
 pull request meanwhile, so the new pull request repeats work that is in the base. The one proof
@@ -184,9 +187,6 @@ If a person reviewed the rebuild's pull request or pushed to it (its head is not
 pushed; `github`: `GET /pulls/<n>` and `GET /pulls/<n>/reviews`), it is not closed: the ticket is
 left as it is and gets one comment that names both pull requests. A forge that cannot tell this is
 treated the same way.
-The check tries the branches of all earlier runs of the ticket, newest first (the rebuilt one,
-then those of the earlier runs' reports), and stops at the first proof; the comment names the
-newest branch and is written once per ticket and branch.
 
 The outcome that counts is that of the last run that continues the rebuild. A run torca queued by
 itself (an `infra_failure` or a decline retried as the next run number) continues it: its report
