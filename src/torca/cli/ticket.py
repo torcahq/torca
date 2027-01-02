@@ -321,7 +321,11 @@ def add(
     ] = None,
     push_to: Annotated[
         str | None,
-        typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
+        typer.Option(
+            metavar="B",
+            help="Push onto this branch; no new pull request. Without --start-ref the job starts "
+            "from this branch.",
+        ),
     ] = None,
     delivers: Annotated[
         str | None,
@@ -694,6 +698,13 @@ def _waiting_text(view: control.TicketDetailView) -> str | None:
     return f"{view.waiting} (since {view.waiting_since.isoformat()})"
 
 
+def _start_ref_line(view: control.TicketDetailView) -> str | None:
+    """The start ref as stored; a fix ticket without one starts from its ``push_to`` branch."""
+    if view.start_ref is None and view.push_to is not None:
+        return redact(f"{view.push_to} (from push to)")
+    return view.start_ref
+
+
 def _base_line(view: control.TicketDetailView) -> str | None:
     """The base branch a job of the ticket uses, and where that came from."""
     if view.resolved_base is None:
@@ -818,7 +829,7 @@ def show(
             if ignored
             else None,
         ),
-        ("start ref", view.start_ref),
+        ("start ref", _start_ref_line(view)),
         ("from ref", view.from_ref),
         ("push to", view.push_to),
         ("base", _base_line(view)),

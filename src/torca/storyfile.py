@@ -129,12 +129,17 @@ class StoryTicket(_Model):
     push_to: GitRef | None = Field(
         default=None,
         description="An existing branch the job pushes onto (fast-forward only): a fix ticket "
-        "for an open pull request. Do not give touches with it.",
+        "for an open pull request. Without start_ref the job starts from this branch. Do not give "
+        "touches with it. After its push the ticket is in_review while the branch has an open "
+        "pull request, and done when that pull request is merged; with no open pull request "
+        "it is done at its push.",
     )
     delivers: DeliversWord = Field(default="change", description=DELIVERS_HELP)
     from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
     start_ref: GitRef | None = Field(
-        default=None, description="The branch, tag or revision the job starts from."
+        default=None,
+        description="The branch, tag or revision the job starts from. Without it, a ticket "
+        "with push_to starts from the push_to branch.",
     )
     timeout_s: Positive | None = Field(default=None, description="The job's time limit in seconds.")
     max_turns: Positive | None = Field(default=None, description="The job's limit of turns.")

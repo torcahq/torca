@@ -227,7 +227,10 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     except BaseUnknown as error:
         raise ResolveError(str(error)) from None
     base = item_base(item, fallback)
-    return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
+    # A fix ticket (``push_to``) without ``start_ref`` starts at the tip of the branch it pushes
+    # onto, so its commits fast-forward it. A given ``start_ref`` is never changed.
+    start_ref = item.start_ref or item.push_to
+    return RepoRef(url=proj.repo, base_branch=base.name, start_ref=start_ref, slug=slug)
 
 
 _CHOICE_KEYS = ("runner", "model", "timeout_s", "max_turns", "budget_usd")
