@@ -79,12 +79,12 @@ For each release, after pushing the tag:
 - [ ] Check that the four `wheelhouse` jobs passed and that the GitHub release has four tarballs.
 
 To install offline, unpack the tarball that matches the machine into an empty folder and run
-`uv tool install --offline --find-links <folder> torca-cli` (or `"torca-cli[claude]"`). uv and that Python version must
+`uv tool install --offline --find-links <folder> torca-cli`. uv and that Python version must
 already be installed.
 
 The `torca-cli` wheel is pure Python, so `--find-links` installs work on macOS too. The published wheelhouses do not: some
 dependencies have compiled code, and the tarballs hold their Linux builds. For macOS, run
-`python -m pip wheel --wheel-dir <folder> "torca-cli[claude]"` on a connected Mac with the same architecture and Python
+`python -m pip wheel --wheel-dir <folder> torca-cli` on a connected Mac with the same architecture and Python
 version, copy the folder over and install from it with the command above.
 
 # Release checklist: `v1.0.0` (record)

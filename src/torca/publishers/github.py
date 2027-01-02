@@ -310,7 +310,9 @@ class GithubPublisher:
         if status in ok_statuses:
             return resp
         if status in (401, 403):
-            raise _auth_error(f"GitHub answered {status} for {method} {path}")
+            needs = resp.headers.get("X-Accepted-GitHub-Permissions", "") if status == 403 else ""
+            hint = f" (the token needs the permission {needs[:100]})" if needs else ""
+            raise _auth_error(f"GitHub answered {status} for {method} {path}{hint}")
         raise PublisherError(f"GitHub answered {status} for {method} {path}: {_message(resp)}")
 
     # ------------------------------------------------------------------------------------ publish
@@ -917,7 +919,8 @@ class GithubPublisher:
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
-        """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        """Token valid; with ``repo``, it can push and open pull requests too, and a warning if it
+        has ``admin``."""
         if self._app is not None:
             return self._app_healthcheck(repo)
         try:
@@ -936,7 +939,21 @@ class GithubPublisher:
         repo_perms = data.permissions or {}
         if not (repo_perms.get("push") or repo_perms.get("admin") or repo_perms.get("maintain")):
             return CheckResult(ok=False, detail=f"the token cannot push to {owner}/{name}")
-        if repo_perms.get("admin"):
+        try:
+            # An empty pull request creates nothing: 422 when the token may open one, else 403.
+            path = f"/repos/{quote(owner)}/{quote(name)}/pulls"
+            self._request("POST", path, secret, json={}, ok_statuses=(422,))
+        except PublisherAuthError:
+            return CheckResult(
+                ok=False,
+                detail=f"the token may not open pull requests on {owner}/{name}: give it "
+                "the permission Pull requests, read and write",
+            )
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
+        # For a fine-grained token GitHub reports the role of its owner, not what the token may do.
+        fine_grained = secret.get_secret_value().startswith("github_pat_")
+        if repo_perms.get("admin") and not fine_grained:
             return CheckResult(
                 ok=True,
                 detail=f"warning: the token has admin rights on {owner}/{name}; "

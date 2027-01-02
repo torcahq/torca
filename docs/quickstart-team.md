@@ -70,7 +70,7 @@ On **each worker**, install torca and tell it about the second agent. A worker t
 own `torca.toml`; `claude` is built in, and Codex is [a package of its own](runner-plugins.md).
 
 ```sh
-uv tool install --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>' \
+uv tool install --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>' \
   --with 'torca-runner-codex @ git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-runner-codex'
 mkdir -p ~/.config/torca
 ```

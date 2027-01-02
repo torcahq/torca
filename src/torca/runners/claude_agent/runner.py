@@ -89,7 +89,7 @@ _API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # The fake SDK transport's switches; only tests set them (torca_testing.fake_sdk_transport).
 _TEST_ENV = (FAKE_TRANSPORT_ENV, "TORCA_TEST_FAKE_SDK_OPTIONS")
 _VERSION_TIMEOUT_S = 10.0
-_INSTALL_HINT = "install torca-cli[claude]"
+_INSTALL_HINT = "install torca-cli again"
 
 _DEEP_PROBE_PROMPT = "Reply with exactly the word OK and nothing else. Do not use any tools."
 _DEEP_PROBE_MODEL = "haiku"
@@ -108,7 +108,7 @@ class ClaudeAgentRunner(StreamRunner[ClaudeEvidence]):
 
     provider: ClassVar[str] = "anthropic"
     TESTED_VERSIONS: ClassVar[str] = "==0.2.195"
-    """The ``claude-agent-sdk`` versions tested (the pin of the ``claude`` extra)."""
+    """The ``claude-agent-sdk`` versions tested (the pin in ``pyproject.toml``)."""
     RESULT_FILE: ClassVar[str] = RESULT_FILE
     PROGRESS_FILE: ClassVar[str] = PROGRESS_FILE
     EVENTS_FILE: ClassVar[str] = EVENTS_FILE

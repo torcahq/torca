@@ -34,8 +34,10 @@ You are working on ticket {item.id}: {item.title}
 {item.body}
 
 Work in the current directory (a fresh clone of {repo.slug}, branch {branch}).
-Commit your changes locally. Do not push. Do not open a pull request.
-Finish with a short summary of what you changed and how you tested it.
+Commit your changes locally. Do not push. Do not open a pull request: torca publishes your \
+commits after you finish.
+Finish with a short summary of what you changed and how you tested it, \
+for the person who reviews it.
 Finish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; \
 write none if there is nothing.
 """

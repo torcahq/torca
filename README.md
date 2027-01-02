@@ -34,17 +34,17 @@ run on Linux, WSL2 or macOS.
 uv tool install --python 3.12 'torca-cli[gateway,mcp]'
 
 # On each worker
-uv tool install --python 3.12 'torca-cli[claude]'
+uv tool install --python 3.12 torca-cli
 ```
 
 **Offline, from a wheelhouse:** each GitHub release has a tarball per Linux architecture (x86_64, aarch64) and Python
 version (3.12, 3.13). Unpack the one that matches the machine into an empty folder, then:
 
 ```sh
-uv tool install --offline --find-links <folder> 'torca-cli[claude]'
+uv tool install --offline --find-links <folder> torca-cli
 ```
 
-uv and that Python must already be installed. The tarballs hold the `claude` extra only; for the `gateway` or `mcp`
+uv and that Python must already be installed. The tarballs hold no extras; for the `gateway` or `mcp`
 extra, or for macOS, [build a wheelhouse](https://github.com/torcahq/torca/blob/main/docs/release-checklist.md#publishing) on a connected machine of the same
 kind.
 

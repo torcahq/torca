@@ -320,12 +320,12 @@ sudo -iu torca
 
 ### Install and join
 
-Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the Claude runner, and log in to Claude.
+Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca, and log in to Claude.
 The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
 
 ```sh
-uv tool install --python 3.12 'torca-cli[claude]'
-~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+uv tool install --python 3.12 torca-cli
+~/.local/share/uv/tools/torca-cli/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
 Join the pool. `join` writes `~/.config/torca/host.toml`, checks the machine and prints how to start the worker. It
@@ -613,7 +613,7 @@ worker takes no more jobs for the runner. On the worker, as `torca`, log in agai
 [Codex](../plugins/torca-runner-codex/docs/runner-codex.md) and [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md), see their pages). For Claude:
 
 ```sh
-~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+~/.local/share/uv/tools/torca-cli/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 torca worker check --probe
 ```
 
@@ -856,7 +856,7 @@ It drains, installs, checks and restarts, and **rolls back by itself** if the ne
 
 ```sh
 torca worker drain --wait
-uv tool install --force --python 3.12 'torca-cli[claude]'
+uv tool install --force --python 3.12 torca-cli
 torca worker check
 pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
 torca worker drain --undrain
