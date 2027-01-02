@@ -661,7 +661,7 @@ worker service and undrain. Then revoke the old token by its prefix.
 **Every ready ticket waits for one that needs a person** (`work_stuck` notice, a warning). No job runs or waits in
 Prefect, a fresh host accepts work and has a free slot, no pause of `all` and no outage explains it, and every ready
 ticket (those of a paused project left out) has waited longer than `[reconcile] work_stuck_after_s` (30 minutes),
-directly or through a chain of `after` and overlap waits, for a **root**: a ticket that is `blocked`, `cancelled` or
+directly or through a chain of `after`, overlap and `push_to` waits, for a **root**: a ticket that is `blocked`, `cancelled` or
 `held`. A ready ticket whose prerequisite does not exist, and the lowest ticket of a cycle of waits, are roots too. A
 chain that ends at a `claimed` or `running` ticket is not stuck. For the notice a ticket `in_review` counts as a root
 too: when nothing has run or changed for that long, its pull request waits for a review or a merge. The notice says how many tickets wait
