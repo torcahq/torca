@@ -9,7 +9,7 @@ import getpass
 import json
 import socket
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, Self
@@ -373,7 +373,7 @@ class FlagView(ViewModel):
     #: The run the store records for the flag; ``None`` when it does not.
     run: int | None
     text: str
-    #: No newer run was claimed since (or the flag's run is not known).
+    #: No newer run recorded a result since (or the flag's run is not known).
     current: bool
 
 
@@ -1096,25 +1096,49 @@ def _current_flags(state: ItemState, events: Sequence[TicketEvent]) -> list[str]
     return flags
 
 
-def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
-    """Every flag with its run: the ``run`` in its data, else that of the last ``claim`` before it.
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-    Flags of the newest run the ticket had, and those without a known run, are ``current`` and
-    come first; the others follow in the order they were recorded. A newer run without a flag
-    makes the older ones earlier too: it may have solved what they say.
+
+def _flag_run(data: Mapping[str, Any], claimed: int | None) -> int | None:
+    """The run of a flag: the one in its data, or in its job key; else the run claimed last. A
+    late report of an older run comes after the claim of the newer one, so the key goes first."""
+    from torca.core.report import parse_job_key
+
+    if (run := _int(data.get("run"))) is not None:
+        return run
+    try:
+        return parse_job_key(str(data.get("job_key"))).run
+    except ValueError:
+        return claimed
+
+
+def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
+    """Every flag with its run (:func:`_flag_run`).
+
+    The newest run is the last one that recorded a flag or ended as a counted attempt: a run that
+    still works, was lost, or only merged the base says nothing about older flags. Its flags, and
+    those without a known run, are ``current`` and come first; the others follow in the order
+    they were recorded.
     """
-    run: int | None = None
+    claimed: int | None = None
+    runs: dict[object, int] = {}  # by claim id
+    ended: set[int] = set()
     found: list[tuple[int | None, str]] = []
     for e in events:
-        if e.kind == "claim" and isinstance(e.data.get("run"), int):
-            run = e.data["run"]
+        if e.kind == "claim" and (run := _int(e.data.get("run"))) is not None:
+            claimed = run
+            runs[e.data.get("claim_id")] = run
+        elif e.kind == "release" and e.data.get("counted") == "attempt":
+            if (run := runs.get(e.data.get("claim_id"))) is not None:
+                ended.add(run)
         elif e.kind == "flag":
-            own = e.data.get("run")
-            found.append(
-                (own if isinstance(own, int) and not isinstance(own, bool) else run, e.body)
-            )
-    newest = max((r for r in (run, *(r for r, _ in found)) if r is not None), default=None)
-    views = [FlagView(run=r, text=t, current=r is None or r == newest) for r, t in found]
+            found.append((_flag_run(e.data, claimed), e.body))
+    newest = max((*ended, *(r for r, _ in found if r is not None)), default=None)
+    views = [
+        FlagView(run=r, text=t, current=r is None or newest is None or r >= newest)
+        for r, t in found
+    ]
     return [v for v in views if v.current] + [v for v in views if not v.current]
 
 
