@@ -1,0 +1,1 @@
+A rebuild whose old pull request was merged meanwhile (or later, while the ticket is `in_review`) no longer leaves a second pull request: the ticket becomes `done` with `landed elsewhere: <old pull request>` and the rebuild's pull request is closed as superseded. A pull request that a person reviewed or pushed to is left open; the ticket gets one comment naming both.

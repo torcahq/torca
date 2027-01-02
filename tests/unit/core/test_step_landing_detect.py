@@ -1755,3 +1755,236 @@ def test_the_watch_reads_the_base_of_the_ticket_not_the_projects(tmp_path: Path)
     assert run.events("landing.checked") == [
         {"branch": BRANCH, "base": "d" * 40, "result": "clean"}
     ]
+
+
+# ---------------------------------- a rebuild whose old pull request was merged meanwhile (7382)
+
+NEW_PR = "https://github.com/example-org/web/pull/13"
+NEW_BRANCH = "torca/7-fix-it/r2"
+NEW_COMMIT = "e" * 40
+
+
+class DupForge(Forge):
+    """The old pull request (``PR_URL``) and the rebuild's (``NEW_PR``) on a github-like forge."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open = [PR_URL, NEW_PR]
+        self.merged_prs: dict[str, str] = {}  # pull request -> merge commit
+        self.touched = False
+        self.closed: list[tuple[str, str]] = []
+
+    def merge_check(
+        self, repo: RepoRef, head: str, base: str, *, pr_url: str | None = None
+    ) -> MergeCheck:
+        self.calls.append("merge_check")
+        return MergeCheck.clean()
+
+    def merged_pull(self, repo: RepoRef, pr_url: str) -> Any:
+        from torca.forges import MergedPull
+
+        self.calls.append(f"merged_pull {pr_url}")
+        sha = self.merged_prs.get(pr_url)
+        return None if sha is None else MergedPull(base="main", sha=sha)
+
+    def pull_touched(self, repo: RepoRef, pr_url: str, head_sha: str) -> bool:
+        self.calls.append(f"pull_touched {pr_url}")
+        assert head_sha == NEW_COMMIT
+        return self.touched
+
+    def close_landed(self, repo: RepoRef, pr_url: str, ref: str) -> None:
+        self.calls.append("close_landed")
+        self.closed.append((pr_url, ref))
+
+
+def _success(run: Pass) -> None:
+    run.store.append_event(
+        "job.finished",
+        dedup_key=f"finished:{_key(2, '7')}",
+        ticket_id=7,
+        job_key=_key(2, "7"),
+        data={
+            "outcome": "success",
+            "requeue": False,
+            "branch": NEW_BRANCH,
+            "pr_url": NEW_PR,
+            "commit": NEW_COMMIT,
+        },
+    )
+
+
+def _dup(tmp_path: Path, *, ended: bool = True) -> tuple[Pass, DupForge]:
+    forge = DupForge()
+    review = item("web").model_copy(
+        update={"runs": 2, "extra": {"branch": NEW_BRANCH, "pr_url": NEW_PR}}
+    )
+    run = Pass(tmp_path, GITHUB_CONFIG, [review], publisher=forge)
+    run.snapshots = forge
+    _rebuild(run, 2, BRANCH, PR_URL)
+    if ended:
+        _success(run)
+    return run, forge
+
+
+def test_old_pull_request_merged_while_the_rebuild_ran_makes_the_ticket_done(
+    tmp_path: Path,
+) -> None:
+    run, forge = _dup(tmp_path)
+    forge.open, forge.merged_prs = [NEW_PR], {PR_URL: "c" * 40}
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {PR_URL}")]
+    assert forge.closed == [(NEW_PR, PR_URL)]
+    assert forge.calls.count(f"merged_pull {PR_URL}") == 1
+
+
+def test_old_pull_request_merged_after_the_rebuild_ended(tmp_path: Path) -> None:
+    run, forge = _dup(tmp_path)
+    run.run()
+    assert run.tracker.states == []
+    assert [e.get("watch") for e in run.events("landing.landed_checked")] == [[PR_URL]]
+    forge.calls.clear()
+    run.run()  # still open: the pass's snapshot only
+    assert forge.calls == ["open_pulls"]
+    forge.open, forge.merged_prs = [NEW_PR], {PR_URL: "c" * 40}
+    run.run()
+    assert run.tracker.states == [("7", ItemState.DONE, f"landed elsewhere: {PR_URL}")]
+    assert forge.closed == [(NEW_PR, PR_URL)]
+
+
+def test_old_pull_request_closed_without_a_merge_changes_nothing(tmp_path: Path) -> None:
+    run, forge = _dup(tmp_path)
+    run.run()
+    forge.open = [NEW_PR]
+    run.run()
+    assert run.tracker.states == []
+    assert forge.closed == []
+    calls = list(forge.calls)
+    run.run()
+    run.run()
+    assert [c for c in forge.calls[len(calls) :] if c.startswith("merged_pull")] == []
+
+
+def test_old_pull_request_still_open_changes_nothing(tmp_path: Path) -> None:
+    run, forge = _dup(tmp_path)
+    run.run()
+    run.run()
+    assert run.tracker.states == []
+    assert forge.closed == []
+    assert not [c for c in forge.calls if c.startswith("merged_pull")]
+
+
+def test_merged_new_pull_request_is_left_to_the_person(tmp_path: Path) -> None:
+    run, forge = _dup(tmp_path)
+    run.tracker.items[0] = run.tracker.items[0].model_copy(update={"state": ItemState.DONE})
+    forge.open, forge.merged_prs = [], {PR_URL: "c" * 40}
+    run.run()
+    assert run.tracker.states == []
+    assert forge.closed == []
+
+
+def test_new_pull_request_with_a_persons_work_stays_open_with_one_comment(
+    tmp_path: Path,
+) -> None:
+    run, forge = _dup(tmp_path)
+    forge.open, forge.merged_prs, forge.touched = [NEW_PR], {PR_URL: "c" * 40}, True
+    run.run()
+    run.run()
+    run.run()
+    assert run.tracker.states == []
+    assert forge.closed == []
+    assert len(run.tracker.comments) == 1
+    body = next(iter(run.tracker.comments.values()))
+    assert PR_URL in body
+    assert NEW_PR in body
+    assert forge.calls.count(f"pull_touched {NEW_PR}") == 1
+
+
+@pytest.mark.parametrize("method", ["merged_pull", "pull_touched"])
+def test_a_refused_read_is_settled_and_an_outage_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    run, forge = _dup(tmp_path)
+    forge.open, forge.merged_prs = [NEW_PR], {PR_URL: "c" * 40}
+    asked: list[str] = []
+    error: list[Exception] = [PublisherUnavailable("502"), PublisherError("404 not found")]
+
+    def fail(*args: object) -> None:
+        asked.append(method)
+        raise error[0]
+
+    monkeypatch.setattr(forge, method, fail)
+    with pytest.raises((RuntimeError, PublisherUnavailable)):
+        run.run()
+    assert run.events("landing.landed_checked") == []
+    error.pop(0)
+    run.run()  # refused for good: settled, the step does not fail
+    run.run()
+    assert len(asked) == 2
+    assert "could not be read" in str(run.events("landing.landed_checked")[-1]["skipped"])
+    assert run.tracker.states == []
+    assert forge.closed == []
+
+
+def test_forge_calls_do_not_grow_with_the_number_of_duplicate_tickets(tmp_path: Path) -> None:
+    def calls(count: int) -> list[str]:
+        forge = DupForge()
+        items: list[WorkItem] = []
+        (tmp_path / str(count)).mkdir()
+        run = Pass(tmp_path / str(count), GITHUB_CONFIG, items, publisher=forge)
+        run.snapshots = forge
+        for n in range(count):
+            tid = str(10 + n)
+            items.append(
+                item("web").model_copy(
+                    update={
+                        "ref": ItemRef(tracker="tickets", id=tid),
+                        "runs": 2,
+                        "extra": {"branch": f"b{n}", "pr_url": f"{NEW_PR}{n}"},
+                    }
+                )
+            )
+            run.store.append_event(
+                "landing.rebuild",
+                dedup_key=f"landing.rebuild:{tid}:2",
+                ticket_id=int(tid),
+                data={"run": 2, "pr_url": f"{PR_URL}{n}", "previous_attempt": {"branch": "o"}},
+            )
+            run.store.append_event(
+                "job.finished",
+                dedup_key=f"finished:{_key(2, tid)}",
+                ticket_id=int(tid),
+                job_key=_key(2, tid),
+                data={
+                    "outcome": "success",
+                    "requeue": False,
+                    "branch": f"b{n}",
+                    "pr_url": f"{NEW_PR}{n}",
+                    "commit": NEW_COMMIT,
+                },
+            )
+            forge.open += [f"{PR_URL}{n}", f"{NEW_PR}{n}"]
+        run.run()  # settles each: still open, watched
+        forge.calls.clear()
+        run.run()
+        run.run()
+        return forge.calls
+
+    assert calls(1) == calls(4) == ["open_pulls", "open_pulls"]
+
+
+@pytest.mark.parametrize(
+    ("head", "reviews", "touched"),
+    [(NEW_COMMIT, [], False), ("f" * 40, [], True), (NEW_COMMIT, [{"id": 1}], True)],
+)
+def test_github_pull_touched_by_a_push_or_a_review(
+    tmp_path: Path, head: str, reviews: list[dict[str, int]], touched: bool
+) -> None:
+    repo = RepoRef(url="example-org/web", base_branch="main")
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{API}/repos/example-org/web/pulls/13").mock(
+            return_value=httpx.Response(200, json={"head": {"sha": head}})
+        )
+        router.get(f"{API}/repos/example-org/web/pulls/13/reviews").mock(
+            return_value=httpx.Response(200, json=reviews)
+        )
+        assert _github(tmp_path).pull_touched(repo, NEW_PR, NEW_COMMIT) is touched
