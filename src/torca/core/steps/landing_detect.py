@@ -122,6 +122,14 @@ class MergedPullReader(Protocol):
     def merged_pull(self, repo: RepoRef, pr_url: str) -> MergedPull | None: ...
 
 
+@runtime_checkable
+class PullTouchReader(Protocol):
+    """The optional forge method that tells whether a person reviewed a pull request or pushed
+    to it (``github``: two read calls)."""
+
+    def pull_touched(self, repo: RepoRef, pr_url: str, head_sha: str) -> bool: ...
+
+
 @dataclass(frozen=True)
 class _Older:
     """A pull request of an earlier run of the ticket."""
@@ -867,6 +875,106 @@ class _Detect:
             return  # all still open (or not read this pass): no call, no event
         self._blocked(tid, mode="recheck", prev=prev, watch=watch)
 
+    def _duplicate(
+        self,
+        tid: str,
+        rebuild: Event,
+        start: int,
+        run: int,
+        finished: Event,
+        prev: int | None,
+        last: Mapping[str, object],
+    ) -> bool:
+        """A rebuild ended with ``success`` and opened a new pull request: if the old one (named
+        by ``landing.rebuild``) is merged, the work has landed and the new one is a duplicate.
+        Proof: the old pull request is merged into the base, nothing else. Same return as
+        :meth:`_blocked`. An old one still open is watched in the open-pull snapshot
+        (``recheck``)."""
+        old, new = rebuild.data.get("pr_url"), finished.data.get("pr_url")
+        new_branch = finished.data.get("branch")
+        if not (isinstance(old, str) and isinstance(new, str) and new_branch) or old == new:
+            self._settle(tid, start, {"skipped": "no old pull request to compare", **last}, prev)
+            return True
+        ref = ItemRef(tracker=self.deps.tracker.name, id=tid)
+        item = self.deps.tracker.get(ref)
+        if item is not None and item.state is ItemState.RUNNING and item.runs == run:
+            return False  # the outcome is recorded, the state change not yet
+        if (
+            item is None
+            or item.state is not ItemState.IN_REVIEW
+            or item.runs != run
+            or item.extra.get("pr_url") != new
+        ):
+            self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
+            return True
+        project = project_for(item, self.deps.config)
+        if project is None or not self.checkable(project):
+            self._settle(tid, start, {"skipped": "no base to check", **last}, prev)
+            return True
+        repo = self.repo(item, project)
+        state = self.project(project, repo) if repo is not None else None
+        if self.is_broken(project, repo):
+            return False  # the base could not be read this pass: asked again next pass
+        if state is None or state.head is None:
+            self._settle(tid, start, {"skipped": "no base to check", **last}, prev)
+            return True
+        has, snapshot = self._watch(project, repo)
+        if not has:
+            self._settle(tid, start, {"skipped": "nothing to watch", **last}, prev)
+            return True
+        if snapshot is None:
+            return False  # the open pull requests could not be read: asked again next pass
+        if snapshot.with_url(old) is not None:  # still open: a merge later is seen in the snapshot
+            self._settle(
+                tid,
+                start,
+                {
+                    "branch": str(new_branch),
+                    "recheck": True,
+                    "watch": [old],
+                    "project": project,
+                    "repo": repo.url if repo is not None else None,
+                    **last,
+                },
+                prev,
+            )
+            return True
+        reader = self._merge_reader(project, repo)
+        if reader is None:
+            self._settle(tid, start, {"skipped": "the forge cannot tell a merge", **last}, prev)
+            return True
+        forge, forge_repo = reader
+        base = (
+            repo.base_branch
+            if repo is not None and not self._is_repos(self.deps.config.projects[project].publisher)
+            else shown_base(self.deps.config.projects[project])
+        )
+        merged = forge.merged_pull(forge_repo, old)
+        if merged is None or merged.base != base:  # closed without a merge: nothing changes
+            self._settle(
+                tid, start, {"skipped": "the old pull request was not merged", **last}, prev
+            )
+            return True
+        touched = True  # a forge that cannot tell is treated as touched
+        if isinstance(forge, PullTouchReader):
+            touched = forge.pull_touched(forge_repo, new, str(finished.data.get("commit") or ""))
+        if touched:
+            self.deps.tracker.comment(
+                ref,
+                f"The old pull request {old} was merged into `{base}`, so the rebuild's pull "
+                f"request {new} may duplicate it. A person reviewed or pushed to {new}, so torca "
+                "leaves both alone. Check them, then close the pull request and the ticket.",
+                f"{LANDED_CHECKED}:duplicate:{new}",
+            )
+            self._settle(
+                tid, start, {"branch": str(new_branch), "duplicate": "touched", **last}, prev
+            )
+            return True
+        how = f"pull request {old} was merged into {base} ({merged.sha[:12]})"
+        self._record_landed(item, project, str(new_branch), state, Landed.yes(old, how), new)
+        self._settle(tid, start, {"branch": str(new_branch), "landed": old, **last}, prev)
+        return True
+
     def _blocked(
         self,
         tid: str,
@@ -897,6 +1005,8 @@ class _Detect:
                 return False  # claimed since the events were read: the next pass follows it
             self._settle(tid, start, {"skipped": "the ticket moved on", **last}, prev)
             return True
+        if finished.data.get("outcome") == "success":
+            return self._duplicate(tid, rebuild, start, run, finished, prev, last)
         if finished.data.get("outcome") != "no_changes":
             reason = {"skipped": "the rebuild did not end with no_changes", **last}
             self._settle(tid, start, reason, prev)

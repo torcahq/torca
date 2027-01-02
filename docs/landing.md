@@ -168,6 +168,22 @@ against the old result's branch, with the same three proofs: proven, the ticket 
 above; not proven, it stays blocked and gets a comment that the work may already be in the base.
 `blocked → done` (T17) is allowed for this proof only: a late job report or a command never makes
 a blocked ticket done, and a ticket that was requeued or cancelled while the proof was read is left alone. Tickets that come `after` it are free once it is done.
+
+A rebuild can also end with `success` while a person solved the conflict and merged the **old**
+pull request meanwhile, so the new pull request repeats work that is in the base. The one proof
+here is that the old pull request (named by `landing.rebuild`) is merged into the base branch; a
+similar title or an equal diff is none. Then the ticket becomes `done` with
+`landed elsewhere: <old pull request>` and the rebuild's pull request is closed with the same
+"Superseded" comment, as above. This holds when the old pull request is merged after the rebuild
+ended too, as long as the ticket is `in_review` with the rebuild's pull request: the old one is
+watched in the pass's open-pull snapshot (`recheck`), so it costs no call while it is open, and
+one call (`GET /pulls/<n>`) once it left. An old pull request closed without a merge changes
+nothing, and a person who merges the new pull request gets `done` as before.
+
+If a person reviewed the rebuild's pull request or pushed to it (its head is not the commit torca
+pushed; `github`: `GET /pulls/<n>` and `GET /pulls/<n>/reviews`), it is not closed: the ticket is
+left as it is and gets one comment that names both pull requests. A forge that cannot tell this is
+treated the same way.
 The check tries the branches of all earlier runs of the ticket, newest first (the rebuilt one,
 then those of the earlier runs' reports), and stops at the first proof; the comment names the
 newest branch and is written once per ticket and branch.

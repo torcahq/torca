@@ -77,6 +77,7 @@ from torca.publishers.github_models import (
     PullSummary,
     RefAnswer,
     RepoAnswer,
+    ReviewRef,
     StatusPage,
     read,
     read_list,
@@ -667,6 +668,19 @@ class GithubPublisher:
         if not (data.merged or data.merged_at) or not base or not data.merge_commit_sha:
             return None
         return MergedPull(base=base, sha=data.merge_commit_sha)
+
+    def pull_touched(self, repo: RepoRef, pr_url: str, head_sha: str) -> bool:
+        """Did a person review ``pr_url`` or push to it? ``True`` when its head is not
+        ``head_sha`` (the commit torca pushed) or it has a review (two calls, read token)."""
+        _owner, path = self._pull_path(repo, pr_url)
+        secret = self._read_secret(repo)
+        head = read(self._request("GET", path, secret), PullDetail).head
+        if head is None or head.sha != head_sha:
+            return True
+        reviews = read_list(
+            self._request("GET", f"{path}/reviews", secret, params={"per_page": "1"}), ReviewRef
+        )
+        return bool(reviews)
 
     # ---------------------------------------------------------------------------------- landing
 

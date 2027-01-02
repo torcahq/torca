@@ -82,6 +82,12 @@ class PullDetail(_Model):
     base: BranchEnd | None = None
 
 
+class ReviewRef(_Model):
+    """A review of ``GET /pulls/<n>/reviews`` (only its id is read)."""
+
+    id: int | None = None
+
+
 class PullNumber(_Model):
     """A pull request of which only the number is read."""
 
