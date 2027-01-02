@@ -373,7 +373,7 @@ class FlagView(ViewModel):
     #: The run the store records for the flag; ``None`` when it does not.
     run: int | None
     text: str
-    #: The flag is one of the newest run's (or its run is not known).
+    #: No newer run was claimed since (or the flag's run is not known).
     current: bool
 
 
@@ -1099,8 +1099,9 @@ def _current_flags(state: ItemState, events: Sequence[TicketEvent]) -> list[str]
 def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
     """Every flag with its run: the ``run`` in its data, else that of the last ``claim`` before it.
 
-    Flags of the newest known run, and those without a known run, are ``current`` and come
-    first; the others follow in the order they were recorded.
+    Flags of the newest run the ticket had, and those without a known run, are ``current`` and
+    come first; the others follow in the order they were recorded. A newer run without a flag
+    makes the older ones earlier too: it may have solved what they say.
     """
     run: int | None = None
     found: list[tuple[int | None, str]] = []
@@ -1112,7 +1113,7 @@ def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
             found.append(
                 (own if isinstance(own, int) and not isinstance(own, bool) else run, e.body)
             )
-    newest = max((r for r, _ in found if r is not None), default=None)
+    newest = max((r for r in (run, *(r for r, _ in found)) if r is not None), default=None)
     views = [FlagView(run=r, text=t, current=r is None or r == newest) for r, t in found]
     return [v for v in views if v.current] + [v for v in views if not v.current]
 

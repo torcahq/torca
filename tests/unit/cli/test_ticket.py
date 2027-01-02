@@ -818,8 +818,8 @@ def test_show_flags_only_first_run_has_flags(store: Store) -> None:
     _claim(store, 2)
     view, text = _flags(store)
     assert view["flags"] == ["GAP: a"]
-    assert view["flags_by_run"] == [{"run": 1, "text": "GAP: a", "current": True}]
-    assert "\nflag: GAP: a" in text
+    assert view["flags_by_run"] == [{"run": 1, "text": "GAP: a", "current": False}]
+    assert "\nflag (run 1, earlier): GAP: a" in text
 
 
 def test_show_flags_both_runs_have_flags(store: Store) -> None:
