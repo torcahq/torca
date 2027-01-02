@@ -9,7 +9,7 @@ import getpass
 import json
 import socket
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, Self
@@ -367,8 +367,21 @@ class ReportView(ViewModel):
     at: datetime
 
 
+class FlagView(ViewModel):
+    """One flag of ``ticket show`` and the run it belongs to."""
+
+    #: The run the store records for the flag; ``None`` when it does not.
+    run: int | None
+    text: str
+    #: No newer run recorded a result since (or the flag's run is not known).
+    current: bool
+
+
 class TicketDetailView(TicketView):
-    """``ticket show``. ``flags`` holds every flag line the ticket ever got."""
+    """``ticket show``. ``flags`` holds every flag line the ticket ever got; ``flags_by_run``
+    the same flags, current ones first, each with its run."""
+
+    flags_by_run: list[FlagView] = Field(default_factory=list)
 
     body: str
     labels: list[str]
@@ -1083,6 +1096,52 @@ def _current_flags(state: ItemState, events: Sequence[TicketEvent]) -> list[str]
     return flags
 
 
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _flag_run(data: Mapping[str, Any], claimed: int | None) -> int | None:
+    """The run of a flag: the one in its data, or in its job key; else the run claimed last. A
+    late report of an older run comes after the claim of the newer one, so the key goes first."""
+    from torca.core.report import parse_job_key
+
+    if (run := _int(data.get("run"))) is not None:
+        return run
+    try:
+        return parse_job_key(str(data.get("job_key"))).run
+    except ValueError:
+        return claimed
+
+
+def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
+    """Every flag with its run (:func:`_flag_run`).
+
+    The newest run is the last one that recorded a flag or ended as a counted attempt: a run that
+    still works, was lost, or only merged the base says nothing about older flags. Its flags, and
+    those without a known run, are ``current`` and come first; the others follow in the order
+    they were recorded.
+    """
+    claimed: int | None = None
+    runs: dict[object, int] = {}  # by claim id
+    ended: set[int] = set()
+    found: list[tuple[int | None, str]] = []
+    for e in events:
+        if e.kind == "claim" and (run := _int(e.data.get("run"))) is not None:
+            claimed = run
+            runs[e.data.get("claim_id")] = run
+        elif e.kind == "release" and e.data.get("counted") == "attempt":
+            if (run := runs.get(e.data.get("claim_id"))) is not None:
+                ended.add(run)
+        elif e.kind == "flag":
+            found.append((_flag_run(e.data, claimed), e.body))
+    newest = max((*ended, *(r for r, _ in found if r is not None)), default=None)
+    views = [
+        FlagView(run=r, text=t, current=r is None or newest is None or r >= newest)
+        for r, t in found
+    ]
+    return [v for v in views if v.current] + [v for v in views if not v.current]
+
+
 def _differs(config: TorcaConfig, ticket: Ticket) -> bool | None:
     if ticket.tracker_priority is None:
         return None
@@ -1339,6 +1398,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"], ctx.config),
+            flags_by_run=_flag_runs(events),
             body=ticket.body,
             labels=list(ticket.labels),
             touches=list(ticket.touches),

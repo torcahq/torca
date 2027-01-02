@@ -88,6 +88,7 @@ in its prompt, so ask for the findings most severe first.
 - `torca ticket show N` prints the report (and "(cut at 8 KB)" when it was cut) and the verdict.
 - `torca --json ticket show N` has a `report` object: `text`, `commit`, `from_ref`, `truncated`, `run`, `at`.
 - `ticket show` prints `repeats:` (the review this one repeats) and `repeated by:`; `--json` has `repeats` (also in `ticket list`) and `repeated_by`.
+- `ticket show` prints the flags (`DECIDE:`, `GAP:`) of the newest run as `flag: ...` and those of earlier runs after them as `flag (run 1, earlier): ...`. The newest run is the last one that recorded a flag or ended as a counted attempt; a run that still works, was lost, or only merged the base does not count. A flag whose run is not known is printed as `flag: ...`. `--json` keeps `flags` (texts, in the order recorded) and adds `flags_by_run`: `{run, text, current}`, current ones first, `run` `null` when not known. `ticket list`, the cloud records and the MCP answer are unchanged.
 - `ticket list` and the MCP `tickets_list` carry `delivers` and `verdict`.
 - Over [MCP](mcp.md), `ticket_show` with `include: ["report"]` adds the report; the text comes back as untrusted text.
 

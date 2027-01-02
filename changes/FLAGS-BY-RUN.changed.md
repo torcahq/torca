@@ -1,0 +1,1 @@
+`torca ticket show` prints the flags of the newest run first (`flag: ...`) and those of earlier runs after them as `flag (run 1, earlier): ...`, so a flag that a later run solved no longer reads as open. Nothing is hidden. `--json` keeps `flags` and adds `flags_by_run`: a list of `{run, text, current}` (`run` is `null` when the store does not record it).

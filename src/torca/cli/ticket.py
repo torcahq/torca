@@ -874,8 +874,9 @@ def show(
     for name, value in rows:
         if value is not None:
             typer.echo(f"{name}: {_clean(str(value))}")
-    for flag in view.flags:
-        typer.echo(f"flag: {_clean(flag)}")
+    for flag in view.flags_by_run:
+        label = "flag" if flag.current else f"flag (run {flag.run}, earlier)"
+        typer.echo(f"{label}: {_clean(flag.text)}")
     for p in view.promotions:
         line = f"Promoted {p.at.isoformat()} by {p.source} ({p.mode}): {p.pr_url or '-'}"
         typer.echo(_clean(line))
