@@ -2912,6 +2912,7 @@ wheels = [
 name = "torca-cli"
 source = { editable = "." }
 dependencies = [
+    { name = "claude-agent-sdk" },
     { name = "cryptography" },
     { name = "httpx" },
     { name = "markdown-it-py" },
@@ -2925,9 +2926,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-claude = [
-    { name = "claude-agent-sdk" },
-]
 gateway = [
     { name = "starlette" },
     { name = "uvicorn" },
@@ -2943,7 +2941,6 @@ mcp = [
 [package.dev-dependencies]
 dev = [
     { name = "aiosmtpd" },
-    { name = "claude-agent-sdk" },
     { name = "hypothesis" },
     { name = "jsonschema" },
     { name = "keyring" },
@@ -2973,7 +2970,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = "==0.2.195" },
+    { name = "claude-agent-sdk", specifier = "==0.2.195" },
     { name = "cryptography", specifier = ">=42" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "keyring", marker = "extra == 'keyring'", specifier = ">=25" },
@@ -2995,7 +2992,6 @@ provides-extras = ["claude", "gateway", "keyring", "mcp"]
 [package.metadata.requires-dev]
 dev = [
     { name = "aiosmtpd", specifier = ">=1.4" },
-    { name = "claude-agent-sdk", specifier = "==0.2.195" },
     { name = "hypothesis", specifier = ">=6" },
     { name = "jsonschema", specifier = ">=4" },
     { name = "keyring", specifier = ">=25" },

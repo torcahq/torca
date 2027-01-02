@@ -320,11 +320,11 @@ sudo -iu torca
 
 ### Install and join
 
-Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca with the Claude runner, and log in to Claude.
+Install uv (see [uv](https://docs.astral.sh/uv/)) and git, then torca, and log in to Claude.
 The SDK package ships its own `claude` program; use it if `claude` is not installed for this user:
 
 ```sh
-uv tool install --python 3.12 'torca-cli[claude]'
+uv tool install --python 3.12 torca-cli
 ~/.local/share/uv/tools/torca-cli/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
@@ -856,7 +856,7 @@ It drains, installs, checks and restarts, and **rolls back by itself** if the ne
 
 ```sh
 torca worker drain --wait
-uv tool install --force --python 3.12 'torca-cli[claude]'
+uv tool install --force --python 3.12 torca-cli
 torca worker check
 pkill -f 'torca worker run'        # the scheduled task starts it again within five minutes
 torca worker drain --undrain

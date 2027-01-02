@@ -22,7 +22,7 @@ says what was stopped, and ``console.log`` gets one ``[stopped]`` line).
 
 The SDK raises ``ResultError`` after every error result, which it yields first: the result is kept
 and the exception recorded but not treated as a crash. The SDK is imported here only, inside the
-functions that need it (it is the optional ``claude`` extra), so the job flow never imports it.
+functions that need it, so the job flow never imports it.
 Messages are told apart with ``isinstance`` and the SDK's own classes.
 
 The evidence is a :class:`~torca.runners.claude_agent.mapping.ClaudeEvidence`, the model the runner
@@ -545,7 +545,7 @@ def run_child(raw: str) -> int:
             import claude_agent_sdk  # noqa: F401
         except ImportError:
             rec.on_exception(
-                ImportError("claude-agent-sdk is not installed; install torca-cli[claude]"),
+                ImportError("claude-agent-sdk is not installed; install torca-cli again"),
                 expected=False,
             )
             return EXIT_NO_SDK

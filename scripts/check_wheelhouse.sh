@@ -24,7 +24,7 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 tar -xzf "$1" -C "$dir"
 
-# `torca-cli[claude]` as well, so that a wheel missing for the extra is found here.
+# `torca-cli[claude]` as well: older instructions name it, and it must still install.
 docker run --rm --network none \
   --volume "$dir:/wheelhouse:ro" \
   --env UV_PYTHON_DOWNLOADS=never \
