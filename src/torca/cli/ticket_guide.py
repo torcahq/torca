@@ -133,11 +133,13 @@ def _text(view: GuideView) -> str:
         "external_ref (optional) is your own id: a ticket whose external_ref exists is not added "
         "and not changed, so a file can be added again safely; after may name it as "
         "ref:<external_ref>.",
-        "push_to (optional) is an open pull request's branch: the ticket is a fix that pushes onto "
-        "it (leave touches out). start_ref, timeout_s, max_turns and publisher are optional too.",
+        "push_to (optional) is an open pull request's branch: the ticket is a fix that starts from "
+        "it and pushes onto it (leave touches out); fixes of one branch run one after another, "
+        "without after. start_ref, timeout_s, max_turns and publisher are optional too.",
         "delivers (optional) is change (default), report or review: a report or review changes "
         "nothing, so leave out push_to and touches; from_ref (only with them) is the base of the "
-        "range it reads, from_ref..start_ref.",
+        "range it reads, from_ref..start_ref. repeats (only with review) names the older review a "
+        "new one repeats: what waits for its PASS then waits for the new one.",
         "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
         f"Required sections: {_names(view.required_sections)}",

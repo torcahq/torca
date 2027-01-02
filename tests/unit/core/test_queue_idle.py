@@ -204,10 +204,12 @@ def test_only_tickets_that_wait_for_another_ticket(world: World) -> None:
     world.set_state(root, ItemState.RUNNING)
     behind = world.add((root,))
     other = world.add()
+    fix = world.add()
     world.reasons(
         **{
             f"t{behind}": ("after", {"tickets": [root]}, f"waits for ticket {root}"),
             f"t{other}": ("overlap", {"ticket": root, "path": "src"}, "overlaps"),
+            f"t{fix}": ("push_to", {"ticket": root, "branch": "feat"}, "waits"),
         }
     )
     world.later(7 * HOURS)

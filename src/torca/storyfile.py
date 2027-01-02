@@ -12,13 +12,14 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from torca.bases import check_base
-from torca.config.resolve import project_for, required_sections
+from torca.config.resolve import _repo_slug, project_for, required_sections
 from torca.config.schema import TorcaConfig
 from torca.control.tickets import (
     DELIVERS_HELP,
@@ -316,13 +317,20 @@ EXTERNAL = "ref:"
 """The prefix of an ``after`` entry that names an existing ticket by its ``external_ref``."""
 
 
+def _address(ticket: StoryTicket, config: TorcaConfig) -> str | None:
+    """The ``owner/name`` of the ticket's repository, or ``None`` when it is not known here."""
+    project = config.projects.get(ticket.project or "")
+    address = ticket.repo if project is None else project.repo
+    return _repo_slug(address) if address else None
+
+
 def _ticket_problems(
     ticket: StoryTicket,
     config: TorcaConfig,
     refs: Collection[str],
     ids: Collection[int],
     external: Collection[str],
-    reviews: Collection[str] = (),
+    reviews: Mapping[str, str | None] = MappingProxyType({}),
 ) -> Iterable[tuple[str, str]]:
     """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
     if not ticket.ref.strip():
@@ -385,6 +393,8 @@ def _ticket_problems(
             yield "repeats", f'no ticket in this file has the ref "{again}"'
         elif again not in reviews:
             yield "repeats", f'"{again}" does not deliver a review: only a review can be repeated'
+        elif (theirs := reviews[again]) and (ours := _address(ticket, config)) and ours != theirs:
+            yield "repeats", f'"{again}" is a review of another repository ({theirs}, not {ours})'
     elif isinstance(again, int) and again not in ids:
         yield "repeats", f"no ticket {again}"
 
@@ -488,7 +498,7 @@ def validate(
     known = set(refs)
     seen: set[str] = set()
     external: set[str] = set()
-    reviews = {ticket.ref for ticket in doc.tickets if ticket.delivers == "review"}
+    reviews = {t.ref: _address(t, config) for t in doc.tickets if t.delivers == "review"}
     problems: list[Problem] = []
     for ticket in doc.tickets:
         if ticket.ref in seen:
