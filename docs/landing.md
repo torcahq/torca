@@ -183,7 +183,7 @@ watched in the pass's open-pull snapshot (`recheck`), so it costs no call while 
 one call (`GET /pulls/<n>`) once it left. An old pull request closed without a merge changes
 nothing, and a person who merges the new pull request gets `done` as before.
 
-If a person reviewed the rebuild's pull request or pushed to it (its head is not the commit torca
+If the rebuild's pull request has a review (also one of a review bot) or somebody pushed to it (its head is not the commit torca
 pushed; `github`: `GET /pulls/<n>` and `GET /pulls/<n>/reviews`), it is not closed: the ticket is
 left as it is and gets one comment that names both pull requests. A forge that cannot tell this is
 treated the same way.

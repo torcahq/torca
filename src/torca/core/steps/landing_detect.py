@@ -949,7 +949,15 @@ class _Detect:
             if repo is not None and not self._is_repos(self.deps.config.projects[project].publisher)
             else shown_base(self.deps.config.projects[project])
         )
-        merged = forge.merged_pull(forge_repo, old)
+        try:
+            merged = forge.merged_pull(forge_repo, old)
+        except PublisherUnavailable:
+            raise  # asked again next pass
+        except PublisherError as error:  # refused for good: not asked at every pass
+            _log.warning("landing: ticket %s: cannot read %s: %s", ref, old, redact(str(error)))
+            reason = {"skipped": "the old pull request could not be read", **last}
+            self._settle(tid, start, reason, prev)
+            return True
         if merged is None or merged.base != base:  # closed without a merge: nothing changes
             self._settle(
                 tid, start, {"skipped": "the old pull request was not merged", **last}, prev
@@ -957,13 +965,22 @@ class _Detect:
             return True
         touched = True  # a forge that cannot tell is treated as touched
         if isinstance(forge, PullTouchReader):
-            touched = forge.pull_touched(forge_repo, new, str(finished.data.get("commit") or ""))
+            pushed = str(finished.data.get("commit") or "")
+            try:
+                touched = forge.pull_touched(forge_repo, new, pushed)
+            except PublisherUnavailable:
+                raise
+            except PublisherError as error:
+                _log.warning("landing: ticket %s: cannot read %s: %s", ref, new, redact(str(error)))
+                reason = {"skipped": "the new pull request could not be read", **last}
+                self._settle(tid, start, reason, prev)
+                return True
         if touched:
             self.deps.tracker.comment(
                 ref,
                 f"The old pull request {old} was merged into `{base}`, so the rebuild's pull "
-                f"request {new} may duplicate it. A person reviewed or pushed to {new}, so torca "
-                "leaves both alone. Check them, then close the pull request and the ticket.",
+                f"request {new} may duplicate it. {new} has a review, or a commit that torca "
+                "did not push, so torca leaves it open. Check both, then merge or close it.",
                 f"{LANDED_CHECKED}:duplicate:{new}",
             )
             self._settle(

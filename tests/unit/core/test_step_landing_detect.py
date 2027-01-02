@@ -1899,6 +1899,32 @@ def test_new_pull_request_with_a_persons_work_stays_open_with_one_comment(
     assert forge.calls.count(f"pull_touched {NEW_PR}") == 1
 
 
+@pytest.mark.parametrize("method", ["merged_pull", "pull_touched"])
+def test_a_refused_read_is_settled_and_an_outage_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    run, forge = _dup(tmp_path)
+    forge.open, forge.merged_prs = [NEW_PR], {PR_URL: "c" * 40}
+    asked: list[str] = []
+    error: list[Exception] = [PublisherUnavailable("502"), PublisherError("404 not found")]
+
+    def fail(*args: object) -> None:
+        asked.append(method)
+        raise error[0]
+
+    monkeypatch.setattr(forge, method, fail)
+    with pytest.raises((RuntimeError, PublisherUnavailable)):
+        run.run()
+    assert run.events("landing.landed_checked") == []
+    error.pop(0)
+    run.run()  # refused for good: settled, the step does not fail
+    run.run()
+    assert len(asked) == 2
+    assert "could not be read" in str(run.events("landing.landed_checked")[-1]["skipped"])
+    assert run.tracker.states == []
+    assert forge.closed == []
+
+
 def test_forge_calls_do_not_grow_with_the_number_of_duplicate_tickets(tmp_path: Path) -> None:
     def calls(count: int) -> list[str]:
         forge = DupForge()
