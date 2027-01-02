@@ -788,3 +788,59 @@ def test_list_carries_delivers_and_verdict(store: Store) -> None:
     assert "(PASS)" in table
     line = next(line for line in table.splitlines() if line.lstrip().startswith("1 "))
     assert "(" not in line.split("  TITLE")[0]
+
+
+def _claim(store: Store, run: int) -> None:
+    store.add_ticket_event(
+        1, "claim", dedup_key=f"claim-{run}", data={"run": run, "claim_id": f"c{run}"}
+    )
+
+
+def _flags(store: Store) -> tuple[dict[str, Any], str]:
+    return json.loads(ok("show", "1", "--json")), ok("show", "1")
+
+
+def test_show_flags_one_run(store: Store) -> None:
+    add("Add export")
+    _claim(store, 1)
+    store.add_ticket_event(1, "flag", body="GAP: a")
+    view, text = _flags(store)
+    assert view["flags"] == ["GAP: a"]
+    assert view["flags_by_run"] == [{"run": 1, "text": "GAP: a", "current": True}]
+    assert "flag: GAP: a" in text
+    assert "earlier" not in text
+
+
+def test_show_flags_only_first_run_has_flags(store: Store) -> None:
+    add("Add export")
+    _claim(store, 1)
+    store.add_ticket_event(1, "flag", body="GAP: a")
+    _claim(store, 2)
+    view, text = _flags(store)
+    assert view["flags"] == ["GAP: a"]
+    assert view["flags_by_run"] == [{"run": 1, "text": "GAP: a", "current": True}]
+    assert "\nflag: GAP: a" in text
+
+
+def test_show_flags_both_runs_have_flags(store: Store) -> None:
+    add("Add export")
+    _claim(store, 1)
+    store.add_ticket_event(1, "flag", body="GAP: old")
+    _claim(store, 2)
+    store.add_ticket_event(1, "flag", body="DECIDE: new")
+    view, text = _flags(store)
+    assert view["flags"] == ["GAP: old", "DECIDE: new"]
+    assert view["flags_by_run"] == [
+        {"run": 2, "text": "DECIDE: new", "current": True},
+        {"run": 1, "text": "GAP: old", "current": False},
+    ]
+    assert text.index("\nflag: DECIDE: new") < text.index("\nflag (run 1, earlier): GAP: old")
+
+
+def test_show_flag_with_unknown_run(store: Store) -> None:
+    add("Add export")
+    store.add_ticket_event(1, "flag", body="GAP: a")
+    view, text = _flags(store)
+    assert view["flags"] == ["GAP: a"]
+    assert view["flags_by_run"] == [{"run": None, "text": "GAP: a", "current": True}]
+    assert "\nflag: GAP: a" in text

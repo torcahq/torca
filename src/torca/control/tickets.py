@@ -367,8 +367,21 @@ class ReportView(ViewModel):
     at: datetime
 
 
+class FlagView(ViewModel):
+    """One flag of ``ticket show`` and the run it belongs to."""
+
+    #: The run the store records for the flag; ``None`` when it does not.
+    run: int | None
+    text: str
+    #: The flag is one of the newest run's (or its run is not known).
+    current: bool
+
+
 class TicketDetailView(TicketView):
-    """``ticket show``. ``flags`` holds every flag line the ticket ever got."""
+    """``ticket show``. ``flags`` holds every flag line the ticket ever got; ``flags_by_run``
+    the same flags, current ones first, each with its run."""
+
+    flags_by_run: list[FlagView] = Field(default_factory=list)
 
     body: str
     labels: list[str]
@@ -1083,6 +1096,27 @@ def _current_flags(state: ItemState, events: Sequence[TicketEvent]) -> list[str]
     return flags
 
 
+def _flag_runs(events: Sequence[TicketEvent]) -> list[FlagView]:
+    """Every flag with its run: the ``run`` in its data, else that of the last ``claim`` before it.
+
+    Flags of the newest known run, and those without a known run, are ``current`` and come
+    first; the others follow in the order they were recorded.
+    """
+    run: int | None = None
+    found: list[tuple[int | None, str]] = []
+    for e in events:
+        if e.kind == "claim" and isinstance(e.data.get("run"), int):
+            run = e.data["run"]
+        elif e.kind == "flag":
+            own = e.data.get("run")
+            found.append(
+                (own if isinstance(own, int) and not isinstance(own, bool) else run, e.body)
+            )
+    newest = max((r for r, _ in found if r is not None), default=None)
+    views = [FlagView(run=r, text=t, current=r is None or r == newest) for r, t in found]
+    return [v for v in views if v.current] + [v for v in views if not v.current]
+
+
 def _differs(config: TorcaConfig, ticket: Ticket) -> bool | None:
     if ticket.tracker_priority is None:
         return None
@@ -1339,6 +1373,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"], ctx.config),
+            flags_by_run=_flag_runs(events),
             body=ticket.body,
             labels=list(ticket.labels),
             touches=list(ticket.touches),
