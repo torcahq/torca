@@ -12,7 +12,16 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-__all__ = ["InflightItem", "Rival", "first_overlap", "glob_matches", "paths_overlap"]
+__all__ = [
+    "BranchHolder",
+    "InflightItem",
+    "Rival",
+    "branch_name",
+    "first_branch_holder",
+    "first_overlap",
+    "glob_matches",
+    "paths_overlap",
+]
 
 _WILDCARDS = "*?["
 
@@ -183,4 +192,33 @@ def first_overlap(
         hit = _hits(mine, _kept(tuple(rival.paths), shared_n))
         if hit:
             return rival.ticket_id, hit[0]
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class BranchHolder:
+    """A ticket that is working on ``branch`` of ``repo`` (``claimed``, ``running`` or ``retry``):
+    it pushes onto it (its ``push_to``), or its own run's branch is it. ``repo`` is
+    ``owner/name``."""
+
+    ticket_id: str
+    repo: str
+    branch: str
+
+
+def branch_name(name: str) -> str:
+    """A branch name as git compares it: ``refs/heads/x`` and ``x`` are one branch."""
+    name = name.strip()
+    return name.removeprefix("refs/heads/")
+
+
+def first_branch_holder(
+    repo: str, branch: str, holders: Iterable[BranchHolder], own: str | None = None
+) -> str | None:
+    """The id of the first holder of ``branch`` in ``repo``, in the order of ``holders``;
+    ``own`` is skipped. One rule for the intake pass and the check before adding a ticket."""
+    want = branch_name(branch)
+    for h in holders:
+        if h.ticket_id != own and h.repo == repo and branch_name(h.branch) == want:
+            return h.ticket_id
     return None

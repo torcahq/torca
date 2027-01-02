@@ -221,6 +221,11 @@ tickets:
   ticket is `in_review` while the branch has an open pull request, and `done` when that pull request is merged;
   without an open pull request it is `done` at its push. With `touches` the ticket would
   wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
+- Fixes of one branch need no `after` between them. The intake pass starts only one ticket at a time that pushes onto
+  a branch (`claimed`, `running` or `retry` holds it; `in_review` does not), so the next fix starts from the new tip
+  and its push is a fast-forward. It waits with the reason `push_to`. Do not use `after` for this: a fix stays
+  `in_review` until its pull request is merged, so the second fix would wait for the merge. Branch names are compared
+  as git does, with or without `refs/heads/`.
 
 ## Looking before you write
 
@@ -243,6 +248,7 @@ id, else `null`), `ref` (a ticket of the same file, else `null`), `path` and `te
 |---|---|
 | `after` | a prerequisite that is not `done` yet: an id, `ref:<external_ref>`, or a `ref` of the file |
 | `overlap` | a ticket of the same repository and base branch that is in flight (`claimed`, `running`, `in_review`, `retry`), or an earlier ticket of the same file, whose paths overlap yours; `path` is your first entry that overlaps |
+| `push_to` | a ticket of the same repository that is `claimed`, `running` or `retry` and pushes onto the same `push_to` branch, or an earlier ticket of the same file with it; `ticket` or `ref` names it. A short wait |
 | `ready_overlap` | a `held` or `ready` ticket with overlapping paths and the same or a higher priority: it may start first. A **hint**, its text starts with `hint:` |
 | `paused` | an active pause that covers the repository (`repo:`), the ticket's queue, or everything |
 

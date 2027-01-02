@@ -1,8 +1,9 @@
 """Work stuck behind a person (WORK-STUCK): which tickets hold up the ready ones, and one notice.
 
 **The walk.** A ``ready`` ticket waits for every prerequisite in ``after`` that is not ``done``,
-and for the ticket its stored wait reason names with code ``overlap``. The walk follows those
-waits through ``ready`` tickets until it reaches one that is not ``ready``. That ticket is a
+and for the ticket its stored wait reason names with code ``overlap`` or ``push_to``. The walk
+follows those waits through ``ready`` tickets until it reaches one that is not ``ready``. That
+ticket is a
 **root** when it cannot finish without a person: ``blocked``, ``cancelled`` or ``held``
 (:data:`ROOT_STATES`); for the notice also ``in_review`` (:data:`NOTICE_STATES`): when nothing has
 run or changed for that long, its pull request waits for someone too. Else a wait that ends at a
@@ -149,8 +150,8 @@ class HoldUp:
 
 
 def _overlap(reason: WaitReasonRow | None) -> int | None:
-    """The ticket an ``overlap`` reason names."""
-    if reason is None or reason.code != "overlap":
+    """The ticket an ``overlap`` or ``push_to`` reason names."""
+    if reason is None or reason.code not in ("overlap", "push_to"):
         return None
     value = reason.args.get("ticket")
     text = str(value) if isinstance(value, int | str) else ""

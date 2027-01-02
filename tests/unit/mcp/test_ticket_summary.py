@@ -159,6 +159,19 @@ def test_ready_waits_with_the_stored_reason(store: Store) -> None:
     assert (full["code"], full["ticket"], full["path"]) == ("full", None, None)
 
 
+def test_push_to_wait_ends_at_the_push_not_when_the_ticket_is_done(store: Store) -> None:
+    first = make(store, ItemState.READY)
+    second = make(store, ItemState.READY)
+    text = f"waits for ticket {second}, which pushes onto feat"
+    store.replace_wait_reasons(
+        {first: ("push_to", {"ticket": second, "branch": "feat"}, text)}, WHEN
+    )
+    answer = shown(first)
+    assert (answer["reason"]["code"], answer["reason"]["ticket"]) == ("push_to", second)
+    assert "has pushed or ended" in answer["next"][0]
+    assert "is done" not in " ".join(answer["next"])
+
+
 def test_ready_paused_without_a_stored_reason(store: Store, bridge: FakePrefectIO) -> None:
     ticket_id = make(store, ItemState.READY)
     assert shown(ticket_id)["reason"] is None
