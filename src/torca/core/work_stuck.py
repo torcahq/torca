@@ -111,6 +111,9 @@ class HoldUp:
     """Per ready ticket the roots it waits behind; empty when it does not wait for a person."""
     kinds: Mapping[int, RootKind] = field(default_factory=dict)
     missing: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    counting: Mapping[int, int] = field(default_factory=dict)
+    """A review named in ``after_pass`` that another review counts for (the newest that repeats
+    it), by id."""
 
     @property
     def ready(self) -> list[int]:
@@ -198,6 +201,27 @@ def _components(nodes: Sequence[int], succ: Mapping[int, Sequence[int]]) -> list
     return found
 
 
+def counting_reviews(by_id: Mapping[int, Ticket]) -> dict[int, int]:
+    """Per review that another review repeats, the review that counts for it: the newest, that is
+    the highest id, that is not ``cancelled`` of it and the reviews that repeat it, directly or
+    through others (as ``Store.counting_reviews`` decides it, in memory)."""
+    children: dict[int, list[int]] = {}
+    for t in by_id.values():
+        if t.repeats is not None:
+            children.setdefault(t.repeats, []).append(t.id)
+    found: dict[int, int] = {}
+    for review in children:
+        chain, todo = {review}, [review]
+        while todo:
+            for nxt in children.get(todo.pop(), ()):
+                if nxt not in chain:  # a cycle cannot arise; never loop if one did
+                    chain.add(nxt)
+                    todo.append(nxt)
+        alive = [i for i in chain if i in by_id and by_id[i].state is not ItemState.CANCELLED]
+        found[review] = max(alive, default=review)
+    return found
+
+
 def hold_up(
     tickets: Iterable[Ticket],
     reasons: Mapping[int, WaitReasonRow],
@@ -206,6 +230,7 @@ def hold_up(
     """Work out the roots of every ready ticket from all tickets and the stored wait reasons; a
     ticket in one of ``root_states`` is a root."""
     by_id = {t.id: t for t in tickets}
+    counting = counting_reviews(by_id)
     ready = sorted(i for i, t in by_id.items() if t.state is ItemState.READY)
     succ: dict[int, list[int]] = {}
     ends: dict[int, set[int]] = {}
@@ -213,6 +238,8 @@ def hold_up(
     kinds: dict[int, RootKind] = {}
     for ticket_id in ready:
         waits = [*by_id[ticket_id].after]
+        # The review that counts for one in after_pass is waited for too, for its verdict.
+        waits += [c for r in by_id[ticket_id].after_pass if (c := counting.get(r, r)) != r]
         overlap = _overlap(reasons.get(ticket_id))
         if overlap is not None and overlap in by_id:  # an overlap names a ticket that exists
             waits.append(overlap)
@@ -229,8 +256,8 @@ def hold_up(
                 own.add(dep)
             elif (
                 other.state is ItemState.DONE
-                and dep in by_id[ticket_id].after_pass
                 and other.verdict != "pass"
+                and any(counting.get(r, r) == dep for r in by_id[ticket_id].after_pass)
             ):
                 own.add(dep)  # done, but not what the ticket waits for: a person must act
                 kinds.setdefault(dep, "verdict")
@@ -256,7 +283,7 @@ def hold_up(
         frozen = frozenset(found)
         for member in component:
             roots_of[member] = frozen
-    return HoldUp(tickets=by_id, roots_of=roots_of, kinds=kinds, missing=missing)
+    return HoldUp(tickets=by_id, roots_of=roots_of, kinds=kinds, missing=missing, counting=counting)
 
 
 # ------------------------------------------------------------------------------------ notice

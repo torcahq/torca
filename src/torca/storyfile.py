@@ -23,6 +23,7 @@ from torca.config.schema import TorcaConfig
 from torca.control.tickets import (
     DELIVERS_HELP,
     FROM_REF_HELP,
+    REPEATS_HELP,
     DeliversWord,
     Filled,
     GitRef,
@@ -136,6 +137,7 @@ class StoryTicket(_Model):
     )
     delivers: DeliversWord = Field(default="change", description=DELIVERS_HELP)
     from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
+    repeats: int | str | None = Field(default=None, description=REPEATS_HELP)
     start_ref: GitRef | None = Field(
         default=None,
         description="The branch, tag or revision the job starts from. Without it, a ticket "
@@ -152,7 +154,7 @@ class StoryTicket(_Model):
 
     @model_validator(mode="after")
     def _delivery(self) -> Self:
-        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches)
+        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches, self.repeats)
         return self
 
 
@@ -369,6 +371,18 @@ def _ticket_problems(
             elif field == "after_pass" and isinstance(wanted, str) and wanted not in reviews:
                 yield field, f'"{wanted}" does not deliver a review: only a review says PASS'
 
+    again = ticket.repeats
+    if isinstance(again, str) and again.startswith(EXTERNAL):
+        if again.removeprefix(EXTERNAL) not in external:
+            yield "repeats", f'no ticket has the external_ref "{again.removeprefix(EXTERNAL)}"'
+    elif isinstance(again, str):
+        if again not in refs:
+            yield "repeats", f'no ticket in this file has the ref "{again}"'
+        elif again not in reviews:
+            yield "repeats", f'"{again}" does not deliver a review: only a review can be repeated'
+    elif isinstance(again, int) and again not in ids:
+        yield "repeats", f"no ticket {again}"
+
 
 def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
     """A shortest way from ``start`` along ``graph`` back to it, or ``None``."""
@@ -386,10 +400,23 @@ def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
 
 def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
+    # A review counts for every review it repeats: what waits for a PASS of one waits for it too.
+    again: dict[int | str, list[str]] = {}
+    for ticket in tickets:
+        if ticket.repeats is not None:
+            again.setdefault(ticket.repeats, []).append(ticket.ref)
     for ticket in tickets:
         graph[ticket.ref] += [
-            a for a in (*ticket.after, *ticket.after_pass) if isinstance(a, str) and a in graph
+            a
+            for a in (*ticket.after, *ticket.after_pass, ticket.repeats)
+            if isinstance(a, str) and a in graph
         ]
+        newer: list[str] = []
+        for review in ticket.after_pass:
+            newer += [r for r in again.get(review, ()) if r not in newer]
+        for name in newer:  # grows while read: repeats of repeats
+            newer += [r for r in again.get(name, ()) if r not in newer]
+        graph[ticket.ref] += newer
     cycles: list[list[str]] = []
     reported: set[str] = set()
     for ref in graph:
