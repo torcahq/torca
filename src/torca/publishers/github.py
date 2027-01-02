@@ -954,7 +954,9 @@ class GithubPublisher:
             )
         except PublisherError as e:
             return CheckResult(ok=False, detail=str(e))
-        if repo_perms.get("admin"):
+        # For a fine-grained token GitHub reports the role of its owner, not what the token may do.
+        fine_grained = secret.get_secret_value().startswith("github_pat_")
+        if repo_perms.get("admin") and not fine_grained:
             return CheckResult(
                 ok=True,
                 detail=f"warning: the token has admin rights on {owner}/{name}; "

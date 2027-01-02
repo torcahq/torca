@@ -27,7 +27,7 @@ pushes to, and no admin rights.
 | `--name NAME` | name of the `[publishers.<name>]` table (default `gh`) |
 | `--token-stdin` | read the token from standard input |
 | `--api-url URL` | API address of a GitHub Enterprise server |
-| `--repo OWNER/NAME` | also check that the token can push to this repository; repeatable; warns on admin rights |
+| `--repo OWNER/NAME` | also check that the token can push to this repository; repeatable; warns on admin rights of a classic token |
 | `--force` | replace the stored token; an existing table is left as it is |
 | `--keyring` | store the token in the OS keyring instead of a file (see [below](#file-or-keyring)) |
 | `--no-worker-token` | leave this machine's `host.toml` alone (see [below](#the-worker-needs-the-token-too)) |

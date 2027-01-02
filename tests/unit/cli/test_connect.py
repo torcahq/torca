@@ -184,6 +184,16 @@ def test_admin_warning_printed(config_folder: Path, github: respx.MockRouter) ->
     assert "warning: the token has admin rights on example-org/app" in result.stderr
 
 
+def test_no_admin_warning_for_a_fine_grained_token(
+    config_folder: Path, github: respx.MockRouter
+) -> None:
+    """GitHub reports the owner's role there, whatever the token is limited to."""
+    github.get(f"{API}/repos/example-org/app").respond(200, json={"permissions": {"admin": True}})
+    result = run("--repo", "example-org/app", token="github_pat_" + "FAKE" + "0123456789abcdef")
+    assert result.exit_code == 0, result.output
+    assert "warning:" not in result.output
+
+
 def test_no_tty_requires_token_stdin(config_folder: Path) -> None:
     result = CliRunner().invoke(app, ["connect", "github"], input=TOKEN)
     assert result.exit_code == 2, result.output
