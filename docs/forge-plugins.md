@@ -15,7 +15,7 @@ plain `pip install` elsewhere does not reach it; name the package with `--with` 
 so install both from the repository, with the same `<ref>` (a release tag, such as `v1.10.0`):
 
 ```sh
-uv tool install --force --python 3.12 'torca-cli[claude] @ git+https://github.com/torcahq/torca@<ref>' \
+uv tool install --force --python 3.12 'torca-cli @ git+https://github.com/torcahq/torca@<ref>' \
   --with 'torca-forge-gitlab @ git+https://github.com/torcahq/torca@<ref>#subdirectory=plugins/torca-forge-gitlab'
 ```
 

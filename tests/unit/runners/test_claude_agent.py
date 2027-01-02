@@ -695,7 +695,7 @@ def test_probe_without_sdk(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
 
     probe = runner.probe()
     assert probe.available is False
-    assert "install torca-cli[claude]" in probe.detail
+    assert "install torca-cli again" in probe.detail
 
     runner.auth_flag.parent.mkdir(parents=True)
     runner.auth_flag.write_text("")
