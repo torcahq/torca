@@ -137,11 +137,12 @@ A review that says BLOCK is finished work (`done`), so a plain `after` lets the 
 When R1 said BLOCK, the work is fixed and a second review R2 says PASS, the ticket would still wait for R1. R2 says that it repeats R1: `repeats` on a ticket (`torca ticket add --delivers review --repeats ID`; `repeats` in a story file, a `--json -` line and the MCP `tickets_add`), an id, a ref of the file, or `ref:<external_ref>`.
 
 - torca never guesses that R2 replaces R1 because both read the same branch: two reviews of one branch can look at different things, and one PASS would hide the other's BLOCK.
-- `repeats` is only for `delivers: review`, and the named ticket must be a review of the same repository; it must exist or come earlier in the file, so there is no cycle. One review can be repeated by several, one after another (R3 repeats R2 or R1).
+- `repeats` is only for `delivers: review`, and the named ticket must be a review of the same repository; it must exist or come earlier in the file. A review that repeats R1 cannot itself wait for a PASS of R1, or come after a ticket that still waits for one: it would wait for itself, so torca refuses it. One review can be repeated by several, one after another (R3 repeats R2 or R1).
 - A ticket that waits in `after_pass` for R1 waits for the **newest review of the chain that is not `cancelled`**: the highest ticket id among the reviews that repeat R1, directly or through others (R1 itself when none does). That one must be `done` with the verdict `pass`. A newer BLOCK counts too, and a newer review that is not finished makes the ticket wait for it. If the newest is cancelled, the one before counts again.
 - The plain `after` that `after_pass` adds stays: R1 itself must be `done`.
 - Another review in `after_pass` is not affected by a repeat of R1.
 - A ticket that has started is not stopped by a newer review.
+- R1 itself must still be `done`: when it was cancelled, edit what waits for it.
 - The reason names the review that counts: `waits for ticket 14 to pass (it repeats 12); it said BLOCK`. `torca queue show` proposes `torca ticket add --delivers review --repeats ID` instead of an edit of `after_pass`.
 - `torca ticket show` prints `repeats:` and, on the older review, `repeated by:`; `--json` has `repeats` and (in `ticket show`) `repeated_by`.
 

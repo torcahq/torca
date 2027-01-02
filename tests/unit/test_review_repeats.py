@@ -253,6 +253,47 @@ def test_refused_repeats(store: Store) -> None:
     assert len(store.list_tickets()) == 2
 
 
+def test_a_repeat_cannot_wait_for_its_own_pass(store: Store) -> None:
+    r1 = review(store, "r1")
+    other = review(store, "other")
+    waiting = add(store, "x", after_pass=[r1])
+    last = add(store, "y", after=[waiting])
+    finish(store, r1, "block")
+    with pytest.raises(DependencyCycle, match="wait for itself"):
+        review(store, "r2", repeats=r1, after_pass=[r1])
+    r2 = review(store, "r2", repeats=r1, after=[r1], after_pass=[other])  # both are fine
+    with pytest.raises(DependencyCycle, match="wait for itself"):
+        review(store, "r3", repeats=r2, after_pass=[r1])
+    for before in (waiting, last):  # directly, and through another ticket
+        with pytest.raises(DependencyCycle, match=f"cannot come after ticket {waiting}"):
+            review(store, "r3", repeats=r2, after=[before])
+    assert len(store.list_tickets()) == 5
+
+
+def test_a_repeat_can_come_after_work_that_is_past_waiting(store: Store) -> None:
+    r1 = review(store, "r1")
+    fix = add(store, "x", after_pass=[r1])
+    finish(store, r1, "pass")
+    move(store, fix, ItemState.IN_REVIEW)
+    first = review(store, "r2", repeats=r1, after=[fix])
+    move(store, fix, ItemState.DONE)
+    finish(store, first, "pass")
+    review(store, "r3", repeats=r1, after=[fix])
+    assert len(startable(store)) == 1
+
+
+def test_an_edit_cannot_close_a_loop_through_a_repeat(store: Store) -> None:
+    r1 = review(store, "r1")
+    work = add(store, "x")
+    r2 = review(store, "r2", repeats=r1, after=[work])
+    with store.transaction() as db:
+        with pytest.raises(DependencyCycle, match=f"cannot come after ticket {r2}"):
+            store.edit_after_pass(db, work, [r1])
+        with pytest.raises(DependencyCycle, match="give itself"):
+            store.edit_after_pass(db, r2, [r1])
+        assert store.edit_prerequisites(db, work, [r1]) == [r1]  # done is enough: no loop
+
+
 def test_a_repeat_by_external_ref(store: Store) -> None:
     r1 = review(store, "r1", external_ref="first")
     r2 = review(store, "r2", repeats="first")

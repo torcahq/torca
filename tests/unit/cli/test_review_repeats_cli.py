@@ -174,3 +174,38 @@ def test_mcp_adds_a_repeat(bridge: Store, tmp_path: Path) -> None:
     )
     assert bad["added"] is False
     assert "only a review can repeat" in json.dumps(bad["errors"])
+
+
+@pytest.mark.parametrize("old", ["r1", "ref:old"])
+@pytest.mark.parametrize("through", [False, True])
+def test_story_file_refuses_a_loop_through_a_repeat(bridge: Store, old: str, through: bool) -> None:
+    review(bridge, "old", external_ref="old")
+    base = {"project": "api", "body": "x"}
+    first = {**base, "ref": "r1", "title": "r1", "delivers": "review"}
+    work = {**base, "ref": "x", "title": "x", "after_pass": [old]}
+    again = {**base, "ref": "r2", "title": "r2", "delivers": "review", "repeats": old}
+    last: dict[str, Any] = {
+        **base,
+        "ref": "r3",
+        "title": "r3",
+        "delivers": "review",
+        "repeats": "r2",
+    }
+    last |= {"after": ["x"]} if through else {"after_pass": [old]}
+    story = {"schema": "torca.tickets/1", "tickets": [first, work, again, last]}
+    result = run("add", "--from", "-", stdin=json.dumps(story))
+    assert result.exit_code != 0
+    assert "cycle" in result.output
+    assert len(bridge.list_tickets()) == 1
+
+
+def test_story_file_refuses_a_loop_through_a_stored_ticket(bridge: Store) -> None:
+    r1 = review(bridge, "r1")
+    work, _ = bridge.add_ticket(project="api", title="x", created_by="t", after_pass=[r1])
+    again: dict[str, Any] = {"project": "api", "body": "x", "ref": "r2", "title": "r2"}
+    again |= {"delivers": "review", "repeats": r1, "after": [work.id]}
+    story = {"schema": "torca.tickets/1", "tickets": [again]}
+    result = run("add", "--from", "-", stdin=json.dumps(story))
+    assert result.exit_code == 1, result.output
+    assert f"cannot come after ticket {work.id}" in result.output.replace("\n", " ")
+    assert len(bridge.list_tickets()) == 2

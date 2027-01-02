@@ -400,12 +400,23 @@ def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
 
 def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
+    # A review counts for every review it repeats: what waits for a PASS of one waits for it too.
+    again: dict[int | str, list[str]] = {}
+    for ticket in tickets:
+        if ticket.repeats is not None:
+            again.setdefault(ticket.repeats, []).append(ticket.ref)
     for ticket in tickets:
         graph[ticket.ref] += [
             a
             for a in (*ticket.after, *ticket.after_pass, ticket.repeats)
             if isinstance(a, str) and a in graph
         ]
+        newer: list[str] = []
+        for review in ticket.after_pass:
+            newer += [r for r in again.get(review, ()) if r not in newer]
+        for name in newer:  # grows while read: repeats of repeats
+            newer += [r for r in again.get(name, ()) if r not in newer]
+        graph[ticket.ref] += newer
     cycles: list[list[str]] = []
     reported: set[str] = set()
     for ref in graph:

@@ -27,7 +27,7 @@ from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import NEW, QueueSpec
 from torca.redact import redact, redact_model
-from torca.store import BadRepeat, NotAReview, Store, StoreError
+from torca.store import BadRepeat, DependencyCycle, NotAReview, Store, StoreError
 from torca.tracker_priority import tracker_value
 
 
@@ -651,7 +651,7 @@ def _add_all(
                 created_by=created_by,
                 batch=batch,
             )
-        except (NotAReview, BadRepeat) as error:
+        except (NotAReview, BadRepeat, DependencyCycle) as error:
             raise TicketError(f"ticket {redact(ticket.ref)}: {error}") from None
         ids[ticket.ref] = row.id
         results[ticket.ref] = RefResult(id=row.id, created=created, state=row.state)
