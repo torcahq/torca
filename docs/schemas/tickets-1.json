@@ -314,7 +314,7 @@
             }
           ],
           "default": null,
-          "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Do not give touches with it.",
+          "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Without start_ref the job starts from this branch. Do not give touches with it. After its push the ticket is in_review while the branch has an open pull request, and done when that pull request is merged; with no open pull request it is done at its push.",
           "title": "Push To"
         },
         "delivers": {
@@ -351,7 +351,7 @@
             }
           ],
           "default": null,
-          "description": "The branch, tag or revision the job starts from.",
+          "description": "The branch, tag or revision the job starts from. Without it, a ticket with push_to starts from the push_to branch.",
           "title": "Start Ref"
         },
         "timeout_s": {
