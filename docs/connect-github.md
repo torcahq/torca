@@ -33,7 +33,8 @@ pushes to, and no admin rights.
 | `--no-worker-token` | leave this machine's `host.toml` alone (see [below](#the-worker-needs-the-token-too)) |
 | `--json` | print `name`, `secret_path`, `checked_repos`, `warnings`, `worker` (`added`, `present`, `skipped` or `manual`), `worker_host_config` and `worker_note` |
 
-Without `--repo` only the token's validity is checked, not what it may do.
+Without `--repo` only the token's validity is checked, not what it may do. With it, the token must be able to push and
+to read pull requests; GitHub does not tell in advance whether it may also write them.
 
 ## What it writes
 

@@ -48,7 +48,7 @@
   "job_key": "torca:inst:tickets:42:r1",
   "mirror_path": "/mirrors/api",
   "project": "api",
-  "prompt": "You are working on ticket 42: Fix the thing\n\nDo it.\n\nWork in the current directory (a fresh clone of example-org/api, branch torca/42-fix-the-thing/r1).\nCommit your changes locally. Do not push. Do not open a pull request.\nFinish with a short summary of what you changed and how you tested it.\nFinish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; write none if there is nothing.\n",
+  "prompt": "You are working on ticket 42: Fix the thing\n\nDo it.\n\nWork in the current directory (a fresh clone of example-org/api, branch torca/42-fix-the-thing/r1).\nCommit your changes locally. Do not push. Do not open a pull request: torca publishes your commits after you finish.\nFinish with a short summary of what you changed and how you tested it, for the person who reviews it.\nFinish with lines that start with `DECIDE:` or `GAP:` for anything a person must judge; write none if there is nothing.\n",
   "publish": {
     "clone_type": null,
     "credentials": null,

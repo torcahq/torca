@@ -310,7 +310,9 @@ class GithubPublisher:
         if status in ok_statuses:
             return resp
         if status in (401, 403):
-            raise _auth_error(f"GitHub answered {status} for {method} {path}")
+            needs = resp.headers.get("X-Accepted-GitHub-Permissions", "") if status == 403 else ""
+            hint = f" (the token needs the permission {needs[:100]})" if needs else ""
+            raise _auth_error(f"GitHub answered {status} for {method} {path}{hint}")
         raise PublisherError(f"GitHub answered {status} for {method} {path}: {_message(resp)}")
 
     # ------------------------------------------------------------------------------------ publish
@@ -917,7 +919,8 @@ class GithubPublisher:
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
-        """Token valid; with ``repo``, push permission too, and a warning if it has ``admin``."""
+        """Token valid; with ``repo``, it can push and read pull requests too, and a warning if it
+        has ``admin``. GitHub does not tell whether it may also write pull requests."""
         if self._app is not None:
             return self._app_healthcheck(repo)
         try:
@@ -936,6 +939,21 @@ class GithubPublisher:
         repo_perms = data.permissions or {}
         if not (repo_perms.get("push") or repo_perms.get("admin") or repo_perms.get("maintain")):
             return CheckResult(ok=False, detail=f"the token cannot push to {owner}/{name}")
+        try:
+            self._request(
+                "GET",
+                f"/repos/{quote(owner)}/{quote(name)}/pulls",
+                secret,
+                params={"per_page": "1"},
+            )
+        except PublisherAuthError:
+            return CheckResult(
+                ok=False,
+                detail=f"the token may not use the pull requests of {owner}/{name}: give it "
+                "the permission Pull requests, read and write",
+            )
+        except PublisherError as e:
+            return CheckResult(ok=False, detail=str(e))
         if repo_perms.get("admin"):
             return CheckResult(
                 ok=True,

@@ -28,6 +28,7 @@ def github() -> Iterator[respx.MockRouter]:
         router.get(f"{API}/repos/example-org/app").respond(
             200, json={"permissions": {"push": True}}
         )
+        router.get(f"{API}/repos/example-org/app/pulls").respond(200, json=[])
         yield router
 
 
@@ -146,6 +147,24 @@ def test_healthcheck_failure_exit_4_writes_nothing(
     assert TOKEN not in result.output
     assert files(config_folder) == before
     assert not (config_folder / "secrets").exists()
+
+
+def test_token_without_pull_requests_is_refused_before_any_work(
+    config_folder: Path, github: respx.MockRouter
+) -> None:
+    """A fine-grained token says ``push`` whatever it may do; the first ticket found out."""
+    github.get(f"{API}/repos/example-org/app/pulls").respond(
+        403, json={"message": "Resource not accessible by personal access token"}
+    )
+    result = run("--repo", "example-org/app")
+    assert result.exit_code == 4, result.output
+    assert "Pull requests, read and write" in " ".join(result.output.split())
+    assert files(config_folder) == {}
+
+
+def test_says_what_was_not_checked(config_folder: Path, github: respx.MockRouter) -> None:
+    assert "not checked: what the token may do" in run().output
+    assert "not checked" not in run("--force", "--repo", "example-org/app").output
 
 
 def test_config_that_cannot_be_appended_to_writes_nothing(
