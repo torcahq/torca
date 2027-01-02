@@ -9,6 +9,7 @@ from torca.bases import known_base
 from torca.cli.common import emit_json, options
 from torca.cli.ticket import JsonFlag, app
 from torca.config.load import load_config
+from torca.config.resolve import required_sections
 from torca.config.schema import TorcaConfig
 from torca.control import ViewModel
 from torca.redact import redact_model
@@ -18,6 +19,8 @@ from torca.storyfile import SCHEMA_NAME, TITLE_MAX_CHARS, StoryFile, StoryTicket
 class ProjectGuide(ViewModel):
     repo: str
     base_branch: str | None
+    #: The headings its tickets need: its own list, else the Bridge's.
+    required_sections: list[str]
 
 
 class GuideView(ViewModel):
@@ -38,8 +41,8 @@ def _skeleton(sections: list[str]) -> str:
 
 
 def _example(config: TorcaConfig) -> dict[str, Any]:
-    body = _skeleton(config.tickets.required_sections) or "What to do."
     project = min(config.projects, default="my-project")
+    body = _skeleton(required_sections(config, project)) or "What to do."
     first = StoryTicket(ref="export", title="Add CSV export", body=body, project=project)
     second = StoryTicket(
         ref="export-docs",
@@ -70,7 +73,11 @@ def guide(config: TorcaConfig) -> GuideView:
         title_max_chars=TITLE_MAX_CHARS,
         max_body_bytes=config.intake.max_body_bytes,
         projects={
-            name: ProjectGuide(repo=project.repo, base_branch=known_base(project))
+            name: ProjectGuide(
+                repo=project.repo,
+                base_branch=known_base(project),
+                required_sections=required_sections(config, name),
+            )
             for name, project in sorted(config.projects.items())
         },
         example=_example(config),
@@ -91,6 +98,19 @@ _BlockDumper.add_representer(str, _block_str)
 
 def _indented(text: str) -> list[str]:
     return [f"  {line}".rstrip() for line in text.rstrip("\n").splitlines()]
+
+
+def _names(sections: list[str]) -> str:
+    return ", ".join(f"## {s}" for s in sections) or "none"
+
+
+def _differing(view: GuideView) -> list[str]:
+    """One line for each repository whose list is not the Bridge's."""
+    return [
+        f"  {name}: {_names(project.required_sections)}"
+        for name, project in view.projects.items()
+        if project.required_sections != view.required_sections
+    ]
 
 
 def _text(view: GuideView) -> str:
@@ -122,7 +142,8 @@ def _text(view: GuideView) -> str:
         "new one repeats: what waits for its PASS then waits for the new one.",
         "group and release (optional) name the sets a ticket belongs to, such as a story.",
         "",
-        f"Required sections: {', '.join(f'## {s}' for s in view.required_sections) or 'none'}",
+        f"Required sections: {_names(view.required_sections)}",
+        *_differing(view),
         "",
         "Body template:",
         *_indented(view.body_template),

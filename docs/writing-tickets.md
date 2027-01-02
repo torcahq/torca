@@ -10,6 +10,8 @@ have read it.
 
 Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and `ticket add` and `ticket edit` then refuse a text without those `## ` headings.
 
+A repository can ask for other headings than the rest: `required_sections` in its profile (`torca repo set NAME --set 'required_sections=["Why", "Tests"]'`) is used in place of `[tickets] required_sections` for its tickets, `[]` means none, and unset means the Bridge's list. A repository that a ticket names by its address and that is new uses the Bridge's list. `torca ticket guide` shows the Bridge's list and, below it, each repository that differs.
+
 The guide is made from your configuration: the required sections (none unless `[tickets] required_sections` names some) and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
 `torca.toml` is:
 

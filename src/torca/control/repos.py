@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from torca import queue_store, repo_store
 from torca import queues as rules
 from torca.bases import check_base, known_base
-from torca.config.resolve import ResolveError, _repo_slug, resolved_choice
+from torca.config.resolve import ResolveError, _repo_slug, required_sections, resolved_choice
 from torca.config.schema import ProjectConfig, TorcaConfig
 from torca.contracts.parts import ItemRef
 from torca.control import NotFound, ViewModel
@@ -178,6 +178,8 @@ class RepoSummary(ViewModel):
     max_turns: int | None
     #: ``None``: no cap, or the runner does not enforce budgets (the job runs without one).
     budget_usd: float | None
+    #: The headings its tickets need: its own list, else the Bridge's.
+    required_sections: list[str]
     #: A pause of the repository, or of everything, is in force; ``None``: the pauses could not
     #: be read.
     paused: bool | None
@@ -252,6 +254,7 @@ def summarize_repos(config_path: str | None = None) -> RepoSummaryView:
                 timeout_s=limits.get("timeout_s"),
                 max_turns=limits.get("max_turns"),
                 budget_usd=limits.get("budget_usd"),
+                required_sections=required_sections(config, view.name),
                 paused=None if scopes is None else bool({"all", f"repo:{view.name}"} & scopes),
                 running=view.running,
                 ready=view.ready,
