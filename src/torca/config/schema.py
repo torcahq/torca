@@ -322,6 +322,9 @@ class ProjectConfig(_Table):
     repo: RepoUrl
     #: Unset means the repository's default branch, as the remote reports it.
     base_branch: Name | None = None
+    #: The ``## <name>`` headings this repository's tickets need, in place of ``[tickets]
+    #: required_sections``. Unset means the Bridge's list; ``[]`` means none.
+    required_sections: list[Name] | None = None
     #: Branches a job never pushes to, besides the ticket's base and the remote's default
     #: branch; names and globs. Added to those of ``[defaults]``.
     protected_branches: list[BranchPattern] = []

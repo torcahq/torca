@@ -18,7 +18,7 @@ import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from torca.bases import check_base
-from torca.config.resolve import project_for
+from torca.config.resolve import project_for, required_sections
 from torca.config.schema import TorcaConfig
 from torca.control.tickets import (
     DELIVERS_HELP,
@@ -295,7 +295,7 @@ def _headings(body: str) -> set[str]:
     return headings
 
 
-def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
+def _project_of(ticket: StoryTicket, config: TorcaConfig) -> str | None:
     now = datetime.now(UTC)  # project_for reads only repo and project
     item = WorkItem(
         ref=ItemRef(tracker="storyfile", id=ticket.ref),
@@ -305,7 +305,11 @@ def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
         created_at=now,
         updated_at=now,
     )
-    return project_for(item, config) is not None
+    return project_for(item, config)
+
+
+def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
+    return _project_of(ticket, config) is not None
 
 
 EXTERNAL = "ref:"
@@ -333,7 +337,8 @@ def _ticket_problems(
     if size > limit:
         yield "body", f"is {size} bytes; the limit is {limit} ([intake] max_body_bytes)"
     headings = _headings(ticket.body)
-    for name in config.tickets.required_sections:
+    # A repository the ticket names by an address that no profile has uses the Bridge's list.
+    for name in required_sections(config, _project_of(ticket, config)):
         if name not in headings:
             yield "body", f'missing section "## {name}"'
 

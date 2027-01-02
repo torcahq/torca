@@ -31,7 +31,7 @@ from torca import auto_queue, prefect_io, queue_store, repo_store
 from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
-from torca.config.resolve import ResolveError, project_for, resolved_choice
+from torca.config.resolve import ResolveError, project_for, required_sections, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
@@ -836,19 +836,22 @@ def parse_edit(values: dict[str, Any]) -> EditInput:
     return edit
 
 
-def _sections_missing(config: TorcaConfig, body: str) -> list[str]:
+def _sections_missing(config: TorcaConfig, project: str | None, body: str) -> list[str]:
     from torca.storyfile import _headings
 
     headings = _headings(body)
-    return [name for name in config.tickets.required_sections if name not in headings]
+    return [name for name in required_sections(config, project) if name not in headings]
 
 
-def _body_problems(config: TorcaConfig, body: str) -> None:
+def _size_problem(config: TorcaConfig, body: str) -> None:
     limit = config.intake.max_body_bytes
     size = len(body.encode("utf-8", errors="surrogatepass"))
     if size > limit:
         raise TicketError(f"body is {size} bytes; the limit is {limit} ([intake] max_body_bytes)")
-    missing = _sections_missing(config, body)
+
+
+def _sections_problem(config: TorcaConfig, project: str | None, body: str) -> None:
+    missing = _sections_missing(config, project, body)
     if missing:
         raise TicketError("body is missing " + ", ".join(f'section "## {n}"' for n in missing))
 
@@ -874,13 +877,16 @@ def edit(
     if not given:
         raise TicketError("nothing to change: give at least one field")
     if edit.body is not None:
-        _body_problems(ctx.config, edit.body)
+        _size_problem(ctx.config, edit.body)
     with _errors(), ctx.store.transaction() as db:
         ticket = _find(ctx.store, db, ticket_id)
         if ticket is None:
             raise NotFound(f"no ticket {ticket_id}")
         if guard is not None:
             guard(ticket)
+        if edit.body is not None:
+            # The headings are those of the ticket's own repository.
+            _sections_problem(ctx.config, ticket.project, edit.body)
         if ticket.state not in (ItemState.HELD, ItemState.READY):
             raise TicketError(
                 f"ticket {ticket_id} is {ticket.state.value}: only a held or ready ticket can be "
