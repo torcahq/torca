@@ -276,6 +276,11 @@ and goes through these steps in order:
    The runner is the first `[runners.<name>]` with `type = "merge"`. A merge run never counts as
    an attempt and is never retried as an agent run: whatever it ends with, the result waits in
    review again. A clean or resolved merge ends here: the branch now contains the base.
+   A merge run that finds nothing to merge (`no_changes`: the branch already contains the base,
+   for instance because a person merged it meanwhile) also ends here: no rebuild, the ticket keeps
+   its branch and pull request and stays in review; event `landing.merge_nothing`, so the same
+   conflict is not acted on again. The next pass asks for `mergeable` as usual, and a conflict
+   against a newer base starts at step 1 again.
 2. **Rebuild.** If the merge run fails (`merge_conflict: <paths>`, a verify failure with
    `on_fail = "fail"`, a timeout), or no merge runner is configured, the ticket runs again as a
    normal run on the current base: a new run number, so a new branch and a new pull request.

@@ -70,6 +70,10 @@ ROWS: list[tuple[EventKind, dict[str, Any]]] = [
         {"run": 2, "runner": "merger", "branch": "torca/1-x/r1", "base": "a" * 40},
     ),
     (
+        EventKind.LANDING_MERGE_NOTHING,
+        {"run": 2, "branch": "torca/1-x/r1", "base": "a" * 40},
+    ),
+    (
         EventKind.LANDING_REBUILD,
         {
             "run": 3,

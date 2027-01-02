@@ -23,6 +23,10 @@ Once the rebuild's new pull request is linked, the superseded one is closed with
 publisher's optional ``close_superseded`` method (``github``); the old branch is kept. The
 reconcile pass does not block a ticket whose superseded pull request was closed.
 
+3. the ``merge`` run ended ``no_changes`` (the branch already holds the base, e.g. a person merged
+   it): nothing is queued, the ticket keeps its branch and pull request; event
+   ``landing.merge_nothing``. A conflict against a newer base starts again at step 1.
+
 Each action is recorded as an event before the ticket is requeued, and a pass that finds the
 event without the requeue (a crash in between) requeues again, so the step is idempotent.
 """
@@ -48,6 +52,7 @@ from torca.events import (
     EventDataError,
     EventKind,
     JobFinished,
+    MergeNothing,
     MergeQueued,
     Rebuild,
     RebuildWanted,
@@ -76,6 +81,8 @@ _log = logging.getLogger(__name__)
 
 MERGE_QUEUED = EventKind.LANDING_MERGE_QUEUED
 """A ``merge`` run was queued for a result branch and base commit."""
+MERGE_NOTHING = EventKind.LANDING_MERGE_NOTHING
+"""A ``merge`` run ended ``no_changes``: the branch already held the base."""
 REBUILD = EventKind.LANDING_REBUILD
 """A rebuild of the ticket on the current base was queued."""
 BLOCKED = EventKind.LANDING_BLOCKED
@@ -91,7 +98,7 @@ REBUILD_WANTED = EventKind.LANDING_REBUILD_WANTED
 MERGE_TRIES = 3
 """At most this many ``merge`` runs per result branch and base commit that did not get to merge."""
 
-_ACTIONS = (MERGE_QUEUED, REBUILD, BLOCKED)
+_ACTIONS = (MERGE_QUEUED, MERGE_NOTHING, REBUILD, BLOCKED)
 _VERDICTS = frozenset({"success", "task_failed", "timeout", "no_changes"})
 """Outcomes of a ``merge`` run that say whether the merge worked; the others did not merge."""
 
@@ -208,6 +215,8 @@ class _Act:
             self._new_conflict(item, proj, conflict, events)
         elif last.type == MERGE_QUEUED:
             self._after_merge(item, proj, last, conflict, events)
+        elif last.type == MERGE_NOTHING:
+            return  # settled: the branch holds the base; a newer conflict starts over
         elif last.type == REBUILD:
             rebuild = require(last, Rebuild)
             if item.runs < rebuild.run:
@@ -259,6 +268,19 @@ class _Act:
         done = require(finished, JobFinished)
         outcome = str(done.outcome)
         if outcome == "success":
+            return
+        if outcome == "no_changes":
+            # The merge runner ends so only when the merge changed nothing: the branch (a person
+            # may have merged the base into it meanwhile) already holds the base. Nothing is
+            # wrong with the result, so keep the branch and pull request.
+            append(
+                self.store,
+                MERGE_NOTHING,
+                MergeNothing(run=run, branch=branch, base=base),
+                dedup_key=f"{MERGE_NOTHING}:{item.ref.id}:{run}",
+                ticket_id=int(item.ref.id),
+            )
+            _log.info("landing: ticket %s: merge run r%d found nothing to merge", item.ref, run)
             return
         runner = self.merge_runner()
         if (
