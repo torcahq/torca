@@ -280,3 +280,25 @@ def test_five_thousand_tickets_and_fifty_in_a_file_stay_fast(store: Store) -> No
     found = waits.check(plan, lambda: [])
     assert time.perf_counter() - started < scaled(3.0)  # about 1.4 s on a slow macOS runner
     assert len(found) == 50
+
+
+def test_push_to_waits_for_a_running_ticket_and_an_earlier_one_of_the_file(store: Store) -> None:
+    running = stored(store, ItemState.RUNNING, push_to="feat")
+    stored(store, ItemState.IN_REVIEW, push_to="other")
+    got = check(
+        document(
+            ticket("a", push_to="refs/heads/feat"),
+            ticket("b", push_to="other"),
+            ticket("c", push_to="new"),
+            ticket("d", push_to="new"),
+            ticket("e", project="web", push_to="feat"),
+        )
+    )
+    a = got["a"].would_wait_for
+    assert [(w.kind, w.ticket) for w in a] == [("push_to", running)]
+    assert a[0].text == f"would wait for ticket {running}, which pushes onto feat"
+    assert got["b"].would_wait_for == []
+    assert got["c"].would_wait_for == []
+    d = got["d"].would_wait_for
+    assert [(w.kind, w.ref) for w in d] == [("push_to", "c")]
+    assert got["e"].would_wait_for == []

@@ -18,8 +18,15 @@ from torca import queue_store, storyfile
 from torca.bases import shown_base
 from torca.config.resolve import _repo_slug
 from torca.control import ViewModel
-from torca.core.intake import inflight_items, rival_of
-from torca.landing import InflightItem, Rival, first_overlap
+from torca.core.intake import branch_holders, inflight_items, rival_of
+from torca.landing import (
+    BranchHolder,
+    InflightItem,
+    Rival,
+    branch_name,
+    first_branch_holder,
+    first_overlap,
+)
 from torca.model import ItemState, Pause
 from torca.prefect_io import PrefectError
 
@@ -29,7 +36,7 @@ if TYPE_CHECKING:
 __all__ = ["TicketWaits", "Wait", "check", "read_pauses"]
 
 #: Why a ticket would wait: a prerequisite, a ticket of the same files, a hint, or a pause.
-WaitKind = Literal["after", "overlap", "ready_overlap", "paused"]
+WaitKind = Literal["after", "overlap", "ready_overlap", "push_to", "paused"]
 
 PAUSES_TIMEOUT_S = 3.0
 """The budget of the read of the pauses: a check does not wait for a Bridge that is down."""
@@ -71,6 +78,7 @@ class _Mine:
     paths: tuple[str, ...]
     priority: int
     queue_id: str | None
+    push_to: str | None = None
 
 
 def _queue_of(plan: ImportPlan, ticket: PlannedTicket) -> queue_store.Queue | None:
@@ -101,6 +109,7 @@ def _mine(plan: ImportPlan, ticket: PlannedTicket) -> _Mine | None:
         tuple(story.touches),
         _priority(plan.config, ticket.project, story.priority, story.tracker_priority),
         None if queue is None else queue.id,
+        None if not story.push_to else branch_name(story.push_to),
     )
 
 
@@ -213,6 +222,7 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
     by_ref = {t.ref: t for t in plan.tickets}
     mines = {t.ref: m for t in plan.new if (m := _mine(plan, t)) is not None}
     holding = {m.repo for m in mines.values() if m.paths and _holds(plan, m)}
+    holders = branch_holders(plan.store, config) if any(m.push_to for m in mines.values()) else []
     inflight = [i for i in inflight_items(plan.store, config) if i.repo in holding]
     stored = _stored(plan, holding) if holding else []
     ids = {
@@ -244,6 +254,7 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
             continue
         notes: list[str] = []
         waits = _after(plan, ticket, by_ref, states, known)
+        waits += _push_to(mine, mines, order, holders)
         if not mine.paths:
             notes.append(
                 "no touches: torca cannot tell which tickets this one overlaps, so it will not "
@@ -257,6 +268,31 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
             waits += _paused(mine, paused, now)
         result[ticket.ref] = TicketWaits(would_wait_for=waits, wait_notes=notes)
     return result
+
+
+def _push_to(
+    mine: _Mine, mines: dict[str, _Mine], order: dict[str, int], holders: list[BranchHolder]
+) -> list[Wait]:
+    """The ticket that works on the branch this one pushes onto: one in flight, or a ticket of
+    the file that goes first (higher priority, or equal and earlier)."""
+    branch = mine.push_to
+    if branch is None:
+        return []
+    mates = [
+        BranchHolder(r.ticket.ref, r.repo, r.push_to)
+        for r in mines.values()
+        if r.push_to
+        and r.ticket.ref != mine.ticket.ref
+        and (r.priority, -order[r.ticket.ref]) > (mine.priority, -order[mine.ticket.ref])
+    ]
+    found = first_branch_holder(mine.repo, branch, [*holders, *mates])
+    if found is None:
+        return []
+    if any(m.ticket_id == found for m in mates):
+        text = f'would wait for "{found}" of this file, which pushes onto {branch}'
+        return [Wait(kind="push_to", ref=found, text=text)]
+    text = f"would wait for ticket {found}, which pushes onto {branch}"
+    return [Wait(kind="push_to", ticket=int(found), text=text)]
 
 
 def _holds(plan: ImportPlan, mine: _Mine) -> bool:

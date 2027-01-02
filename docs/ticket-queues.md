@@ -129,7 +129,7 @@ most common stored wait reason of those tickets: `limit reached`, `queue paused`
 `no machine`, `none of its machines takes work`, `machines full` or `behind queue <name>`.
 
 - A ticket **could start** when it is `ready` and waits for no other ticket: every ticket in its `after` is `done`,
-  and its stored reason is not `after` or an overlap. The tickets that wait for another ticket are those the
+  and its stored reason is not `after`, an overlap or `push_to`. The tickets that wait for another ticket are those the
   `work_stuck` notice speaks for ([operations](operations.md)), so the two never name the same tickets; both can
   come in the same pass.
 - The wait begins at the latest of: the queue's last start, the time its oldest such ticket could start (its own last

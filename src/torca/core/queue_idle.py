@@ -62,7 +62,7 @@ END_EVENT = EventKind.RECONCILE_QUEUE_IDLE_ENDED
 
 _SUBMITTED = EventKind.JOB_SUBMITTED.value
 _OUTAGE_REASONS = (PauseReason.TRACKER_DOWN, PauseReason.FORGE_DOWN)
-_WAITS_FOR_TICKET = ("after", "after_pass", "overlap")
+_WAITS_FOR_TICKET = ("after", "after_pass", "overlap", "push_to")
 _CLOSES = ("nothing_to_start", "started")
 """The ``why`` of the events that end an episode whose notice was sent."""
 
