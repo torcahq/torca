@@ -113,7 +113,7 @@ See [jobs.md](jobs.md), and [connect-github.md](connect-github.md). Profiles may
 A repository profile holds how to build one repository: `repo`, `publisher`, `route`, `base_branch`, `verify`,
 `prompt`, `context_repos`, `after_job`, `mirror_path`, `cleanup`, `repo_settings`, `git`, `model`, `runner`,
 `timeout_s`, `max_turns`, `budget_usd`, `branch_prefix`, `branch_slug`, `pr_title`, `pr_labels`, `draft`, `open_pr`,
-`on_no_changes`, `workflow_push` and `landing`. How its work is scheduled and grouped belongs to
+`on_no_changes`, `workflow_push`, `required_sections` and `landing`. How its work is scheduled and grouped belongs to
 [queues](ticket-queues.md). The name of a profile is the key tickets, tags and job keys store; it does not change
 when the words people read do.
 
@@ -186,6 +186,7 @@ publisher, the settings above, who made it, when, and how (`file`, `ticket` or `
 | `draft` | boolean | `false` | open it as a draft |
 | `pr_title` | string | `{title}` | title of the pull request; `{title}` and `{source_key}`, see [below](#the-tracker-key-in-titles-and-branches) |
 | `pr_labels` | list of strings | `[]` | labels of the pull request; torca finds its pull requests by branch, never by label |
+| `required_sections` | list of strings | unset | the `## <name>` headings this repository's tickets need, in place of `[tickets] required_sections`; `[]` for none; unset means the Bridge's list. `torca repo set NAME --set 'required_sections=["Why", "Tests"]'` sets it. A ticket that names a new repository by its address uses the Bridge's list |
 | `protected_branches` | list of strings | `[]` | names and globs (`release/*`) a job never pushes to, added to those of `[defaults]`; the ticket's base and the repository's default branch are always protected |
 | `workflow_push` | boolean | `false` | the worker's token may change `.github/workflows/`; [keep it off](connect-github.md#workflow-files) |
 | `prompt` | table | empty | the prompt of the agent |
@@ -448,7 +449,7 @@ See [writing-tickets.md](writing-tickets.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `required_sections` | list of strings | `[]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none |
+| `required_sections` | list of strings | `[]` | each must be a `## <name>` heading in a ticket's body, also when `torca ticket edit` changes the text; `[]` for none; a repository profile's own `required_sections` replaces it for that repository's tickets |
 | `body_template` | string | from the required sections | the body `torca ticket guide` shows |
 
 ### torca.toml: `[cloud]`

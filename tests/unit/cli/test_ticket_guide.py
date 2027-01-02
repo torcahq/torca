@@ -51,7 +51,11 @@ def test_guide_json_shape(config_folder: Path) -> None:
     assert data["body_template"].startswith("## Why\n")
     assert not {"tiers", "sizes", "kinds", "kind_label_prefix"} & set(data)
     assert data["projects"] == {
-        "app": {"repo": "https://example.org/example-org/app.git", "base_branch": "trunk"}
+        "app": {
+            "repo": "https://example.org/example-org/app.git",
+            "base_branch": "trunk",
+            "required_sections": ["Why", "What to build", "Tests"],
+        }
     }
     assert data["example"]["schema"] == "torca.tickets/1"
 
