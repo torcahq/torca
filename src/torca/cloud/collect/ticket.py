@@ -88,6 +88,7 @@ def ticket_data(
         release=ticket.release,
         delivers=ticket.delivers,
         verdict=ticket.verdict,
+        repeats=ticket.repeats,
         waiting_reason=waiting if ticket.state is ItemState.READY else None,
         queue=None if queues is None else queues.of(ticket).id,
         base=base,

@@ -950,11 +950,18 @@ def _prerequisite_reason(unmet: Sequence[Unmet]) -> tuple[str, Mapping[str, Any]
         return "after", {"tickets": [u.prerequisite for u in unmet]}, f"waits for ticket {numbers}"
     parts = []
     for u in unmet:
-        text = f"waits for ticket {u.prerequisite} to pass"
+        if u.counts is None:
+            text = f"waits for ticket {u.prerequisite} to pass"
+        else:  # the newest review that repeats it counts
+            text = f"waits for ticket {u.counts} to pass (it repeats {u.prerequisite})"
         if u.state == "done":
             text += f"; it said {u.verdict.upper()}" if u.verdict else "; it gave no verdict"
         parts.append(text)
-    return "after_pass", {"tickets": [u.prerequisite for u in unmet]}, "; ".join(parts)
+    return (
+        "after_pass",
+        {"tickets": [u.prerequisite if u.counts is None else u.counts for u in unmet]},
+        "; ".join(parts),
+    )
 
 
 def _store_reasons(

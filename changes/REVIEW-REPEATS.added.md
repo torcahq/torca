@@ -1,0 +1,1 @@
+A review can say which older review it repeats (`--repeats ID`, `repeats` in a story file or JSON line); a ticket that waits for a PASS of the older one then waits for the newest review of that chain that is not cancelled.

@@ -177,8 +177,8 @@ Each reason has a code with arguments, set where the reason is found, next to th
 | `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `queue` when another queue took the room |
 | `no_project` | no project matches | — |
 | `other` | the resolve, base refresh, claim or submit failed | — |
-| `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
-| `after_pass` | a prerequisite in `after_pass` is not `done` with the verdict `pass` (and no plain one is waited for) | `tickets`, the unfinished ones |
+| `after` | a prerequisite is not `done` | `tickets`, the unfinished ones (the review that counts) |
+| `after_pass` | a prerequisite in `after_pass` (or, when a newer review repeats it, the newest of those that is not cancelled) is not `done` with the verdict `pass` (and no plain one is waited for) | `tickets`, the unfinished ones |
 
 A ticket whose several runner steps all wait has the code and arguments of its first step, and `steps`: the
 `runner`, `code` and `args` of each step in order.

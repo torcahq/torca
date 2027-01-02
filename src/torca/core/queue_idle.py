@@ -50,7 +50,7 @@ from torca.events import EventKind, QueueIdle, QueueIdleEnded, append
 from torca.model import ItemState, Pause, PauseReason
 from torca.plugins import Notification
 from torca.queue_store import Queue, QueueMap, queue_map
-from torca.store import Store, Ticket, WaitReasonRow
+from torca.store import Counting, Store, Ticket, WaitReasonRow
 
 __all__ = ["END_EVENT", "EVENT", "Idle", "can_start", "check", "notice_for", "reason_label"]
 
@@ -115,11 +115,14 @@ def can_start(
     changed_at: Mapping[int, datetime],
     reason: WaitReasonRow | None,
     unpassed: Collection[int] = (),
+    counting: Mapping[int, int] | None = None,
 ) -> datetime | None:
     """When ``ticket`` became a ticket that could start, or ``None`` if it cannot (not ready, or it
     waits for another ticket). ``changed_at`` holds when the ticket and each of its ``done``
     prerequisites last changed state; ``unpassed`` holds the prerequisites that have not the verdict
-    ``pass``, and one of them in ``after_pass`` keeps the ticket from starting."""
+    ``pass``, and one of them in ``after_pass`` keeps the ticket from starting. ``counting`` maps
+    a review in ``after_pass`` to the newer review that repeats it and counts in its place: that
+    one's change counts too (``unpassed`` already judges the review that counts)."""
     if ticket.state is not ItemState.READY:
         return None
     if reason is not None and reason.code in _WAITS_FOR_TICKET:
@@ -129,6 +132,11 @@ def can_start(
         if dep not in changed_at or (dep in ticket.after_pass and dep in unpassed):
             return None
         since = max(since, changed_at[dep])
+        newer = (counting or {}).get(dep)
+        if dep in ticket.after_pass and newer is not None:
+            if newer not in changed_at:
+                return None
+            since = max(since, changed_at[newer])
     return since
 
 
@@ -198,12 +206,14 @@ def _starts(store: Store, qmap: QueueMap, floors: Mapping[str, datetime]) -> dic
     return found
 
 
-def _changed_at(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
+def _changed_at(
+    store: Store, tickets: Sequence[Ticket], counting: Mapping[int, int] | None = None
+) -> dict[int, datetime]:
     """When each of ``tickets`` and their prerequisites last changed state, by id (one read).
 
     Not ``updated_at``: a comment, a flag or a move in the line changes that too, and would start
     the wait again. A ticket whose state never changed counts from when it was added."""
-    ids = sorted({i for t in tickets for i in (t.id, *t.after)})
+    ids = sorted({i for t in tickets for i in (t.id, *t.after, *(counting or {}).values())})
     if not ids:
         return {}
     with store.read() as db:
@@ -217,18 +227,14 @@ def _changed_at(store: Store, tickets: Sequence[Ticket]) -> dict[int, datetime]:
     return {int(r["id"]): datetime.fromisoformat(r["at"]) for r in rows}
 
 
-def _unpassed(store: Store, tickets: Sequence[Ticket]) -> set[int]:
-    """The ids ``tickets`` must wait for a PASS of that have not the verdict ``pass`` (one read)."""
-    ids = sorted({i for t in tickets for i in t.after_pass})
-    if not ids:
-        return set()
-    with store.read() as db:
-        rows = db.execute(
-            "SELECT id FROM tickets WHERE verdict IS NOT 'pass'"
-            " AND id IN (SELECT value FROM json_each(?))",
-            (json.dumps(ids),),
-        ).fetchall()
-    return {int(r["id"]) for r in rows}
+def _counting(store: Store, tickets: Sequence[Ticket]) -> dict[int, Counting]:
+    """The review that counts for each review ``tickets`` must wait for a PASS of (one read)."""
+    return store.counting_reviews({i for t in tickets for i in t.after_pass})
+
+
+def _unpassed(counting: Mapping[int, Counting]) -> set[int]:
+    """The reviews of ``counting`` whose counting review has not the verdict ``pass``."""
+    return {i for i, c in counting.items() if c.verdict != "pass"}
 
 
 def _joined_at(
@@ -357,13 +363,16 @@ def check(
     held_projects = {p.scope.value for p in active if p.scope.kind == "repo" and _manual(p)}
     qmap = queue_map(store, config)
     tickets = store.list_tickets([ItemState.READY], unblocked=True, bodies=False)
-    changed_at = _changed_at(store, tickets)
-    unpassed = _unpassed(store, tickets)
+    counting = _counting(store, tickets)
+    newer = {i: c.id for i, c in counting.items() if c.id != i}
+    changed_at = _changed_at(store, tickets, newer)
+    unpassed = _unpassed(counting)
     reasons = store.wait_reasons()
     startable = [
         (ticket, since)
         for ticket in tickets
-        if (since := can_start(ticket, changed_at, reasons.get(ticket.id), unpassed)) is not None
+        if (since := can_start(ticket, changed_at, reasons.get(ticket.id), unpassed, newer))
+        is not None
     ]
     joined_at = _joined_at(store, qmap, startable)
     waiting: dict[str, list[tuple[Ticket, datetime]]] = {}

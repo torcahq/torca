@@ -27,7 +27,7 @@ from torca.model import ItemState, TicketOverrides, WorkItem
 from torca.plugins import ItemRef
 from torca.queue_spec import NEW, QueueSpec
 from torca.redact import redact, redact_model
-from torca.store import NotAReview, Store, StoreError
+from torca.store import BadRepeat, NotAReview, Store, StoreError
 from torca.tracker_priority import tracker_value
 
 
@@ -327,7 +327,7 @@ def _external_refs(document: storyfile.StoryFile) -> set[str]:
     for ticket in document.tickets:
         names.update(
             a.removeprefix(storyfile.EXTERNAL)
-            for a in (*ticket.after, *ticket.after_pass)
+            for a in (*ticket.after, *ticket.after_pass, ticket.repeats)
             if isinstance(a, str) and a.startswith(storyfile.EXTERNAL)
         )
     return names
@@ -484,7 +484,7 @@ def _file_after(ticket: PlannedTicket) -> list[str]:
     """The refs of the file that a ticket waits for (not ``ref:<external_ref>`` ones)."""
     return [
         a
-        for a in (*ticket.story.after, *ticket.story.after_pass)
+        for a in (*ticket.story.after, *ticket.story.after_pass, ticket.story.repeats)
         if isinstance(a, str) and not a.startswith(storyfile.EXTERNAL)
     ]
 
@@ -645,12 +645,13 @@ def _add_all(
                 from_ref=story.from_ref,
                 after=[_prerequisite(a, ids) for a in story.after],
                 after_pass=[_prerequisite(a, ids) for a in story.after_pass],
+                repeats=None if story.repeats is None else _prerequisite(story.repeats, ids),
                 state=ItemState.READY if approve else ItemState.HELD,
                 overrides=_overrides(story),
                 created_by=created_by,
                 batch=batch,
             )
-        except NotAReview as error:
+        except (NotAReview, BadRepeat) as error:
             raise TicketError(f"ticket {redact(ticket.ref)}: {error}") from None
         ids[ticket.ref] = row.id
         results[ticket.ref] = RefResult(id=row.id, created=created, state=row.state)

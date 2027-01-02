@@ -86,6 +86,20 @@ def _after(values: list[str], option: str = "--after") -> list[int | str]:
     return wanted
 
 
+def _repeats(value: str | None) -> int | str | None:
+    """``--repeats`` value: one ticket id or ``ref:EXTERNAL_REF``."""
+    if value is None:
+        return None
+    if value.startswith("ref:"):
+        return value.removeprefix("ref:")
+    try:
+        return int(value)
+    except ValueError:
+        raise typer.BadParameter(
+            f"--repeats takes one ticket id or ref:EXTERNAL_REF, not {value!r}"
+        ) from None
+
+
 _SOURCE_FIELDS = tuple(TicketSource.model_fields)
 # A comma separates fields only where a field name follows, so that a URL may contain one.
 _SOURCE_COMMA = re.compile(rf",(?=(?:{'|'.join(_SOURCE_FIELDS)})=)")
@@ -338,6 +352,14 @@ def add(
         str | None,
         typer.Option(metavar="REF", help="With report or review: read REF..start_ref."),
     ] = None,
+    repeats: Annotated[
+        str | None,
+        typer.Option(
+            metavar="ID",
+            help="With review: the review this one repeats (ID or ref:X). What waits for that "
+            "review's PASS (--after-pass) then waits for the newest review that repeats it.",
+        ),
+    ] = None,
     base: Annotated[
         str | None,
         typer.Option(
@@ -419,6 +441,7 @@ def add(
         "push_to": push_to,
         "delivers": delivers,
         "from_ref": from_ref,
+        "repeats": _repeats(repeats),
         "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
@@ -831,6 +854,8 @@ def show(
         ),
         ("start ref", _start_ref_line(view)),
         ("from ref", view.from_ref),
+        ("repeats", view.repeats),
+        ("repeated by", ", ".join(str(i) for i in view.repeated_by) or None),
         ("push to", view.push_to),
         ("base", _base_line(view)),
         ("runs", view.runs),
