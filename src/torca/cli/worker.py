@@ -66,7 +66,7 @@ def run(
         ),
     ] = False,
 ) -> None:
-    """Run the Watchkeeper: keep a Prefect worker running while this host is healthy."""
+    """Run this computer as a worker: take jobs while the computer is healthy."""
     chosen = options(ctx)
     keeper = build_watchkeeper(chosen.config, chosen.host_config)
     try:
@@ -147,7 +147,7 @@ def join(
         ),
     ] = None,
 ) -> None:
-    """Make this machine a pool host: write host.toml, check it, say how to start it."""
+    """Add this computer to a Bridge: write host.toml, check it, say how to start it."""
     chosen = options(ctx)
     if token == "-":  # noqa: S105 - "read it from stdin", not a password
         token = sys.stdin.readline()

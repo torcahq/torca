@@ -186,7 +186,7 @@ def connect(
     ] = None,
     json_output: JsonOption = False,
 ) -> None:
-    """Check a connection token with the torca web app, store it, write the cloud table."""
+    """Connect this Bridge to a torca web app, with a connection token made there."""
     chosen = options(ctx)
     interactive = is_terminal()
     value = _read_token(token, interactive)
@@ -228,7 +228,7 @@ def connect(
 
 @app.command()
 def status(ctx: typer.Context, json_output: JsonOption = False) -> None:
-    """Show the cloud table of torca.toml: the service, the token reference, accept and share."""
+    """Show the connection: the web app's address, what it may change and what it sees."""
     chosen = options(ctx)
     _print(control.cloud_status(chosen.config), chosen, json_output)
 
@@ -259,7 +259,7 @@ def accept_cmd(
     remove: RemoveOption = False,
     json_output: JsonOption = False,
 ) -> None:
-    """Allow (or with --remove forbid) the service a scope. Changes only this Bridge's file."""
+    """Say what the web app may change here (--remove takes it back)."""
     _policy(ctx, "accept", scopes, remove, json_output)
 
 
@@ -272,13 +272,13 @@ def share_cmd(
     remove: RemoveOption = False,
     json_output: JsonOption = False,
 ) -> None:
-    """Share (or with --remove stop sharing) a section. Changes only this Bridge's file."""
+    """Say what the web app can see (--remove takes it back)."""
     _policy(ctx, "share", sections, remove, json_output)
 
 
 @app.command()
 def disconnect(ctx: typer.Context, json_output: JsonOption = False) -> None:
-    """Say bye to the service, delete the token file and remove the cloud table from torca.toml."""
+    """Disconnect from the web app and delete the connection token here."""
     chosen = options(ctx)
     try:
         view = control.disconnect(config_path=chosen.config, service_factory=service_factory)
@@ -296,7 +296,7 @@ def disconnect(ctx: typer.Context, json_output: JsonOption = False) -> None:
 
 @app.command()
 def run(ctx: typer.Context) -> None:
-    """Push this Bridge's state to the torca web app until stopped (push only).
+    """Keep the web app up to date until stopped. `torca up` does it for you.
 
     Says hello, sends what changed at the interval the service sets, and says bye on SIGTERM or
     Ctrl-C. Stops on a refused token (401) until 'torca web connect' is run again.

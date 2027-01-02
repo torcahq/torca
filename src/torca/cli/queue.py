@@ -310,7 +310,9 @@ def show_command(ctx: typer.Context, queue: QueueArg, json_output: JsonFlag = Fa
 @app.command("add", help="Make a standing queue; torca draws its two-word name.")
 def add_command(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Argument(metavar="[NAME]")] = None,
+    name: Annotated[
+        str | None, typer.Argument(metavar="[NAME]", hidden=True, help="Refused.")
+    ] = None,
     priority: PriorityOpt = None,
     weight: WeightOpt = None,
     max_running: MaxRunningOpt = None,
@@ -427,7 +429,7 @@ def tag_rm_command(
 def rename_command(
     ctx: typer.Context,
     old: QueueArg,
-    new: Annotated[str, typer.Argument(metavar="NEW")],
+    new: Annotated[str, typer.Argument(metavar="NEW", help="Refused.")],
     json_output: JsonFlag = False,
 ) -> None:
     chosen = options(ctx)

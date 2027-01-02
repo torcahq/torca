@@ -114,7 +114,7 @@ def plan(
         ),
     ] = False,
 ) -> None:
-    """Show what starts next and on which machine, as the last intake pass forecast it."""
+    """Show what probably starts next, and on which computer."""
     chosen = options(ctx)
     if check:
         result = control.check(chosen.config)

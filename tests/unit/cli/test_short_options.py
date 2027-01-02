@@ -43,6 +43,14 @@ def test_no_help_text_is_eaten_by_the_markup(path: list[str], command: Any) -> N
         assert Text.from_markup(text, emoji=False).plain == text.replace("\\[", "["), text
 
 
+@pytest.mark.parametrize(("path", "command"), COMMANDS, ids=_ids)
+def test_everything_shown_is_explained(path: list[str], command: Any) -> None:
+    """The commands page of the web site is made from these texts."""
+    shown = [p for p in command.params if not getattr(p, "hidden", False)]
+    assert command.help or not path
+    assert [p.name for p in shown if not getattr(p, "help", None)] == []
+
+
 @pytest.mark.parametrize("args", VERSION_ARGS, ids=_ids)
 def test_version(args: list[str]) -> None:
     result = CliRunner().invoke(app, args)
