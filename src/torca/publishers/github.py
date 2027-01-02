@@ -919,8 +919,8 @@ class GithubPublisher:
     # ------------------------------------------------------------------------------- healthcheck
 
     def healthcheck(self, repo: RepoRef | None = None) -> CheckResult:
-        """Token valid; with ``repo``, it can push and read pull requests too, and a warning if it
-        has ``admin``. GitHub does not tell whether it may also write pull requests."""
+        """Token valid; with ``repo``, it can push and open pull requests too, and a warning if it
+        has ``admin``."""
         if self._app is not None:
             return self._app_healthcheck(repo)
         try:
@@ -940,16 +940,13 @@ class GithubPublisher:
         if not (repo_perms.get("push") or repo_perms.get("admin") or repo_perms.get("maintain")):
             return CheckResult(ok=False, detail=f"the token cannot push to {owner}/{name}")
         try:
-            self._request(
-                "GET",
-                f"/repos/{quote(owner)}/{quote(name)}/pulls",
-                secret,
-                params={"per_page": "1"},
-            )
+            # An empty pull request creates nothing: 422 when the token may open one, else 403.
+            path = f"/repos/{quote(owner)}/{quote(name)}/pulls"
+            self._request("POST", path, secret, json={}, ok_statuses=(422,))
         except PublisherAuthError:
             return CheckResult(
                 ok=False,
-                detail=f"the token may not use the pull requests of {owner}/{name}: give it "
+                detail=f"the token may not open pull requests on {owner}/{name}: give it "
                 "the permission Pull requests, read and write",
             )
         except PublisherError as e:

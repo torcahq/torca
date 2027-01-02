@@ -319,7 +319,7 @@ def test_healthcheck_reports_admin_warning(
     respx.get(f"{API}/repos/acme/web").mock(
         return_value=httpx.Response(200, json={"permissions": perms})
     )
-    respx.get(PULLS).mock(return_value=httpx.Response(200, json=[]))
+    respx.post(PULLS).mock(return_value=httpx.Response(422, json={}))
     result = pub.healthcheck(REPO)
     assert result.ok is ok
     assert needle in result.detail

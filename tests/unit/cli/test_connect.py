@@ -28,7 +28,7 @@ def github() -> Iterator[respx.MockRouter]:
         router.get(f"{API}/repos/example-org/app").respond(
             200, json={"permissions": {"push": True}}
         )
-        router.get(f"{API}/repos/example-org/app/pulls").respond(200, json=[])
+        router.post(f"{API}/repos/example-org/app/pulls").respond(422, json={})
         yield router
 
 
@@ -153,12 +153,13 @@ def test_token_without_pull_requests_is_refused_before_any_work(
     config_folder: Path, github: respx.MockRouter
 ) -> None:
     """A fine-grained token says ``push`` whatever it may do; the first ticket found out."""
-    github.get(f"{API}/repos/example-org/app/pulls").respond(
+    github.post(f"{API}/repos/example-org/app/pulls").respond(
         403, json={"message": "Resource not accessible by personal access token"}
     )
     result = run("--repo", "example-org/app")
     assert result.exit_code == 4, result.output
     assert "Pull requests, read and write" in " ".join(result.output.split())
+    assert github.calls.last.request.content == b"{}"  # can never open one
     assert files(config_folder) == {}
 
 
