@@ -6,6 +6,18 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.13.0 (2027-01-02)
+
+## Changed
+
+- Claude is part of every installation: `uv tool install --python 3.12 torca-cli` is enough, and `torca-cli[claude]` still works. How to use another agent is in docs/runner-plugins.md. (CLAUDE-DEFAULT) (CLAUDE-DEFAULT)
+- Every argument and option has a help text, and the help of `torca web`, `torca bridge`, `torca worker`, `torca intake` and `torca plan` says in plain words what each command does. `torca queue add` no longer shows a NAME that it refuses. (HELP-TEXTS) (HELP-TEXTS)
+
+## Fixed
+
+- `torca connect github --repo` refuses a token that may not open pull requests, and without `--repo` it says what was not checked; a fine-grained token no longer gets a false warning about admin rights; a 403 of GitHub names the missing permission. Before, the first ticket did its work and was then refused. The note about a missing Claude login says to install Claude Code when there is no `claude` command, and agents no longer write "nothing is pushed" into pull requests. (CONNECT-CHECKS) (CONNECT-CHECKS)
+
+
 # torca 1.12.1 (2027-01-01)
 
 ## Changed
