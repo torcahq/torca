@@ -401,7 +401,8 @@ _HOLDS_BRANCH = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.RETRY)
 
 def branch_holders(store: Store, cfg: TorcaConfig) -> list[BranchHolder]:
     """The branches tickets are working on: each ``claimed``, ``running`` or ``retry`` ticket
-    holds its ``push_to`` and the branch of its own run, in its repository. ``in_review``,
+    holds its ``push_to`` (a report or review pushes nothing and holds none) and the branch of
+    its own run, in its repository. ``in_review``,
     ``blocked``, ``done``, ``cancelled``, ``held`` and ``ready`` tickets hold none."""
     out: list[BranchHolder] = []
     for t in store.list_tickets(_HOLDS_BRANCH, bodies=False):
@@ -409,7 +410,8 @@ def branch_holders(store: Store, cfg: TorcaConfig) -> list[BranchHolder]:
         repo = t.repo or (proj.repo if proj is not None else None)
         if not repo:
             continue
-        for name in dict.fromkeys(b for b in (t.push_to, t.branch) if b):
+        onto = t.push_to if t.delivers == "change" else None
+        for name in dict.fromkeys(b for b in (onto, t.branch) if b):
             out.append(BranchHolder(str(t.id), _repo_slug(repo), branch_name(name)))
     return out
 
@@ -1107,7 +1109,7 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         inflight=inflight_items(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
         branch_holders=(
             branch_holders(deps.store, cfg)
-            if any(c.spec.publish.push_to or c.item.push_to for c in candidates)
+            if any(c.spec.publish.push_to for c in candidates)
             else ()
         ),
         landing={name: proj.landing for name, proj in cfg.projects.items()},

@@ -113,3 +113,17 @@ def test_other_profile_of_one_repository_address_waits(env: Env) -> None:
     done = intake_pass(env.deps(), dry_run=True)
     assert [c.item.ref for c in done.selected] == [first]
     assert done.reasons[second].code == "push_to"
+
+
+def test_a_review_with_a_push_to_neither_waits_nor_holds(env: Env) -> None:
+    """The store may hold such a ticket (an older version, an edit); it pushes nothing."""
+    review = env.add("review", push_to="feat")
+    with env.store.transaction() as db:
+        db.execute("UPDATE tickets SET delivers = 'review' WHERE id = ?", (review.id,))
+    fix = env.add("fix", push_to="feat")
+    assert _selected(env) == [review, fix]
+    _set(env, review, ItemState.RUNNING)
+    assert _selected(env) == [fix]
+    _set(env, review, ItemState.READY)
+    _set(env, fix, ItemState.RUNNING)
+    assert _selected(env) == [review]

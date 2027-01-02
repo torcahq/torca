@@ -298,8 +298,9 @@ def _overlap_reason(
 
 
 def _push_branch(c: Candidate) -> str | None:
-    """The branch the candidate pushes onto, without ``refs/heads/``; ``None`` without one."""
-    name = c.spec.publish.push_to or c.item.push_to
+    """The branch the candidate pushes onto, without ``refs/heads/``; ``None`` without one. The
+    job spec says it: a report or review pushes nothing, whatever its ticket holds."""
+    name = c.spec.publish.push_to
     return branch_name(name) if name else None
 
 

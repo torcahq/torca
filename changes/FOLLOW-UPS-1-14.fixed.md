@@ -1,0 +1,1 @@
+The check of a story file finds a review that repeats a review of another repository of the same file, before anything is added. `torca ticket guide` says where a ticket with `push_to` starts and what `repeats` does.
