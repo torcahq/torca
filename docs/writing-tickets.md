@@ -8,7 +8,7 @@ have read it.
 
 ## Ask a planning agent
 
-Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and `ticket add` and `ticket edit` then refuse a text without those `## ` headings.
+Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and a story file (`ticket add --from`, the MCP tools) and `ticket edit` then refuse a text without those `## ` headings. A single `ticket add` does not check them.
 
 A repository can ask for other headings than the rest: `required_sections` in its profile (`torca repo set NAME --set 'required_sections=["Why", "Tests"]'`) is used in place of `[tickets] required_sections` for its tickets, `[]` means none, and unset means the Bridge's list. A repository that a ticket names by its address and that is new uses the Bridge's list. `torca ticket guide` shows the Bridge's list and, below it, each repository that differs.
 
