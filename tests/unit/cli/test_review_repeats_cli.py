@@ -132,6 +132,7 @@ def test_story_file_with_refs(bridge: Store, tmp_path: Path) -> None:
         ({"delivers": "review", "repeats": 999}, "no ticket 999"),
         ({"delivers": "review", "repeats": "ref:none"}, "external_ref"),
         ({"delivers": "review", "repeats": "y"}, "cycle"),
+        ({"delivers": "review", "repeats": "r", "project": "web"}, "another repository"),
     ],
 )
 def test_story_file_refusals(
