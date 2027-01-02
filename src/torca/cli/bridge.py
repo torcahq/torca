@@ -30,7 +30,7 @@ def apply(
         bool, typer.Option("--dry-run", help="Print the changes without making them.")
     ] = False,
 ) -> None:
-    """Create or update the work pool, route queues, job deployment and variables. Idempotent."""
+    """Bring the Prefect server in line with torca.toml. Safe to run again."""
     chosen = options(ctx)
     view = control.apply(chosen.config, dry_run=dry_run)
     if chosen.json_output:
@@ -72,7 +72,7 @@ def upgrade(
 
 @app.command()
 def run(ctx: typer.Context) -> None:
-    """Apply, then serve the intake, reconcile and report flows in this process (foreground)."""
+    """Run the Bridge: hand out tickets and record results (`torca up` does it too)."""
     chosen = options(ctx)
 
     def applied(view: control.ApplyView) -> None:

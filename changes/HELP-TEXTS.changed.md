@@ -1,0 +1,1 @@
+Every argument and option has a help text, and the help of `torca web`, `torca bridge`, `torca worker`, `torca intake` and `torca plan` says in plain words what each command does. `torca queue add` no longer shows a NAME that it refuses. (HELP-TEXTS)

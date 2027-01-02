@@ -240,7 +240,9 @@ def _add_file(
 @app.command()
 def add(
     ctx: typer.Context,
-    title: Annotated[str | None, typer.Argument(metavar="TITLE")] = None,
+    title: Annotated[
+        str | None, typer.Argument(metavar="TITLE", help="What to do, in one line.")
+    ] = None,
     body: Annotated[str | None, typer.Option(metavar="TEXT", help="The ticket text.")] = None,
     body_file: Annotated[
         str | None,
@@ -296,10 +298,24 @@ def add(
             help="Wait for this review to say PASS (ID or ref:X; also an --after). Repeatable.",
         ),
     ] = None,
-    model: Annotated[str | None, typer.Option(metavar="M")] = None,
-    timeout: Annotated[int | None, typer.Option(metavar="S", help="Seconds.")] = None,
-    max_turns: Annotated[int | None, typer.Option(metavar="N")] = None,
-    route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            metavar="M", help="The agent's model, such as opus (default: the repository's)."
+        ),
+    ] = None,
+    timeout: Annotated[
+        int | None, typer.Option(metavar="S", help="Time limit of a run, in seconds.")
+    ] = None,
+    max_turns: Annotated[
+        int | None, typer.Option(metavar="N", help="The most turns the agent may take.")
+    ] = None,
+    route: Annotated[
+        str | None,
+        typer.Option(
+            metavar="R", help="The route: which computers can take it (default: the repository's)."
+        ),
+    ] = None,
     start_ref: Annotated[
         str | None, typer.Option(metavar="B", help="Start from this branch.")
     ] = None,
@@ -480,7 +496,7 @@ def edit(
     ticket_id: Annotated[
         int | None, typer.Argument(metavar="ID", help="The ticket's number.")
     ] = None,
-    title: Annotated[str | None, typer.Option(metavar="TITLE")] = None,
+    title: Annotated[str | None, typer.Option(metavar="TITLE", help="The new title.")] = None,
     body: Annotated[str | None, typer.Option(metavar="TEXT", help="The new ticket text.")] = None,
     body_file: Annotated[
         str | None,
@@ -498,7 +514,7 @@ def edit(
             metavar="ID", help="Replace what it waits for (ID or ref:X); 'none' clears. Repeatable."
         ),
     ] = None,
-    model: Annotated[str | None, typer.Option(metavar="M")] = None,
+    model: Annotated[str | None, typer.Option(metavar="M", help="The agent's model.")] = None,
     queue: Annotated[
         str | None, typer.Option(metavar="NAME", help="Move it to this queue, which must exist.")
     ] = None,

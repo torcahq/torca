@@ -22,7 +22,7 @@ def intake(
     ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
 ) -> None:
-    """Claim ready tickets and submit jobs."""
+    """Start ready tickets now (--now), or say why each one waits (--dry-run)."""
     if now == dry_run:
         raise typer.BadParameter("give exactly one of --now and --dry-run")
     chosen = options(ctx)

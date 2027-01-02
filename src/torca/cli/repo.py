@@ -93,12 +93,27 @@ def _known(route: str | None, base: str | None, publisher: str | None) -> dict[s
 def add_command(
     ctx: typer.Context,
     address: Annotated[str, typer.Argument(metavar="ADDRESS", help="The repository's address.")],
-    name: Annotated[str | None, typer.Option("--name", metavar="NAME")] = None,
-    publisher: Annotated[str | None, typer.Option(metavar="P")] = None,
-    route: Annotated[str | None, typer.Option(metavar="R")] = None,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name", metavar="NAME", help="A short name for it (default: made from the address)."
+        ),
+    ] = None,
+    publisher: Annotated[
+        str | None,
+        typer.Option(
+            metavar="P", help="The publisher that pushes to it, when more than one could."
+        ),
+    ] = None,
+    route: Annotated[
+        str | None, typer.Option(metavar="R", help="The route: which computers take its tickets.")
+    ] = None,
     base: Annotated[
         str | None,
-        typer.Option(metavar="BRANCH", help="Default: the remote's default branch."),
+        typer.Option(
+            metavar="BRANCH",
+            help="The branch its pull requests go to (default: the remote's default branch).",
+        ),
     ] = None,
     set_: SetOption = None,
     json_output: JsonFlag = False,
@@ -118,10 +133,19 @@ def add_command(
 def set_command(
     ctx: typer.Context,
     repo: RepoArg,
-    address: Annotated[str | None, typer.Option(metavar="ADDRESS")] = None,
-    publisher: Annotated[str | None, typer.Option(metavar="P")] = None,
-    route: Annotated[str | None, typer.Option(metavar="R")] = None,
-    base: Annotated[str | None, typer.Option(metavar="BRANCH")] = None,
+    address: Annotated[str | None, typer.Option(metavar="ADDRESS", help="Its new address.")] = None,
+    publisher: Annotated[
+        str | None,
+        typer.Option(
+            metavar="P", help="The publisher that pushes to it, when more than one could."
+        ),
+    ] = None,
+    route: Annotated[
+        str | None, typer.Option(metavar="R", help="The route: which computers take its tickets.")
+    ] = None,
+    base: Annotated[
+        str | None, typer.Option(metavar="BRANCH", help="The branch its pull requests go to.")
+    ] = None,
     set_: SetOption = None,
     unset: Annotated[
         list[str] | None,
