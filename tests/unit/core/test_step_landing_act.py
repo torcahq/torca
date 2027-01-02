@@ -463,3 +463,47 @@ def test_a_broken_action_row_stops_that_ticket(env: Env) -> None:
     with pytest.raises(RuntimeError, match=r"landing\.merge_queued"):
         env.step()
     assert env.item().state is ItemState.IN_REVIEW
+
+
+def test_merge_run_with_nothing_to_merge_keeps_the_pull_request(env: Env) -> None:
+    branch = env.item().extra["branch"]
+    env.conflict(BASE1, ["src/app/export.py"])
+    env.step()
+    env.run("no_changes", "the agent finished without changes", pr_url=PR1)
+    assert env.item().state is ItemState.IN_REVIEW
+
+    env.step()
+    env.step()
+
+    item = env.item()
+    assert item.state is ItemState.IN_REVIEW
+    assert item.extra["branch"] == branch
+    assert item.extra["pr_url"] == PR1
+    assert env.events(landing_act.REBUILD) == []
+    assert len(env.events(landing_act.MERGE_QUEUED)) == 1
+    assert env.events(landing_act.MERGE_NOTHING) == [{"run": 2, "branch": branch, "base": BASE1}]
+    assert env.notices == []
+
+    # A new conflict against a newer base starts the usual steps again.
+    env.conflict(BASE2, ["src/app/export.py"])
+    env.step()
+    queued = env.events(landing_act.MERGE_QUEUED)
+    assert [q["base"] for q in queued] == [BASE1, BASE2]
+    assert env.next_spec().run == 3
+
+
+def test_merge_run_task_failed_still_rebuilds(env: Env) -> None:
+    env.conflict(BASE1, ["a.py"])
+    env.step()
+    env.run("task_failed", "merge_conflict: a.py", pr_url=PR1)
+    env.step()
+    assert len(env.events(landing_act.REBUILD)) == 1
+    assert env.events(landing_act.MERGE_NOTHING) == []
+
+
+def test_normal_job_no_changes_is_not_affected(tmp_path: Path) -> None:
+    e = Env(tmp_path)
+    e.run("no_changes")
+    assert e.item().state is ItemState.BLOCKED
+    e.step()
+    assert e.events(landing_act.MERGE_NOTHING) == []

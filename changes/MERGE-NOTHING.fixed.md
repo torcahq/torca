@@ -1,0 +1,1 @@
+A merge run that finds nothing to merge (the branch already holds the base, for example after a person merged it) no longer queues a rebuild: the ticket keeps its branch and pull request. New event `landing.merge_nothing`.

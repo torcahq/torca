@@ -50,6 +50,7 @@ __all__ = [
     "ItemClaimed",
     "JobFinished",
     "JobSubmitted",
+    "MergeNothing",
     "MergeQueued",
     "PauseSet",
     "QueueIdle",
@@ -95,6 +96,7 @@ class EventKind(StrEnum):
     LANDING_LANDED_CHECKED = "landing.landed_checked"
     LANDING_READY_CHECKED = "landing.ready_checked"
     LANDING_MERGE_QUEUED = "landing.merge_queued"
+    LANDING_MERGE_NOTHING = "landing.merge_nothing"
     LANDING_REBUILD = "landing.rebuild"
     LANDING_REBUILD_WANTED = "landing.rebuild_wanted"
     LANDING_BLOCKED = "landing.blocked"
@@ -293,6 +295,15 @@ class MergeQueued(EventPayload):
     base: str
 
 
+class MergeNothing(EventPayload):
+    """``landing.merge_nothing``: the ``merge`` run ``run`` found the branch already holding the
+    base (outcome ``no_changes``); nothing more is queued for that conflict."""
+
+    run: StrictInt
+    branch: str
+    base: str
+
+
 class Rebuild(EventPayload):
     """``landing.rebuild``: a rebuild on the current base was queued as run ``run``."""
 
@@ -384,6 +395,7 @@ PAYLOADS: dict[EventKind, type[EventPayload]] = {
     EventKind.LANDING_CONFLICT: Conflict,
     EventKind.LANDING_REBUILD_WANTED: RebuildWanted,
     EventKind.LANDING_MERGE_QUEUED: MergeQueued,
+    EventKind.LANDING_MERGE_NOTHING: MergeNothing,
     EventKind.LANDING_REBUILD: Rebuild,
     EventKind.LANDING_BLOCKED: Blocked,
     EventKind.LANDING_SUPERSEDED: Superseded,
