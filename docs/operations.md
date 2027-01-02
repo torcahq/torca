@@ -325,7 +325,7 @@ The SDK package ships its own `claude` program; use it if `claude` is not instal
 
 ```sh
 uv tool install --python 3.12 'torca-cli[claude]'
-~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+~/.local/share/uv/tools/torca-cli/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 ```
 
 Join the pool. `join` writes `~/.config/torca/host.toml`, checks the machine and prints how to start the worker. It
@@ -613,7 +613,7 @@ worker takes no more jobs for the runner. On the worker, as `torca`, log in agai
 [Codex](../plugins/torca-runner-codex/docs/runner-codex.md) and [Gemini](../plugins/torca-runner-gemini/docs/runner-gemini.md), see their pages). For Claude:
 
 ```sh
-~/.local/share/uv/tools/torca/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
+~/.local/share/uv/tools/torca-cli/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude auth login
 torca worker check --probe
 ```
 

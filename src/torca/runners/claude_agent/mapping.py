@@ -42,7 +42,8 @@ SUMMARY_MAX_CHARS = 16 * 1024
 
 LOGIN_HINT_HOST = (
     "log in to Claude as the user that runs the worker: `claude auth login` (in tmux when there is "
-    "no desktop session), then run `torca worker check --probe`"
+    "no desktop session; install Claude Code first if there is no `claude` command), then run "
+    "`torca worker check --probe`"
 )
 LOGIN_HINT_API_KEY = (
     "replace the API key the runner's `credentials` reference points to, then run "

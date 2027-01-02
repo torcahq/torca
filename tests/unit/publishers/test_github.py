@@ -319,9 +319,20 @@ def test_healthcheck_reports_admin_warning(
     respx.get(f"{API}/repos/acme/web").mock(
         return_value=httpx.Response(200, json={"permissions": perms})
     )
+    respx.post(PULLS).mock(return_value=httpx.Response(422, json={}))
     result = pub.healthcheck(REPO)
     assert result.ok is ok
     assert needle in result.detail
+
+
+@respx.mock
+def test_a_403_names_the_permission(pub: GithubPublisher):
+    respx.get(f"{API}/user").mock(
+        return_value=httpx.Response(
+            403, json={}, headers={"X-Accepted-GitHub-Permissions": "pull_requests=read"}
+        )
+    )
+    assert "(the token needs the permission pull_requests=read)" in pub.healthcheck().detail
 
 
 @respx.mock

@@ -133,6 +133,11 @@ def github(
     typer.echo(f"connected {view.name}: token stored in {view.secret_path}")
     if view.checked_repos:
         typer.echo(f"checked: {', '.join(view.checked_repos)}")
+    else:
+        typer.echo(
+            "not checked: what the token may do. It needs Contents and Pull requests, read and "
+            "write; `torca connect github --force --repo OWNER/NAME` checks a repository"
+        )
     if view.worker == "added":
         typer.echo(
             f"worker of this machine: the same token is in {view.worker_host_config} [secrets]"
