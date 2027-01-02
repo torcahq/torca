@@ -422,6 +422,10 @@ def _next(
     if state is ItemState.READY:
         if reason is None:
             return ["Caller: wait; the next intake pass starts it."]
+        if reason.code == "push_to":
+            return [
+                f"Caller: wait; it starts when that ticket has pushed or ended ({reason.text})."
+            ]
         if reason.code in ("after", "overlap") and reason.ticket is not None:
             return [f"Caller: wait for ticket {reason.ticket}; it starts when that one is done."]
         if reason.code == "paused":

@@ -314,7 +314,7 @@
             }
           ],
           "default": null,
-          "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Do not give touches with it.",
+          "description": "An existing branch the job pushes onto (fast-forward only): a fix ticket for an open pull request. Without start_ref the job starts from this branch. Do not give touches with it. After its push the ticket is in_review while the branch has an open pull request, and done when that pull request is merged; with no open pull request it is done at its push.",
           "title": "Push To"
         },
         "delivers": {
@@ -341,6 +341,22 @@
           "description": "The base of the range a report or review reads: from_ref..start_ref.",
           "title": "From Ref"
         },
+        "repeats": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The review this review repeats (an id, or `ref:<external_ref>`; in a story file also a ref): a ticket that waits for a PASS of that review waits for the newest review that repeats it instead, so a new review replaces an older one without editing what waits. Only for `delivers: review`; the named ticket must be a review of the same repository.",
+          "title": "Repeats"
+        },
         "start_ref": {
           "anyOf": [
             {
@@ -351,7 +367,7 @@
             }
           ],
           "default": null,
-          "description": "The branch, tag or revision the job starts from.",
+          "description": "The branch, tag or revision the job starts from. Without it, a ticket with push_to starts from the push_to branch.",
           "title": "Start Ref"
         },
         "timeout_s": {

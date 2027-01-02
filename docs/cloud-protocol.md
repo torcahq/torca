@@ -143,6 +143,8 @@ Bridge). `ticket` also carries `repo` (the same value as `project`) and `base_so
 `ticket` also carries `delivers` (`change`, `report` or `review`) and `verdict` (`pass` or `block` for a review, else
 `null`), both section `tickets`, both optional: a service that does not know them ignores them. The report text
 itself is `ticket_text.summary_md`.
+`ticket` also carries `repeats` (the id of the review a review repeats, else `null`), section `tickets`, a new
+optional field.
 `project` carries `queue` and, in section `state`, the counts `running`, `ready` and `held`. Its `weight`,
 `max_running`, `set_by`, `set_at` and `digest` are always `null`, the values of "not set": the share and limit
 belong to the queue (`tqueue`, `queue.set`). An older Bridge sent them; a web app must treat `null` as "none".

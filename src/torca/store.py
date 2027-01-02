@@ -146,6 +146,11 @@ class NotAReview(ValueError):
     """A ticket waits for a PASS (``after_pass``) of a ticket that gives no verdict."""
 
 
+class BadRepeat(ValueError):
+    """A review repeats what it cannot: a ticket that is no review, or of another repository, or
+    a ticket that is not a review itself."""
+
+
 @dataclass(frozen=True, slots=True)
 class Ticket:
     """One row of ``tickets``."""
@@ -205,6 +210,8 @@ class Ticket:
     verdict: str | None = None
     #: Prerequisites that must pass, not only be done; each is in ``after`` too.
     after_pass: tuple[int, ...] = ()
+    #: The review this review repeats (``delivers`` is ``review``); ``None`` for the others.
+    repeats: int | None = None
 
     @property
     def following(self) -> bool:
@@ -222,6 +229,19 @@ class Unmet:
     must_pass: bool
     #: ``None`` when no ticket has the id.
     state: str | None
+    verdict: str | None
+    #: The review that counts in place of ``prerequisite`` (the newest of the reviews that repeat
+    #: it) when that is another ticket; ``state`` and ``verdict`` are then its own. ``None``
+    #: when the prerequisite counts itself.
+    counts: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Counting:
+    """The review that counts for a review named in ``after_pass``, and what it is now."""
+
+    id: int
+    state: str
     verdict: str | None
 
 
@@ -488,13 +508,137 @@ def _only_reviews(db: sqlite3.Connection, ids: Sequence[int]) -> None:
             )
 
 
+_COUNTING = (
+    "COALESCE((WITH RECURSIVE chain(id) AS (SELECT {start} UNION"
+    " SELECT r.id FROM tickets r JOIN chain ON r.repeats = chain.id)"
+    " SELECT MAX(c.id) FROM chain JOIN tickets c ON c.id = chain.id"
+    " WHERE c.state IS NOT 'cancelled'), {start})"
+)
+"""The SQL of the id of the review that counts for the review ``{start}`` (an expression): the
+newest, that is the highest id, of it and the reviews that repeat it, directly or through others,
+that is not ``cancelled``; the review itself when all of them are. One statement: the walk follows
+``tickets_repeats``."""
+
 _UNMET = (
-    "(p.state IS NOT 'done' OR (p.verdict IS NOT 'pass' AND EXISTS (SELECT 1 FROM"
-    " json_each(t.after_pass_json) w WHERE w.value = a.value)))"
+    "(p.state IS NOT 'done' OR (EXISTS (SELECT 1 FROM"
+    " json_each(t.after_pass_json) w WHERE w.value = a.value) AND NOT EXISTS (SELECT 1 FROM"
+    " tickets n WHERE n.id = " + _COUNTING.format(start="a.value") + " AND n.state = 'done'"
+    " AND n.verdict = 'pass')))"
 )
 """The condition on ``a`` (a row of ``json_each(t.after_json)``) and ``p`` (its ticket, left
-joined) that says a prerequisite of ``t`` is not met: not ``done``, or in ``after_pass`` and
-without the verdict ``pass``."""
+joined) that says a prerequisite of ``t`` is not met: not ``done``, or in ``after_pass`` and the
+review that counts for it (:data:`_COUNTING`) is not ``done`` with the verdict ``pass``."""
+
+
+def _repeating(db: sqlite3.Connection, reviews: Sequence[int]) -> list[int]:
+    """``reviews`` and the reviews that repeat them, directly or through others: each of them may
+    be the one that counts."""
+    if not reviews:
+        return []
+    rows = db.execute(
+        "WITH RECURSIVE chain(id) AS (SELECT value FROM json_each(?) UNION"
+        " SELECT r.id FROM tickets r JOIN chain ON r.repeats = chain.id) SELECT id FROM chain",
+        (json.dumps(list(reviews)),),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+_PAST_WAITING = frozenset({"in_review", "done", "cancelled"})
+"""States in which a ticket does not wait for a PASS any more: a later review does not stop it."""
+
+
+def _way_back(
+    db: sqlite3.Connection,
+    after: Sequence[int],
+    after_pass: Sequence[int],
+    *,
+    me: int | None = None,
+    counts_for: Collection[int] = (),
+) -> int | None:
+    """The ticket through which one that waits for ``after`` and ``after_pass`` would wait for
+    itself, or ``None``; ``0`` when it would do so directly.
+
+    ``me`` is its id when it exists. A new review has none: ``counts_for`` holds the reviews it
+    repeats, and whatever waits for a PASS of one of them will wait for it."""
+    if counts_for and not set(counts_for).isdisjoint(after_pass):
+        return 0
+    todo = [(0, n) for n in (*after, *_repeating(db, after_pass))]
+    seen: set[int] = set()
+    while todo:
+        via, current = todo.pop()
+        if current == me:
+            return via
+        if current in seen:
+            continue
+        seen.add(current)
+        row = db.execute(
+            "SELECT state, after_json, after_pass_json FROM tickets WHERE id = ?", (current,)
+        ).fetchone()
+        if row is None:
+            continue
+        nexts = json.loads(row["after_json"])
+        if row["state"] not in _PAST_WAITING:
+            passing = json.loads(row["after_pass_json"])
+            if not set(counts_for).isdisjoint(passing):
+                return current
+            nexts += _repeating(db, passing)
+        todo += [(current, n) for n in nexts]
+    return None
+
+
+def _same_repository(db: sqlite3.Connection, one: str, other: str) -> bool:
+    """Whether the repository profiles ``one`` and ``other`` have the same address."""
+    if one == other:
+        return True
+    rows = db.execute(
+        "SELECT address_key FROM repos WHERE name IN (?, ?) AND address_key != ''", (one, other)
+    ).fetchall()
+    return len(rows) == 2 and rows[0]["address_key"] == rows[1]["address_key"]
+
+
+def _repeat_target(
+    db: sqlite3.Connection,
+    repeats: int | str,
+    *,
+    delivers: str,
+    project: str,
+    external_ref: str | None,
+    after: Sequence[int],
+    after_pass: Sequence[int],
+) -> int:
+    """The id of the review a new review repeats. Raises :class:`BadRepeat`,
+    :class:`UnknownPrerequisite`, or :class:`DependencyCycle` when the new review would wait for
+    itself: it counts for every review it repeats, so nothing it waits for may wait for a PASS of
+    one of them."""
+    if delivers != "review":
+        raise BadRepeat(f"repeats with delivers {delivers}: only a review can repeat a review")
+    (target,) = _prerequisites(db, [repeats], external_ref)
+    row = db.execute(
+        "SELECT delivers, project, repeats FROM tickets WHERE id = ?", (target,)
+    ).fetchone()
+    if row["delivers"] != "review":
+        raise BadRepeat(f"ticket {target} delivers a {row['delivers']}, not a review")
+    if not _same_repository(db, project, row["project"]):
+        raise BadRepeat(
+            f"ticket {target} is a review of another repository ({row['project']}), "
+            f"not of {project}"
+        )
+    seen = {target}
+    while (up := row["repeats"]) is not None:  # the chain above it ends: check all the same
+        if up in seen:
+            raise DependencyCycle(f"ticket {target} is in a cycle of repeats")
+        seen.add(up)
+        row = db.execute("SELECT repeats FROM tickets WHERE id = ?", (up,)).fetchone()
+    via = _way_back(db, after, after_pass, counts_for=seen)
+    if via is not None:
+        raise DependencyCycle(
+            f"a review that repeats ticket {target} cannot wait for its PASS: it would wait for "
+            "itself"
+            if via == 0
+            else f"a review that repeats ticket {target} cannot come after ticket {via}: that one "
+            "waits for a PASS the new review would have to give"
+        )
+    return target
 
 
 TOP_PLACES = 3
@@ -705,6 +849,7 @@ class Store:
         delivers: str = "change",
         from_ref: str | None = None,
         after_pass: Sequence[int | str] = (),
+        repeats: int | str | None = None,
         db: sqlite3.Connection | None = None,
     ) -> tuple[Ticket, bool]:
         """Add a ticket and return ``(ticket, True)``.
@@ -735,6 +880,10 @@ class Store:
         review looks at. ``after_pass`` lists prerequisites (as ``after`` does) that must pass;
         each is also added to ``after``, so readers that know only ``after`` wait for ``done``. One
         that is not a ``review`` ticket raises :class:`NotAReview`.
+
+        ``repeats`` (a ticket id or external ref) is the review a ``review`` repeats: a ticket in
+        ``after_pass`` that it repeats is met by the newest of the reviews that repeat it. A
+        ticket that is no review, or of another repository, raises :class:`BadRepeat`.
 
         ``batch`` names the import the ticket came with. Pass ``db``, a :meth:`transaction`, to add
         several tickets all or nothing.
@@ -770,6 +919,19 @@ class Store:
             prerequisites = _prerequisites(db, after, external_ref)
             passing = _prerequisites(db, after_pass, external_ref)
             _only_reviews(db, passing)
+            repeated = (
+                None
+                if repeats is None
+                else _repeat_target(
+                    db,
+                    repeats,
+                    delivers=delivers,
+                    project=project,
+                    external_ref=external_ref,
+                    after=prerequisites,
+                    after_pass=passing,
+                )
+            )
             now = _stamp(self.clock())
             cursor = db.execute(
                 "INSERT INTO tickets (project, repo, title, body, labels_json, priority, state,"
@@ -822,6 +984,10 @@ class Store:
                         cursor.lastrowid,
                     ),
                 )
+            if repeated is not None:
+                db.execute(
+                    "UPDATE tickets SET repeats = ? WHERE id = ?", (repeated, cursor.lastrowid)
+                )
             if base is not None:  # a store of the version before has no such column
                 db.execute("UPDATE tickets SET base = ? WHERE id = ?", (base, cursor.lastrowid))
             if state is ItemState.HELD:
@@ -854,21 +1020,16 @@ class Store:
         ids += [n for n in keep if n not in ids]
         if ticket_id in ids:
             raise DependencyCycle(f"ticket {ticket_id} cannot come after itself")
-        seen: set[int] = set()
-        todo = list(ids)
-        while todo:
-            current = todo.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            row = db.execute("SELECT after_json FROM tickets WHERE id = ?", (current,)).fetchone()
-            for nxt in json.loads(row["after_json"]) if row is not None else ():
-                if nxt == ticket_id:
-                    raise DependencyCycle(
-                        f"ticket {ticket_id} cannot come after ticket {current}: "
-                        f"ticket {current} already waits for it"
-                    )
-                todo.append(nxt)
+        via = _way_back(db, ids, keep, me=ticket_id)
+        if via == 0:  # it repeats a review it must wait for
+            raise DependencyCycle(
+                f"ticket {ticket_id} cannot wait for a PASS that it has to give itself"
+            )
+        if via is not None:
+            raise DependencyCycle(
+                f"ticket {ticket_id} cannot come after ticket {via}: "
+                f"ticket {via} already waits for it"
+            )
         return ids
 
     @staticmethod
@@ -885,7 +1046,7 @@ class Store:
         row = db.execute("SELECT after_json FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
         current = json.loads(row["after_json"]) if row is not None else []
         # The cycle check of the whole list, as the ticket will have it.
-        Store.edit_prerequisites(db, ticket_id, [*current, *ids])
+        Store.edit_prerequisites(db, ticket_id, [*current, *ids], keep=ids)
         return ids
 
     @staticmethod
@@ -897,6 +1058,29 @@ class Store:
             (ticket_id,),
         ).fetchall()
         return [row["id"] for row in rows]
+
+    @staticmethod
+    def repeated_by(db: sqlite3.Connection, ticket_id: int) -> list[int]:
+        """The reviews that repeat the review ``ticket_id`` directly, by id."""
+        rows = db.execute(
+            "SELECT id FROM tickets WHERE repeats = ? ORDER BY id", (ticket_id,)
+        ).fetchall()
+        return [row["id"] for row in rows]
+
+    def counting_reviews(self, ids: Collection[int]) -> dict[int, Counting]:
+        """For each review of ``ids`` that exists the review that counts for it in ``after_pass``:
+        the newest review that is not ``cancelled`` of those that repeat it, directly or through
+        others, itself when none does. One read, whatever the number of tickets."""
+        if not ids:
+            return {}
+        with self.read() as db:
+            rows = db.execute(
+                "SELECT w.value AS review, n.id AS id, n.state AS state, n.verdict AS verdict"  # noqa: S608
+                " FROM json_each(?) w JOIN tickets n ON n.id = "
+                + _COUNTING.format(start="w.value"),
+                (json.dumps(sorted(ids)),),
+            ).fetchall()
+        return {int(r["review"]): Counting(int(r["id"]), r["state"], r["verdict"]) for r in rows}
 
     @staticmethod
     def edit_ticket(
@@ -1810,21 +1994,33 @@ class Store:
         }
 
     def unmet_prerequisites(self) -> dict[int, list[Unmet]]:
-        """What :meth:`unfinished_prerequisites` finds, with what each prerequisite is now."""
+        """What :meth:`unfinished_prerequisites` finds, with what each prerequisite is now. For a
+        review in ``after_pass`` that is done, it is the review that counts for it."""
         with self.read() as db:
             rows = db.execute(
                 "SELECT t.id AS id, a.value AS prereq, p.state AS state, p.verdict AS verdict,"  # noqa: S608
                 " EXISTS (SELECT 1 FROM json_each(t.after_pass_json) w WHERE w.value = a.value)"
-                " AS must_pass"
+                " AS must_pass, n.id AS counts, n.state AS counts_state,"
+                " n.verdict AS counts_verdict"
                 " FROM tickets t, json_each(t.after_json) a"
                 " LEFT JOIN tickets p ON p.id = a.value"
+                " LEFT JOIN tickets n ON n.id = CASE WHEN p.state IS 'done' AND EXISTS"
+                " (SELECT 1 FROM json_each(t.after_pass_json) w WHERE w.value = a.value)"
+                " THEN " + _COUNTING.format(start="a.value") + " END"
                 " WHERE t.state = ? AND " + _UNMET + " ORDER BY t.id, a.key",
                 (ItemState.READY.value,),
             ).fetchall()
         found: dict[int, list[Unmet]] = {}
         for r in rows:
+            other = r["counts"] is not None and r["counts"] != r["prereq"]
             found.setdefault(r["id"], []).append(
-                Unmet(int(r["prereq"]), bool(r["must_pass"]), r["state"], r["verdict"])
+                Unmet(
+                    int(r["prereq"]),
+                    bool(r["must_pass"]),
+                    r["counts_state"] if other else r["state"],
+                    r["counts_verdict"] if other else r["verdict"],
+                    int(r["counts"]) if other else None,
+                )
             )
         return found
 

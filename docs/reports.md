@@ -10,7 +10,7 @@ says exactly what torca promises about that, and what it cannot.
 | Key | Meaning |
 |---|---|
 | `delivers` | `change` (default: a pull request), `report` (a written answer) or `review` (an answer with a verdict line: `VERDICT: PASS` or `VERDICT: BLOCK` on a line of its own, anywhere outside code blocks; the prompt asks for it first. A wrapped line such as `**VERDICT: PASS**` does not count) |
-| `start_ref` | the commit the job's clone starts from, as for any ticket; left out, the tip of the base branch |
+| `start_ref` | the commit the job's clone starts from, as for any ticket; left out, the tip of the base branch (of the `push_to` branch for a ticket that has one) |
 | `from_ref` | only for a report or review: the base of the range it reads. The agent is told to read `git log -p from_ref..HEAD`, where HEAD is `start_ref` |
 
 To review a branch, set `start_ref` to the branch and `from_ref` to the branch it forks from. `from_ref` with
@@ -75,7 +75,8 @@ pass](writing-tickets.md#waiting-for-a-pass)). Check the file first with `torca 
 | a review with no `VERDICT:` line outside code blocks, or with both PASS and BLOCK | `blocked`; the answer is kept, with no verdict |
 
 A BLOCK is finished work: a plain `after` on the review lets the tickets behind it start, and `after_pass` keeps them
-waiting. A blocked ticket is looked at by a person like any other ([queues](queues.md)).
+waiting until a new review that `repeats` it (`--repeats ID`) says PASS ([a new review that repeats an older
+one](writing-tickets.md#a-new-review-that-repeats-an-older-one)). A blocked ticket is looked at by a person like any other ([queues](queues.md)).
 
 ## The 8 KB limit
 
@@ -86,6 +87,7 @@ in its prompt, so ask for the findings most severe first.
 
 - `torca ticket show N` prints the report (and "(cut at 8 KB)" when it was cut) and the verdict.
 - `torca --json ticket show N` has a `report` object: `text`, `commit`, `from_ref`, `truncated`, `run`, `at`.
+- `ticket show` prints `repeats:` (the review this one repeats) and `repeated by:`; `--json` has `repeats` (also in `ticket list`) and `repeated_by`.
 - `ticket list` and the MCP `tickets_list` carry `delivers` and `verdict`.
 - Over [MCP](mcp.md), `ticket_show` with `include: ["report"]` adds the report; the text comes back as untrusted text.
 

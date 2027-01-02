@@ -8,7 +8,9 @@ have read it.
 
 ## Ask a planning agent
 
-Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and `ticket add` and `ticket edit` then refuse a text without those `## ` headings.
+Sections are advice unless you require them: a ticket with free text and no headings is accepted. A team that wants every ticket to say why it exists, what to build and how to test it sets `[tickets] required_sections = ["Why", "What to build", "Tests"]`, and a story file (`ticket add --from`, the MCP tools) and `ticket edit` then refuse a text without those `## ` headings. A single `ticket add` does not check them.
+
+A repository can ask for other headings than the rest: `required_sections` in its profile (`torca repo set NAME --set 'required_sections=["Why", "Tests"]'`) is used in place of `[tickets] required_sections` for its tickets, `[]` means none, and unset means the Bridge's list. A repository that a ticket names by its address and that is new uses the Bridge's list. `torca ticket guide` shows the Bridge's list and, below it, each repository that differs.
 
 The guide is made from your configuration: the required sections (none unless `[tickets] required_sections` names some) and repository profiles (`torca ticket add --repo <name or address>`; `--project` is an alias; no entry in the settings is needed). Run it where your
 `torca.toml` is:
@@ -111,9 +113,9 @@ tickets:
 | `queue` | the queue the ticket is put in (`new` for a new, generated one); wins over the file's `queue` ([rules](#handing-tickets-over-with-their-queue)) |
 | `tracker_priority` | the tracker's own priority word, such as `P1`; without `priority`, torca's follows it through the project's `tracker_priorities` |
 | `external_ref` | your own id for the ticket, unique in the store; a ticket whose `external_ref` exists is not added again ([rules](#adding-a-file-again-and-fix-tickets)) |
-| `push_to` | an existing branch the job pushes onto (fast-forward only), for a fix ticket; with `touches` it gives a warning ([rules](#adding-a-file-again-and-fix-tickets)) |
+| `push_to` | an existing branch the job pushes onto (fast-forward only), for a fix ticket; the job starts from its tip unless `start_ref` is given; with `touches` it gives a warning ([rules](#adding-a-file-again-and-fix-tickets)) |
 | `delivers`, `from_ref` | `change` (default), `report` or `review`, and the base of the range a report or review reads ([keys](reports.md#delivers-start_ref-and-from_ref)) |
-| `start_ref` | the branch, tag or revision the job starts from ([reports](reports.md#delivers-start_ref-and-from_ref)) |
+| `start_ref` | the branch, tag or revision the job starts from; a ticket with `push_to` and no `start_ref` starts from the `push_to` branch ([reports](reports.md#delivers-start_ref-and-from_ref)) |
 | `model` | the model of the job; else the project's, else the one in `[defaults]` |
 | `timeout_s`, `max_turns` | the job's time limit in seconds and its limit of turns |
 | `publisher` | the publisher of a repository this ticket registers, when more than one could serve it; ignored when the repository is known |
@@ -129,8 +131,22 @@ It covers the shape only, not what depends on your configuration.
 A review that says BLOCK is finished work (`done`), so a plain `after` lets the tickets behind it start. A ticket that must start only after a PASS names the review in `after_pass` (a list like `after`; `torca ticket add --after-pass ID`, repeatable; `after_pass` in `--json -` lines and in `torca ticket edit --json -`). Every entry is also a prerequisite in `after`, and an edit of `after` cannot drop it.
 
 - Only a ticket that delivers a `review` can be named; a ticket of another kind, or a ref of the file that is not a review, is refused.
-- The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A person must change what waits: a done review does not run again, so add a new review and name it in `after_pass`, or edit `after_pass` otherwise. An id removed from `after_pass` stays in `after`. `work_stuck` counts such a ticket as stuck behind the review.
+- The prerequisite is met when the review is `done` with the verdict `pass`. After BLOCK, or a review that gave no verdict, the ticket keeps waiting, with the reason code `after_pass` and the text `waits for ticket 12 to pass; it said BLOCK` (`...; it gave no verdict`). A done review does not run again, so the fix is a new review that says which one it repeats (below). Without a repeat, a person must change what waits: edit `after_pass`. An id removed from `after_pass` stays in `after`. `work_stuck` counts such a ticket as stuck behind the review.
 - A plain `after` of the same review starts on BLOCK too: use it for a ticket that fixes the findings.
+
+### A new review that repeats an older one
+
+When R1 said BLOCK, the work is fixed and a second review R2 says PASS, the ticket would still wait for R1. R2 says that it repeats R1: `repeats` on a ticket (`torca ticket add --delivers review --repeats ID`; `repeats` in a story file, a `--json -` line and the MCP `tickets_add`), an id, a ref of the file, or `ref:<external_ref>`.
+
+- torca never guesses that R2 replaces R1 because both read the same branch: two reviews of one branch can look at different things, and one PASS would hide the other's BLOCK.
+- `repeats` is only for `delivers: review`, and the named ticket must be a review of the same repository; it must exist or come earlier in the file. A review that repeats R1 cannot itself wait for a PASS of R1, or come after a ticket that still waits for one: it would wait for itself, so torca refuses it. One review can be repeated by several, one after another (R3 repeats R2 or R1).
+- A ticket that waits in `after_pass` for R1 waits for the **newest review of the chain that is not `cancelled`**: the highest ticket id among the reviews that repeat R1, directly or through others (R1 itself when none does). That one must be `done` with the verdict `pass`. A newer BLOCK counts too, and a newer review that is not finished makes the ticket wait for it. If the newest is cancelled, the one before counts again.
+- The plain `after` that `after_pass` adds stays: R1 itself must be `done`.
+- Another review in `after_pass` is not affected by a repeat of R1.
+- A ticket that has started is not stopped by a newer review.
+- R1 itself must still be `done`: when it was cancelled, edit what waits for it.
+- The reason names the review that counts: `waits for ticket 14 to pass (it repeats 12); it said BLOCK`. `torca queue show` proposes `torca ticket add --delivers review --repeats ID` instead of an edit of `after_pass`.
+- `torca ticket show` prints `repeats:` and, on the older review, `repeated by:`; `--json` has `repeats` and (in `ticket show`) `repeated_by`.
 
 A ticket can deliver a written report or review instead of a pull request: see [report and review tickets](reports.md).
 
@@ -203,8 +219,16 @@ tickets:
 - The same `external_ref` twice in one file is a problem of the file, and so is one that belongs to a ticket of another
   repository (the problem names that ticket).
 - `after` also takes `ref:<external_ref>` for an existing ticket, as `torca ticket add --after ref:X` does.
-- `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). With `touches` the ticket would
+- `push_to` makes a fix ticket: the job pushes onto that branch (fast-forward only). Without `start_ref` it starts
+  from the tip of that branch, so its commits fast-forward it; a `start_ref` you give is kept. After its push the
+  ticket is `in_review` while the branch has an open pull request, and `done` when that pull request is merged;
+  without an open pull request it is `done` at its push. With `touches` the ticket would
   wait for the open ticket whose pull request it fixes, so the check gives a **warning** (the file can still be added).
+- Fixes of one branch need no `after` between them. The intake pass starts only one ticket at a time that pushes onto
+  a branch (`claimed`, `running` or `retry` holds it; `in_review` does not), so the next fix starts from the new tip
+  and its push is a fast-forward. It waits with the reason `push_to`. Do not use `after` for this: a fix stays
+  `in_review` until its pull request is merged, so the second fix would wait for the merge. Branch names are compared
+  as git does, with or without `refs/heads/`.
 
 ## Looking before you write
 
@@ -227,6 +251,7 @@ id, else `null`), `ref` (a ticket of the same file, else `null`), `path` and `te
 |---|---|
 | `after` | a prerequisite that is not `done` yet: an id, `ref:<external_ref>`, or a `ref` of the file |
 | `overlap` | a ticket of the same repository and base branch that is in flight (`claimed`, `running`, `in_review`, `retry`), or an earlier ticket of the same file, whose paths overlap yours; `path` is your first entry that overlaps |
+| `push_to` | a ticket of the same repository that is `claimed`, `running` or `retry` and pushes onto the same `push_to` branch, or an earlier ticket of the same file with it; `ticket` or `ref` names it. A short wait |
 | `ready_overlap` | a `held` or `ready` ticket with overlapping paths and the same or a higher priority: it may start first. A **hint**, its text starts with `hint:` |
 | `paused` | an active pause that covers the repository (`repo:`), the ticket's queue, or everything |
 

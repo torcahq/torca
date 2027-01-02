@@ -86,6 +86,20 @@ def _after(values: list[str], option: str = "--after") -> list[int | str]:
     return wanted
 
 
+def _repeats(value: str | None) -> int | str | None:
+    """``--repeats`` value: one ticket id or ``ref:EXTERNAL_REF``."""
+    if value is None:
+        return None
+    if value.startswith("ref:"):
+        return value.removeprefix("ref:")
+    try:
+        return int(value)
+    except ValueError:
+        raise typer.BadParameter(
+            f"--repeats takes one ticket id or ref:EXTERNAL_REF, not {value!r}"
+        ) from None
+
+
 _SOURCE_FIELDS = tuple(TicketSource.model_fields)
 # A comma separates fields only where a field name follows, so that a URL may contain one.
 _SOURCE_COMMA = re.compile(rf",(?=(?:{'|'.join(_SOURCE_FIELDS)})=)")
@@ -321,7 +335,11 @@ def add(
     ] = None,
     push_to: Annotated[
         str | None,
-        typer.Option(metavar="B", help="Push onto this branch; no new pull request."),
+        typer.Option(
+            metavar="B",
+            help="Push onto this branch; no new pull request. Without --start-ref the job starts "
+            "from this branch.",
+        ),
     ] = None,
     delivers: Annotated[
         str | None,
@@ -333,6 +351,14 @@ def add(
     from_ref: Annotated[
         str | None,
         typer.Option(metavar="REF", help="With report or review: read REF..start_ref."),
+    ] = None,
+    repeats: Annotated[
+        str | None,
+        typer.Option(
+            metavar="ID",
+            help="With review: the review this one repeats (ID or ref:X). What waits for that "
+            "review's PASS (--after-pass) then waits for the newest review that repeats it.",
+        ),
     ] = None,
     base: Annotated[
         str | None,
@@ -415,6 +441,7 @@ def add(
         "push_to": push_to,
         "delivers": delivers,
         "from_ref": from_ref,
+        "repeats": _repeats(repeats),
         "base": base,
         "external_ref": external_ref,
         "source": _source(source or []),
@@ -694,6 +721,13 @@ def _waiting_text(view: control.TicketDetailView) -> str | None:
     return f"{view.waiting} (since {view.waiting_since.isoformat()})"
 
 
+def _start_ref_line(view: control.TicketDetailView) -> str | None:
+    """The start ref as stored; a fix ticket without one starts from its ``push_to`` branch."""
+    if view.start_ref is None and view.push_to is not None:
+        return redact(f"{view.push_to} (from push to)")
+    return view.start_ref
+
+
 def _base_line(view: control.TicketDetailView) -> str | None:
     """The base branch a job of the ticket uses, and where that came from."""
     if view.resolved_base is None:
@@ -818,8 +852,10 @@ def show(
             if ignored
             else None,
         ),
-        ("start ref", view.start_ref),
+        ("start ref", _start_ref_line(view)),
         ("from ref", view.from_ref),
+        ("repeats", view.repeats),
+        ("repeated by", ", ".join(str(i) for i in view.repeated_by) or None),
         ("push to", view.push_to),
         ("base", _base_line(view)),
         ("runs", view.runs),

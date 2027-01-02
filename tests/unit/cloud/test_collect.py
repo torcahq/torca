@@ -715,6 +715,12 @@ def test_runs_carry_their_start_time(home: Path, prefect: FakePrefectIO, store: 
             "overlaps ticket 7: src/secret_plan.py",
             "overlaps ticket 7",
         ),
+        (
+            "push_to",
+            {"ticket": "7", "branch": "secret-plan"},
+            "waits for ticket 7, which pushes onto secret-plan",
+            "waits for ticket 7",
+        ),
         ("other", {}, "cannot resolve: src/secret_plan.py", "not started"),
         ("made_later", {}, "src/secret_plan.py", "not started"),
         ("cap", {"limit": 2}, "pool at max_running_total 2", "pool at max_running_total 2"),

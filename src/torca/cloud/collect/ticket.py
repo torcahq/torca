@@ -17,17 +17,20 @@ from torca.plan import REASON_CODES
 from torca.queue_store import QueueMap
 from torca.store import Ticket, WaitReasonRow
 
-_PLAIN_CODES = frozenset(REASON_CODES) - {"overlap", "other"}
+_PLAIN_CODES = frozenset(REASON_CODES) - {"overlap", "push_to", "other"}
 """Codes whose text holds only what the ``state`` section shares (names, limits, times)."""
 
 
 def waiting_text(row: WaitReasonRow, shared: Collection[str]) -> str:
     """The text of ``row`` for the service. Without the ``tickets`` section an overlap goes
-    without its path and an error text (or a code this does not know) without its details."""
+    without its path, a ``push_to`` without its branch and an error text (or a code this does not
+    know) without its details."""
     if "tickets" in shared or row.code in _PLAIN_CODES:
         return row.text
     if row.code == "overlap":
         return f"overlaps ticket {row.args.get('ticket')}"
+    if row.code == "push_to":
+        return f"waits for ticket {row.args.get('ticket')}"
     return "not started"
 
 
@@ -88,6 +91,7 @@ def ticket_data(
         release=ticket.release,
         delivers=ticket.delivers,
         verdict=ticket.verdict,
+        repeats=ticket.repeats,
         waiting_reason=waiting if ticket.state is ItemState.READY else None,
         queue=None if queues is None else queues.of(ticket).id,
         base=base,

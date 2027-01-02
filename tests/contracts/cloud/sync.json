@@ -145,7 +145,7 @@
     {
       "kind": "ticket",
       "key": "42",
-      "rev": "e8907765374b26f4522b77f3d89cebea06f997914caac13406fae06214d65970",
+      "rev": "9a78bfaf204e4c436bba552b9fa934b51090b730cedbbf90a4bce461ff231842",
       "as_of": "2026-12-16T10:00:00Z",
       "data": {
         "id": 42,
@@ -189,7 +189,8 @@
         "tracker_priority": "P2",
         "follows_tracker": false,
         "delivers": "change",
-        "verdict": null
+        "verdict": null,
+        "repeats": null
       }
     },
     {

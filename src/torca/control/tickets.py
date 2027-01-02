@@ -31,7 +31,7 @@ from torca import auto_queue, prefect_io, queue_store, repo_store
 from torca.bases import check_base, shown_base, ticket_base
 from torca.bridge import prefect_home as bridge_prefect_home
 from torca.config.load import load_config
-from torca.config.resolve import ResolveError, project_for, resolved_choice
+from torca.config.resolve import ResolveError, project_for, required_sections, resolved_choice
 from torca.config.schema import PrefectConfig, TorcaConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.pauses import PausesEnvelope
@@ -124,13 +124,27 @@ AFTER_REVIEW_HELP = (
     "review that said BLOCK keeps it waiting. Each is also a prerequisite in `after`. Only a "
     "ticket that delivers a `review` can be named."
 )
+REPEATS_HELP = (
+    "The review this review repeats (an id, or `ref:<external_ref>`; in a story file also a ref): "
+    "a ticket that waits for a PASS of that review waits for the newest review that repeats it "
+    "instead, so a new review replaces an older one without editing what waits. Only for "
+    "`delivers: review`; the named ticket must be a review of the same repository."
+)
 FROM_REF_HELP = "The base of the range a report or review reads: from_ref..start_ref."
 
 
 def check_delivery(
-    delivers: str | None, from_ref: str | None, push_to: str | None, touches: Sequence[str] | None
+    delivers: str | None,
+    from_ref: str | None,
+    push_to: str | None,
+    touches: Sequence[str] | None,
+    repeats: int | str | None = None,
 ) -> None:
     """Refuse the mixes that make no sense, with the reason."""
+    if repeats is not None and delivers != "review":
+        raise ValueError(
+            f"repeats with delivers {delivers or 'change'}: only a review can repeat a review"
+        )
     if delivers in ("report", "review"):
         if push_to is not None:
             raise ValueError(f"push_to with delivers {delivers}: a {delivers} changes nothing")
@@ -177,6 +191,8 @@ class LineInput(BaseModel):
     #: What the ticket delivers, and the base of the range a report or review reads.
     delivers: DeliversWord | None = Field(default=None, description=DELIVERS_HELP)
     from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
+    #: The review a review repeats (an id, or the external ref of the ticket).
+    repeats: int | str | None = Field(default=None, description=REPEATS_HELP)
     #: The branch the job clones from and its pull request targets; else the queue's, else the
     #: project's ``base_branch``.
     base: BaseRef | None = None
@@ -193,7 +209,7 @@ class LineInput(BaseModel):
 
     @model_validator(mode="after")
     def _delivery(self) -> Self:
-        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches)
+        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches, self.repeats)
         return self
 
 
@@ -297,6 +313,9 @@ class TicketView(ViewModel):
     release: str | None
     after: list[int]
     after_pass: list[int] = Field(default_factory=list)
+    #: The review this review repeats, and the reviews that repeat it (directly).
+    repeats: int | None = None
+    repeated_by: list[int] = Field(default_factory=list)
     branch: str | None
     pr_url: str | None
     cost_usd: float | None
@@ -673,6 +692,7 @@ def _insert_ticket(
         release=ticket.release,
         after=ticket.after or (),
         after_pass=ticket.after_pass or (),
+        repeats=ticket.repeats,
         state=ItemState.HELD if ticket.held else ItemState.READY,
         overrides=TicketOverrides(
             model=ticket.model,
@@ -816,19 +836,22 @@ def parse_edit(values: dict[str, Any]) -> EditInput:
     return edit
 
 
-def _sections_missing(config: TorcaConfig, body: str) -> list[str]:
+def _sections_missing(config: TorcaConfig, project: str | None, body: str) -> list[str]:
     from torca.storyfile import _headings
 
     headings = _headings(body)
-    return [name for name in config.tickets.required_sections if name not in headings]
+    return [name for name in required_sections(config, project) if name not in headings]
 
 
-def _body_problems(config: TorcaConfig, body: str) -> None:
+def _size_problem(config: TorcaConfig, body: str) -> None:
     limit = config.intake.max_body_bytes
     size = len(body.encode("utf-8", errors="surrogatepass"))
     if size > limit:
         raise TicketError(f"body is {size} bytes; the limit is {limit} ([intake] max_body_bytes)")
-    missing = _sections_missing(config, body)
+
+
+def _sections_problem(config: TorcaConfig, project: str | None, body: str) -> None:
+    missing = _sections_missing(config, project, body)
     if missing:
         raise TicketError("body is missing " + ", ".join(f'section "## {n}"' for n in missing))
 
@@ -854,13 +877,16 @@ def edit(
     if not given:
         raise TicketError("nothing to change: give at least one field")
     if edit.body is not None:
-        _body_problems(ctx.config, edit.body)
+        _size_problem(ctx.config, edit.body)
     with _errors(), ctx.store.transaction() as db:
         ticket = _find(ctx.store, db, ticket_id)
         if ticket is None:
             raise NotFound(f"no ticket {ticket_id}")
         if guard is not None:
             guard(ticket)
+        if edit.body is not None:
+            # The headings are those of the ticket's own repository.
+            _sections_problem(ctx.config, ticket.project, edit.body)
         if ticket.state not in (ItemState.HELD, ItemState.READY):
             raise TicketError(
                 f"ticket {ticket_id} is {ticket.state.value}: only a held or ready ticket can be "
@@ -935,6 +961,11 @@ def edit(
                 new_from = None if edit.from_ref == "none" else edit.from_ref
             if new_delivers != ticket.delivers:
                 if ticket.delivers == "review":
+                    if ticket.repeats is not None or ctx.store.repeated_by(db, ticket_id):
+                        raise TicketError(
+                            f"ticket {ticket_id} stays a review: it repeats a review or is "
+                            "repeated by one"
+                        )
                     waiting = ctx.store.waiting_for_pass(db, ticket_id)
                     if waiting:
                         names = ", ".join(str(n) for n in waiting)
@@ -1075,6 +1106,7 @@ def _fields(ticket: Ticket, flags: list[str], config: TorcaConfig) -> dict[str, 
         "release": ticket.release,
         "after": list(ticket.after),
         "after_pass": list(ticket.after_pass),
+        "repeats": ticket.repeats,
         "branch": ticket.branch,
         "pr_url": ticket.pr_url,
         "cost_usd": ticket.cost_usd,
@@ -1302,6 +1334,8 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             held_up_by = root.ticket.id
             if waiting is not None and held_up_by not in _next_tickets(stored, ticket.id):
                 waiting = f"{waiting} (held up by {held_up_by}, {root.what})"
+    with ctx.store.read() as db:
+        repeated_by = ctx.store.repeated_by(db, ticket.id)
     return redact_model(
         TicketDetailView(
             **_fields(ticket, [e.body for e in events if e.kind == "flag"], ctx.config),
@@ -1312,6 +1346,7 @@ def show(config_path: str | None, ticket_id: int) -> TicketDetailView:
             start_ref=ticket.start_ref,
             push_to=ticket.push_to,
             from_ref=ticket.from_ref,
+            repeated_by=repeated_by,
             overrides=ticket.overrides,
             created_by=ticket.created_by,
             summary=summaries[-1] if summaries else None,

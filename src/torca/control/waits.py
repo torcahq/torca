@@ -7,7 +7,7 @@ is the rule of the intake pass (:func:`torca.landing.first_overlap`), not a seco
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
@@ -18,10 +18,18 @@ from torca import queue_store, storyfile
 from torca.bases import shown_base
 from torca.config.resolve import _repo_slug
 from torca.control import ViewModel
-from torca.core.intake import inflight_items, rival_of
-from torca.landing import InflightItem, Rival, first_overlap
+from torca.core.intake import branch_holders, inflight_items, rival_of
+from torca.landing import (
+    BranchHolder,
+    InflightItem,
+    Rival,
+    branch_name,
+    first_branch_holder,
+    first_overlap,
+)
 from torca.model import ItemState, Pause
 from torca.prefect_io import PrefectError
+from torca.store import Counting
 
 if TYPE_CHECKING:
     from torca.control.storyimport import ImportPlan, PlannedTicket, _Known
@@ -29,7 +37,7 @@ if TYPE_CHECKING:
 __all__ = ["TicketWaits", "Wait", "check", "read_pauses"]
 
 #: Why a ticket would wait: a prerequisite, a ticket of the same files, a hint, or a pause.
-WaitKind = Literal["after", "overlap", "ready_overlap", "paused"]
+WaitKind = Literal["after", "overlap", "ready_overlap", "push_to", "paused"]
 
 PAUSES_TIMEOUT_S = 3.0
 """The budget of the read of the pauses: a check does not wait for a Bridge that is down."""
@@ -71,6 +79,7 @@ class _Mine:
     paths: tuple[str, ...]
     priority: int
     queue_id: str | None
+    push_to: str | None = None
 
 
 def _queue_of(plan: ImportPlan, ticket: PlannedTicket) -> queue_store.Queue | None:
@@ -101,6 +110,7 @@ def _mine(plan: ImportPlan, ticket: PlannedTicket) -> _Mine | None:
         tuple(story.touches),
         _priority(plan.config, ticket.project, story.priority, story.tracker_priority),
         None if queue is None else queue.id,
+        None if not story.push_to else branch_name(story.push_to),
     )
 
 
@@ -116,13 +126,33 @@ def _states(plan: ImportPlan, ids: set[int]) -> dict[int, tuple[ItemState, str |
         return {r["id"]: (ItemState(r["state"]), r["verdict"]) for r in rows}
 
 
-def _unmet(state: ItemState, verdict: str | None, must_pass: bool) -> str | None:
+def _unmet(
+    ident: int,
+    state: ItemState,
+    verdict: str | None,
+    must_pass: bool,
+    counting: Mapping[int, Counting],
+) -> tuple[int, str] | None:
     """Why a prerequisite is not met, or ``None``: it must be ``done``, and with ``after_pass``
-    say PASS."""
+    the review that counts for it (the newest that repeats it) must say PASS. Gives the id of
+    the ticket the text is about and the text."""
     if state is not ItemState.DONE:
-        return f"({state.value}) to {'pass' if must_pass else 'be done'}"
-    if must_pass and verdict != "pass":
-        return f"to pass; it said {verdict.upper()}" if verdict else "to pass; it gave no verdict"
+        return ident, f"({state.value}) to {'pass' if must_pass else 'be done'}"
+    if not must_pass:
+        return None
+    other = counting.get(ident)
+    if other is not None and other.id != ident:
+        if other.state == "done" and other.verdict == "pass":
+            return None
+        why = f"({other.state}) to pass" if other.state != "done" else "to pass"
+        why += f" (it repeats {ident})"
+        if other.state == "done":
+            why += f"; it said {other.verdict.upper()}" if other.verdict else "; it gave no verdict"
+        return other.id, why
+    if verdict != "pass":
+        return ident, (
+            f"to pass; it said {verdict.upper()}" if verdict else "to pass; it gave no verdict"
+        )
     return None
 
 
@@ -132,35 +162,46 @@ def _after(
     by_ref: dict[str, PlannedTicket],
     states: dict[int, tuple[ItemState, str | None]],
     known: dict[str, _Known],
+    counting: Mapping[int, Counting],
+    repeated: Mapping[int, str],
 ) -> list[Wait]:
-    """The prerequisites that are not met yet: not done, or in ``after_pass`` without a PASS."""
+    """The prerequisites that are not met yet: not done, or in ``after_pass`` without a PASS of
+    the review that counts."""
     waits: list[Wait] = []
     passing = list(ticket.story.after_pass)
     for wanted in dict.fromkeys([*ticket.story.after, *passing]):
         must_pass = wanted in passing
-        if isinstance(wanted, int):
-            found = states.get(wanted)
-            why = None if found is None else _unmet(*found, must_pass)
-            if why is not None:
-                waits.append(
-                    Wait(kind="after", ticket=wanted, text=f"waits for ticket {wanted} {why}")
-                )
-        elif wanted.startswith(storyfile.EXTERNAL):
-            other = known.get(wanted.removeprefix(storyfile.EXTERNAL))
-            why = None if other is None else _unmet(other.state, other.verdict, must_pass)
-            if other is not None and why is not None:
-                waits.append(
-                    Wait(kind="after", ticket=other.id, text=f"waits for ticket {other.id} {why}")
-                )
+        if isinstance(wanted, int) or wanted.startswith(storyfile.EXTERNAL):
+            if isinstance(wanted, int):
+                found = states.get(wanted)
+                ident = wanted
+            else:
+                other = known.get(wanted.removeprefix(storyfile.EXTERNAL))
+                found = None if other is None else (other.state, other.verdict)
+                ident = 0 if other is None else other.id
+            unmet = None if found is None else _unmet(ident, *found, must_pass, counting)
+            if must_pass and ident in repeated and found and found[0] is ItemState.DONE:
+                # A review of this file that repeats it is not there yet: it will count.
+                newer = repeated[ident]
+                text = f'waits for "{newer}" of this file to pass (it repeats {ident})'
+                waits.append(Wait(kind="after", ref=newer, text=text))
+            elif unmet is not None:
+                text = f"waits for ticket {unmet[0]} {unmet[1]}"
+                waits.append(Wait(kind="after", ticket=unmet[0], text=text))
         else:
             prior = by_ref.get(wanted)
             if prior is None:
                 continue
+            tid: int | None
+            why: str | None
             if prior.existing is None:
                 tid, why = None, f"to {'pass' if must_pass else 'be done'}"
             else:
                 tid = prior.existing.id
-                why = _unmet(prior.existing.state, prior.existing.verdict, must_pass)
+                found_why = _unmet(
+                    tid, prior.existing.state, prior.existing.verdict, must_pass, counting
+                )
+                why = None if found_why is None else found_why[1]
             if why is not None:
                 kind = "pass" if must_pass else "be done"
                 text = f'waits for "{wanted}" of this file to {kind}'
@@ -168,6 +209,29 @@ def _after(
                     text += why.removeprefix("to pass")
                 waits.append(Wait(kind="after", ticket=tid, ref=wanted, text=text))
     return waits
+
+
+def _repeats_id(
+    ticket: PlannedTicket, known: dict[str, _Known], by_ref: dict[str, PlannedTicket]
+) -> int | None:
+    """The id of the existing review a story ticket repeats, directly or through reviews of the
+    file: the end of its chain, named by id or by ``ref:<external_ref>``."""
+    seen = {ticket.ref}
+    wanted = ticket.story.repeats
+    while isinstance(wanted, str) and not wanted.startswith(storyfile.EXTERNAL):
+        prior = by_ref.get(wanted)
+        if prior is None or wanted in seen:
+            return None
+        if prior.existing is not None:
+            return prior.existing.id
+        seen.add(wanted)
+        wanted = prior.story.repeats
+    if isinstance(wanted, int):
+        return wanted
+    if isinstance(wanted, str):
+        other = known.get(wanted.removeprefix(storyfile.EXTERNAL))
+        return None if other is None else other.id
+    return None
 
 
 def _paused(mine: _Mine, pauses: Sequence[Pause], now: datetime) -> list[Wait]:
@@ -213,22 +277,40 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
     by_ref = {t.ref: t for t in plan.tickets}
     mines = {t.ref: m for t in plan.new if (m := _mine(plan, t)) is not None}
     holding = {m.repo for m in mines.values() if m.paths and _holds(plan, m)}
+    holders = branch_holders(plan.store, config) if any(m.push_to for m in mines.values()) else []
     inflight = [i for i in inflight_items(plan.store, config) if i.repo in holding]
     stored = _stored(plan, holding) if holding else []
     ids = {
-        a for t in plan.tickets for a in (*t.story.after, *t.story.after_pass) if isinstance(a, int)
+        a
+        for t in plan.tickets
+        for a in (*t.story.after, *t.story.after_pass, t.story.repeats)
+        if isinstance(a, int) and not isinstance(a, bool)
     }
     states = _states(plan, ids)
     names = {
         a.removeprefix(storyfile.EXTERNAL)
         for t in plan.tickets
-        for a in (*t.story.after, *t.story.after_pass)
+        for a in (*t.story.after, *t.story.after_pass, t.story.repeats)
         if isinstance(a, str) and a.startswith(storyfile.EXTERNAL)
     }
     from torca.control.storyimport import _known_refs
 
     with plan.store.read() as db:
         known = _known_refs(db, names)
+    counting = plan.store.counting_reviews(
+        {
+            *ids,
+            *(k.id for k in known.values()),
+            *(t.existing.id for t in plan.tickets if t.existing is not None),
+        }
+    )
+    # An existing review that new reviews of this file repeat (through each other too): the last
+    # of them in the file is the newest.
+    repeated = {
+        r: t.ref
+        for t in plan.tickets
+        if t.existing is None and (r := _repeats_id(t, known, by_ref))
+    }
     paused: list[Pause] | None = None
     unread = False
     try:
@@ -243,7 +325,8 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
             result[ticket.ref] = TicketWaits()
             continue
         notes: list[str] = []
-        waits = _after(plan, ticket, by_ref, states, known)
+        waits = _after(plan, ticket, by_ref, states, known, counting, repeated)
+        waits += _push_to(mine, mines, order, holders)
         if not mine.paths:
             notes.append(
                 "no touches: torca cannot tell which tickets this one overlaps, so it will not "
@@ -257,6 +340,31 @@ def check(plan: ImportPlan, pauses: PausesReader | None = None) -> dict[str, Tic
             waits += _paused(mine, paused, now)
         result[ticket.ref] = TicketWaits(would_wait_for=waits, wait_notes=notes)
     return result
+
+
+def _push_to(
+    mine: _Mine, mines: dict[str, _Mine], order: dict[str, int], holders: list[BranchHolder]
+) -> list[Wait]:
+    """The ticket that works on the branch this one pushes onto: one in flight, or a ticket of
+    the file that goes first (higher priority, or equal and earlier)."""
+    branch = mine.push_to
+    if branch is None:
+        return []
+    mates = [
+        BranchHolder(r.ticket.ref, r.repo, r.push_to)
+        for r in mines.values()
+        if r.push_to
+        and r.ticket.ref != mine.ticket.ref
+        and (r.priority, -order[r.ticket.ref]) > (mine.priority, -order[mine.ticket.ref])
+    ]
+    found = first_branch_holder(mine.repo, branch, [*holders, *mates])
+    if found is None:
+        return []
+    if any(m.ticket_id == found for m in mates):
+        text = f'would wait for "{found}" of this file, which pushes onto {branch}'
+        return [Wait(kind="push_to", ref=found, text=text)]
+    text = f"would wait for ticket {found}, which pushes onto {branch}"
+    return [Wait(kind="push_to", ticket=int(found), text=text)]
 
 
 def _holds(plan: ImportPlan, mine: _Mine) -> bool:

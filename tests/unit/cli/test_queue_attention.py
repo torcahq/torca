@@ -196,7 +196,7 @@ def test_the_waiter_of_a_cancelled_ticket_may_be_in_another_queue(store: Store) 
     ]
 
 
-def test_a_block_review_suggests_editing_what_waits(store: Store) -> None:
+def test_a_block_review_suggests_a_new_review_that_repeats_it(store: Store) -> None:
     review, _ = store.add_ticket(project="api", title="r", created_by="cli:x", delivers="review")
     waiter, _ = store.add_ticket(
         project="api", title="w", created_by="cli:x", after_pass=[review.id]
@@ -204,9 +204,9 @@ def test_a_block_review_suggests_editing_what_waits(store: Store) -> None:
     with store.transaction() as db:
         db.execute("UPDATE tickets SET state = 'done' WHERE id = ?", (review.id,))
         store.set_verdict(db, review.id, "block")
-    line = f'{{"id": {waiter.id}, "after_pass": [NEW_REVIEW_ID]}}'
-    command = f"echo '{line}' | torca ticket edit --json -"
+    assert waiter.after_pass == (review.id,)
+    command = f'torca ticket add "..." --repo api --delivers review --repeats {review.id}'
     shown = control.show_queue(None, default().name)
     assert [(h.id, h.command) for h in shown.holding_up] == [(review.id, command)]
     text = CliRunner().invoke(app, ["queue", "show", default().name]).stdout
-    assert "[NEW_REVIEW_ID]" in text
+    assert f"--repeats {review.id}" in text

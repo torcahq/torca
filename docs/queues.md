@@ -159,7 +159,7 @@ waiting: look-ahead full (since 2026-06-01T12:00:00+00:00)
 `ticket show --json` has the same text in `waiting`, and `waiting_code`, `waiting_args`, `waiting_since` and
 `waiting_checked_at` (the time of the pass). The cloud ticket record carries the text in `waiting_reason`; it is
 sent again only when the text changes, not at every pass. Texts are redacted like the other text fields. Unless the
-`tickets` section is shared, an overlap is sent without the path and an `other` reason only as `not started`.
+`tickets` section is shared, an overlap is sent without the path, a `push_to` without its branch and an `other` reason only as `not started`.
 
 Each reason has a code with arguments, set where the reason is found, next to the text (which is the one
 `intake --dry-run` prints):
@@ -174,11 +174,12 @@ Each reason has a code with arguments, set where the reason is found, next to th
 | `quota` | the account's quota reserve is reached | `account`, `window`, `utilization`, `reserve`, `until` |
 | `cap` | a running cap is reached | `scope` (`queue`, `pool` or `account`), `name`, `limit` |
 | `overlap` | its `touches` overlap a ticket in flight | `ticket`, `path` |
+| `push_to` | another ticket of the repository is `claimed`, `running` or `retry` and pushes onto the same branch ([fix tickets](writing-tickets.md#adding-a-file-again-and-fix-tickets)); text `waits for ticket 12, which pushes onto BRANCH` | `ticket`, `branch` |
 | `max_claims` | `[intake] max_claims_per_pass` is used up | `limit`, and `position` and `queue` when another queue took the room |
 | `no_project` | no project matches | — |
 | `other` | the resolve, base refresh, claim or submit failed | — |
 | `after` | a prerequisite is not `done` | `tickets`, the unfinished ones |
-| `after_pass` | a prerequisite in `after_pass` is not `done` with the verdict `pass` (and no plain one is waited for) | `tickets`, the unfinished ones |
+| `after_pass` | a prerequisite in `after_pass` (or, when a newer review repeats it, the newest of those that is not cancelled) is not `done` with the verdict `pass` (and no plain one is waited for) | `tickets`, the reviews that count |
 
 A ticket whose several runner steps all wait has the code and arguments of its first step, and `steps`: the
 `runner`, `code` and `args` of each step in order.

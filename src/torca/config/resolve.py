@@ -87,6 +87,16 @@ def project_for(item: WorkItem, cfg: TorcaConfig) -> str | None:
     return item.project if item.project in cfg.projects else None
 
 
+def required_sections(cfg: TorcaConfig, project: str | None) -> list[str]:
+    """The headings a ticket of repository profile ``project`` needs: the profile's own list when it
+    sets one (``[]`` is none), else ``[tickets] required_sections``. A ``project`` that is no
+    profile (a new address, or ``None``) gets the Bridge's list. Every check asks here."""
+    profile = cfg.projects.get(project) if project is not None else None
+    if profile is None or profile.required_sections is None:
+        return list(cfg.tickets.required_sections)
+    return list(profile.required_sections)
+
+
 # ----------------------------------------------------------------------------------- the prompt
 
 
@@ -227,7 +237,10 @@ def _repo_ref(item: WorkItem, project: str, proj: ProjectConfig, cfg: TorcaConfi
     except BaseUnknown as error:
         raise ResolveError(str(error)) from None
     base = item_base(item, fallback)
-    return RepoRef(url=proj.repo, base_branch=base.name, start_ref=item.start_ref, slug=slug)
+    # A fix ticket (``push_to``) without ``start_ref`` starts at the tip of the branch it pushes
+    # onto, so its commits fast-forward it. A given ``start_ref`` is never changed.
+    start_ref = item.start_ref or item.push_to
+    return RepoRef(url=proj.repo, base_branch=base.name, start_ref=start_ref, slug=slug)
 
 
 _CHOICE_KEYS = ("runner", "model", "timeout_s", "max_turns", "budget_usd")

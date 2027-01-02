@@ -6,6 +6,23 @@ Entries are collected from fragments in `changes/` with [towncrier](https://town
 
 <!-- towncrier release notes start -->
 
+# torca 1.14.0 (2027-01-02)
+
+## Added
+
+- A repository profile can set `required_sections`, the headings its tickets need, in place of `[tickets] required_sections` (`torca repo set NAME --set 'required_sections=["Why", "Tests"]'`; `[]` for none, unset for the Bridge's list). Story files, `--dry-run`, `ticket edit` and the MCP tools check each ticket against its own repository; `torca ticket guide` and `repos_list` show each list. (REPO-SECTIONS)
+- A review can say which older review it repeats (`--repeats ID`, `repeats` in a story file or JSON line); a ticket that waits for a PASS of the older one then waits for the newest review of that chain that is not cancelled. (REVIEW-REPEATS)
+
+## Changed
+
+- Tickets that push onto the same branch (`push_to`) now run one after another: intake does not claim a ticket while another ticket of the repository is `claimed`, `running` or `retry` on that branch, and the waiting ticket shows the reason `push_to` (`waits for ticket 12, which pushes onto BRANCH`). `in_review` tickets do not hold the branch, so fix tickets need no `after` between them. (PUSH-TO-SERIAL)
+
+## Fixed
+
+- A ticket with `push_to` and no `start_ref` now starts from the tip of the `push_to` branch, so its push is a fast-forward instead of being refused. `ticket show` says where the job starts. (PUSH-TO-START)
+- The check of a story file finds a review that repeats a review of another repository of the same file, before anything is added. `torca ticket guide` says where a ticket with `push_to` starts and what `repeats` does. (FOLLOW-UPS-1-14)
+
+
 # torca 1.13.0 (2027-01-02)
 
 ## Changed

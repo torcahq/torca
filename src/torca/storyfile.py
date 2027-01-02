@@ -12,17 +12,19 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from torca.bases import check_base
-from torca.config.resolve import project_for
+from torca.config.resolve import _repo_slug, project_for, required_sections
 from torca.config.schema import TorcaConfig
 from torca.control.tickets import (
     DELIVERS_HELP,
     FROM_REF_HELP,
+    REPEATS_HELP,
     DeliversWord,
     Filled,
     GitRef,
@@ -129,12 +131,18 @@ class StoryTicket(_Model):
     push_to: GitRef | None = Field(
         default=None,
         description="An existing branch the job pushes onto (fast-forward only): a fix ticket "
-        "for an open pull request. Do not give touches with it.",
+        "for an open pull request. Without start_ref the job starts from this branch. Do not give "
+        "touches with it. After its push the ticket is in_review while the branch has an open "
+        "pull request, and done when that pull request is merged; with no open pull request "
+        "it is done at its push.",
     )
     delivers: DeliversWord = Field(default="change", description=DELIVERS_HELP)
     from_ref: GitRef | None = Field(default=None, description=FROM_REF_HELP)
+    repeats: int | str | None = Field(default=None, description=REPEATS_HELP)
     start_ref: GitRef | None = Field(
-        default=None, description="The branch, tag or revision the job starts from."
+        default=None,
+        description="The branch, tag or revision the job starts from. Without it, a ticket "
+        "with push_to starts from the push_to branch.",
     )
     timeout_s: Positive | None = Field(default=None, description="The job's time limit in seconds.")
     max_turns: Positive | None = Field(default=None, description="The job's limit of turns.")
@@ -147,7 +155,7 @@ class StoryTicket(_Model):
 
     @model_validator(mode="after")
     def _delivery(self) -> Self:
-        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches)
+        check_delivery(self.delivers, self.from_ref, self.push_to, self.touches, self.repeats)
         return self
 
 
@@ -288,7 +296,7 @@ def _headings(body: str) -> set[str]:
     return headings
 
 
-def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
+def _project_of(ticket: StoryTicket, config: TorcaConfig) -> str | None:
     now = datetime.now(UTC)  # project_for reads only repo and project
     item = WorkItem(
         ref=ItemRef(tracker="storyfile", id=ticket.ref),
@@ -298,11 +306,22 @@ def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
         created_at=now,
         updated_at=now,
     )
-    return project_for(item, config) is not None
+    return project_for(item, config)
+
+
+def _knows_project(ticket: StoryTicket, config: TorcaConfig) -> bool:
+    return _project_of(ticket, config) is not None
 
 
 EXTERNAL = "ref:"
 """The prefix of an ``after`` entry that names an existing ticket by its ``external_ref``."""
+
+
+def _address(ticket: StoryTicket, config: TorcaConfig) -> str | None:
+    """The ``owner/name`` of the ticket's repository, or ``None`` when it is not known here."""
+    project = config.projects.get(ticket.project or "")
+    address = ticket.repo if project is None else project.repo
+    return _repo_slug(address) if address else None
 
 
 def _ticket_problems(
@@ -311,7 +330,7 @@ def _ticket_problems(
     refs: Collection[str],
     ids: Collection[int],
     external: Collection[str],
-    reviews: Collection[str] = (),
+    reviews: Mapping[str, str | None] = MappingProxyType({}),
 ) -> Iterable[tuple[str, str]]:
     """``(field, message)`` for each problem of one ticket, cycles and repeated refs aside."""
     if not ticket.ref.strip():
@@ -326,7 +345,8 @@ def _ticket_problems(
     if size > limit:
         yield "body", f"is {size} bytes; the limit is {limit} ([intake] max_body_bytes)"
     headings = _headings(ticket.body)
-    for name in config.tickets.required_sections:
+    # A repository the ticket names by an address that no profile has uses the Bridge's list.
+    for name in required_sections(config, _project_of(ticket, config)):
         if name not in headings:
             yield "body", f'missing section "## {name}"'
 
@@ -364,6 +384,20 @@ def _ticket_problems(
             elif field == "after_pass" and isinstance(wanted, str) and wanted not in reviews:
                 yield field, f'"{wanted}" does not deliver a review: only a review says PASS'
 
+    again = ticket.repeats
+    if isinstance(again, str) and again.startswith(EXTERNAL):
+        if again.removeprefix(EXTERNAL) not in external:
+            yield "repeats", f'no ticket has the external_ref "{again.removeprefix(EXTERNAL)}"'
+    elif isinstance(again, str):
+        if again not in refs:
+            yield "repeats", f'no ticket in this file has the ref "{again}"'
+        elif again not in reviews:
+            yield "repeats", f'"{again}" does not deliver a review: only a review can be repeated'
+        elif (theirs := reviews[again]) and (ours := _address(ticket, config)) and ours != theirs:
+            yield "repeats", f'"{again}" is a review of another repository ({theirs}, not {ours})'
+    elif isinstance(again, int) and again not in ids:
+        yield "repeats", f"no ticket {again}"
+
 
 def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
     """A shortest way from ``start`` along ``graph`` back to it, or ``None``."""
@@ -381,10 +415,23 @@ def _path_back(graph: Mapping[str, list[str]], start: str) -> list[str] | None:
 
 def _cycles(tickets: list[StoryTicket]) -> list[list[str]]:
     graph: dict[str, list[str]] = {ticket.ref: [] for ticket in tickets}
+    # A review counts for every review it repeats: what waits for a PASS of one waits for it too.
+    again: dict[int | str, list[str]] = {}
+    for ticket in tickets:
+        if ticket.repeats is not None:
+            again.setdefault(ticket.repeats, []).append(ticket.ref)
     for ticket in tickets:
         graph[ticket.ref] += [
-            a for a in (*ticket.after, *ticket.after_pass) if isinstance(a, str) and a in graph
+            a
+            for a in (*ticket.after, *ticket.after_pass, ticket.repeats)
+            if isinstance(a, str) and a in graph
         ]
+        newer: list[str] = []
+        for review in ticket.after_pass:
+            newer += [r for r in again.get(review, ()) if r not in newer]
+        for name in newer:  # grows while read: repeats of repeats
+            newer += [r for r in again.get(name, ()) if r not in newer]
+        graph[ticket.ref] += newer
     cycles: list[list[str]] = []
     reported: set[str] = set()
     for ref in graph:
@@ -451,7 +498,7 @@ def validate(
     known = set(refs)
     seen: set[str] = set()
     external: set[str] = set()
-    reviews = {ticket.ref for ticket in doc.tickets if ticket.delivers == "review"}
+    reviews = {t.ref: _address(t, config) for t in doc.tickets if t.delivers == "review"}
     problems: list[Problem] = []
     for ticket in doc.tickets:
         if ticket.ref in seen:

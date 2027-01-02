@@ -4839,6 +4839,19 @@
           "default": null,
           "description": "The verdict of a review: `pass` or `block`; `null` for any other ticket (section `tickets`).",
           "title": "Verdict"
+        },
+        "repeats": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The id of the review this review repeats; `null` for any other ticket (section `tickets`).",
+          "title": "Repeats"
         }
       },
       "required": [

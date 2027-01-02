@@ -16,11 +16,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from torca.config.resolve import _repo_slug
 from torca.config.schema import LandingConfig
 from torca.contracts.hostreport import HostReport
 from torca.contracts.jobspec import JobSpec
 from torca.contracts.parts import ItemRef
-from torca.landing import InflightItem, Rival, first_overlap
+from torca.landing import (
+    BranchHolder,
+    InflightItem,
+    Rival,
+    branch_name,
+    first_branch_holder,
+    first_overlap,
+)
 from torca.machines import matches
 from torca.model import Pause, WorkItem, queue_key
 from torca.pauses import covers
@@ -78,6 +86,9 @@ class PlanInputs:
     """Last-seen usage windows per quota account (``<provider>/<label>``)."""
     inflight: Sequence[InflightItem] = ()
     """Tickets whose results are not merged yet; a candidate overlapping one of its repo waits."""
+    branch_holders: Sequence[BranchHolder] = ()
+    """Tickets ``claimed``, ``running`` or ``retry`` with the branch they push onto; a candidate
+    with the same ``push_to`` in that repository waits."""
     landing: Mapping[str, LandingConfig] = field(default_factory=dict)
     """``[projects.<p>.landing]`` per project; a project not listed uses the defaults."""
     running_by_project: Mapping[str, int] = field(default_factory=dict)
@@ -116,6 +127,7 @@ REASON_CODES: tuple[str, ...] = (
     "budget",
     "quota",
     "overlap",
+    "push_to",
     "max_claims",
     "no_project",
     "other",
@@ -283,6 +295,35 @@ def _overlap_reason(
     ticket_id, path = found
     text = f"overlaps ticket {ticket_id}: {path}"
     return Reason("overlap", {"ticket": ticket_id, "path": path}, text)
+
+
+def _push_branch(c: Candidate) -> str | None:
+    """The branch the candidate pushes onto, without ``refs/heads/``; ``None`` without one. The
+    job spec says it: a report or review pushes nothing, whatever its ticket holds."""
+    name = c.spec.publish.push_to
+    return branch_name(name) if name else None
+
+
+def _push_to_reason(
+    c: Candidate, inputs: PlanInputs, selected: Sequence[Candidate]
+) -> Reason | None:
+    """The reason when another ticket of the repository is working on the branch this candidate
+    pushes onto: one in flight, or a candidate already selected in this pass. Both starting
+    would make the second push a non-fast-forward."""
+    branch = _push_branch(c)
+    if branch is None:
+        return None
+    repo, own = _repo_slug(_repo(c)), c.item.ref.id
+    holders = list(inputs.branch_holders)
+    for s in selected:
+        other = _push_branch(s)
+        if other is not None:
+            holders.append(BranchHolder(s.item.ref.id, _repo_slug(_repo(s)), other))
+    found = first_branch_holder(repo, branch, holders, own)
+    if found is None:
+        return None
+    text = f"waits for ticket {found}, which pushes onto {branch}"
+    return Reason("push_to", {"ticket": found, "branch": branch}, text)
 
 
 def _is_urgent(c: Candidate, inputs: PlanInputs) -> bool:
@@ -722,8 +763,10 @@ def plan(inputs: PlanInputs) -> Plan:
                 else Reason("max_claims", limit, "max claims per pass")
             )
         else:
-            reason = _cap_reason(c, inputs, picker.taken, picker.taken_queue) or _overlap_reason(
-                c, inputs, selected
+            reason = (
+                _cap_reason(c, inputs, picker.taken, picker.taken_queue)
+                or _push_to_reason(c, inputs, selected)
+                or _overlap_reason(c, inputs, selected)
             )
         if why is not None or reason is not None:
             reasons[ref] = reason or _other("not started")

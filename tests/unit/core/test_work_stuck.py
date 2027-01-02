@@ -306,6 +306,19 @@ def test_counts_over_branches_and_overlap(world: World) -> None:
     assert [(r.ticket.id, r.behind) for r in roots] == [(first, 3), (second, 3)]
 
 
+def test_a_push_to_wait_is_followed_and_a_running_holder_is_no_root(world: World) -> None:
+    holder = world.add("holder")
+    fix = world.add("fix")
+    world.store.replace_wait_reasons(
+        {fix: ("push_to", {"ticket": str(holder), "branch": "feat"}, "waits")}, T0
+    )
+    world.set_state(holder, ItemState.RUNNING)
+    assert hold_up(world.store.list_tickets(), world.store.wait_reasons()).roots() == []
+    world.set_state(holder, ItemState.BLOCKED)
+    roots = hold_up(world.store.list_tickets(), world.store.wait_reasons()).roots()
+    assert [(r.ticket.id, r.behind) for r in roots] == [(holder, 1)]
+
+
 def test_long_chain_is_walked_without_recursion(world: World) -> None:
     root = world.add("root")
     world.set_state(root, ItemState.BLOCKED)

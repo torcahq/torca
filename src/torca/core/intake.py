@@ -64,7 +64,7 @@ from torca.core import repo_access
 from torca.core.code_refresh import RefreshResult
 from torca.core.report import changed_files
 from torca.forecast import HISTORY, Forecast, ForecastInputs, Job, forecast
-from torca.landing import InflightItem
+from torca.landing import BranchHolder, InflightItem, branch_name
 from torca.model import ItemState, Pause, PauseReason, PauseScope
 from torca.notify import notify
 from torca.pauses import add_pause
@@ -394,6 +394,26 @@ def inflight_items(store: Store, cfg: TorcaConfig) -> list[InflightItem]:
     queues = _queues_of(store, cfg, tickets)
     items = (rival_of(t, cfg, queues, changed=changed_files(store, t.id)) for t in tickets)
     return [i for i in items if i is not None]
+
+
+_HOLDS_BRANCH = (ItemState.CLAIMED, ItemState.RUNNING, ItemState.RETRY)
+
+
+def branch_holders(store: Store, cfg: TorcaConfig) -> list[BranchHolder]:
+    """The branches tickets are working on: each ``claimed``, ``running`` or ``retry`` ticket
+    holds its ``push_to`` (a report or review pushes nothing and holds none) and the branch of
+    its own run, in its repository. ``in_review``,
+    ``blocked``, ``done``, ``cancelled``, ``held`` and ``ready`` tickets hold none."""
+    out: list[BranchHolder] = []
+    for t in store.list_tickets(_HOLDS_BRANCH, bodies=False):
+        proj = cfg.projects.get(t.project)
+        repo = t.repo or (proj.repo if proj is not None else None)
+        if not repo:
+            continue
+        onto = t.push_to if t.delivers == "change" else None
+        for name in dict.fromkeys(b for b in (onto, t.branch) if b):
+            out.append(BranchHolder(str(t.id), _repo_slug(repo), branch_name(name)))
+    return out
 
 
 def _queues_of(
@@ -950,11 +970,18 @@ def _prerequisite_reason(unmet: Sequence[Unmet]) -> tuple[str, Mapping[str, Any]
         return "after", {"tickets": [u.prerequisite for u in unmet]}, f"waits for ticket {numbers}"
     parts = []
     for u in unmet:
-        text = f"waits for ticket {u.prerequisite} to pass"
+        if u.counts is None:
+            text = f"waits for ticket {u.prerequisite} to pass"
+        else:  # the newest review that repeats it counts
+            text = f"waits for ticket {u.counts} to pass (it repeats {u.prerequisite})"
         if u.state == "done":
             text += f"; it said {u.verdict.upper()}" if u.verdict else "; it gave no verdict"
         parts.append(text)
-    return "after_pass", {"tickets": [u.prerequisite for u in unmet]}, "; ".join(parts)
+    return (
+        "after_pass",
+        {"tickets": [u.prerequisite if u.counts is None else u.counts for u in unmet]},
+        "; ".join(parts),
+    )
 
 
 def _store_reasons(
@@ -1080,6 +1107,11 @@ def intake_pass(deps: IntakeDeps, dry_run: bool = False) -> Plan:
         quota_reserve=cfg.quota.reserve,
         quota_windows=deps.store.list_quota_windows() if cfg.quota.reserve is not None else (),
         inflight=inflight_items(deps.store, cfg) if any(c.item.touches for c in candidates) else (),
+        branch_holders=(
+            branch_holders(deps.store, cfg)
+            if any(c.spec.publish.push_to for c in candidates)
+            else ()
+        ),
         landing={name: proj.landing for name, proj in cfg.projects.items()},
         running_by_project=running,
         max_running_total=cfg.intake.max_running_total,
