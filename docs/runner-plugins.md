@@ -31,23 +31,25 @@ Claude is built in and is the agent of every ticket until you say otherwise. To 
    type = "codex_cli"
    ```
 
-3. Choose where it is used, in the Bridge's `torca.toml`. Set the model too: the default, `sonnet`, is a Claude model.
+3. Restart torca on those machines (`torca down`, then `torca up` with the options you use, or the services), and check each
+   worker with `torca worker check --probe`.
+4. Choose where it is used. Set the model too: the default, `sonnet`, is a Claude model. For one repository that torca
+   knows already:
+
+   ```sh
+   torca repo set app --set runner=codex --set model=<a model of that agent>
+   ```
+
+   For every ticket, in the Bridge's `torca.toml`, then restart the Bridge:
 
    ```toml
-   # Every ticket
    [defaults]
-   runner = "codex"
-   model = "<a model of that agent>"
-
-   # Or only the tickets of one repository
-   [repos.app]
-   repo = "https://github.com/example-org/app"
    runner = "codex"
    model = "<a model of that agent>"
    ```
 
-Restart the Bridge and the workers, then run `torca worker check --probe` on each worker. To go back to Claude, take the
-`runner` and `model` lines out again; both agents can stay installed.
+To go back to Claude, run `torca repo set app --unset runner --unset model`, or take the two lines out again. Both agents
+can stay installed.
 
 Claude is the only agent torca has been run with for real work. The Codex and Gemini runners are tested against recorded
 or hand-written output only: try them on a small repository first.
