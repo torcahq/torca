@@ -75,7 +75,8 @@ pass](writing-tickets.md#waiting-for-a-pass)). Check the file first with `torca 
 | a review with no `VERDICT:` line outside code blocks, or with both PASS and BLOCK | `blocked`; the answer is kept, with no verdict |
 
 A BLOCK is finished work: a plain `after` on the review lets the tickets behind it start, and `after_pass` keeps them
-waiting. A blocked ticket is looked at by a person like any other ([queues](queues.md)).
+waiting until a new review that `repeats` it (`--repeats ID`) says PASS ([a new review that repeats an older
+one](writing-tickets.md#a-new-review-that-repeats-an-older-one)). A blocked ticket is looked at by a person like any other ([queues](queues.md)).
 
 ## The 8 KB limit
 
@@ -86,6 +87,7 @@ in its prompt, so ask for the findings most severe first.
 
 - `torca ticket show N` prints the report (and "(cut at 8 KB)" when it was cut) and the verdict.
 - `torca --json ticket show N` has a `report` object: `text`, `commit`, `from_ref`, `truncated`, `run`, `at`.
+- `ticket show` prints `repeats:` (the review this one repeats) and `repeated by:`; `--json` has `repeats` (also in `ticket list`) and `repeated_by`.
 - `ticket list` and the MCP `tickets_list` carry `delivers` and `verdict`.
 - Over [MCP](mcp.md), `ticket_show` with `include: ["report"]` adds the report; the text comes back as untrusted text.
 

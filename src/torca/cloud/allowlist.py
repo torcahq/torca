@@ -131,6 +131,7 @@ KIND_FIELDS: Mapping[str, Mapping[str, str]] = {
         "release": TICKETS,
         "delivers": TICKETS,
         "verdict": TICKETS,
+        "repeats": TICKETS,
     },
     "ticket_text": dict.fromkeys(("ticket_id", "body", "summary_md", "digest"), TICKETS),
     "run": dict.fromkeys(

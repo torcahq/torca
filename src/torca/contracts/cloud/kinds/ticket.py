@@ -98,6 +98,11 @@ class TicketData(KindData):
         description="The verdict of a review: `pass` or `block`; `null` for any other ticket "
         "(section `tickets`).",
     )
+    repeats: int | None = Field(
+        default=None,
+        description="The id of the review this review repeats; `null` for any other ticket "
+        "(section `tickets`).",
+    )
 
     def record_key(self) -> str:
         return str(self.id)

@@ -341,6 +341,22 @@
           "description": "The base of the range a report or review reads: from_ref..start_ref.",
           "title": "From Ref"
         },
+        "repeats": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The review this review repeats (an id, or `ref:<external_ref>`; in a story file also a ref): a ticket that waits for a PASS of that review waits for the newest review that repeats it instead, so a new review replaces an older one without editing what waits. Only for `delivers: review`; the named ticket must be a review of the same repository.",
+          "title": "Repeats"
+        },
         "start_ref": {
           "anyOf": [
             {
